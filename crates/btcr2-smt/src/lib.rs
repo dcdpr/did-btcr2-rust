@@ -26,7 +26,8 @@
 //! let alice_update = Hash::digest(b"...signed update bytes...");
 //! let nonce = Nonce::from([7; 32]); // unique per member per round!
 //!
-//! let mut cohort = Cohort::new(Strategy::BitmapNonInclusion);
+//! let strategy = Strategy::BitmapNonInclusion;
+//! let mut cohort = Cohort::new(strategy);
 //! cohort.add_update(&alice, nonce, &alice_update)?;
 //! cohort.add_no_update(&bob, None)?;
 //!
@@ -35,14 +36,14 @@
 //! let alice_proof = cohort.prove(&alice)?;
 //! let bob_proof = cohort.prove(&bob)?;
 //!
-//! // Verifiers hold only the root (from the chain) and the key (from the
-//! // DID being resolved).
-//! assert_eq!(alice_proof.verify(&root, &alice)?, Some(alice_update));
-//! assert_eq!(bob_proof.verify(&root, &bob)?, None);
+//! // Verifiers hold the root (from the chain), the key (from the DID being
+//! // resolved), and the round's strategy (out of band; see `strategy`).
+//! assert_eq!(alice_proof.verify_under(strategy, &root, &alice)?, Some(alice_update));
+//! assert_eq!(bob_proof.verify_under(strategy, &root, &bob)?, None);
 //!
 //! // Proofs do not transfer between members, and an updater cannot claim
 //! // silence: verification fails rather than lies.
-//! assert!(alice_proof.verify(&root, &bob).is_err());
+//! assert!(alice_proof.verify_under(strategy, &root, &bob).is_err());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
