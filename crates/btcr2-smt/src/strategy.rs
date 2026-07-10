@@ -28,6 +28,21 @@
 //! and the choice changes only what "no update" means on the wire:
 //! [`NoUpdateProof::NonceLeaf`] vs. [`NoUpdateProof::Absent`].
 //!
+//! # The root does not commit to the strategy
+//!
+//! A published root is 32 opaque bytes: nothing in it says which strategy
+//! the round ran. That has a security consequence for verifiers: in a
+//! NonceAlwaysInsert round, an aggregator that silently *omits* a member's
+//! leaf could serve that member a valid-looking [`NoUpdateProof::Absent`],
+//! and a verifier with no expectation of the round's strategy would accept
+//! it — quietly downgrading the always-insert participation guarantee.
+//! Verifiers must therefore learn the round's strategy out of band (for
+//! did:btcr2, realistically from the beacon's service definition in the DID
+//! document — a binding the spec would need to define) and check proofs
+//! with [`SignalProof::verify_under`], which additionally rejects a
+//! no-update claim in the wrong form. Update proofs are identical under
+//! both strategies, so `verify_under` constrains only no-update claims.
+//!
 //! # Mapping to the spec's SMT Proof structure
 //!
 //! The spec's `data-structures.md` defines a flat proof object
@@ -367,7 +382,20 @@ pub enum NoUpdateProof {
 }
 
 impl NoUpdateProof {
+    /// The strategy whose "no update" form this proof carries.
+    pub fn strategy(&self) -> Strategy {
+        match self {
+            Self::NonceLeaf { .. } => Strategy::NonceAlwaysInsert,
+            Self::Absent { .. } => Strategy::BitmapNonInclusion,
+        }
+    }
+
     /// Verify against the published `root` and the member's `key`.
+    ///
+    /// This accepts whichever form the proof carries. When the round's
+    /// strategy is known — and for a real beacon it must be, see the
+    /// [module docs](self) — prefer [`SignalProof::verify_under`], which
+    /// also rejects a no-update claim in the wrong form.
     pub fn verify(&self, root: &Hash, key: &Hash) -> Result<(), VerifyError> {
         match self {
             Self::NonceLeaf { nonce, proof } => {
@@ -392,11 +420,36 @@ impl SignalProof {
     /// Verify against the published `root` and the member's `key`. Returns
     /// `Some(update_hash)` when the round committed an update for the key,
     /// `None` when it provably did not.
+    ///
+    /// This accepts a no-update claim in either strategy's form. When the
+    /// round's strategy is known, prefer [`SignalProof::verify_under`].
     pub fn verify(&self, root: &Hash, key: &Hash) -> Result<Option<Hash>, VerifyError> {
         match self {
             Self::Update(update) => update.verify(root, key).map(Some),
             Self::NoUpdate(no_update) => no_update.verify(root, key).map(|()| None),
         }
+    }
+
+    /// Verify like [`SignalProof::verify`], additionally requiring that a
+    /// no-update claim uses the form `strategy` prescribes
+    /// ([`VerifyError::StrategyMismatch`] otherwise).
+    ///
+    /// Use this whenever the round's strategy is known — see the
+    /// [module docs](self) for why the root alone cannot pin it. Update
+    /// proofs are identical under both strategies and pass either way.
+    pub fn verify_under(
+        &self,
+        strategy: Strategy,
+        root: &Hash,
+        key: &Hash,
+    ) -> Result<Option<Hash>, VerifyError> {
+        if let Self::NoUpdate(no_update) = self
+            && no_update.strategy() != strategy
+        {
+            return Err(VerifyError::StrategyMismatch);
+        }
+
+        self.verify(root, key)
     }
 }
 
@@ -615,6 +668,63 @@ mod tests {
             bitmap_cohort.prove(&key(42)),
             Err(CohortError::UnknownMember)
         ));
+    }
+
+    #[test]
+    fn test_verify_under_pins_the_no_update_form() {
+        // The attack verify_under exists for: an aggregator in an
+        // always-insert round omits a member's leaf and serves an Absent
+        // proof. Plain verify accepts it; verify_under rejects it.
+        let mut cohort = Cohort::new(Strategy::NonceAlwaysInsert);
+        cohort
+            .add_update(&key(0), nonce(0), &update_hash(0))
+            .unwrap();
+        cohort.add_no_update(&key(1), Some(nonce(1))).unwrap();
+        // key(2) is a member the aggregator silently omitted.
+        let root = cohort.root();
+
+        let omitted = key(2);
+        let forged = SignalProof::NoUpdate(NoUpdateProof::Absent {
+            proof: cohort.smt().prove(&omitted),
+        });
+        assert_eq!(forged.verify(&root, &omitted).unwrap(), None);
+        assert_eq!(
+            forged.verify_under(Strategy::NonceAlwaysInsert, &root, &omitted),
+            Err(VerifyError::StrategyMismatch)
+        );
+
+        // Honest proofs pass verify_under with the matching strategy and
+        // fail with the other, under both strategies.
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(10);
+        for (cohort, strategy, other) in [
+            (
+                &nonce_cohort,
+                Strategy::NonceAlwaysInsert,
+                Strategy::BitmapNonInclusion,
+            ),
+            (
+                &bitmap_cohort,
+                Strategy::BitmapNonInclusion,
+                Strategy::NonceAlwaysInsert,
+            ),
+        ] {
+            let root = cohort.root();
+            let silent = cohort.prove(&key(1)).unwrap();
+            assert_eq!(silent.verify_under(strategy, &root, &key(1)).unwrap(), None);
+            assert_eq!(
+                silent.verify_under(other, &root, &key(1)),
+                Err(VerifyError::StrategyMismatch)
+            );
+
+            // Update proofs are strategy-agnostic by design.
+            let update = cohort.prove(&key(2)).unwrap();
+            for s in [strategy, other] {
+                assert_eq!(
+                    update.verify_under(s, &root, &key(2)).unwrap(),
+                    Some(update_hash(2))
+                );
+            }
+        }
     }
 
     #[test]

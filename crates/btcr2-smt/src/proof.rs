@@ -41,6 +41,12 @@ pub enum VerifyError {
     /// A sibling carried in `hashes` equals the empty-subtree value for its
     /// level; canonical proofs mark empty levels in the bitmap instead
     NonCanonical,
+
+    /// The no-update proof's form does not match the round's declared
+    /// strategy (see [`SignalProof::verify_under`])
+    ///
+    /// [`SignalProof::verify_under`]: crate::strategy::SignalProof::verify_under
+    StrategyMismatch,
 }
 
 /// A proof that a key's leaf slot holds a given value (inclusion) or is empty
