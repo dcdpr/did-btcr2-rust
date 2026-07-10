@@ -69,11 +69,11 @@ impl ProofStore {
 
     /// Rebuild the tree, recomputing every hash, and verify the result
     /// reaches the stored root.
+    ///
+    /// Uses the bottom-up bulk build ([`Smt::from_leaves`]), which computes
+    /// each node hash exactly once.
     pub fn hydrate(&self) -> Result<Smt, StoreError> {
-        let mut smt = Smt::new();
-        for (key, value) in &self.leaves {
-            smt.insert(key, value)?;
-        }
+        let smt = Smt::from_leaves(self.leaves.iter().map(|(key, value)| (*key, *value)))?;
 
         if smt.root() == self.root {
             Ok(smt)

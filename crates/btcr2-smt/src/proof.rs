@@ -189,6 +189,8 @@ impl Smt {
                     prefix,
                     left,
                     right,
+                    left_hoisted,
+                    right_hoisted,
                     ..
                 } => {
                     let diverge = diverge_bit(key, prefix);
@@ -200,13 +202,15 @@ impl Smt {
                         rootward_hashes.push(self.hoist(id, diverge + 1));
                         node = None;
                     } else {
-                        let (child, sibling) = if bit(key, *depth) {
-                            (*right, *left)
+                        // The sibling's hoisted value is cached on the
+                        // branch: descending costs no hashing.
+                        let (child, sibling_hoisted) = if bit(key, *depth) {
+                            (*right, *left_hoisted)
                         } else {
-                            (*left, *right)
+                            (*left, *right_hoisted)
                         };
                         collapsed.set_present(*depth);
-                        rootward_hashes.push(self.hoist(sibling, *depth + 1));
+                        rootward_hashes.push(sibling_hoisted);
                         node = Some(child);
                     }
                 }
