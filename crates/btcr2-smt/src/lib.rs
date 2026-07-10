@@ -168,10 +168,9 @@
 //!    the root as a verification *argument* sourced from the beacon signal,
 //!    never from the proof.
 //! 8. **Non-inclusion**: the resolve algorithm has no path for "signal
-//!    carries nothing for this DID" (spec review finding C3). Both of this
-//!    crate's strategies give that path a verifiable object; which one the
-//!    spec adopts is exactly the open cost question the two [`Strategy`]
-//!    variants exist to answer.
+//!    carries nothing for this DID". Both of this crate's strategies give
+//!    that path a verifiable object; which one the spec adopts is exactly
+//!    the open cost question the two [`Strategy`] variants exist to answer.
 
 pub mod bits;
 pub mod hash;

@@ -7,7 +7,7 @@
 //! so the root branches on the highest bit and leaf slots sit at depth 256 in
 //! key order, left to right.
 
-use crate::hash::{Hash, KEY_BITS};
+use crate::hash::{Hash, HashError, KEY_BITS};
 use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
@@ -84,6 +84,19 @@ impl From<[u8; 32]> for Bitmap {
     }
 }
 
+impl TryFrom<Vec<u8>> for Bitmap {
+    type Error = HashError;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        let bytes: [u8; 32] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| HashError::InvalidLength)?;
+
+        Ok(Self(bytes))
+    }
+}
+
 impl fmt::Debug for Bitmap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Bitmap({})", hex::encode(self.0))
@@ -102,11 +115,8 @@ impl<'de> Deserialize<'de> for Bitmap {
         let bytes = BASE64URL_NOPAD
             .decode(s.as_bytes())
             .map_err(de::Error::custom)?;
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| de::Error::custom("expected exactly 32 bytes"))?;
 
-        Ok(Self(bytes))
+        Self::try_from(bytes).map_err(de::Error::custom)
     }
 }
 
@@ -176,6 +186,16 @@ mod tests {
         assert_eq!(bitmap.as_bytes()[0], 0b0111_1110);
         assert_eq!(bitmap.as_bytes()[1], 0b0111_1111);
         assert_eq!(bitmap.as_bytes()[31], 0b1111_1110);
+    }
+
+    #[test]
+    fn test_bitmap_try_from_lengths() {
+        assert_eq!(Bitmap::try_from(vec![0; 31]), Err(HashError::InvalidLength));
+        assert_eq!(Bitmap::try_from(vec![0; 33]), Err(HashError::InvalidLength));
+        assert_eq!(
+            Bitmap::try_from(vec![0xa5; 32]),
+            Ok(Bitmap::from([0xa5; 32]))
+        );
     }
 
     #[test]
