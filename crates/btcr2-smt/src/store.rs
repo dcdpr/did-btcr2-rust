@@ -7,6 +7,13 @@
 //! order. Every interior hash is therefore redundant, and the minimal store
 //! is the leaf set itself plus the expected root as an integrity check.
 //!
+//! Scope: a [`ProofStore`] captures the *tree* and re-serves raw
+//! [`Proof`](crate::proof::Proof)s. It does not capture the strategy-layer
+//! bookkeeping (nonces, update hashes, member statuses), so it cannot
+//! re-serve [`SignalProof`](crate::strategy::SignalProof)s — an aggregator
+//! that needs those after a restart serializes the
+//! [`Cohort`](crate::strategy::Cohort) itself, which snapshots both.
+//!
 //! [`ProofStore`] is exactly that. Hydrating one rebuilds the tree (recomputing
 //! every hash) and fails loudly if the recomputed root does not match, so a
 //! corrupted or tampered store cannot silently serve wrong proofs.

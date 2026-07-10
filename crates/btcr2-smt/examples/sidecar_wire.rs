@@ -57,17 +57,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             parsed.verify(&root, key)?;
         }
 
-        // The aggregator's long-term snapshot: enough to re-serve every
-        // proof of the round, with the root as integrity check.
+        // The raw-tree snapshot: re-serves Proofs (with the root as
+        // integrity check), but not SignalProofs — it has no nonces or
+        // member statuses.
         let store = ProofStore::from_smt(cohort.smt());
         let json = serde_json::to_string_pretty(&store)?;
-        println!("--- ProofStore (aggregator snapshot) ---");
+        println!("--- ProofStore (raw-tree snapshot) ---");
         println!("{json}\n");
 
         let parsed: ProofStore = serde_json::from_str(&json)?;
         let hydrated = parsed.hydrate()?;
         assert_eq!(hydrated.root(), root);
         assert_eq!(hydrated.prove(&alice), cohort.smt().prove(&alice));
+
+        // The full aggregator snapshot: serializing the Cohort itself keeps
+        // the member bookkeeping, so SignalProofs re-serve after a restart.
+        let json = serde_json::to_string_pretty(&cohort)?;
+        println!("--- Cohort (full aggregator snapshot) ---");
+        println!("{json}\n");
+
+        let restored: Cohort = serde_json::from_str(&json)?;
+        assert_eq!(restored.root(), root);
+        assert_eq!(restored.prove(&alice)?, cohort.prove(&alice)?);
+        assert_eq!(restored.prove(&bob)?, cohort.prove(&bob)?);
     }
 
     println!("All printed objects round-tripped and re-verified.");

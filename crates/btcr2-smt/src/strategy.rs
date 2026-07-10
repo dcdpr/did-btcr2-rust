@@ -179,7 +179,8 @@ pub enum Strategy {
     BitmapNonInclusion,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Member {
     Update { nonce: Nonce, update_hash: Hash },
     NoUpdate { nonce: Option<Nonce> },
@@ -191,12 +192,75 @@ enum Member {
 /// Register every member with [`Cohort::add_update`] or
 /// [`Cohort::add_no_update`], publish [`Cohort::root`] in the beacon signal,
 /// and hand each member the [`SignalProof`] from [`Cohort::prove`].
+///
+/// # Persistence
+///
+/// `Cohort` serializes as `{ strategy, root, members }` — everything needed
+/// to re-serve every member's [`SignalProof`] after a restart, which a bare
+/// [`ProofStore`](crate::store::ProofStore) snapshot cannot do (it captures
+/// the tree's leaves but not the nonces, update hashes, or member statuses
+/// behind them). Deserialization rebuilds the tree by replaying every
+/// registration through the normal entry points — so all cohort invariants
+/// (strategy rules, nonce uniqueness, reserved values) are re-validated —
+/// and then fails unless the rebuilt root matches the stored one, so a
+/// corrupted or tampered snapshot cannot silently serve wrong proofs.
 #[derive(Clone, Debug)]
 pub struct Cohort {
     strategy: Strategy,
     smt: Smt,
     members: BTreeMap<Hash, Member>,
     nonces: BTreeSet<Nonce>,
+}
+
+impl Serialize for Cohort {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Snapshot<'a> {
+            strategy: Strategy,
+            root: Hash,
+            members: &'a BTreeMap<Hash, Member>,
+        }
+
+        Snapshot {
+            strategy: self.strategy,
+            root: self.root(),
+            members: &self.members,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Cohort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Snapshot {
+            strategy: Strategy,
+            root: Hash,
+            members: BTreeMap<Hash, Member>,
+        }
+
+        let snapshot = Snapshot::deserialize(deserializer)?;
+        let mut cohort = Cohort::new(snapshot.strategy);
+        for (key, member) in snapshot.members {
+            match member {
+                Member::Update { nonce, update_hash } => {
+                    cohort.add_update(&key, nonce, &update_hash)
+                }
+                Member::NoUpdate { nonce } => cohort.add_no_update(&key, nonce),
+            }
+            .map_err(de::Error::custom)?;
+        }
+
+        if cohort.root() != snapshot.root {
+            return Err(de::Error::custom(
+                "rebuilt cohort root does not match the stored root",
+            ));
+        }
+
+        Ok(cohort)
+    }
 }
 
 impl Cohort {
@@ -829,6 +893,68 @@ mod tests {
                 round_trip.verify(&root, &key(i)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn test_cohort_snapshot_round_trip() {
+        // Serializing the Cohort is the sanctioned way to re-serve
+        // SignalProofs after a restart (a ProofStore alone cannot).
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(20);
+
+        for cohort in [&nonce_cohort, &bitmap_cohort] {
+            let json = serde_json::to_string(cohort).unwrap();
+            let restored: Cohort = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(restored.strategy(), cohort.strategy());
+            assert_eq!(restored.root(), cohort.root());
+            assert_eq!(restored.len(), cohort.len());
+
+            // Every member's proof re-serves identically.
+            for i in 0..20 {
+                assert_eq!(
+                    restored.prove(&key(i)).unwrap(),
+                    cohort.prove(&key(i)).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_tampered_cohort_snapshot_rejected() {
+        let (_, cohort) = build_cohorts(10);
+        let mut snapshot: serde_json::Value = serde_json::to_value(&cohort).unwrap();
+
+        // Tamper with one member's committed update hash: the rebuilt root
+        // no longer matches the stored one.
+        let members = snapshot["members"].as_object_mut().unwrap();
+        let member = members
+            .values_mut()
+            .find(|member| member["update"].is_object())
+            .expect("build_cohorts registers updating members");
+        member["update"]["updateHash"] = serde_json::to_value(Hash::digest(b"tampered")).unwrap();
+        let result: Result<Cohort, _> = serde_json::from_value(snapshot.clone());
+        assert!(
+            result.unwrap_err().to_string().contains("root"),
+            "tampered member must fail the root check",
+        );
+
+        // A snapshot violating cohort invariants (duplicate nonce) is
+        // rejected during the replay, before the root check.
+        let mut cohort = Cohort::new(Strategy::NonceAlwaysInsert);
+        cohort
+            .add_update(&key(0), nonce(0), &update_hash(0))
+            .unwrap();
+        cohort
+            .add_update(&key(1), nonce(1), &update_hash(1))
+            .unwrap();
+        let mut snapshot: serde_json::Value = serde_json::to_value(&cohort).unwrap();
+        let members = snapshot["members"].as_object_mut().unwrap();
+        let shared_nonce = serde_json::to_value(nonce(0)).unwrap();
+        for (_, member) in members.iter_mut() {
+            member["update"]["nonce"] = shared_nonce.clone();
+        }
+        let result: Result<Cohort, _> = serde_json::from_value(snapshot);
+        assert!(result.is_err());
     }
 
     #[test]
