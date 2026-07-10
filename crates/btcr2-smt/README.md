@@ -38,6 +38,17 @@ assert_eq!(cohort.prove(&bob)?.verify(&root, &bob)?, None);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Runnable examples
+
+- `cargo run -p btcr2-smt --example aggregation_round` — one full round from
+  both sides of the protocol under each strategy, then the failure modes
+  (stolen proofs, forged silence, wire tampering, wrong nonce), all asserted.
+- `cargo run --release -p btcr2-smt --example strategy_costs` — CSV of
+  per-member proof bytes and nonce-interaction counts across cohort size ×
+  update ratio: the data for choosing between the two strategies.
+- `cargo run -p btcr2-smt --example sidecar_wire` — stable, re-verified JSON
+  of every wire object, for encoding discussions with other implementations.
+
 ## Design notes
 
 The spec currently describes the SMT three incompatible ways. This crate
