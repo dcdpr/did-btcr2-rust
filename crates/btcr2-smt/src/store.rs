@@ -2,7 +2,7 @@
 //!
 //! An aggregator that wants to serve proofs after a round needs the whole
 //! tree — but it does not need to *store* the whole tree. The tree's shape is
-//! canonical: given the same set of leaves, [`Smt`](crate::tree::Smt) always
+//! canonical: given the same set of leaves, [`Smt`] always
 //! builds the same structure and the same root, regardless of insertion
 //! order. Every interior hash is therefore redundant, and the minimal store
 //! is the leaf set itself plus the expected root as an integrity check.

@@ -1,4 +1,4 @@
-//! Hashing primitives: the [`Hash`] value type, SHA-256 helpers, and the
+//! Hashing primitives: the [`struct@Hash`] value type, SHA-256 helpers, and the
 //! empty-subtree ("hashed zero") cache.
 //!
 //! All hashing in this crate is SHA-256. Interior nodes are computed as
@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use std::fmt;
 use std::sync::LazyLock;
 
-/// Errors constructing a [`Hash`] from raw bytes.
+/// Errors constructing a [`struct@Hash`] from raw bytes.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum HashError {
     /// Expected exactly 32 bytes
