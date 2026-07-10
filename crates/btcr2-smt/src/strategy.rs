@@ -170,6 +170,7 @@ pub fn leaf_value_no_update(nonce: &Nonce) -> Hash {
 /// How a cohort proves "no update for this member". See the
 /// [module docs](self).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Strategy {
     /// Every member inserts a leaf every round; all proofs are inclusion
     /// proofs.
@@ -180,7 +181,11 @@ pub enum Strategy {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 enum Member {
     Update { nonce: Nonce, update_hash: Hash },
     NoUpdate { nonce: Option<Nonce> },
@@ -234,7 +239,7 @@ impl Serialize for Cohort {
 impl<'de> Deserialize<'de> for Cohort {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Snapshot {
             strategy: Strategy,
             root: Hash,
@@ -405,7 +410,7 @@ impl Cohort {
 /// Proof that a round committed an update for a member: an inclusion proof
 /// of the blinded update leaf, plus its opening (nonce and update hash).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateProof {
     nonce: Nonce,
     update_hash: Hash,
@@ -436,7 +441,7 @@ impl UpdateProof {
 /// Proof that a round committed *no* update for a member — one variant per
 /// [`Strategy`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum NoUpdateProof {
     /// [`Strategy::NonceAlwaysInsert`]: open the nonce-only leaf.
     NonceLeaf { nonce: Nonce, proof: Proof },
@@ -474,7 +479,7 @@ impl NoUpdateProof {
 /// What a member presents to a verifier for one round: either "this round
 /// committed my update" or "this round provably carried nothing for me".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum SignalProof {
     Update(UpdateProof),
     NoUpdate(NoUpdateProof),
@@ -893,6 +898,33 @@ mod tests {
                 round_trip.verify(&root, &key(i)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn test_wire_tags_are_camel_case_and_parsing_is_strict() {
+        // Pin the exact strategy tag strings: they appear in persisted
+        // Cohort snapshots, so a casing change is a silent format break.
+        assert_eq!(
+            serde_json::to_string(&Strategy::NonceAlwaysInsert).unwrap(),
+            "\"nonceAlwaysInsert\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Strategy::BitmapNonInclusion).unwrap(),
+            "\"bitmapNonInclusion\""
+        );
+
+        // Unknown fields are rejected everywhere on the wire surface: in a
+        // proof wrapper...
+        let (_, cohort) = build_cohorts(4);
+        let update = cohort.prove(&key(0)).unwrap();
+        let mut wire = serde_json::to_value(&update).unwrap();
+        wire["update"]["id"] = serde_json::to_value(cohort.root()).unwrap();
+        assert!(serde_json::from_value::<SignalProof>(wire).is_err());
+
+        // ...and at the top level of a Cohort snapshot.
+        let mut snapshot = serde_json::to_value(&cohort).unwrap();
+        snapshot["extra"] = serde_json::Value::Bool(true);
+        assert!(serde_json::from_value::<Cohort>(snapshot).is_err());
     }
 
     #[test]

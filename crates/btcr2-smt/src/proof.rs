@@ -68,6 +68,7 @@ pub enum VerifyError {
 /// verified proofs can safely be byte-compared, deduplicated, or
 /// content-addressed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Proof {
     /// Which merge levels have an empty sibling (1 = empty).
     collapsed: Bitmap,
@@ -712,6 +713,30 @@ mod tests {
                 smt.prove(&key).verify_non_inclusion(&root, &key).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn test_unknown_fields_rejected() {
+        // The spec's flat proof object must not silently half-parse as this
+        // crate's Proof: its extra fields (id, nonce, updateId) are a shape
+        // mismatch to surface, not ignore. In particular an embedded `id`
+        // (root) must never ride along, because verifiers take the root
+        // from the beacon signal.
+        let flat = r#"{
+            "id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "updateId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "collapsed": "__________________________________________8",
+            "hashes": []
+        }"#;
+        assert!(serde_json::from_str::<Proof>(flat).is_err());
+
+        // A valid proof with one extra field is likewise rejected.
+        let (smt, pairs) = build_tree(5);
+        let proof = smt.prove(&pairs[0].0);
+        let mut wire = serde_json::to_value(&proof).unwrap();
+        wire["id"] = serde_json::to_value(smt.root()).unwrap();
+        assert!(serde_json::from_value::<Proof>(wire).is_err());
     }
 
     #[test]
