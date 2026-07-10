@@ -36,6 +36,10 @@ pub enum VerifyError {
     /// The all-zero value denotes an empty slot; use non-inclusion
     /// verification instead
     ZeroValue,
+
+    /// A sibling carried in `hashes` equals the empty-subtree value for its
+    /// level; canonical proofs mark empty levels in the bitmap instead
+    NonCanonical,
 }
 
 /// A proof that a key's leaf slot holds a given value (inclusion) or is empty
@@ -50,6 +54,12 @@ pub enum VerifyError {
 /// (root), `nonce`, and `updateId` fields of the spec structure are carried
 /// at the [`strategy`](crate::strategy) layer, which knows what the leaf
 /// value means.
+///
+/// Proofs have exactly one verifying encoding per claim: verification
+/// rejects ([`VerifyError::NonCanonical`]) any proof that carries an empty
+/// sibling explicitly in `hashes` instead of marking it in the bitmap, so
+/// verified proofs can safely be byte-compared, deduplicated, or
+/// content-addressed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     /// Which merge levels have an empty sibling (1 = empty).
@@ -115,11 +125,21 @@ impl Proof {
         let mut candidate = leaf_value;
 
         for depth in (0..KEY_BITS).rev() {
+            // The sibling hangs at `depth + 1`: height 256 - (depth + 1).
+            let empty = empty_subtree(KEY_BITS - depth - 1);
             let sibling = if self.collapsed.is_empty_at(depth) {
-                // The sibling hangs at `depth + 1`: height 256 - (depth + 1).
-                empty_subtree(KEY_BITS - depth - 1)
+                empty
             } else {
-                *siblings.next().ok_or(VerifyError::TooFewSiblings)?
+                let carried = *siblings.next().ok_or(VerifyError::TooFewSiblings)?;
+                // Enforce canonical form: an empty sibling must travel as a
+                // bitmap bit, never as an explicit hash. Without this check,
+                // one claim has many distinct verifying encodings (a
+                // malleability: third parties can re-encode or pad proofs
+                // without invalidating them).
+                if carried == empty {
+                    return Err(VerifyError::NonCanonical);
+                }
+                carried
             };
 
             candidate = if bit(key, depth) {
@@ -451,6 +471,92 @@ mod tests {
         assert_eq!(
             padded.verify_inclusion(&root, &key, &value),
             Err(VerifyError::TooManySiblings)
+        );
+    }
+
+    /// Re-encode a proof non-canonically: mark the (currently empty) level
+    /// `depth` as present and splice its empty-subtree value into `hashes`
+    /// at the position the walk would consume it. Before canonical-form
+    /// enforcement, the result verified identically to the original.
+    fn splice_empty_sibling(proof: &Proof, depth: u16) -> Proof {
+        assert!(proof.collapsed().is_empty_at(depth));
+
+        let mut bytes = *proof.collapsed().as_bytes();
+        bytes[usize::from(depth / 8)] &= !(1 << (7 - (depth % 8)));
+
+        // `hashes` is ordered leaf -> root (descending depth), so the new
+        // entry lands after every present level deeper than `depth`.
+        let insert_at = ((depth + 1)..KEY_BITS)
+            .filter(|&d| !proof.collapsed().is_empty_at(d))
+            .count();
+        let mut hashes = proof.hashes().to_vec();
+        hashes.insert(insert_at, empty_subtree(KEY_BITS - depth - 1));
+
+        Proof {
+            collapsed: Bitmap::from(bytes),
+            hashes,
+        }
+    }
+
+    #[test]
+    fn test_explicit_empty_sibling_rejected() {
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+        let (key, value) = pairs[7];
+        let proof = smt.prove(&key);
+
+        // Splice at a spread of empty levels: the deepest, one mid-tree,
+        // and the shallowest empty level.
+        let empty_depths: Vec<u16> = (0..KEY_BITS)
+            .filter(|&d| proof.collapsed().is_empty_at(d))
+            .collect();
+        for &depth in [
+            empty_depths[0],
+            empty_depths[empty_depths.len() / 2],
+            *empty_depths.last().unwrap(),
+        ]
+        .iter()
+        {
+            let spliced = splice_empty_sibling(&proof, depth);
+            assert_eq!(
+                spliced.verify_inclusion(&root, &key, &value),
+                Err(VerifyError::NonCanonical),
+                "explicit empty sibling at depth {depth} must be rejected",
+            );
+        }
+
+        // The same re-encoding attack on a non-inclusion proof.
+        let absent = Hash::digest(b"absent key");
+        assert_eq!(smt.get(&absent), None);
+        let proof = smt.prove(&absent);
+        proof.verify_non_inclusion(&root, &absent).unwrap();
+
+        let depth = (0..KEY_BITS)
+            .find(|&d| proof.collapsed().is_empty_at(d))
+            .unwrap();
+        let spliced = splice_empty_sibling(&proof, depth);
+        assert_eq!(
+            spliced.verify_non_inclusion(&root, &absent),
+            Err(VerifyError::NonCanonical)
+        );
+    }
+
+    #[test]
+    fn test_fully_padded_proof_rejected() {
+        // Pad every empty level with an explicit hash (the ~11 KB inflation
+        // attack): still one claim, must still be rejected.
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+        let (key, value) = pairs[3];
+
+        let mut proof = smt.prove(&key);
+        while let Some(depth) = (0..KEY_BITS).find(|&d| proof.collapsed().is_empty_at(d)) {
+            proof = splice_empty_sibling(&proof, depth);
+        }
+        assert_eq!(proof.hashes().len(), usize::from(KEY_BITS));
+        assert_eq!(
+            proof.verify_inclusion(&root, &key, &value),
+            Err(VerifyError::NonCanonical)
         );
     }
 

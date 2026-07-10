@@ -82,6 +82,10 @@
 //!   (RFC 4648 §5), per `data-structures.md`. `hashes` is ordered leaf →
 //!   root. The root is *not* a proof field: verifiers take it from the
 //!   beacon signal.
+//! - **Canonical form**: an empty sibling travels only as a bitmap bit;
+//!   verification rejects a carried hash equal to its level's empty value.
+//!   Each claim therefore has exactly one verifying proof encoding, so
+//!   proofs can be byte-compared and content-addressed.
 //!
 //! Storage is path-compressed (branches only where occupied subtrees
 //! diverge), so building and proving stay `O(log n)` per key in tree size —
