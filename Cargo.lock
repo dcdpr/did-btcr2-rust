@@ -285,6 +285,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "btcr2-smt"
+version = "0.1.0"
+dependencies = [
+ "arbtest",
+ "data-encoding",
+ "hex",
+ "onlyerror",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

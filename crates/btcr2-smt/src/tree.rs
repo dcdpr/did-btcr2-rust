@@ -1,0 +1,543 @@
+//! The path-compressed Sparse Merkle Tree.
+//!
+//! # Structure vs. hash domain
+//!
+//! In storage the tree is a path-compressed binary radix tree: branch nodes
+//! exist only where two occupied subtrees diverge, so a tree with `n` leaves
+//! stores `n - 1` branches and walks are `O(log n)`.
+//!
+//! In the *hash domain*, however, the tree is the full 256-level sparse tree:
+//! every leaf slot sits at depth 256, every level hashes, and empty subtrees
+//! take the cached empty value for their height (see
+//! [`empty_subtree`](crate::hash)). A branch stored at depth `d` caches its
+//! subtree value *at depth `d`*; to combine it into a parent at a shallower
+//! depth it is "hoisted" through the intervening levels, hashing against the
+//! empty-subtree value on the side its prefix bits dictate.
+//!
+//! Committing every level to the root this way is what makes proofs sound:
+//! a verifier replays all 256 merges, so a prover cannot relocate a subtree
+//! to a different depth or a leaf to a slot other than its key. The spec's
+//! appendix describes a "pass-through" model where collapsed levels do not
+//! hash at all; that model does not commit levels and admits forged
+//! non-inclusion proofs and equivocation. See the crate docs for the full
+//! comparison.
+//!
+//! # Mutation model
+//!
+//! Inserts are idempotent: re-inserting an existing key-value pair is a no-op
+//! that returns the unchanged root. Changing the value at an existing key is
+//! an error ([`Error::ValueChanged`]) — the tree models an append-only
+//! aggregation round, not a mutable map.
+
+use crate::bits::{bit, diverge_bit};
+use crate::hash::{Hash, KEY_BITS, empty_subtree, hash_concat};
+use onlyerror::Error;
+
+/// Errors mutating an [`Smt`].
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum Error {
+    /// A key already holds a different value; values cannot be changed
+    ValueChanged,
+
+    /// The all-zero value denotes an empty slot and cannot be inserted
+    ZeroValue,
+}
+
+/// Index of a node in the arena.
+type NodeId = usize;
+
+#[derive(Clone, Debug)]
+pub(crate) enum Node {
+    /// An occupied leaf slot at depth 256.
+    Leaf { key: Hash, value: Hash },
+
+    /// A branch at the depth where two occupied subtrees diverge.
+    Branch {
+        /// Depth of this branch; bit `depth` of a key selects the child.
+        depth: u16,
+        /// A key whose bits `0..depth` are the prefix shared by every key in
+        /// this subtree. Bits at and beyond `depth` are meaningless.
+        prefix: Hash,
+        left: NodeId,
+        right: NodeId,
+        /// Cached subtree value at depth `depth`.
+        value: Hash,
+    },
+}
+
+/// A path-compressed Sparse Merkle Tree over 256-bit keys and 32-byte values.
+///
+/// See the [module docs](self) for the construction. Typical use: an
+/// aggregator inserts one leaf per participating key, publishes [`Smt::root`],
+/// and hands each participant the [`Proof`](crate::proof::Proof) returned by
+/// [`Smt::prove`].
+#[derive(Clone, Debug, Default)]
+pub struct Smt {
+    nodes: Vec<Node>,
+    root: Option<NodeId>,
+    num_leaves: usize,
+}
+
+impl Smt {
+    /// Create an empty tree. Its root is the empty-subtree value for height
+    /// 256.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number of leaves in the tree.
+    pub fn len(&self) -> usize {
+        self.num_leaves
+    }
+
+    /// Whether the tree has no leaves.
+    pub fn is_empty(&self) -> bool {
+        self.num_leaves == 0
+    }
+
+    /// The Merkle root.
+    pub fn root(&self) -> Hash {
+        match self.root {
+            None => empty_subtree(KEY_BITS),
+            Some(node) => self.hoist(node, 0),
+        }
+    }
+
+    /// Insert a key-value pair.
+    ///
+    /// Returns the new root. Re-inserting an existing pair is a no-op;
+    /// inserting a different value at an existing key returns
+    /// [`Error::ValueChanged`]; the all-zero value is reserved for empty
+    /// slots and returns [`Error::ZeroValue`].
+    pub fn insert(&mut self, key: &Hash, value: &Hash) -> Result<Hash, Error> {
+        if *value == Hash::ZERO {
+            return Err(Error::ZeroValue);
+        }
+
+        match self.root {
+            None => {
+                let leaf = self.push(Node::Leaf {
+                    key: *key,
+                    value: *value,
+                });
+                self.root = Some(leaf);
+                self.num_leaves += 1;
+            }
+            Some(root) => {
+                let new_root = self.insert_rec(root, key, value)?;
+                self.root = Some(new_root);
+            }
+        }
+
+        Ok(self.root())
+    }
+
+    /// The value at `key`, if the key is present.
+    pub fn get(&self, key: &Hash) -> Option<Hash> {
+        let mut node = self.root?;
+
+        loop {
+            match &self.nodes[node] {
+                Node::Leaf {
+                    key: leaf_key,
+                    value,
+                } => return (leaf_key == key).then_some(*value),
+
+                Node::Branch {
+                    depth,
+                    prefix,
+                    left,
+                    right,
+                    ..
+                } => {
+                    if diverge_bit(key, prefix) < *depth {
+                        return None;
+                    }
+                    node = if bit(key, *depth) { *right } else { *left };
+                }
+            }
+        }
+    }
+
+    fn insert_rec(&mut self, node: NodeId, key: &Hash, value: &Hash) -> Result<NodeId, Error> {
+        match self.nodes[node].clone() {
+            Node::Leaf {
+                key: leaf_key,
+                value: leaf_value,
+            } => {
+                if leaf_key == *key {
+                    if leaf_value == *value {
+                        Ok(node)
+                    } else {
+                        Err(Error::ValueChanged)
+                    }
+                } else {
+                    let depth = diverge_bit(key, &leaf_key);
+                    let new_leaf = self.push(Node::Leaf {
+                        key: *key,
+                        value: *value,
+                    });
+                    self.num_leaves += 1;
+
+                    Ok(self.make_branch(depth, key, node, new_leaf))
+                }
+            }
+
+            Node::Branch {
+                depth,
+                prefix,
+                left,
+                right,
+                ..
+            } => {
+                let diverge = diverge_bit(key, &prefix);
+                if diverge < depth {
+                    // The key diverges from this subtree's shared prefix:
+                    // branch above it.
+                    let new_leaf = self.push(Node::Leaf {
+                        key: *key,
+                        value: *value,
+                    });
+                    self.num_leaves += 1;
+
+                    Ok(self.make_branch(diverge, key, node, new_leaf))
+                } else {
+                    let go_right = bit(key, depth);
+                    let child = if go_right { right } else { left };
+                    let new_child = self.insert_rec(child, key, value)?;
+
+                    let (left, right) = if go_right {
+                        (left, new_child)
+                    } else {
+                        (new_child, right)
+                    };
+                    let value = self.branch_value(depth, left, right);
+                    self.nodes[node] = Node::Branch {
+                        depth,
+                        prefix,
+                        left,
+                        right,
+                        value,
+                    };
+
+                    Ok(node)
+                }
+            }
+        }
+    }
+
+    /// Create a branch at `depth` combining the existing node `a` with the
+    /// new node `b`. `key` is the new node's key, which selects `b`'s side
+    /// via its bit at `depth`.
+    fn make_branch(&mut self, depth: u16, key: &Hash, a: NodeId, b: NodeId) -> NodeId {
+        let (left, right) = if bit(key, depth) { (a, b) } else { (b, a) };
+        let value = self.branch_value(depth, left, right);
+
+        self.push(Node::Branch {
+            depth,
+            prefix: *key,
+            left,
+            right,
+            value,
+        })
+    }
+
+    fn push(&mut self, node: Node) -> NodeId {
+        self.nodes.push(node);
+
+        self.nodes.len() - 1
+    }
+
+    /// The subtree value of a branch at `depth`: its children hoisted to
+    /// `depth + 1` and hashed together.
+    fn branch_value(&self, depth: u16, left: NodeId, right: NodeId) -> Hash {
+        hash_concat(&self.hoist(left, depth + 1), &self.hoist(right, depth + 1))
+    }
+
+    /// A node's cached subtree value at its own depth.
+    pub(crate) fn node_value(&self, node: NodeId) -> Hash {
+        match &self.nodes[node] {
+            Node::Leaf { value, .. } => *value,
+            Node::Branch { value, .. } => *value,
+        }
+    }
+
+    /// A node's position bits: any key inside its subtree.
+    pub(crate) fn node_position(&self, node: NodeId) -> Hash {
+        match &self.nodes[node] {
+            Node::Leaf { key, .. } => *key,
+            Node::Branch { prefix, .. } => *prefix,
+        }
+    }
+
+    /// A node's depth: 256 for leaves, the branch depth otherwise.
+    pub(crate) fn node_depth(&self, node: NodeId) -> u16 {
+        match &self.nodes[node] {
+            Node::Leaf { .. } => KEY_BITS,
+            Node::Branch { depth, .. } => *depth,
+        }
+    }
+
+    /// Hoist a node's subtree value from its own depth up to `to_depth`,
+    /// hashing against the empty-subtree value at every intervening level.
+    /// The node's position bits dictate which side the empty sibling is on.
+    pub(crate) fn hoist(&self, node: NodeId, to_depth: u16) -> Hash {
+        let mut value = self.node_value(node);
+        let position = self.node_position(node);
+        let from_depth = self.node_depth(node);
+        debug_assert!(to_depth <= from_depth);
+
+        for level in (to_depth..from_depth).rev() {
+            // The empty sibling hangs at `level + 1`, so its height is
+            // 256 - (level + 1).
+            let empty = empty_subtree(KEY_BITS - level - 1);
+            value = if bit(&position, level) {
+                hash_concat(&empty, &value)
+            } else {
+                hash_concat(&value, &empty)
+            };
+        }
+
+        value
+    }
+
+    pub(crate) fn root_node(&self) -> Option<NodeId> {
+        self.root
+    }
+
+    pub(crate) fn node(&self, node: NodeId) -> &Node {
+        &self.nodes[node]
+    }
+
+    /// Iterate over all `(key, value)` leaf pairs in key order.
+    pub fn leaves(&self) -> impl Iterator<Item = (Hash, Hash)> + '_ {
+        let mut stack = Vec::new();
+        if let Some(root) = self.root {
+            stack.push(root);
+        }
+
+        std::iter::from_fn(move || {
+            while let Some(node) = stack.pop() {
+                match &self.nodes[node] {
+                    Node::Leaf { key, value } => return Some((*key, *value)),
+                    Node::Branch { left, right, .. } => {
+                        // Right pushed first so left pops first: key order.
+                        stack.push(*right);
+                        stack.push(*left);
+                    }
+                }
+            }
+
+            None
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arbtest::arbtest;
+    use std::collections::BTreeMap;
+
+    /// A deliberately naive reference implementation: recursively compute the
+    /// root of the *full* 256-level sparse tree from a set of leaves. This is
+    /// an independent code path used to pin the construction down.
+    fn naive_root(leaves: &BTreeMap<Hash, Hash>, depth: u16) -> Hash {
+        if leaves.is_empty() {
+            return empty_subtree(KEY_BITS - depth);
+        }
+        if depth == KEY_BITS {
+            assert_eq!(leaves.len(), 1, "two leaves in one slot");
+            return *leaves.values().next().unwrap();
+        }
+
+        let (left, right): (BTreeMap<Hash, Hash>, BTreeMap<Hash, Hash>) = leaves
+            .iter()
+            .map(|(key, value)| (*key, *value))
+            .partition(|(key, _)| !bit(key, depth));
+
+        hash_concat(
+            &naive_root(&left, depth + 1),
+            &naive_root(&right, depth + 1),
+        )
+    }
+
+    fn key_from_byte(byte: u8) -> Hash {
+        let mut key = [0; 32];
+        key[0] = byte;
+        Hash::from(key)
+    }
+
+    #[test]
+    fn test_empty_root_is_empty_subtree() {
+        let smt = Smt::new();
+        assert!(smt.is_empty());
+        assert_eq!(smt.root(), empty_subtree(256));
+    }
+
+    #[test]
+    fn test_single_leaf_matches_naive() {
+        let mut smt = Smt::new();
+        let key = Hash::digest(b"key");
+        let value = Hash::digest(b"value");
+        let root = smt.insert(&key, &value).unwrap();
+
+        let leaves = BTreeMap::from([(key, value)]);
+        assert_eq!(root, naive_root(&leaves, 0));
+        assert_eq!(smt.get(&key), Some(value));
+        assert_eq!(smt.get(&Hash::digest(b"other")), None);
+        assert_eq!(smt.len(), 1);
+    }
+
+    #[test]
+    fn test_two_leaves_diverging_at_bit_zero() {
+        // key_a starts with a 0 bit (left), key_b with a 1 bit (right).
+        let key_a = key_from_byte(0x00);
+        let key_b = key_from_byte(0x80);
+        let value = Hash::digest(b"v");
+
+        let mut smt = Smt::new();
+        smt.insert(&key_a, &value).unwrap();
+        let root = smt.insert(&key_b, &value).unwrap();
+
+        // Root must be H(hoist(a, 1) || hoist(b, 1)) with a on the left.
+        let leaves = BTreeMap::from([(key_a, value), (key_b, value)]);
+        assert_eq!(root, naive_root(&leaves, 0));
+    }
+
+    #[test]
+    fn test_duplicate_insert_is_idempotent_and_value_change_rejected() {
+        let mut smt = Smt::new();
+        let key = Hash::digest(b"k");
+        let value = Hash::digest(b"v");
+
+        let root = smt.insert(&key, &value).unwrap();
+        assert_eq!(smt.insert(&key, &value).unwrap(), root);
+        assert_eq!(smt.len(), 1);
+
+        // Bury the key under more leaves, then re-check idempotence deeper
+        // in the tree.
+        let mut root = root;
+        for i in 0u32..32 {
+            root = smt.insert(&Hash::digest(&i.to_le_bytes()), &value).unwrap();
+        }
+        assert_eq!(smt.insert(&key, &value).unwrap(), root);
+
+        assert_eq!(
+            smt.insert(&key, &Hash::digest(b"different")),
+            Err(Error::ValueChanged)
+        );
+        // A failed value change must not corrupt the root.
+        assert_eq!(smt.root(), root);
+    }
+
+    #[test]
+    fn test_zero_value_rejected() {
+        let mut smt = Smt::new();
+        assert_eq!(
+            smt.insert(&Hash::digest(b"k"), &Hash::ZERO),
+            Err(Error::ZeroValue)
+        );
+        assert!(smt.is_empty());
+    }
+
+    #[test]
+    fn arbtest_matches_naive_construction() {
+        arbtest(|u| {
+            let num_leaves = u.int_in_range(1..=64)?;
+            let mut leaves = BTreeMap::new();
+            let mut smt = Smt::new();
+            let mut root = smt.root();
+
+            for _ in 0..num_leaves {
+                let key = Hash::digest(&u.arbitrary::<[u8; 8]>()?);
+                let value = Hash::digest(&u.arbitrary::<[u8; 8]>()?);
+                leaves.insert(key, value);
+                root = smt.insert(&key, &value).unwrap();
+            }
+
+            assert_eq!(root, naive_root(&leaves, 0));
+            assert_eq!(smt.len(), leaves.len());
+
+            for (key, value) in &leaves {
+                assert_eq!(smt.get(key), Some(*value));
+            }
+
+            Ok(())
+        })
+        .budget_ms(2_000);
+    }
+
+    #[test]
+    fn arbtest_insertion_order_independent() {
+        arbtest(|u| {
+            let num_leaves = u.int_in_range(2..=32)?;
+            let pairs = (0..num_leaves)
+                .map(|i: u32| {
+                    (
+                        Hash::digest(&i.to_le_bytes()),
+                        Hash::digest(&(u64::from(i) + 1).to_le_bytes()),
+                    )
+                })
+                .collect::<Vec<_>>();
+
+            // A shuffled copy, driven by arbitrary swap indices.
+            let mut shuffled = pairs.clone();
+            for i in (1..shuffled.len()).rev() {
+                let j = u.int_in_range(0..=i)?;
+                shuffled.swap(i, j);
+            }
+
+            let mut smt_a = Smt::new();
+            let mut smt_b = Smt::new();
+            for (key, value) in &pairs {
+                smt_a.insert(key, value).unwrap();
+            }
+            for (key, value) in &shuffled {
+                smt_b.insert(key, value).unwrap();
+            }
+
+            assert_eq!(smt_a.root(), smt_b.root());
+
+            Ok(())
+        })
+        .budget_ms(2_000);
+    }
+
+    #[test]
+    fn test_leaves_iterates_in_key_order() {
+        let mut smt = Smt::new();
+        let value = Hash::digest(b"v");
+        let mut keys = (0u32..20)
+            .map(|i| Hash::digest(&i.to_le_bytes()))
+            .collect::<Vec<_>>();
+        for key in &keys {
+            smt.insert(key, &value).unwrap();
+        }
+
+        keys.sort();
+        let iterated = smt.leaves().map(|(key, _)| key).collect::<Vec<_>>();
+        assert_eq!(iterated, keys);
+    }
+
+    #[test]
+    fn test_adjacent_keys_diverge_at_last_bit() {
+        // Keys differing only in the final bit occupy sibling slots at the
+        // maximum depth; exercises the deepest branch placement.
+        let mut key_a = [0xa5; 32];
+        key_a[31] &= !1;
+        let mut key_b = key_a;
+        key_b[31] |= 1;
+        let (key_a, key_b) = (Hash::from(key_a), Hash::from(key_b));
+        let value = Hash::digest(b"v");
+
+        let mut smt = Smt::new();
+        smt.insert(&key_a, &value).unwrap();
+        let root = smt.insert(&key_b, &value).unwrap();
+
+        let leaves = BTreeMap::from([(key_a, value), (key_b, value)]);
+        assert_eq!(root, naive_root(&leaves, 0));
+        assert_eq!(smt.get(&key_a), Some(value));
+        assert_eq!(smt.get(&key_b), Some(value));
+    }
+}

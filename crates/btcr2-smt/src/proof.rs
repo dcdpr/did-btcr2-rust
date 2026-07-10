@@ -1,0 +1,518 @@
+//! Merkle proofs: one wire shape for both inclusion and non-inclusion.
+//!
+//! A [`Proof`] carries a 256-bit [`Bitmap`] marking which merge levels have an
+//! empty sibling, plus the non-empty sibling values ordered from the leaf
+//! toward the root. Verification always replays all 256 merges: the candidate
+//! starts at the leaf-slot value (the leaf's 32-byte value for inclusion, the
+//! all-zero empty value for non-inclusion) and at each depth `d` from 255 down
+//! to 0 is hashed with the sibling — the empty-subtree value for that height
+//! when the bitmap says so, the next carried hash otherwise — on the side
+//! selected by bit `d` of the key. The result must equal the root.
+//!
+//! Because the walk consumes exactly one level per merge and takes its
+//! direction from the *verifier's* key bits, the proof cannot relocate a
+//! subtree to a different depth or a leaf to a different slot. This is what
+//! closes the soundness gap in the research branch's proofs, whose prover
+//! supplied the directions.
+
+use crate::bits::{Bitmap, bit, diverge_bit};
+use crate::hash::{Hash, KEY_BITS, empty_subtree, hash_concat};
+use crate::tree::{Node, Smt};
+use onlyerror::Error;
+use serde::{Deserialize, Serialize};
+
+/// Errors verifying a [`Proof`].
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum VerifyError {
+    /// The computed root does not match the expected root
+    RootMismatch,
+
+    /// The proof carries fewer sibling hashes than the bitmap requires
+    TooFewSiblings,
+
+    /// The proof carries more sibling hashes than the bitmap requires
+    TooManySiblings,
+
+    /// The all-zero value denotes an empty slot; use non-inclusion
+    /// verification instead
+    ZeroValue,
+}
+
+/// A proof that a key's leaf slot holds a given value (inclusion) or is empty
+/// (non-inclusion).
+///
+/// Produced by [`Smt::prove`]; verified with [`Proof::verify_inclusion`] or
+/// [`Proof::verify_non_inclusion`]. The same wire shape serves both cases —
+/// which claim it proves depends only on which verification the checker runs.
+///
+/// Serializes as `{ "collapsed": <base64url bitmap>, "hashes": [<base64url>] }`,
+/// matching the spec's SMT Proof `collapsed`/`hashes` fields. The `id`
+/// (root), `nonce`, and `updateId` fields of the spec structure are carried
+/// at the [`strategy`](crate::strategy) layer, which knows what the leaf
+/// value means.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proof {
+    /// Which merge levels have an empty sibling (1 = empty).
+    collapsed: Bitmap,
+
+    /// Non-empty sibling values, ordered leaf → root.
+    hashes: Vec<Hash>,
+}
+
+impl Proof {
+    /// Which merge levels have an empty sibling.
+    pub fn collapsed(&self) -> &Bitmap {
+        &self.collapsed
+    }
+
+    /// The non-empty sibling values, ordered leaf → root.
+    pub fn hashes(&self) -> &[Hash] {
+        &self.hashes
+    }
+
+    /// Verify that `key`'s leaf slot holds `value` in the tree committed to
+    /// by `root`.
+    pub fn verify_inclusion(
+        &self,
+        root: &Hash,
+        key: &Hash,
+        value: &Hash,
+    ) -> Result<(), VerifyError> {
+        if *value == Hash::ZERO {
+            return Err(VerifyError::ZeroValue);
+        }
+
+        self.check_root(root, key, *value)
+    }
+
+    /// Verify that `key`'s leaf slot is empty in the tree committed to by
+    /// `root`.
+    pub fn verify_non_inclusion(&self, root: &Hash, key: &Hash) -> Result<(), VerifyError> {
+        self.check_root(root, key, Hash::ZERO)
+    }
+
+    fn check_root(&self, root: &Hash, key: &Hash, leaf_value: Hash) -> Result<(), VerifyError> {
+        if self.compute_root(key, leaf_value)? == *root {
+            Ok(())
+        } else {
+            Err(VerifyError::RootMismatch)
+        }
+    }
+
+    /// Replay all 256 merges from a starting leaf-slot value up to the root.
+    fn compute_root(&self, key: &Hash, leaf_value: Hash) -> Result<Hash, VerifyError> {
+        // Fail fast before hashing anything: the bitmap dictates exactly how
+        // many sibling hashes the walk consumes.
+        let expected = usize::from(self.collapsed.present_count());
+        if self.hashes.len() < expected {
+            return Err(VerifyError::TooFewSiblings);
+        }
+        if self.hashes.len() > expected {
+            return Err(VerifyError::TooManySiblings);
+        }
+
+        let mut siblings = self.hashes.iter();
+        let mut candidate = leaf_value;
+
+        for depth in (0..KEY_BITS).rev() {
+            let sibling = if self.collapsed.is_empty_at(depth) {
+                // The sibling hangs at `depth + 1`: height 256 - (depth + 1).
+                empty_subtree(KEY_BITS - depth - 1)
+            } else {
+                *siblings.next().ok_or(VerifyError::TooFewSiblings)?
+            };
+
+            candidate = if bit(key, depth) {
+                hash_concat(&sibling, &candidate)
+            } else {
+                hash_concat(&candidate, &sibling)
+            };
+        }
+
+        if siblings.next().is_some() {
+            return Err(VerifyError::TooManySiblings);
+        }
+
+        Ok(candidate)
+    }
+}
+
+impl Smt {
+    /// Produce the proof for `key`: an inclusion proof if the key is present
+    /// (pair it with the leaf value), a non-inclusion proof if not (the same
+    /// walk, with the empty slot value). Use [`Smt::get`] to tell which.
+    pub fn prove(&self, key: &Hash) -> Proof {
+        let mut collapsed = Bitmap::ALL_EMPTY;
+        // Collected root → leaf, reversed at the end.
+        let mut rootward_hashes = Vec::new();
+
+        let mut node = self.root_node();
+        while let Some(id) = node {
+            match self.node(id) {
+                Node::Leaf {
+                    key: leaf_key,
+                    value: _,
+                } => {
+                    let diverge = diverge_bit(key, leaf_key);
+                    if diverge < KEY_BITS {
+                        // Non-inclusion: the leaf occupying the shared-prefix
+                        // region is the sibling where the key departs it.
+                        collapsed.set_present(diverge);
+                        rootward_hashes.push(self.hoist(id, diverge + 1));
+                    }
+                    node = None;
+                }
+
+                Node::Branch {
+                    depth,
+                    prefix,
+                    left,
+                    right,
+                    ..
+                } => {
+                    let diverge = diverge_bit(key, prefix);
+                    if diverge < *depth {
+                        // Non-inclusion: the key departs this subtree's
+                        // shared prefix above the branch; the whole subtree
+                        // is the sibling at the divergence level.
+                        collapsed.set_present(diverge);
+                        rootward_hashes.push(self.hoist(id, diverge + 1));
+                        node = None;
+                    } else {
+                        let (child, sibling) = if bit(key, *depth) {
+                            (*right, *left)
+                        } else {
+                            (*left, *right)
+                        };
+                        collapsed.set_present(*depth);
+                        rootward_hashes.push(self.hoist(sibling, *depth + 1));
+                        node = Some(child);
+                    }
+                }
+            }
+        }
+
+        rootward_hashes.reverse();
+
+        Proof {
+            collapsed,
+            hashes: rootward_hashes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arbtest::arbtest;
+
+    fn build_tree(num_leaves: u32) -> (Smt, Vec<(Hash, Hash)>) {
+        let mut smt = Smt::new();
+        let pairs = (0..num_leaves)
+            .map(|i| {
+                (
+                    Hash::digest(&i.to_le_bytes()),
+                    Hash::digest(&u64::from(i + 1).to_le_bytes()),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (key, value) in &pairs {
+            smt.insert(key, value).unwrap();
+        }
+
+        (smt, pairs)
+    }
+
+    #[test]
+    fn test_empty_tree_proves_non_inclusion_of_any_key() {
+        let smt = Smt::new();
+        let root = smt.root();
+        let key = Hash::digest(b"absent");
+        let proof = smt.prove(&key);
+
+        assert!(proof.hashes().is_empty());
+        proof.verify_non_inclusion(&root, &key).unwrap();
+
+        // And it cannot double as an inclusion proof.
+        assert_eq!(
+            proof.verify_inclusion(&root, &key, &Hash::digest(b"v")),
+            Err(VerifyError::RootMismatch)
+        );
+    }
+
+    #[test]
+    fn test_inclusion_round_trip() {
+        let (smt, pairs) = build_tree(50);
+        let root = smt.root();
+
+        for (key, value) in &pairs {
+            let proof = smt.prove(key);
+            proof.verify_inclusion(&root, key, value).unwrap();
+
+            // The same proof must NOT verify as non-inclusion.
+            assert_eq!(
+                proof.verify_non_inclusion(&root, key),
+                Err(VerifyError::RootMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn test_non_inclusion_round_trip() {
+        let (smt, _) = build_tree(50);
+        let root = smt.root();
+
+        for i in 1000u32..1050 {
+            let key = Hash::digest(&i.to_le_bytes());
+            assert_eq!(smt.get(&key), None);
+
+            let proof = smt.prove(&key);
+            proof.verify_non_inclusion(&root, &key).unwrap();
+
+            // The same proof must NOT verify inclusion of any value.
+            assert_eq!(
+                proof.verify_inclusion(&root, &key, &Hash::digest(b"forged")),
+                Err(VerifyError::RootMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn test_included_key_cannot_prove_non_inclusion() {
+        // The soundness gap in the research branch: an aggregator holding an
+        // update for a key must not be able to convince a verifier the key
+        // is absent. The honest proof for the key fails non-inclusion
+        // verification; tampering is covered by the tamper tests.
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+
+        for (key, _) in &pairs {
+            let proof = smt.prove(key);
+            assert_eq!(
+                proof.verify_non_inclusion(&root, key),
+                Err(VerifyError::RootMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn test_wrong_value_wrong_key_wrong_root() {
+        let (smt, pairs) = build_tree(10);
+        let root = smt.root();
+        let (key, value) = pairs[3];
+
+        let proof = smt.prove(&key);
+
+        // Wrong value.
+        assert_eq!(
+            proof.verify_inclusion(&root, &key, &Hash::digest(b"wrong")),
+            Err(VerifyError::RootMismatch)
+        );
+
+        // Wrong key (a different member's slot).
+        let (other_key, _) = pairs[4];
+        assert_eq!(
+            proof.verify_inclusion(&root, &other_key, &value),
+            Err(VerifyError::RootMismatch)
+        );
+
+        // Wrong root.
+        let other_root = Hash::digest(b"root");
+        assert_eq!(
+            proof.verify_inclusion(&other_root, &key, &value),
+            Err(VerifyError::RootMismatch)
+        );
+
+        // Zero value is not a provable inclusion value.
+        assert_eq!(
+            proof.verify_inclusion(&root, &key, &Hash::ZERO),
+            Err(VerifyError::ZeroValue)
+        );
+    }
+
+    #[test]
+    fn test_tampered_sibling_hash_fails() {
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+        let (key, value) = pairs[7];
+        let proof = smt.prove(&key);
+
+        for i in 0..proof.hashes().len() {
+            let mut hashes = proof.hashes().to_vec();
+            let mut bytes = *hashes[i].as_bytes();
+            bytes[i % 32] ^= 0x01;
+            hashes[i] = Hash::from(bytes);
+
+            let tampered = Proof {
+                collapsed: *proof.collapsed(),
+                hashes,
+            };
+            assert_eq!(
+                tampered.verify_inclusion(&root, &key, &value),
+                Err(VerifyError::RootMismatch),
+                "flipping a bit in sibling {i} must fail verification",
+            );
+        }
+    }
+
+    #[test]
+    fn test_tampered_bitmap_fails() {
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+        let (key, value) = pairs[7];
+        let proof = smt.prove(&key);
+
+        // Flip every bitmap bit, one at a time. Marking a real level empty
+        // leaves too many hashes; marking an empty level present leaves too
+        // few. Compensating tampers are exercised in the level-shift test.
+        for depth in 0..KEY_BITS {
+            let mut bytes = *proof.collapsed().as_bytes();
+            bytes[usize::from(depth / 8)] ^= 1 << (7 - (depth % 8));
+
+            let tampered = Proof {
+                collapsed: Bitmap::from(bytes),
+                hashes: proof.hashes().to_vec(),
+            };
+            let result = tampered.verify_inclusion(&root, &key, &value);
+            assert!(
+                matches!(
+                    result,
+                    Err(VerifyError::RootMismatch
+                        | VerifyError::TooFewSiblings
+                        | VerifyError::TooManySiblings)
+                ),
+                "flipping bitmap bit {depth} must fail verification, got {result:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn test_level_shift_attack_fails() {
+        // The core equivocation vector against prover-supplied structure:
+        // present the same sibling chain with one merge relocated to a
+        // different level. The bitmap changes but the hash list does not.
+        // Level-committed verification must reject every such relocation.
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+        let (key, value) = pairs[5];
+        let proof = smt.prove(&key);
+
+        let present = (0..KEY_BITS)
+            .filter(|&d| !proof.collapsed().is_empty_at(d))
+            .collect::<Vec<_>>();
+
+        for &from in &present {
+            for to in 0..KEY_BITS {
+                if proof.collapsed().is_empty_at(to) {
+                    let mut bytes = *proof.collapsed().as_bytes();
+                    // Clear `from` back to empty, mark `to` present.
+                    bytes[usize::from(from / 8)] |= 1 << (7 - (from % 8));
+                    bytes[usize::from(to / 8)] &= !(1 << (7 - (to % 8)));
+
+                    let shifted = Proof {
+                        collapsed: Bitmap::from(bytes),
+                        hashes: proof.hashes().to_vec(),
+                    };
+                    assert_eq!(
+                        shifted.verify_inclusion(&root, &key, &value),
+                        Err(VerifyError::RootMismatch),
+                        "moving the merge at depth {from} to depth {to} must fail",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_truncated_and_padded_hash_lists() {
+        let (smt, pairs) = build_tree(20);
+        let root = smt.root();
+        let (key, value) = pairs[2];
+        let proof = smt.prove(&key);
+        assert!(!proof.hashes().is_empty());
+
+        let mut truncated_hashes = proof.hashes().to_vec();
+        truncated_hashes.pop();
+        let truncated = Proof {
+            collapsed: *proof.collapsed(),
+            hashes: truncated_hashes,
+        };
+        assert_eq!(
+            truncated.verify_inclusion(&root, &key, &value),
+            Err(VerifyError::TooFewSiblings)
+        );
+
+        let mut padded_hashes = proof.hashes().to_vec();
+        padded_hashes.push(Hash::digest(b"extra"));
+        let padded = Proof {
+            collapsed: *proof.collapsed(),
+            hashes: padded_hashes,
+        };
+        assert_eq!(
+            padded.verify_inclusion(&root, &key, &value),
+            Err(VerifyError::TooManySiblings)
+        );
+    }
+
+    #[test]
+    fn test_serde_wire_round_trip() {
+        let (smt, pairs) = build_tree(10);
+        let root = smt.root();
+        let (key, value) = pairs[0];
+        let proof = smt.prove(&key);
+
+        let json = serde_json::to_string(&proof).unwrap();
+        assert!(json.contains("\"collapsed\""));
+        assert!(json.contains("\"hashes\""));
+
+        let round_trip: Proof = serde_json::from_str(&json).unwrap();
+        assert_eq!(round_trip, proof);
+        round_trip.verify_inclusion(&root, &key, &value).unwrap();
+    }
+
+    #[test]
+    fn arbtest_proofs_verify_and_stay_compact() {
+        arbtest(|u| {
+            let num_leaves: u32 = u.int_in_range(1..=2_000)?;
+            let salt: u32 = u.arbitrary()?;
+            let mut smt = Smt::new();
+            let pairs = (0..num_leaves)
+                .map(|i| {
+                    (
+                        Hash::digest(&(u64::from(i) + u64::from(salt)).to_le_bytes()),
+                        Hash::digest(&i.to_le_bytes()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            for (key, value) in &pairs {
+                smt.insert(key, value).unwrap();
+            }
+            let root = smt.root();
+            let log2n = num_leaves.ilog2() as usize;
+
+            // Spot-check a sample of members plus some absent keys.
+            for (key, value) in pairs.iter().step_by(37) {
+                let proof = smt.prove(key);
+                proof.verify_inclusion(&root, key, value).unwrap();
+
+                // Path-compressed proofs stay near log2(n) siblings.
+                assert!(
+                    proof.hashes().len() <= log2n + 26,
+                    "{} siblings for {num_leaves} leaves",
+                    proof.hashes().len(),
+                );
+            }
+
+            for i in 0..10u64 {
+                let key =
+                    Hash::digest(&(u64::from(num_leaves) + u64::from(salt) + i).to_le_bytes());
+                if smt.get(&key).is_none() {
+                    smt.prove(&key).verify_non_inclusion(&root, &key).unwrap();
+                }
+            }
+
+            Ok(())
+        })
+        .budget_ms(3_000);
+    }
+}
