@@ -1,0 +1,626 @@
+//! The two non-inclusion strategies, side by side.
+//!
+//! A did:btcr2 aggregate beacon publishes one Merkle root per round. Every
+//! cohort member must afterwards be able to prove, against that root alone,
+//! whether the round carried an update for them. There are two sound ways to
+//! prove "no update for me", and this crate deliberately implements both so a
+//! later experiment can compare their costs:
+//!
+//! - [`Strategy::NonceAlwaysInsert`] — every member inserts a leaf every
+//!   round: `hash(hash(nonce) || updateHash)` with an update,
+//!   `hash(hash(nonce))` without. Every proof is an *inclusion* proof. "No
+//!   update" is proven by opening the nonce-only leaf. Costs: every member
+//!   must hand the aggregator a nonce every round, and updates vs.
+//!   non-updates are indistinguishable to outside parties (the privacy
+//!   rationale in the spec's appendix).
+//!
+//! - [`Strategy::BitmapNonInclusion`] — only members with updates insert
+//!   leaves. "No update" is proven by a *non-inclusion* proof: the verifier
+//!   replays the key's entire slot path against empty-subtree values (the
+//!   candidate starts at zero) and confirms the slot is empty. Costs: nothing
+//!   for silent members — no nonce, no per-round interaction — but an
+//!   observer who can guess a DID's key can distinguish "updated" from "not
+//!   updated" rounds if they also learn a proof.
+//!
+//! Both strategies ride the same tree and the same [`Proof`] machinery; both
+//! are sound for the same reason (the level-committed verification walk —
+//! see the crate docs). A [`Cohort`] is constructed with its [`Strategy`]
+//! and the choice changes only what "no update" means on the wire:
+//! [`NoUpdateProof::NonceLeaf`] vs. [`NoUpdateProof::Absent`].
+//!
+//! # Mapping to the spec's SMT Proof structure
+//!
+//! The spec's `data-structures.md` defines a flat proof object
+//! `{ id, nonce, updateId, collapsed, hashes }`. That shape cannot express
+//! the strategy distinction, so this crate layers it: `collapsed`/`hashes`
+//! live in [`Proof`]; `nonce` and `updateId` (named `updateHash` here) live
+//! in [`UpdateProof`]/[`NoUpdateProof`]; `id` is the `root` argument passed
+//! to verification, since the root arrives via the beacon signal, not via
+//! the (attacker-suppliable) proof itself.
+
+use crate::hash::{Hash, HashError};
+use crate::proof::{Proof, VerifyError};
+use crate::tree::{Error as TreeError, Smt};
+use data_encoding::BASE64URL_NOPAD;
+use onlyerror::Error;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Errors building or querying a [`Cohort`].
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum CohortError {
+    /// The key is already registered in this cohort
+    DuplicateMember,
+
+    /// The key is not registered in this cohort
+    UnknownMember,
+
+    /// The NonceAlwaysInsert strategy requires a nonce for every member
+    NonceRequired,
+
+    /// The BitmapNonInclusion strategy does not use a nonce for silent
+    /// members
+    UnexpectedNonce,
+
+    /// Tree mutation failed
+    Tree(#[from] TreeError),
+}
+
+/// A 256-bit blinding nonce, unique per member and per round.
+///
+/// Serializes as base64url without padding, like the spec's `nonce` field.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub struct Nonce([u8; 32]);
+
+impl Nonce {
+    /// The raw bytes.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl From<[u8; 32]> for Nonce {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl TryFrom<Vec<u8>> for Nonce {
+    type Error = HashError;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        let bytes: [u8; 32] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| HashError::InvalidLength)?;
+
+        Ok(Self(bytes))
+    }
+}
+
+impl fmt::Debug for Nonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Nonce({})", hex::encode(self.0))
+    }
+}
+
+impl Serialize for Nonce {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&BASE64URL_NOPAD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Nonce {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        let bytes = BASE64URL_NOPAD
+            .decode(s.as_bytes())
+            .map_err(de::Error::custom)?;
+
+        Self::try_from(bytes).map_err(de::Error::custom)
+    }
+}
+
+/// Leaf value for a member announcing an update:
+/// `hash(hash(nonce) || update_hash)`.
+///
+/// This is the unified leaf formula from the spec's aggregate-beacons chapter
+/// and appendix, with `hash(nonce)` pinned as SHA-256 over the raw 32 nonce
+/// bytes and `update_hash` as the 32-byte hash of the signed update (the
+/// spec's `updateId`).
+pub fn leaf_value_update(nonce: &Nonce, update_hash: &Hash) -> Hash {
+    crate::hash_concat(&Hash::digest(nonce.as_bytes()), update_hash)
+}
+
+/// Leaf value for a member announcing no update: `hash(hash(nonce))`.
+pub fn leaf_value_no_update(nonce: &Nonce) -> Hash {
+    Hash::digest(Hash::digest(nonce.as_bytes()).as_bytes())
+}
+
+/// How a cohort proves "no update for this member". See the
+/// [module docs](self).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Strategy {
+    /// Every member inserts a leaf every round; all proofs are inclusion
+    /// proofs.
+    NonceAlwaysInsert,
+
+    /// Only updates insert leaves; absence is proven by non-inclusion.
+    BitmapNonInclusion,
+}
+
+#[derive(Clone, Debug)]
+enum Member {
+    Update { nonce: Nonce, update_hash: Hash },
+    NoUpdate { nonce: Option<Nonce> },
+}
+
+/// An aggregation round under a chosen [`Strategy`]: the aggregator's side
+/// of the protocol.
+///
+/// Register every member with [`Cohort::add_update`] or
+/// [`Cohort::add_no_update`], publish [`Cohort::root`] in the beacon signal,
+/// and hand each member the [`SignalProof`] from [`Cohort::prove`].
+#[derive(Clone, Debug)]
+pub struct Cohort {
+    strategy: Strategy,
+    smt: Smt,
+    members: BTreeMap<Hash, Member>,
+}
+
+impl Cohort {
+    /// Start a round under the given strategy.
+    pub fn new(strategy: Strategy) -> Self {
+        Self {
+            strategy,
+            smt: Smt::new(),
+            members: BTreeMap::new(),
+        }
+    }
+
+    /// The strategy this cohort was built with.
+    pub fn strategy(&self) -> Strategy {
+        self.strategy
+    }
+
+    /// The number of registered members.
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Whether the cohort has no members.
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    /// The Merkle root to publish in the beacon signal.
+    pub fn root(&self) -> Hash {
+        self.smt.root()
+    }
+
+    /// The underlying tree, for uses beyond the member API (e.g. proving
+    /// non-inclusion of a key that was never registered, or snapshotting via
+    /// [`ProofStore`](crate::store::ProofStore)).
+    pub fn smt(&self) -> &Smt {
+        &self.smt
+    }
+
+    /// Register a member whose update is committed in this round.
+    ///
+    /// `update_hash` is the 32-byte hash of the signed update (the spec's
+    /// `updateId`). Both strategies blind it with a per-member, per-round
+    /// nonce.
+    pub fn add_update(
+        &mut self,
+        key: &Hash,
+        nonce: Nonce,
+        update_hash: &Hash,
+    ) -> Result<(), CohortError> {
+        if self.members.contains_key(key) {
+            return Err(CohortError::DuplicateMember);
+        }
+
+        self.smt
+            .insert(key, &leaf_value_update(&nonce, update_hash))?;
+        self.members.insert(
+            *key,
+            Member::Update {
+                nonce,
+                update_hash: *update_hash,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Register a member with no update this round.
+    ///
+    /// Under [`Strategy::NonceAlwaysInsert`] a `nonce` is required and a
+    /// nonce-only leaf is inserted. Under [`Strategy::BitmapNonInclusion`]
+    /// the nonce must be `None` and no leaf is inserted — absence *is* the
+    /// commitment.
+    pub fn add_no_update(&mut self, key: &Hash, nonce: Option<Nonce>) -> Result<(), CohortError> {
+        if self.members.contains_key(key) {
+            return Err(CohortError::DuplicateMember);
+        }
+
+        let member = match (self.strategy, nonce) {
+            (Strategy::NonceAlwaysInsert, Some(nonce)) => {
+                self.smt.insert(key, &leaf_value_no_update(&nonce))?;
+
+                Member::NoUpdate { nonce: Some(nonce) }
+            }
+            (Strategy::NonceAlwaysInsert, None) => return Err(CohortError::NonceRequired),
+            (Strategy::BitmapNonInclusion, None) => Member::NoUpdate { nonce: None },
+            (Strategy::BitmapNonInclusion, Some(_)) => return Err(CohortError::UnexpectedNonce),
+        };
+        self.members.insert(*key, member);
+
+        Ok(())
+    }
+
+    /// Produce the proof a member hands to verifiers alongside the published
+    /// root.
+    pub fn prove(&self, key: &Hash) -> Result<SignalProof, CohortError> {
+        let member = self.members.get(key).ok_or(CohortError::UnknownMember)?;
+        let proof = self.smt.prove(key);
+
+        Ok(match member {
+            Member::Update { nonce, update_hash } => SignalProof::Update(UpdateProof {
+                nonce: *nonce,
+                update_hash: *update_hash,
+                proof,
+            }),
+
+            Member::NoUpdate { nonce: Some(nonce) } => {
+                SignalProof::NoUpdate(NoUpdateProof::NonceLeaf {
+                    nonce: *nonce,
+                    proof,
+                })
+            }
+
+            Member::NoUpdate { nonce: None } => {
+                SignalProof::NoUpdate(NoUpdateProof::Absent { proof })
+            }
+        })
+    }
+}
+
+/// Proof that a round committed an update for a member: an inclusion proof
+/// of the blinded update leaf, plus its opening (nonce and update hash).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProof {
+    nonce: Nonce,
+    update_hash: Hash,
+    proof: Proof,
+}
+
+impl UpdateProof {
+    /// Verify against the published `root` and the member's `key` (in
+    /// did:btcr2, the SHA-256 hash of the DID string). Returns the committed
+    /// update hash on success.
+    pub fn verify(&self, root: &Hash, key: &Hash) -> Result<Hash, VerifyError> {
+        let leaf = leaf_value_update(&self.nonce, &self.update_hash);
+        self.proof.verify_inclusion(root, key, &leaf)?;
+
+        Ok(self.update_hash)
+    }
+
+    /// The committed update hash (the spec's `updateId`). Only meaningful
+    /// after [`UpdateProof::verify`] succeeds.
+    pub fn update_hash(&self) -> &Hash {
+        &self.update_hash
+    }
+}
+
+/// Proof that a round committed *no* update for a member — one variant per
+/// [`Strategy`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoUpdateProof {
+    /// [`Strategy::NonceAlwaysInsert`]: open the nonce-only leaf.
+    NonceLeaf { nonce: Nonce, proof: Proof },
+
+    /// [`Strategy::BitmapNonInclusion`]: the member's slot is empty.
+    Absent { proof: Proof },
+}
+
+impl NoUpdateProof {
+    /// Verify against the published `root` and the member's `key`.
+    pub fn verify(&self, root: &Hash, key: &Hash) -> Result<(), VerifyError> {
+        match self {
+            Self::NonceLeaf { nonce, proof } => {
+                proof.verify_inclusion(root, key, &leaf_value_no_update(nonce))
+            }
+
+            Self::Absent { proof } => proof.verify_non_inclusion(root, key),
+        }
+    }
+}
+
+/// What a member presents to a verifier for one round: either "this round
+/// committed my update" or "this round provably carried nothing for me".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignalProof {
+    Update(UpdateProof),
+    NoUpdate(NoUpdateProof),
+}
+
+impl SignalProof {
+    /// Verify against the published `root` and the member's `key`. Returns
+    /// `Some(update_hash)` when the round committed an update for the key,
+    /// `None` when it provably did not.
+    pub fn verify(&self, root: &Hash, key: &Hash) -> Result<Option<Hash>, VerifyError> {
+        match self {
+            Self::Update(update) => update.verify(root, key).map(Some),
+            Self::NoUpdate(no_update) => no_update.verify(root, key).map(|()| None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(i: u32) -> Hash {
+        Hash::digest(&i.to_le_bytes())
+    }
+
+    fn nonce(i: u32) -> Nonce {
+        Nonce::from(*Hash::digest(&(u64::from(i) + 0xff00).to_le_bytes()).as_bytes())
+    }
+
+    fn update_hash(i: u32) -> Hash {
+        Hash::digest(&(u64::from(i) + 0xdead).to_le_bytes())
+    }
+
+    /// Build one cohort per strategy over the same membership: even keys
+    /// update, odd keys stay silent.
+    fn build_cohorts(size: u32) -> (Cohort, Cohort) {
+        let mut nonce_cohort = Cohort::new(Strategy::NonceAlwaysInsert);
+        let mut bitmap_cohort = Cohort::new(Strategy::BitmapNonInclusion);
+
+        for i in 0..size {
+            if i % 2 == 0 {
+                nonce_cohort
+                    .add_update(&key(i), nonce(i), &update_hash(i))
+                    .unwrap();
+                bitmap_cohort
+                    .add_update(&key(i), nonce(i), &update_hash(i))
+                    .unwrap();
+            } else {
+                nonce_cohort.add_no_update(&key(i), Some(nonce(i))).unwrap();
+                bitmap_cohort.add_no_update(&key(i), None).unwrap();
+            }
+        }
+
+        (nonce_cohort, bitmap_cohort)
+    }
+
+    #[test]
+    fn test_update_proofs_verify_under_both_strategies() {
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(40);
+
+        for cohort in [&nonce_cohort, &bitmap_cohort] {
+            let root = cohort.root();
+            for i in (0..40).step_by(2) {
+                let proof = cohort.prove(&key(i)).unwrap();
+                assert_eq!(proof.verify(&root, &key(i)).unwrap(), Some(update_hash(i)));
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_update_proofs_verify_under_both_strategies() {
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(40);
+
+        for (cohort, expect_nonce_leaf) in [(&nonce_cohort, true), (&bitmap_cohort, false)] {
+            let root = cohort.root();
+            for i in (1..40).step_by(2) {
+                let proof = cohort.prove(&key(i)).unwrap();
+                let SignalProof::NoUpdate(no_update) = &proof else {
+                    panic!("expected a no-update proof");
+                };
+                assert_eq!(
+                    matches!(no_update, NoUpdateProof::NonceLeaf { .. }),
+                    expect_nonce_leaf,
+                );
+                assert_eq!(proof.verify(&root, &key(i)).unwrap(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn test_updater_cannot_claim_no_update() {
+        // The heart of the non-inclusion soundness requirement: a member
+        // whose update IS committed must not be able to present a verifying
+        // "no update" claim for the same root.
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(40);
+        let updater = key(6);
+
+        // Bitmap strategy: a forged absence claim built from the member's
+        // own (inclusion) proof must fail.
+        let root = bitmap_cohort.root();
+        let SignalProof::Update(update) = bitmap_cohort.prove(&updater).unwrap() else {
+            panic!("expected an update proof");
+        };
+        let forged = NoUpdateProof::Absent {
+            proof: update.proof.clone(),
+        };
+        assert_eq!(
+            forged.verify(&root, &updater),
+            Err(VerifyError::RootMismatch)
+        );
+
+        // A freshly-computed non-inclusion walk over the real tree also
+        // fails, because the slot is occupied.
+        let honest_walk = bitmap_cohort.smt().prove(&updater);
+        assert_eq!(
+            honest_walk.verify_non_inclusion(&root, &updater),
+            Err(VerifyError::RootMismatch)
+        );
+
+        // Nonce strategy: claiming the update leaf is a nonce-only leaf
+        // fails, with the real nonce or any other.
+        let root = nonce_cohort.root();
+        let SignalProof::Update(update) = nonce_cohort.prove(&updater).unwrap() else {
+            panic!("expected an update proof");
+        };
+        let forged = NoUpdateProof::NonceLeaf {
+            nonce: update.nonce,
+            proof: update.proof.clone(),
+        };
+        assert_eq!(
+            forged.verify(&root, &updater),
+            Err(VerifyError::RootMismatch)
+        );
+    }
+
+    #[test]
+    fn test_silent_member_cannot_claim_update() {
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(40);
+        let silent = key(7);
+
+        for cohort in [&nonce_cohort, &bitmap_cohort] {
+            let root = cohort.root();
+            let SignalProof::NoUpdate(no_update) = cohort.prove(&silent).unwrap() else {
+                panic!("expected a no-update proof");
+            };
+            let proof = match &no_update {
+                NoUpdateProof::NonceLeaf { proof, .. } => proof.clone(),
+                NoUpdateProof::Absent { proof } => proof.clone(),
+            };
+
+            let forged = UpdateProof {
+                nonce: nonce(7),
+                update_hash: update_hash(7),
+                proof,
+            };
+            assert_eq!(
+                forged.verify(&root, &silent),
+                Err(VerifyError::RootMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn test_wrong_nonce_fails() {
+        let (nonce_cohort, _) = build_cohorts(10);
+        let root = nonce_cohort.root();
+        let silent = key(1);
+
+        let SignalProof::NoUpdate(NoUpdateProof::NonceLeaf { proof, .. }) =
+            nonce_cohort.prove(&silent).unwrap()
+        else {
+            panic!("expected a nonce-leaf proof");
+        };
+
+        let forged = NoUpdateProof::NonceLeaf {
+            nonce: nonce(999),
+            proof,
+        };
+        assert_eq!(
+            forged.verify(&root, &silent),
+            Err(VerifyError::RootMismatch)
+        );
+    }
+
+    #[test]
+    fn test_proof_bound_to_key_and_root() {
+        let (_, bitmap_cohort) = build_cohorts(20);
+        let root = bitmap_cohort.root();
+
+        // A member's proof does not verify for another member's key.
+        let proof = bitmap_cohort.prove(&key(2)).unwrap();
+        assert!(proof.verify(&root, &key(4)).is_err());
+
+        // Nor against a different root.
+        let (_, other_cohort) = build_cohorts(21);
+        assert!(proof.verify(&other_cohort.root(), &key(2)).is_err());
+    }
+
+    #[test]
+    fn test_registration_rules() {
+        let mut nonce_cohort = Cohort::new(Strategy::NonceAlwaysInsert);
+        let mut bitmap_cohort = Cohort::new(Strategy::BitmapNonInclusion);
+
+        // Nonce strategy requires a nonce for silent members.
+        assert_eq!(
+            nonce_cohort.add_no_update(&key(0), None),
+            Err(CohortError::NonceRequired)
+        );
+
+        // Bitmap strategy rejects a nonce for silent members.
+        assert_eq!(
+            bitmap_cohort.add_no_update(&key(0), Some(nonce(0))),
+            Err(CohortError::UnexpectedNonce)
+        );
+
+        // Duplicate registration is rejected under either kind.
+        nonce_cohort.add_no_update(&key(1), Some(nonce(1))).unwrap();
+        assert_eq!(
+            nonce_cohort.add_update(&key(1), nonce(1), &update_hash(1)),
+            Err(CohortError::DuplicateMember)
+        );
+        bitmap_cohort.add_no_update(&key(1), None).unwrap();
+        assert_eq!(
+            bitmap_cohort.add_no_update(&key(1), None),
+            Err(CohortError::DuplicateMember)
+        );
+
+        // Proofs are only served for registered members.
+        assert!(matches!(
+            bitmap_cohort.prove(&key(42)),
+            Err(CohortError::UnknownMember)
+        ));
+    }
+
+    #[test]
+    fn test_strategies_commit_to_different_roots() {
+        // The strategies are distinct constructions over the same
+        // membership; pin that their roots differ (silent members do or do
+        // not contribute leaves).
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(10);
+        assert_ne!(nonce_cohort.root(), bitmap_cohort.root());
+
+        // But with no silent members the trees coincide.
+        let mut a = Cohort::new(Strategy::NonceAlwaysInsert);
+        let mut b = Cohort::new(Strategy::BitmapNonInclusion);
+        for i in 0..5 {
+            a.add_update(&key(i), nonce(i), &update_hash(i)).unwrap();
+            b.add_update(&key(i), nonce(i), &update_hash(i)).unwrap();
+        }
+        assert_eq!(a.root(), b.root());
+    }
+
+    #[test]
+    fn test_signal_proof_serde_round_trip() {
+        let (nonce_cohort, bitmap_cohort) = build_cohorts(10);
+
+        for cohort in [&nonce_cohort, &bitmap_cohort] {
+            let root = cohort.root();
+            for i in [2u32, 3] {
+                let proof = cohort.prove(&key(i)).unwrap();
+                let json = serde_json::to_string(&proof).unwrap();
+                let round_trip: SignalProof = serde_json::from_str(&json).unwrap();
+                assert_eq!(round_trip, proof);
+                round_trip.verify(&root, &key(i)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn test_empty_cohort() {
+        let cohort = Cohort::new(Strategy::BitmapNonInclusion);
+        assert!(cohort.is_empty());
+
+        // An empty round still has a well-defined root, and any key is
+        // provably absent from it.
+        let root = cohort.root();
+        let absent = cohort.smt().prove(&key(0));
+        absent.verify_non_inclusion(&root, &key(0)).unwrap();
+    }
+}
