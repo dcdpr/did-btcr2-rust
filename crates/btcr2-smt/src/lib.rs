@@ -7,9 +7,11 @@
 pub mod bits;
 pub mod hash;
 pub mod proof;
+pub mod store;
 pub mod tree;
 
 pub use bits::Bitmap;
 pub use hash::{Hash, HashError, hash_concat};
 pub use proof::{Proof, VerifyError};
+pub use store::{ProofStore, StoreError};
 pub use tree::Smt;
