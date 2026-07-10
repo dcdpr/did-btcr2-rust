@@ -63,6 +63,9 @@ pub enum CohortError {
     /// members
     UnexpectedNonce,
 
+    /// The all-zero update hash is reserved and cannot be committed
+    ZeroUpdateHash,
+
     /// Tree mutation failed
     Tree(#[from] TreeError),
 }
@@ -211,12 +214,20 @@ impl Cohort {
     /// `update_hash` is the 32-byte hash of the signed update (the spec's
     /// `updateId`). Both strategies blind it with a per-member, per-round
     /// nonce.
+    ///
+    /// The all-zero update hash is rejected: the spec's beacons chapter uses
+    /// `0` as a no-update sentinel, and committing it as a real update would
+    /// reintroduce exactly the update/no-update ambiguity this API's
+    /// [`SignalProof`] split exists to eliminate.
     pub fn add_update(
         &mut self,
         key: &Hash,
         nonce: Nonce,
         update_hash: &Hash,
     ) -> Result<(), CohortError> {
+        if *update_hash == Hash::ZERO {
+            return Err(CohortError::ZeroUpdateHash);
+        }
         if self.members.contains_key(key) {
             return Err(CohortError::DuplicateMember);
         }
@@ -300,18 +311,21 @@ pub struct UpdateProof {
 impl UpdateProof {
     /// Verify against the published `root` and the member's `key` (in
     /// did:btcr2, the SHA-256 hash of the DID string). Returns the committed
-    /// update hash on success.
+    /// update hash on success — this return value is the only way to obtain
+    /// the hash, so an unverified claim cannot leak into use.
+    ///
+    /// The all-zero update hash is rejected as [`VerifyError::ZeroValue`]
+    /// (it is a reserved sentinel, never a real update; see
+    /// [`Cohort::add_update`]).
     pub fn verify(&self, root: &Hash, key: &Hash) -> Result<Hash, VerifyError> {
+        if self.update_hash == Hash::ZERO {
+            return Err(VerifyError::ZeroValue);
+        }
+
         let leaf = leaf_value_update(&self.nonce, &self.update_hash);
         self.proof.verify_inclusion(root, key, &leaf)?;
 
         Ok(self.update_hash)
-    }
-
-    /// The committed update hash (the spec's `updateId`). Only meaningful
-    /// after [`UpdateProof::verify`] succeeds.
-    pub fn update_hash(&self) -> &Hash {
-        &self.update_hash
     }
 }
 
@@ -576,6 +590,33 @@ mod tests {
             bitmap_cohort.prove(&key(42)),
             Err(CohortError::UnknownMember)
         ));
+    }
+
+    #[test]
+    fn test_zero_update_hash_rejected() {
+        // Registration: the reserved zero hash cannot be committed.
+        for strategy in [Strategy::NonceAlwaysInsert, Strategy::BitmapNonInclusion] {
+            let mut cohort = Cohort::new(strategy);
+            assert_eq!(
+                cohort.add_update(&key(0), nonce(0), &Hash::ZERO),
+                Err(CohortError::ZeroUpdateHash)
+            );
+            assert!(cohort.is_empty());
+        }
+
+        // Verification: a claim of update hash zero is rejected before any
+        // walk, even if a matching leaf were somehow committed.
+        let (_, bitmap_cohort) = build_cohorts(10);
+        let root = bitmap_cohort.root();
+        let SignalProof::Update(update) = bitmap_cohort.prove(&key(2)).unwrap() else {
+            panic!("expected an update proof");
+        };
+        let forged = UpdateProof {
+            nonce: update.nonce,
+            update_hash: Hash::ZERO,
+            proof: update.proof,
+        };
+        assert_eq!(forged.verify(&root, &key(2)), Err(VerifyError::ZeroValue));
     }
 
     #[test]

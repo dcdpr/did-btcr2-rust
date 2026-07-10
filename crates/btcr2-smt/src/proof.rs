@@ -33,8 +33,9 @@ pub enum VerifyError {
     /// The proof carries more sibling hashes than the bitmap requires
     TooManySiblings,
 
-    /// The all-zero value denotes an empty slot; use non-inclusion
-    /// verification instead
+    /// The all-zero value is reserved (an empty leaf slot at this layer, a
+    /// no-update sentinel at the strategy layer) and cannot be proven or
+    /// claimed
     ZeroValue,
 
     /// A sibling carried in `hashes` equals the empty-subtree value for its
