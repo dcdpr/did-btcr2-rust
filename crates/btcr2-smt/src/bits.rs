@@ -7,17 +7,24 @@
 //! so the root branches on the highest bit and leaf slots sit at depth 256 in
 //! key order, left to right.
 
-use crate::hash::{Hash, HashError, KEY_BITS};
-use data_encoding::BASE64URL_NOPAD;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use std::fmt;
+use crate::hash::{Hash, KEY_BITS, bytes32_newtype};
+
+/// The MSB-first location of bit `i` within 32 bytes: (byte index, bit mask).
+///
+/// This is the crate's one definition of the bit numbering — a pinned
+/// wire-format decision (crate-docs divergence item 3); every reader and
+/// writer of key bits and bitmap bits goes through it.
+pub(crate) fn bit_pos(i: u16) -> (usize, u8) {
+    debug_assert!(i < KEY_BITS);
+
+    (usize::from(i / 8), 1 << (7 - (i % 8)))
+}
 
 /// Bit `i` of a key, where bit 0 is the most-significant bit of byte 0.
 pub(crate) fn bit(key: &Hash, i: u16) -> bool {
-    debug_assert!(i < KEY_BITS);
-    let byte = key.as_bytes()[usize::from(i / 8)];
+    let (byte, mask) = bit_pos(i);
 
-    (byte >> (7 - (i % 8))) & 1 != 0
+    key.as_bytes()[byte] & mask != 0
 }
 
 /// The index of the first bit where two keys differ, or [`KEY_BITS`] (256) if
@@ -48,6 +55,8 @@ pub(crate) fn diverge_bit(a: &Hash, b: &Hash) -> u16 {
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Bitmap([u8; 32]);
 
+bytes32_newtype!(Bitmap);
+
 impl Bitmap {
     /// A bitmap with every level marked empty: the proof of any key against
     /// the empty tree root.
@@ -55,15 +64,15 @@ impl Bitmap {
 
     /// Whether the sibling at the merge at `depth` is empty.
     pub(crate) fn is_empty_at(&self, depth: u16) -> bool {
-        debug_assert!(depth < KEY_BITS);
+        let (byte, mask) = bit_pos(depth);
 
-        (self.0[usize::from(depth / 8)] >> (7 - (depth % 8))) & 1 != 0
+        self.0[byte] & mask != 0
     }
 
     /// Mark the merge at `depth` as having a real (non-empty) sibling.
     pub(crate) fn set_present(&mut self, depth: u16) {
-        debug_assert!(depth < KEY_BITS);
-        self.0[usize::from(depth / 8)] &= !(1 << (7 - (depth % 8)));
+        let (byte, mask) = bit_pos(depth);
+        self.0[byte] &= !mask;
     }
 
     /// The number of levels with a real sibling — the expected length of the
@@ -72,57 +81,19 @@ impl Bitmap {
         self.0.iter().map(|byte| byte.count_zeros() as u16).sum()
     }
 
-    /// The raw bytes.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl From<[u8; 32]> for Bitmap {
-    fn from(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-}
-
-impl TryFrom<Vec<u8>> for Bitmap {
-    type Error = HashError;
-
-    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        let bytes: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| HashError::InvalidLength)?;
-
-        Ok(Self(bytes))
-    }
-}
-
-impl fmt::Debug for Bitmap {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Bitmap({})", hex::encode(self.0))
-    }
-}
-
-impl Serialize for Bitmap {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&BASE64URL_NOPAD.encode(&self.0))
-    }
-}
-
-impl<'de> Deserialize<'de> for Bitmap {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        let bytes = BASE64URL_NOPAD
-            .decode(s.as_bytes())
-            .map_err(de::Error::custom)?;
-
-        Self::try_from(bytes).map_err(de::Error::custom)
+    /// Flip the bit for the merge at `depth` (test-only: used to construct
+    /// tampered and re-encoded proofs).
+    #[cfg(test)]
+    pub(crate) fn flip(&mut self, depth: u16) {
+        let (byte, mask) = bit_pos(depth);
+        self.0[byte] ^= mask;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hash::HashError;
 
     #[test]
     fn test_bit_msb_first() {

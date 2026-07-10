@@ -53,14 +53,12 @@
 //! to verification, since the root arrives via the beacon signal, not via
 //! the (attacker-suppliable) proof itself.
 
-use crate::hash::{Hash, HashError};
+use crate::hash::{Hash, bytes32_newtype};
 use crate::proof::{Proof, VerifyError};
 use crate::tree::{Error as TreeError, Smt};
-use data_encoding::BASE64URL_NOPAD;
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 /// Errors building or querying a [`Cohort`].
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -102,54 +100,7 @@ pub enum CohortError {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Nonce([u8; 32]);
 
-impl Nonce {
-    /// The raw bytes.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl From<[u8; 32]> for Nonce {
-    fn from(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-}
-
-impl TryFrom<Vec<u8>> for Nonce {
-    type Error = HashError;
-
-    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        let bytes: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| HashError::InvalidLength)?;
-
-        Ok(Self(bytes))
-    }
-}
-
-impl fmt::Debug for Nonce {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Nonce({})", hex::encode(self.0))
-    }
-}
-
-impl Serialize for Nonce {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&BASE64URL_NOPAD.encode(&self.0))
-    }
-}
-
-impl<'de> Deserialize<'de> for Nonce {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        let bytes = BASE64URL_NOPAD
-            .decode(s.as_bytes())
-            .map_err(de::Error::custom)?;
-
-        Self::try_from(bytes).map_err(de::Error::custom)
-    }
-}
+bytes32_newtype!(Nonce);
 
 /// Leaf value for a member announcing an update:
 /// `hash(hash(nonce) || update_hash)`.

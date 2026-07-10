@@ -30,7 +30,7 @@
 //! aggregation round, not a mutable map.
 
 use crate::bits::{bit, diverge_bit};
-use crate::hash::{Hash, KEY_BITS, empty_subtree, hash_concat};
+use crate::hash::{Hash, KEY_BITS, empty_subtree, hash_concat, merge_at};
 use onlyerror::Error;
 
 /// Errors mutating an [`Smt`].
@@ -45,6 +45,25 @@ pub enum Error {
 
 /// Index of a node in the arena.
 type NodeId = usize;
+
+/// One step of walking a key down the tree — see [`Smt::step`].
+pub(crate) enum Step {
+    /// The key's slot is exactly this occupied leaf.
+    Match { value: Hash },
+
+    /// The key departs the node's covered key range at this bit; the key's
+    /// slot is empty below it, and the node's whole subtree is the sibling
+    /// of the merge there.
+    DivergeAt(u16),
+
+    /// The key follows this branch: continue into `child`. The other
+    /// child's cached hoisted value is the sibling of the merge at `depth`.
+    Descend {
+        depth: u16,
+        child: NodeId,
+        sibling_hoisted: Hash,
+    },
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Node {
@@ -212,98 +231,69 @@ impl Smt {
         let mut node = self.root?;
 
         loop {
-            match &self.nodes[node] {
-                Node::Leaf {
-                    key: leaf_key,
-                    value,
-                } => return (leaf_key == key).then_some(*value),
-
-                Node::Branch {
-                    depth,
-                    prefix,
-                    left,
-                    right,
-                    ..
-                } => {
-                    if diverge_bit(key, prefix) < *depth {
-                        return None;
-                    }
-                    node = if bit(key, *depth) { *right } else { *left };
-                }
+            match self.step(node, key) {
+                Step::Match { value } => return Some(value),
+                Step::DivergeAt(_) => return None,
+                Step::Descend { child, .. } => node = child,
             }
         }
     }
 
     fn insert_rec(&mut self, node: NodeId, key: &Hash, value: &Hash) -> Result<NodeId, Error> {
-        match self.nodes[node].clone() {
-            Node::Leaf {
-                key: leaf_key,
-                value: leaf_value,
-            } => {
-                if leaf_key == *key {
-                    if leaf_value == *value {
-                        Ok(node)
-                    } else {
-                        Err(Error::ValueChanged)
-                    }
+        match self.step(node, key) {
+            Step::Match { value: existing } => {
+                if existing == *value {
+                    Ok(node)
                 } else {
-                    let depth = diverge_bit(key, &leaf_key);
-                    let new_leaf = self.push(Node::Leaf {
-                        key: *key,
-                        value: *value,
-                    });
-                    self.num_leaves += 1;
-
-                    Ok(self.make_branch(depth, key, node, new_leaf))
+                    Err(Error::ValueChanged)
                 }
             }
 
-            Node::Branch {
-                depth,
-                prefix,
-                left,
-                right,
-                left_hoisted,
-                right_hoisted,
-                ..
-            } => {
-                let diverge = diverge_bit(key, &prefix);
-                if diverge < depth {
-                    // The key diverges from this subtree's shared prefix:
-                    // branch above it.
-                    let new_leaf = self.push(Node::Leaf {
-                        key: *key,
-                        value: *value,
-                    });
-                    self.num_leaves += 1;
+            Step::DivergeAt(diverge) => {
+                // The key departs this node's covered range: branch above it.
+                let new_leaf = self.push(Node::Leaf {
+                    key: *key,
+                    value: *value,
+                });
+                self.num_leaves += 1;
 
-                    Ok(self.make_branch(diverge, key, node, new_leaf))
+                Ok(self.make_branch(diverge, key, node, new_leaf))
+            }
+
+            Step::Descend { depth, child, .. } => {
+                let new_child = self.insert_rec(child, key, value)?;
+
+                // Re-hoist only the changed side; the untouched sibling's
+                // cached hoist is still valid.
+                let new_child_hoisted = self.hoist(new_child, depth + 1);
+                let Node::Branch {
+                    prefix,
+                    left,
+                    right,
+                    left_hoisted,
+                    right_hoisted,
+                    ..
+                } = self.nodes[node].clone()
+                else {
+                    unreachable!("Step::Descend only comes from branches");
+                };
+                let (left, right, left_hoisted, right_hoisted) = if bit(key, depth) {
+                    (left, new_child, left_hoisted, new_child_hoisted)
                 } else {
-                    let go_right = bit(key, depth);
-                    let child = if go_right { right } else { left };
-                    let new_child = self.insert_rec(child, key, value)?;
+                    (new_child, right, new_child_hoisted, right_hoisted)
+                };
+                let value = hash_concat(&left_hoisted, &right_hoisted);
+                self.nodes[node] = Node::Branch {
+                    depth,
+                    prefix,
+                    left,
+                    right,
+                    value,
+                    left_hoisted,
+                    right_hoisted,
+                };
 
-                    // Re-hoist only the changed side; the untouched
-                    // sibling's cached hoist is still valid.
-                    let new_child_hoisted = self.hoist(new_child, depth + 1);
-                    let (left, right, left_hoisted, right_hoisted) = if go_right {
-                        (left, new_child, left_hoisted, new_child_hoisted)
-                    } else {
-                        (new_child, right, new_child_hoisted, right_hoisted)
-                    };
-                    let value = hash_concat(&left_hoisted, &right_hoisted);
-                    self.nodes[node] = Node::Branch {
-                        depth,
-                        prefix,
-                        left,
-                        right,
-                        value,
-                        left_hoisted,
-                        right_hoisted,
-                    };
-
-                    Ok(node)
-                }
+                Ok(node)
             }
         }
     }
@@ -376,17 +366,62 @@ impl Smt {
         debug_assert!(to_depth <= from_depth);
 
         for level in (to_depth..from_depth).rev() {
-            // The empty sibling hangs at `level + 1`, so its height is
-            // 256 - (level + 1).
-            let empty = empty_subtree(KEY_BITS - level - 1);
-            value = if bit(&position, level) {
-                hash_concat(&empty, &value)
-            } else {
-                hash_concat(&value, &empty)
-            };
+            value = merge_at(
+                bit(&position, level),
+                &value,
+                &crate::hash::empty_sibling_at(level),
+            );
         }
 
         value
+    }
+
+    /// Classify how `key` relates to `node`: the one divergence rule shared
+    /// by lookup ([`Smt::get`]), insertion, and proof generation
+    /// ([`Smt::prove`](crate::proof)). The classification leans on the tree
+    /// invariants documented on [`Node`]: a branch's prefix bits are valid
+    /// only below its depth, and its cached child hoists are current.
+    pub(crate) fn step(&self, node: NodeId, key: &Hash) -> Step {
+        match &self.nodes[node] {
+            Node::Leaf {
+                key: leaf_key,
+                value,
+            } => {
+                let diverge = diverge_bit(key, leaf_key);
+                if diverge == KEY_BITS {
+                    Step::Match { value: *value }
+                } else {
+                    Step::DivergeAt(diverge)
+                }
+            }
+
+            Node::Branch {
+                depth,
+                prefix,
+                left,
+                right,
+                left_hoisted,
+                right_hoisted,
+                ..
+            } => {
+                let diverge = diverge_bit(key, prefix);
+                if diverge < *depth {
+                    Step::DivergeAt(diverge)
+                } else if bit(key, *depth) {
+                    Step::Descend {
+                        depth: *depth,
+                        child: *right,
+                        sibling_hoisted: *left_hoisted,
+                    }
+                } else {
+                    Step::Descend {
+                        depth: *depth,
+                        child: *left,
+                        sibling_hoisted: *right_hoisted,
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn root_node(&self) -> Option<NodeId> {

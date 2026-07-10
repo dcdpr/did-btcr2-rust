@@ -15,9 +15,9 @@
 //! closes the soundness gap in the research branch's proofs, whose prover
 //! supplied the directions.
 
-use crate::bits::{Bitmap, bit, diverge_bit};
-use crate::hash::{Hash, KEY_BITS, empty_subtree, hash_concat};
-use crate::tree::{Node, Smt};
+use crate::bits::{Bitmap, bit};
+use crate::hash::{Hash, KEY_BITS, empty_sibling_at, merge_at};
+use crate::tree::{Smt, Step};
 use onlyerror::Error;
 use serde::{Deserialize, Serialize};
 
@@ -133,8 +133,7 @@ impl Proof {
         let mut candidate = leaf_value;
 
         for depth in (0..KEY_BITS).rev() {
-            // The sibling hangs at `depth + 1`: height 256 - (depth + 1).
-            let empty = empty_subtree(KEY_BITS - depth - 1);
+            let empty = empty_sibling_at(depth);
             let sibling = if self.collapsed.is_empty_at(depth) {
                 empty
             } else {
@@ -150,11 +149,7 @@ impl Proof {
                 carried
             };
 
-            candidate = if bit(key, depth) {
-                hash_concat(&sibling, &candidate)
-            } else {
-                hash_concat(&candidate, &sibling)
-            };
+            candidate = merge_at(bit(key, depth), &candidate, &sibling);
         }
 
         if siblings.next().is_some() {
@@ -176,50 +171,30 @@ impl Smt {
 
         let mut node = self.root_node();
         while let Some(id) = node {
-            match self.node(id) {
-                Node::Leaf {
-                    key: leaf_key,
-                    value: _,
-                } => {
-                    let diverge = diverge_bit(key, leaf_key);
-                    if diverge < KEY_BITS {
-                        // Non-inclusion: the leaf occupying the shared-prefix
-                        // region is the sibling where the key departs it.
-                        collapsed.set_present(diverge);
-                        rootward_hashes.push(self.hoist(id, diverge + 1));
-                    }
+            match self.step(id, key) {
+                // Inclusion: the leaf value itself is the walk's starting
+                // candidate, supplied by the verifier — nothing to carry.
+                Step::Match { .. } => node = None,
+
+                // Non-inclusion: the key departs this node's covered range;
+                // the node's whole subtree is the sibling at the divergence
+                // level, and everything below it is empty.
+                Step::DivergeAt(diverge) => {
+                    collapsed.set_present(diverge);
+                    rootward_hashes.push(self.hoist(id, diverge + 1));
                     node = None;
                 }
 
-                Node::Branch {
+                // Descending costs no hashing: the sibling's hoisted value
+                // is cached on the branch.
+                Step::Descend {
                     depth,
-                    prefix,
-                    left,
-                    right,
-                    left_hoisted,
-                    right_hoisted,
-                    ..
+                    child,
+                    sibling_hoisted,
                 } => {
-                    let diverge = diverge_bit(key, prefix);
-                    if diverge < *depth {
-                        // Non-inclusion: the key departs this subtree's
-                        // shared prefix above the branch; the whole subtree
-                        // is the sibling at the divergence level.
-                        collapsed.set_present(diverge);
-                        rootward_hashes.push(self.hoist(id, diverge + 1));
-                        node = None;
-                    } else {
-                        // The sibling's hoisted value is cached on the
-                        // branch: descending costs no hashing.
-                        let (child, sibling_hoisted) = if bit(key, *depth) {
-                            (*right, *left_hoisted)
-                        } else {
-                            (*left, *right_hoisted)
-                        };
-                        collapsed.set_present(*depth);
-                        rootward_hashes.push(sibling_hoisted);
-                        node = Some(child);
-                    }
+                    collapsed.set_present(depth);
+                    rootward_hashes.push(sibling_hoisted);
+                    node = Some(child);
                 }
             }
         }
@@ -398,11 +373,11 @@ mod tests {
         // leaves too many hashes; marking an empty level present leaves too
         // few. Compensating tampers are exercised in the level-shift test.
         for depth in 0..KEY_BITS {
-            let mut bytes = *proof.collapsed().as_bytes();
-            bytes[usize::from(depth / 8)] ^= 1 << (7 - (depth % 8));
+            let mut collapsed = *proof.collapsed();
+            collapsed.flip(depth);
 
             let tampered = Proof {
-                collapsed: Bitmap::from(bytes),
+                collapsed,
                 hashes: proof.hashes().to_vec(),
             };
             let result = tampered.verify_inclusion(&root, &key, &value);
@@ -436,13 +411,13 @@ mod tests {
         for &from in &present {
             for to in 0..KEY_BITS {
                 if proof.collapsed().is_empty_at(to) {
-                    let mut bytes = *proof.collapsed().as_bytes();
+                    let mut collapsed = *proof.collapsed();
                     // Clear `from` back to empty, mark `to` present.
-                    bytes[usize::from(from / 8)] |= 1 << (7 - (from % 8));
-                    bytes[usize::from(to / 8)] &= !(1 << (7 - (to % 8)));
+                    collapsed.flip(from);
+                    collapsed.set_present(to);
 
                     let shifted = Proof {
-                        collapsed: Bitmap::from(bytes),
+                        collapsed,
                         hashes: proof.hashes().to_vec(),
                     };
                     assert_eq!(
@@ -493,8 +468,8 @@ mod tests {
     fn splice_empty_sibling(proof: &Proof, depth: u16) -> Proof {
         assert!(proof.collapsed().is_empty_at(depth));
 
-        let mut bytes = *proof.collapsed().as_bytes();
-        bytes[usize::from(depth / 8)] &= !(1 << (7 - (depth % 8)));
+        let mut collapsed = *proof.collapsed();
+        collapsed.set_present(depth);
 
         // `hashes` is ordered leaf -> root (descending depth), so the new
         // entry lands after every present level deeper than `depth`.
@@ -502,12 +477,9 @@ mod tests {
             .filter(|&d| !proof.collapsed().is_empty_at(d))
             .count();
         let mut hashes = proof.hashes().to_vec();
-        hashes.insert(insert_at, empty_subtree(KEY_BITS - depth - 1));
+        hashes.insert(insert_at, empty_sibling_at(depth));
 
-        Proof {
-            collapsed: Bitmap::from(bytes),
-            hashes,
-        }
+        Proof { collapsed, hashes }
     }
 
     #[test]

@@ -7,19 +7,85 @@
 //! against value/level confusion comes from the fixed 256-merge verification
 //! walk (see the crate-level documentation), not from input framing.
 
-use data_encoding::BASE64URL_NOPAD;
 use onlyerror::Error;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha2::{Digest as _, Sha256};
-use std::fmt;
 use std::sync::LazyLock;
 
-/// Errors constructing a [`struct@Hash`] from raw bytes.
+/// Errors constructing a [`struct@Hash`], [`Bitmap`](crate::bits::Bitmap),
+/// or [`Nonce`](crate::strategy::Nonce) from raw bytes.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum HashError {
     /// Expected exactly 32 bytes
     InvalidLength,
 }
+
+/// Implements the shared surface of the crate's 32-byte newtypes
+/// ([`struct@Hash`], [`Bitmap`](crate::bits::Bitmap),
+/// [`Nonce`](crate::strategy::Nonce)): raw-byte access, infallible and
+/// validating conversions, hex `Debug`, and the base64url-without-padding
+/// serde representation. The wire encoding is an open spec ambiguity
+/// (normative text says base64url, the spec's examples use hex — crate-docs
+/// divergence item 6); defining it once means a future change is a one-line
+/// edit that cannot leave one type behind.
+macro_rules! bytes32_newtype {
+    ($ty:ident) => {
+        impl $ty {
+            /// The raw bytes.
+            pub fn as_bytes(&self) -> &[u8; 32] {
+                &self.0
+            }
+        }
+
+        impl From<[u8; 32]> for $ty {
+            fn from(bytes: [u8; 32]) -> Self {
+                Self(bytes)
+            }
+        }
+
+        impl TryFrom<Vec<u8>> for $ty {
+            type Error = $crate::hash::HashError;
+
+            fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+                let bytes: [u8; 32] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| $crate::hash::HashError::InvalidLength)?;
+
+                Ok(Self(bytes))
+            }
+        }
+
+        impl ::std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                write!(
+                    f,
+                    concat!(stringify!($ty), "({})"),
+                    ::data_encoding::HEXLOWER.encode(&self.0)
+                )
+            }
+        }
+
+        impl ::serde::Serialize for $ty {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&::data_encoding::BASE64URL_NOPAD.encode(&self.0))
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $ty {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                let s = <String as ::serde::Deserialize>::deserialize(deserializer)?;
+                let bytes = ::data_encoding::BASE64URL_NOPAD
+                    .decode(s.as_bytes())
+                    .map_err(::serde::de::Error::custom)?;
+
+                Self::try_from(bytes).map_err(::serde::de::Error::custom)
+            }
+        }
+    };
+}
+pub(crate) use bytes32_newtype;
 
 /// A 32-byte value in the tree: a key, a leaf value, a node value, or a root.
 ///
@@ -33,6 +99,8 @@ pub enum HashError {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hash([u8; 32]);
 
+bytes32_newtype!(Hash);
+
 impl Hash {
     /// The all-zero value. This is the value of an empty leaf slot; it is not
     /// a valid leaf value (see [`Smt::insert`](crate::tree::Smt::insert)).
@@ -41,17 +109,6 @@ impl Hash {
     /// SHA-256 of arbitrary bytes.
     pub fn digest(data: &[u8]) -> Self {
         Self(Sha256::digest(data).into())
-    }
-
-    /// The raw bytes.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl From<[u8; 32]> for Hash {
-    fn from(bytes: [u8; 32]) -> Self {
-        Self(bytes)
     }
 }
 
@@ -62,37 +119,6 @@ impl TryFrom<&[u8]> for Hash {
         let bytes: [u8; 32] = bytes.try_into().map_err(|_| HashError::InvalidLength)?;
 
         Ok(Self(bytes))
-    }
-}
-
-impl TryFrom<Vec<u8>> for Hash {
-    type Error = HashError;
-
-    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        Self::try_from(bytes.as_slice())
-    }
-}
-
-impl fmt::Debug for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Hash({})", hex::encode(self.0))
-    }
-}
-
-impl Serialize for Hash {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&BASE64URL_NOPAD.encode(&self.0))
-    }
-}
-
-impl<'de> Deserialize<'de> for Hash {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        let bytes = BASE64URL_NOPAD
-            .decode(s.as_bytes())
-            .map_err(de::Error::custom)?;
-
-        Self::try_from(bytes).map_err(de::Error::custom)
     }
 }
 
@@ -130,6 +156,28 @@ pub(crate) fn empty_subtree(height: u16) -> Hash {
     });
 
     CACHE[usize::from(height)]
+}
+
+/// The empty-subtree value of the sibling at the merge at `depth`: the
+/// sibling hangs at `depth + 1`, so its height is `256 - (depth + 1)`.
+pub(crate) fn empty_sibling_at(depth: u16) -> Hash {
+    empty_subtree(KEY_BITS - depth - 1)
+}
+
+/// One merge of the leaf-to-root walk: the candidate joins its sibling on
+/// the side selected by the walked position's bit at this depth (`0` =
+/// candidate on the left).
+///
+/// This is the agreement-critical step of the construction — prover-side
+/// hoisting and verifier-side root recomputation both call it, so the
+/// left/right convention and its pairing with [`empty_sibling_at`]'s height
+/// rule are defined exactly once.
+pub(crate) fn merge_at(position_bit: bool, candidate: &Hash, sibling: &Hash) -> Hash {
+    if position_bit {
+        hash_concat(sibling, candidate)
+    } else {
+        hash_concat(candidate, sibling)
+    }
 }
 
 #[cfg(test)]
