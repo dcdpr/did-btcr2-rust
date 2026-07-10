@@ -44,7 +44,7 @@ use crate::tree::{Error as TreeError, Smt};
 use data_encoding::BASE64URL_NOPAD;
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Errors building or querying a [`Cohort`].
@@ -66,14 +66,25 @@ pub enum CohortError {
     /// The all-zero update hash is reserved and cannot be committed
     ZeroUpdateHash,
 
+    /// The nonce was already used by another member this round; reuse
+    /// defeats the blinding
+    DuplicateNonce,
+
     /// Tree mutation failed
     Tree(#[from] TreeError),
 }
 
 /// A 256-bit blinding nonce, unique per member and per round.
 ///
+/// [`Cohort`] enforces uniqueness *within* its round
+/// ([`CohortError::DuplicateNonce`]); uniqueness *across* rounds is the
+/// caller's obligation — a `Cohort` is one round and cannot see the others.
+/// Nonces must be freshly random each round: a nonce reused across rounds
+/// lets anyone who saw it in one round's proof test this member's leaves in
+/// every other round.
+///
 /// Serializes as base64url without padding, like the spec's `nonce` field.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Nonce([u8; 32]);
 
 impl Nonce {
@@ -170,6 +181,7 @@ pub struct Cohort {
     strategy: Strategy,
     smt: Smt,
     members: BTreeMap<Hash, Member>,
+    nonces: BTreeSet<Nonce>,
 }
 
 impl Cohort {
@@ -179,6 +191,7 @@ impl Cohort {
             strategy,
             smt: Smt::new(),
             members: BTreeMap::new(),
+            nonces: BTreeSet::new(),
         }
     }
 
@@ -218,7 +231,9 @@ impl Cohort {
     /// The all-zero update hash is rejected: the spec's beacons chapter uses
     /// `0` as a no-update sentinel, and committing it as a real update would
     /// reintroduce exactly the update/no-update ambiguity this API's
-    /// [`SignalProof`] split exists to eliminate.
+    /// [`SignalProof`] split exists to eliminate. A nonce already used by
+    /// another member this round is rejected ([`CohortError::DuplicateNonce`];
+    /// see [`Nonce`] for the cross-round obligation this cannot cover).
     pub fn add_update(
         &mut self,
         key: &Hash,
@@ -231,9 +246,13 @@ impl Cohort {
         if self.members.contains_key(key) {
             return Err(CohortError::DuplicateMember);
         }
+        if self.nonces.contains(&nonce) {
+            return Err(CohortError::DuplicateNonce);
+        }
 
         self.smt
             .insert(key, &leaf_value_update(&nonce, update_hash))?;
+        self.nonces.insert(nonce);
         self.members.insert(
             *key,
             Member::Update {
@@ -255,10 +274,16 @@ impl Cohort {
         if self.members.contains_key(key) {
             return Err(CohortError::DuplicateMember);
         }
+        if let Some(nonce) = &nonce
+            && self.nonces.contains(nonce)
+        {
+            return Err(CohortError::DuplicateNonce);
+        }
 
         let member = match (self.strategy, nonce) {
             (Strategy::NonceAlwaysInsert, Some(nonce)) => {
                 self.smt.insert(key, &leaf_value_no_update(&nonce))?;
+                self.nonces.insert(nonce);
 
                 Member::NoUpdate { nonce: Some(nonce) }
             }
@@ -590,6 +615,49 @@ mod tests {
             bitmap_cohort.prove(&key(42)),
             Err(CohortError::UnknownMember)
         ));
+    }
+
+    #[test]
+    fn test_duplicate_nonce_rejected() {
+        // Reusing one nonce across members lets anyone who learns it (every
+        // verifier of that member) unblind the others' leaves.
+        let shared = nonce(0);
+
+        // Between two updates, under either strategy.
+        for strategy in [Strategy::NonceAlwaysInsert, Strategy::BitmapNonInclusion] {
+            let mut cohort = Cohort::new(strategy);
+            cohort.add_update(&key(0), shared, &update_hash(0)).unwrap();
+            assert_eq!(
+                cohort.add_update(&key(1), shared, &update_hash(1)),
+                Err(CohortError::DuplicateNonce)
+            );
+            assert_eq!(cohort.len(), 1);
+        }
+
+        // Between an update and a silent member, and between two silent
+        // members, under the nonce strategy.
+        let mut cohort = Cohort::new(Strategy::NonceAlwaysInsert);
+        cohort.add_update(&key(0), shared, &update_hash(0)).unwrap();
+        assert_eq!(
+            cohort.add_no_update(&key(1), Some(shared)),
+            Err(CohortError::DuplicateNonce)
+        );
+        cohort.add_no_update(&key(1), Some(nonce(1))).unwrap();
+        assert_eq!(
+            cohort.add_no_update(&key(2), Some(nonce(1))),
+            Err(CohortError::DuplicateNonce)
+        );
+
+        // A rejected registration leaves the cohort fully usable.
+        cohort.add_no_update(&key(2), Some(nonce(2))).unwrap();
+        let root = cohort.root();
+        for i in 0..3 {
+            cohort
+                .prove(&key(i))
+                .unwrap()
+                .verify(&root, &key(i))
+                .unwrap();
+        }
     }
 
     #[test]
