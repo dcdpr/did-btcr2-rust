@@ -578,6 +578,133 @@ mod tests {
     }
 
     #[test]
+    fn test_boundary_keys_prove_and_verify() {
+        // Keyspace extremes: the all-zero and all-one keys sit at the far
+        // left and far right of the tree, where every merge side is the
+        // same — a magnet for bit-indexing edge bugs.
+        let (mut smt, pairs) = build_tree(100);
+        let lo = Hash::from([0x00; 32]);
+        let hi = Hash::from([0xff; 32]);
+        let value = Hash::digest(b"boundary");
+        smt.insert(&lo, &value).unwrap();
+        smt.insert(&hi, &value).unwrap();
+        let root = smt.root();
+
+        smt.prove(&lo).verify_inclusion(&root, &lo, &value).unwrap();
+        smt.prove(&hi).verify_inclusion(&root, &hi, &value).unwrap();
+        assert!(smt.prove(&lo).verify_non_inclusion(&root, &lo).is_err());
+        assert!(smt.prove(&hi).verify_non_inclusion(&root, &hi).is_err());
+
+        // Their immediate neighbors are absent and provably so.
+        let mut near_lo = [0x00; 32];
+        near_lo[31] = 0x01;
+        let mut near_hi = [0xff; 32];
+        near_hi[31] = 0xfe;
+        for key in [Hash::from(near_lo), Hash::from(near_hi)] {
+            assert_eq!(smt.get(&key), None);
+            smt.prove(&key).verify_non_inclusion(&root, &key).unwrap();
+        }
+
+        // The boundary inserts did not disturb anyone else's proof.
+        for (key, value) in &pairs {
+            smt.prove(key).verify_inclusion(&root, key, value).unwrap();
+        }
+    }
+
+    /// `count` distinct keys sharing the first `prefix_bits` bits of `base`,
+    /// with digest-derived (uniformly distributed) suffixes.
+    fn clustered_keys(base: &[u8; 32], seed: u64, count: usize, prefix_bits: u16) -> Vec<Hash> {
+        let full_bytes = usize::from(prefix_bits / 8);
+        let rem = prefix_bits % 8;
+
+        let keys = (0..count)
+            .map(|i| {
+                let suffix = *Hash::digest(&(seed ^ i as u64).to_le_bytes()).as_bytes();
+                let mut key = suffix;
+                key[..full_bytes].copy_from_slice(&base[..full_bytes]);
+                if rem > 0 {
+                    let mask = 0xffu8 << (8 - rem);
+                    key[full_bytes] = (base[full_bytes] & mask) | (suffix[full_bytes] & !mask);
+                }
+
+                Hash::from(key)
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+
+        keys.into_iter().collect()
+    }
+
+    #[test]
+    fn arbtest_clustered_prefix_proofs() {
+        // Adversarially correlated keys: whole cohorts sharing long common
+        // prefixes push every branch deep into the tree, the region uniform
+        // random keys never exercise. (Ports the research branch's
+        // arb_hashes-based property tests.)
+        arbtest(|u| {
+            let count = u.int_in_range(10..=500)?;
+            let prefix_bits: u16 = u.int_in_range(0..=200)?;
+            let base: [u8; 32] = u.arbitrary()?;
+            let seed: u64 = u.arbitrary()?;
+
+            let keys = clustered_keys(&base, seed, count, prefix_bits);
+            let mut smt = Smt::new();
+            for key in &keys {
+                smt.insert(key, key).unwrap();
+            }
+            let root = smt.root();
+            let log2n = (keys.len() as u32).ilog2() as usize;
+
+            for key in &keys {
+                let proof = smt.prove(key);
+                proof.verify_inclusion(&root, key, key).unwrap();
+                assert!(
+                    proof.hashes().len() <= log2n + 8,
+                    "{} siblings for {} clustered leaves (prefix {prefix_bits} bits)",
+                    proof.hashes().len(),
+                    keys.len(),
+                );
+
+                // A neighbor inside the cluster (last bit flipped) is the
+                // deepest possible non-inclusion witness.
+                let mut neighbor = *key.as_bytes();
+                neighbor[31] ^= 0x01;
+                let neighbor = Hash::from(neighbor);
+                if smt.get(&neighbor).is_none() {
+                    smt.prove(&neighbor)
+                        .verify_non_inclusion(&root, &neighbor)
+                        .unwrap();
+                }
+            }
+
+            Ok(())
+        })
+        .budget_ms(3_000);
+    }
+
+    #[test]
+    fn test_large_cohort_proofs() {
+        // An order of magnitude past the arbtest sizes. (The research branch
+        // exercised 30k-100k; under the full 256-merge hash domain that is
+        // too slow for a unit test — the strategy_costs example covers 10k.)
+        let (smt, pairs) = build_tree(5_000);
+        let root = smt.root();
+        let log2n = 5_000u32.ilog2() as usize;
+
+        for (key, value) in pairs.iter().step_by(97) {
+            let proof = smt.prove(key);
+            proof.verify_inclusion(&root, key, value).unwrap();
+            assert!(proof.hashes().len() <= log2n + 8);
+        }
+
+        for i in 100_000u32..100_020 {
+            let key = Hash::digest(&i.to_le_bytes());
+            if smt.get(&key).is_none() {
+                smt.prove(&key).verify_non_inclusion(&root, &key).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn arbtest_proofs_verify_and_stay_compact() {
         arbtest(|u| {
             let num_leaves: u32 = u.int_in_range(1..=2_000)?;
@@ -602,9 +729,13 @@ mod tests {
                 let proof = smt.prove(key);
                 proof.verify_inclusion(&root, key, value).unwrap();
 
-                // Path-compressed proofs stay near log2(n) siblings.
+                // Path-compressed proofs stay near log2(n) siblings. The
+                // research branch's equivalent tripwire held at log2(n)+5
+                // for cohorts up to 30k; +8 adds slack against rare deep
+                // prefix collisions while still failing loudly if proof
+                // generation starts emitting redundant siblings.
                 assert!(
-                    proof.hashes().len() <= log2n + 26,
+                    proof.hashes().len() <= log2n + 8,
                     "{} siblings for {num_leaves} leaves",
                     proof.hashes().len(),
                 );

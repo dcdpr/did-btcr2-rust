@@ -456,6 +456,14 @@ mod tests {
                 root = smt.insert(&key, &value).unwrap();
             }
 
+            // Always include the keyspace extremes: bit-indexing edge bugs
+            // live at all-zero and all-one keys.
+            let boundary_value = Hash::digest(b"boundary");
+            for key in [Hash::from([0x00; 32]), Hash::from([0xff; 32])] {
+                leaves.insert(key, boundary_value);
+                root = smt.insert(&key, &boundary_value).unwrap();
+            }
+
             assert_eq!(root, naive_root(&leaves, 0));
             assert_eq!(smt.len(), leaves.len());
 
