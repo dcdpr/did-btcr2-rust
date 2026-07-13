@@ -102,7 +102,6 @@ pub(crate) enum Node {
 pub struct Smt {
     nodes: Vec<Node>,
     root: Option<NodeId>,
-    num_leaves: usize,
 }
 
 impl Smt {
@@ -114,12 +113,15 @@ impl Smt {
 
     /// The number of leaves in the tree.
     pub fn len(&self) -> usize {
-        self.num_leaves
+        // Arena invariant: a non-empty tree stores exactly one branch per
+        // leaf beyond the first (nodes are only pushed on successful
+        // inserts), so n leaves occupy 2n - 1 slots.
+        self.nodes.len().div_ceil(2)
     }
 
     /// Whether the tree has no leaves.
     pub fn is_empty(&self) -> bool {
-        self.num_leaves == 0
+        self.nodes.is_empty()
     }
 
     /// The Merkle root.
@@ -132,11 +134,11 @@ impl Smt {
 
     /// Insert a key-value pair.
     ///
-    /// Returns the new root. Re-inserting an existing pair is a no-op;
-    /// inserting a different value at an existing key returns
-    /// [`Error::ValueChanged`]; the all-zero value is reserved for empty
-    /// slots and returns [`Error::ZeroValue`].
-    pub fn insert(&mut self, key: &Hash, value: &Hash) -> Result<Hash, Error> {
+    /// Re-inserting an existing pair is a no-op; inserting a different
+    /// value at an existing key returns [`Error::ValueChanged`]; the
+    /// all-zero value is reserved for empty slots and returns
+    /// [`Error::ZeroValue`]. Read the resulting root with [`Smt::root`].
+    pub fn insert(&mut self, key: &Hash, value: &Hash) -> Result<(), Error> {
         if *value == Hash::ZERO {
             return Err(Error::ZeroValue);
         }
@@ -148,7 +150,6 @@ impl Smt {
                     value: *value,
                 });
                 self.root = Some(leaf);
-                self.num_leaves += 1;
             }
             Some(root) => {
                 let new_root = self.insert_rec(root, key, value)?;
@@ -156,7 +157,7 @@ impl Smt {
             }
         }
 
-        Ok(self.root())
+        Ok(())
     }
 
     /// Build a tree from a set of leaves in one bottom-up pass.
@@ -186,7 +187,6 @@ impl Smt {
         if !pairs.is_empty() {
             let root = smt.build_range(&pairs);
             smt.root = Some(root);
-            smt.num_leaves = pairs.len();
         }
 
         Ok(smt)
@@ -255,7 +255,6 @@ impl Smt {
                     key: *key,
                     value: *value,
                 });
-                self.num_leaves += 1;
 
                 Ok(self.make_branch(diverge, key, node, new_leaf))
             }
@@ -503,7 +502,8 @@ mod tests {
         let mut smt = Smt::new();
         let key = Hash::digest(b"key");
         let value = Hash::digest(b"value");
-        let root = smt.insert(&key, &value).unwrap();
+        smt.insert(&key, &value).unwrap();
+        let root = smt.root();
 
         let leaves = BTreeMap::from([(key, value)]);
         assert_eq!(root, naive_root(&leaves, 0));
@@ -521,7 +521,8 @@ mod tests {
 
         let mut smt = Smt::new();
         smt.insert(&key_a, &value).unwrap();
-        let root = smt.insert(&key_b, &value).unwrap();
+        smt.insert(&key_b, &value).unwrap();
+        let root = smt.root();
 
         // Root must be H(hoist(a, 1) || hoist(b, 1)) with a on the left.
         let leaves = BTreeMap::from([(key_a, value), (key_b, value)]);
@@ -534,17 +535,20 @@ mod tests {
         let key = Hash::digest(b"k");
         let value = Hash::digest(b"v");
 
-        let root = smt.insert(&key, &value).unwrap();
-        assert_eq!(smt.insert(&key, &value).unwrap(), root);
+        smt.insert(&key, &value).unwrap();
+        let root = smt.root();
+        smt.insert(&key, &value).unwrap();
+        assert_eq!(smt.root(), root);
         assert_eq!(smt.len(), 1);
 
         // Bury the key under more leaves, then re-check idempotence deeper
         // in the tree.
-        let mut root = root;
         for i in 0u32..32 {
-            root = smt.insert(&Hash::digest(&i.to_le_bytes()), &value).unwrap();
+            smt.insert(&Hash::digest(&i.to_le_bytes()), &value).unwrap();
         }
-        assert_eq!(smt.insert(&key, &value).unwrap(), root);
+        let root = smt.root();
+        smt.insert(&key, &value).unwrap();
+        assert_eq!(smt.root(), root);
 
         assert_eq!(
             smt.insert(&key, &Hash::digest(b"different")),
@@ -570,13 +574,12 @@ mod tests {
             let num_leaves = u.int_in_range(1..=64)?;
             let mut leaves = BTreeMap::new();
             let mut smt = Smt::new();
-            let mut root = smt.root();
 
             for _ in 0..num_leaves {
                 let key = Hash::digest(&u.arbitrary::<[u8; 8]>()?);
                 let value = Hash::digest(&u.arbitrary::<[u8; 8]>()?);
                 leaves.insert(key, value);
-                root = smt.insert(&key, &value).unwrap();
+                smt.insert(&key, &value).unwrap();
             }
 
             // Always include the keyspace extremes: bit-indexing edge bugs
@@ -584,10 +587,10 @@ mod tests {
             let boundary_value = Hash::digest(b"boundary");
             for key in [Hash::from([0x00; 32]), Hash::from([0xff; 32])] {
                 leaves.insert(key, boundary_value);
-                root = smt.insert(&key, &boundary_value).unwrap();
+                smt.insert(&key, &boundary_value).unwrap();
             }
 
-            assert_eq!(root, naive_root(&leaves, 0));
+            assert_eq!(smt.root(), naive_root(&leaves, 0));
             assert_eq!(smt.len(), leaves.len());
 
             for (key, value) in &leaves {
@@ -727,7 +730,8 @@ mod tests {
 
         let mut smt = Smt::new();
         smt.insert(&key_a, &value).unwrap();
-        let root = smt.insert(&key_b, &value).unwrap();
+        smt.insert(&key_b, &value).unwrap();
+        let root = smt.root();
 
         let leaves = BTreeMap::from([(key_a, value), (key_b, value)]);
         assert_eq!(root, naive_root(&leaves, 0));

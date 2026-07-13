@@ -187,7 +187,6 @@ version = "0.1.0"
 dependencies = [
  "arbtest",
  "data-encoding",
- "hex",
  "onlyerror",
  "serde",
  "serde_json",

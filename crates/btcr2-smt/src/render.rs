@@ -1,6 +1,7 @@
 //! Mermaid diagram rendering, for debugging and documentation.
 
 use crate::tree::{Node, Smt};
+use data_encoding::HEXLOWER;
 use std::fmt::Write as _;
 
 impl Smt {
@@ -24,8 +25,8 @@ impl Smt {
                     writeln!(
                         &mut mermaid,
                         r#"  n{id}["Leaf<br />key: {}<br />value: {}"]"#,
-                        hex::encode(&key.as_bytes()[..4]),
-                        hex::encode(&value.as_bytes()[..4]),
+                        HEXLOWER.encode(&key.as_bytes()[..4]),
+                        HEXLOWER.encode(&value.as_bytes()[..4]),
                     )
                     .expect("writing to a String cannot fail");
                 }
@@ -36,7 +37,7 @@ impl Smt {
                     writeln!(
                         &mut mermaid,
                         r#"  n{id}["Branch<br />depth: {depth}<br />value: {}"] --> n{left}"#,
-                        hex::encode(&self.node_value(id).as_bytes()[..4]),
+                        HEXLOWER.encode(&self.node_value(id).as_bytes()[..4]),
                     )
                     .expect("writing to a String cannot fail");
                     writeln!(&mut mermaid, "  n{id} --> n{right}")

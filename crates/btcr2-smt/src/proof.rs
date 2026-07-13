@@ -118,17 +118,11 @@ impl Proof {
     }
 
     /// Replay all 256 merges from a starting leaf-slot value up to the root.
+    ///
+    /// The walk itself is the single length check: it consumes exactly one
+    /// carried hash per non-empty bitmap bit, erroring on shortfall during
+    /// the fold and on leftovers after it.
     fn compute_root(&self, key: &Hash, leaf_value: Hash) -> Result<Hash, VerifyError> {
-        // Fail fast before hashing anything: the bitmap dictates exactly how
-        // many sibling hashes the walk consumes.
-        let expected = usize::from(self.collapsed.present_count());
-        if self.hashes.len() < expected {
-            return Err(VerifyError::TooFewSiblings);
-        }
-        if self.hashes.len() > expected {
-            return Err(VerifyError::TooManySiblings);
-        }
-
         let mut siblings = self.hashes.iter();
         let mut candidate = leaf_value;
 
@@ -213,22 +207,7 @@ mod tests {
     use super::*;
     use arbtest::arbtest;
 
-    fn build_tree(num_leaves: u32) -> (Smt, Vec<(Hash, Hash)>) {
-        let mut smt = Smt::new();
-        let pairs = (0..num_leaves)
-            .map(|i| {
-                (
-                    Hash::digest(&i.to_le_bytes()),
-                    Hash::digest(&u64::from(i + 1).to_le_bytes()),
-                )
-            })
-            .collect::<Vec<_>>();
-        for (key, value) in &pairs {
-            smt.insert(key, value).unwrap();
-        }
-
-        (smt, pairs)
-    }
+    use crate::test_util::build_tree;
 
     #[test]
     fn test_empty_tree_proves_non_inclusion_of_any_key() {

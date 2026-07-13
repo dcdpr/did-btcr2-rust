@@ -75,12 +75,6 @@ impl Bitmap {
         self.0[byte] &= !mask;
     }
 
-    /// The number of levels with a real sibling — the expected length of the
-    /// proof's `hashes` list.
-    pub(crate) fn present_count(&self) -> u16 {
-        self.0.iter().map(|byte| byte.count_zeros() as u16).sum()
-    }
-
     /// Flip the bit for the merge at `depth` (test-only: used to construct
     /// tampered and re-encoded proofs).
     #[cfg(test)]
@@ -131,10 +125,15 @@ mod tests {
         );
     }
 
+    /// The number of levels marked present, per the accessor under test.
+    fn present_count(bitmap: &Bitmap) -> usize {
+        (0..KEY_BITS).filter(|&d| !bitmap.is_empty_at(d)).count()
+    }
+
     #[test]
     fn test_bitmap_set_and_count() {
         let mut bitmap = Bitmap::ALL_EMPTY;
-        assert_eq!(bitmap.present_count(), 0);
+        assert_eq!(present_count(&bitmap), 0);
         assert!(bitmap.is_empty_at(0));
         assert!(bitmap.is_empty_at(255));
 
@@ -145,7 +144,7 @@ mod tests {
         // Idempotent.
         bitmap.set_present(255);
 
-        assert_eq!(bitmap.present_count(), 4);
+        assert_eq!(present_count(&bitmap), 4);
         assert!(!bitmap.is_empty_at(0));
         assert!(bitmap.is_empty_at(1));
         assert!(!bitmap.is_empty_at(7));

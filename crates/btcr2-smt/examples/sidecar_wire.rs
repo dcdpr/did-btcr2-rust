@@ -15,6 +15,7 @@
 //! ```
 
 use btcr2_smt::{Cohort, Hash, Nonce, ProofStore, SignalProof, Strategy};
+use data_encoding::HEXLOWER;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fixed inputs so the output is stable across runs and machines.
@@ -42,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The root travels in the beacon signal, not in any proof. Shown in
         // both encodings because the spec's normative text says base64url
         // while its examples use hex (flagged ambiguity).
-        println!("root (hex):       {}", hex::encode(root.as_bytes()));
+        println!("root (hex):       {}", HEXLOWER.encode(root.as_bytes()));
         println!("root (base64url): {}\n", serde_json::to_string(&root)?);
 
         for (name, key) in [("alice (update)", &alice), ("bob (no update)", &bob)] {

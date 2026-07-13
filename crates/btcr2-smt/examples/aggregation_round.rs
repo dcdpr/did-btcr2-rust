@@ -8,6 +8,7 @@
 //! ```
 
 use btcr2_smt::{Cohort, Hash, NoUpdateProof, Nonce, SignalProof, Strategy};
+use data_encoding::HEXLOWER;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     for strategy in [Strategy::NonceAlwaysInsert, Strategy::BitmapNonInclusion] {
@@ -63,7 +64,7 @@ fn run_round(strategy: Strategy) -> Result<(), Box<dyn std::error::Error>> {
 
     // The only thing that reaches the chain: 32 bytes in the beacon signal.
     let root = cohort.root();
-    println!("published root: {}", hex::encode(root.as_bytes()));
+    println!("published root: {}", HEXLOWER.encode(root.as_bytes()));
 
     // Each member receives their proof from the aggregator.
     let alice_proof = cohort.prove(&alice)?;

@@ -10,7 +10,6 @@ keywords = ["did", "sparse-merkle-tree", "merkle-proof"]
 
 [dependencies]
 data-encoding = "2"
-hex = "0.4"
 onlyerror = "0.1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

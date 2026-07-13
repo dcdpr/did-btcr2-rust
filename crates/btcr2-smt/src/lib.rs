@@ -187,3 +187,29 @@ pub use proof::{Proof, VerifyError};
 pub use store::{ProofStore, StoreError};
 pub use strategy::{Cohort, CohortError, NoUpdateProof, Nonce, SignalProof, Strategy, UpdateProof};
 pub use tree::Smt;
+
+#[cfg(test)]
+pub(crate) mod test_util {
+    use crate::{Hash, Smt};
+
+    /// The shared cohort-shaped test fixture: `num_leaves` leaves keyed
+    /// `digest(i)` with values `digest(i + 1)`. Test modules share one
+    /// definition so they keep exercising the same tree shapes if the
+    /// keying ever changes (e.g. to match shared conformance vectors).
+    pub(crate) fn build_tree(num_leaves: u32) -> (Smt, Vec<(Hash, Hash)>) {
+        let mut smt = Smt::new();
+        let pairs = (0..num_leaves)
+            .map(|i| {
+                (
+                    Hash::digest(&i.to_le_bytes()),
+                    Hash::digest(&u64::from(i + 1).to_le_bytes()),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (key, value) in &pairs {
+            smt.insert(key, value).unwrap();
+        }
+
+        (smt, pairs)
+    }
+}

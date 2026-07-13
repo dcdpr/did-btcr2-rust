@@ -42,8 +42,8 @@ pub enum StoreError {
 
 /// A compact, serializable snapshot of a full tree: its leaves and its root.
 ///
-/// Build one with [`ProofStore::from_smt`] (or [`From<&Smt>`]); recover a
-/// proof-producing [`Smt`] with [`ProofStore::hydrate`].
+/// Build one with [`ProofStore::from_smt`]; recover a proof-producing
+/// [`Smt`] with [`ProofStore::hydrate`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofStore {
     root: Hash,
@@ -90,27 +90,12 @@ impl ProofStore {
     }
 }
 
-impl From<&Smt> for ProofStore {
-    fn from(smt: &Smt) -> Self {
-        Self::from_smt(smt)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn build_tree(num_leaves: u32) -> Smt {
-        let mut smt = Smt::new();
-        for i in 0..num_leaves {
-            smt.insert(
-                &Hash::digest(&i.to_le_bytes()),
-                &Hash::digest(&u64::from(i + 1).to_le_bytes()),
-            )
-            .unwrap();
-        }
-
-        smt
+        crate::test_util::build_tree(num_leaves).0
     }
 
     #[test]

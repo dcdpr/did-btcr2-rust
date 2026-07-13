@@ -183,6 +183,7 @@ pub(crate) fn merge_at(position_bit: bool, candidate: &Hash, sibling: &Hash) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_encoding::HEXLOWER;
 
     #[test]
     fn test_try_from_lengths() {
@@ -196,7 +197,7 @@ mod tests {
     fn test_digest_known_vector() {
         // SHA-256 of the empty string.
         let expected = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        assert_eq!(hex::encode(Hash::digest(b"").as_bytes()), expected);
+        assert_eq!(HEXLOWER.encode(Hash::digest(b"").as_bytes()), expected);
     }
 
     #[test]
@@ -204,7 +205,7 @@ mod tests {
         // SHA-256 of 64 zero bytes.
         let expected = "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b";
         let actual = hash_concat(&Hash::ZERO, &Hash::ZERO);
-        assert_eq!(hex::encode(actual.as_bytes()), expected);
+        assert_eq!(HEXLOWER.encode(actual.as_bytes()), expected);
     }
 
     #[test]
