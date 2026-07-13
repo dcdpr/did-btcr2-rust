@@ -1,0 +1,50 @@
+● Done — 10 of the 11 TODOs are fixed and their files deleted; only the genuine design question remains. Three commits, each fully gated (63 tests + doctest, clippy --all-targets -D warnings, fmt, rustdoc, examples asserting clean):
+
+  - 47ed7ca9 — wire hardening. deny_unknown_fields on every wire type (the spec's flat {id, nonce, updateId, ...} object now fails to parse instead of silently dropping fields — including a smuggled root), and Strategy tags joined the camelCase convention with the exact strings pinned
+  by test before any snapshot gets persisted.
+  - 9b266555 — single definitions for the agreement-critical primitives. bytes32_newtype! for the Hash/Bitmap/Nonce surface (the wire encoding is now a one-line edit), bit_pos() as the one statement of bit numbering (the tamper tests now route through it too),
+  merge_at()/empty_sibling_at() shared by prover hoist and verifier walk so a left/right or off-by-one divergence between the two sides is impossible by construction, and Smt::step() as the one divergence classifier consumed by get/insert_rec/prove — prove shrank to a simple fold over
+  it. Behavior-neutral, pinned by the existing suites.
+  - 238d19cb — pre-publication cleanup. hex dependency dropped (data-encoding covers it), the dead double length-check in compute_root removed along with the now-unused present_count, insert returns () (nothing used the root it returned), num_leaves replaced by the
+  arena-invariant-derived len(), the duplicate ProofStore constructor gone, and one shared test_util::build_tree fixture.
+
+  What's left is exactly one file: TODO-SMT-COHORT-REPLAY-RECOVERY.md — the snapshot-only vs. idempotent-replay crash-recovery question, which should be decided alongside the real aggregator service's journaling design rather than now. Branch ends at 238d19cb; working tree clean except
+  the pre-existing test-suite pointer and that one TODO file (still uncommitted, per your earlier call).
+
+  One small bonus from the sweep: the review's original claim that the fail-fast length check was "provably dead" turned out true in both directions — removing it changed no test outcomes, and the walk's own checks still produce the same typed errors the failure-mode tests assert.
+
+✻ Churned for 20m 3s
+
+❯ it has been a few days since I interacted with you here in this terminal. can you remind me what we were doing, what tasks you recently finished, and where we planned to go from here? if no plans, what do you suggest I should do now?                                                    
+
+● Here's where things stand.
+
+  What we were doing
+
+  Finishing Jay's dormant SMT research (experiment/smt-sim) into a merge-ready library crate. That's done: crates/btcr2-smt lives on feat/smt-library in the did-btcr2-rust submodule — 21 commits ending at 238d19cb, with experiment/smt-sim untouched as the archive.
+
+  What got finished, in order
+
+  1. The crate itself — level-committed SMT (the sound 256-merge construction), both non-inclusion strategies side by side (NonceAlwaysInsert / BitmapNonInclusion, switchable per Cohort), proof store, Mermaid rendering, full docs pinning every construction choice against the spec's
+  three conflicting chapters, plus three runnable examples (aggregation_round, strategy_costs, sidecar_wire).
+  2. The headline security finding — the spec appendix's pass-through model is unsound (forged non-inclusion + aggregator equivocation), which reverses the external review's C1 recommendation. Written up as QUESTIONS.txt item 14 for Bryan and the Java implementor, with item 13 marked
+  answered-by-implementation.
+  3. Independent code review (8 finder angles, per-candidate verification) → 10 findings, all fixed: canonical proof form (proofs now have exactly one verifying encoding), the update_hash() verify-bypass removed, zero-hash reserved end to end, per-round nonce uniqueness, verify_under
+  for pinning a round's strategy, serializable Cohort (full aggregator snapshot), hoist caching + bulk build (~2.5× fewer hashes; the test suite itself got faster), restored adversarial test coverage, two convention fixes.
+  4. The review's 11 minor cut candidates → written as TODO-SMT-*.md files, then 10 of them fixed in three more commits (strict wire parsing, camelCase strategy tags, four single-source-of-truth refactors, hex dep dropped, dead checks removed, API slimming, shared test fixture). README
+  has a "Design decisions and tradeoffs" section for future readers.
+
+  Current state: 63 tests + doctest green, clippy/fmt/rustdoc clean. Loose ends: one open TODO file (TODO-SMT-COHORT-REPLAY-RECOVERY.md, uncommitted — a design question about crash recovery, deliberately deferred to the aggregator-service milestone), the pre-existing test-suite pointer
+  diff, and the parent repo's submodule pointer deliberately not committed (the branch forked from old main; the pointer should only move at merge time).
+
+  Where to go from here — my suggestions, in priority order
+
+  1. Take item 14 to the team. It's the highest-leverage pending action: the unsoundness argument gates the C1 spec fix direction and the M2 SMT phase, and it's currently only in your gitignored QUESTIONS.txt. Send it to Bryan and the Java implementor along with the sidecar_wire output
+  (concrete bytes beat prose for the encoding discussion). Ideally also have someone — Gemini, Bryan, anyone who didn't build this — try to refute the argument; that was the one review the code hasn't had.
+  2. Decide the branch's path to main. feat/smt-library is based on 2025-era main, pre-rename. The crate is self-contained under crates/btcr2-smt/, so a rebase onto current main should conflict only on the workspace lockfile and the smt-sim removal — but it crosses the btc1→btcr2 rename
+  era, so budget a careful pass. Doing it soon keeps the gap from growing; alternatively park it until the M2 SMT phase plans, since nothing consumes the crate yet.
+  3. Push the branch (you push manually) — 21 commits of finished work currently exist only on this disk.
+  4. Small housekeeping calls when convenient: whether to commit or gitignore the remaining TODO file, and whether the strategy_costs CSV should become a short written comparison to seed the eventual strategy decision.
+
+  If you only do one thing today, do #1 — everything else keeps, but the spec discussion is what other people are blocked on.
+
