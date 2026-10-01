@@ -9,6 +9,7 @@
 use crate::fixture::CapturedSignal;
 use crate::targets::VectorTarget;
 use did_btcr2::Update;
+use did_btcr2::beacon::BeaconSpend;
 use esploda::bitcoin::{
     Address, address::NetworkUnchecked, opcodes::all::OP_RETURN, script::Instruction,
 };
@@ -64,6 +65,23 @@ pub enum ValidateError {
         height: u32,
         /// The set's `recordedTip`.
         recorded_tip: u32,
+    },
+
+    /// A transaction at a captured address has an announcement's last output,
+    /// but whether it spends from that address cannot be decided: an input
+    /// other than a coinbase input came without its prevout, and no supplied
+    /// prevout is locked to the address. The resolver refuses such a history,
+    /// so a fixture built from it could not be replayed.
+    #[error(
+        "{vector}: transaction {txid} at address {address} announces a signal, but an input came without its prevout and no supplied prevout is locked to the address, so whether it spends from the address cannot be decided — check that the endpoint the capture ran against returns `prevout` on every input"
+    )]
+    UndecidableAnnouncement {
+        /// The vector being captured.
+        vector: String,
+        /// The address whose body carried the transaction.
+        address: String,
+        /// The transaction that cannot be judged.
+        txid: String,
     },
 
     /// An announcement at a captured address is still in the mempool.
@@ -195,7 +213,8 @@ struct ScannedSignal {
 /// A body that does not parse as an Esplora transaction list contributes nothing
 /// rather than failing, because a caller runs [`assert_bodies_parse`] first,
 /// which reports the address; a caller using this function alone gets what
-/// could be read.
+/// could be read. Likewise a transaction whose spend a missing prevout leaves
+/// undecided is not counted; [`assert_announcements_decidable`] reports it.
 pub fn scan_signals(
     addresses: &BTreeMap<String, Vec<Value>>,
     wanted: &[[u8; 32]],
@@ -323,6 +342,44 @@ pub fn assert_bodies_parse(
     Ok(())
 }
 
+/// Require every transaction at a captured address whose last output is an
+/// announcement to be decidable: some supplied prevout is locked to the
+/// address, or every input other than a coinbase input carries one. Names the
+/// address and transaction of the first that is not.
+///
+/// The resolver refuses a history holding such a transaction
+/// ([`did_btcr2::resolver::Error::MissingPrevout`]), so it is refused here
+/// with the same classifier, [`did_btcr2::beacon::classify_spend`], before
+/// anything scans for announcements: [`scan_all`] and [`validate_signals`]
+/// count only a transaction that spends, and would otherwise pass over one
+/// that might. A body that does not parse, or an address key that does not
+/// parse, is skipped; [`assert_bodies_parse`] reports the first.
+pub fn assert_announcements_decidable(
+    vector: &str,
+    addresses: &BTreeMap<String, Vec<Value>>,
+) -> Result<(), ValidateError> {
+    for (address, body) in addresses {
+        let Some(beacon) = parse_address(address) else {
+            continue;
+        };
+        let Ok(txs) = parse_body(body) else {
+            continue;
+        };
+        for tx in txs {
+            if announced_hash(&tx).is_some()
+                && did_btcr2::beacon::classify_spend(&tx, &beacon) == BeaconSpend::Undecidable
+            {
+                return Err(ValidateError::UndecidableAnnouncement {
+                    vector: vector.to_string(),
+                    address: address.clone(),
+                    txid: tx.txid.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A confirmed announcement found in a captured body.
 struct OnChainSignal {
     /// Every captured address the transaction spends from.
@@ -354,8 +411,10 @@ pub fn validate_signals(
     let vector = &target.id;
     let signals = &target.signals;
 
-    // 1. Every recorded body is an Esplora transaction list.
+    // 1. Every recorded body is an Esplora transaction list, and every
+    //    announcement-shaped transaction in it can be judged a spend or not.
     assert_bodies_parse(vector, addresses)?;
+    assert_announcements_decidable(vector, addresses)?;
 
     // 2. Every announcement at a captured address is confirmed at or below
     //    recordedTip. An announcement is the resolver's own signal rule
@@ -800,6 +859,89 @@ mod tests {
         let signals = scan_signals(&at_spender, &hashes);
         assert_eq!(signals.len(), 1);
         assert_eq!(signals[0].address, OTHER);
+    }
+
+    #[test]
+    fn the_decidability_gate_refuses_an_announcement_whose_beacon_prevout_was_left_out() {
+        let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
+        let mut stripped = tx(
+            &[op_return(hashes[0])],
+            0xa4,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        stripped["vin"][0]["prevout"] = Value::Null;
+        let addresses = bodies(&[(BEACON, vec![stripped])]);
+
+        let error = assert_announcements_decidable("signet/k1/qyp5h7kz", &addresses)
+            .expect_err("a spend that cannot be judged is refused");
+        assert!(
+            matches!(
+                &error,
+                ValidateError::UndecidableAnnouncement { txid, address, .. }
+                    if *txid == "a4".repeat(32) && address == BEACON
+            ),
+            "got: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("signet/k1/qyp5h7kz") && message.contains("prevout"),
+            "names the set and the cause: {message}"
+        );
+        assert!(
+            scan_signals(&addresses, &hashes).is_empty(),
+            "the scan does not count a transaction it cannot judge"
+        );
+    }
+
+    #[test]
+    fn the_decidability_gate_passes_what_the_resolver_can_judge() {
+        let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
+        // A payment whose last output is no announcement, prevout left out.
+        let mut payment = tx(
+            &["0014abababababababababababababababababababab".to_string()],
+            0xa5,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        payment["vin"][0]["prevout"] = Value::Null;
+        // An announcement whose only input is a coinbase input.
+        let mut coinbase = tx(
+            &[op_return(hashes[0])],
+            0xa6,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        coinbase["vin"] = json!([{
+            "txid": "00".repeat(32),
+            "vout": 4_294_967_295u32,
+            "is_coinbase": true,
+            "scriptsig": "03a0bb0d",
+            "sequence": 4_294_967_295u32,
+            "prevout": null,
+        }]);
+        // An announcement spending from the beacon beside an input whose
+        // prevout was left out.
+        let mut spend = tx(
+            &[op_return(hashes[0])],
+            0xa7,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        let mut extra = spend["vin"][0].clone();
+        extra["vout"] = json!(1);
+        extra["prevout"] = Value::Null;
+        spend["vin"]
+            .as_array_mut()
+            .expect("vin is a list")
+            .insert(0, extra);
+        let addresses = bodies(&[(BEACON, vec![payment, coinbase, spend])]);
+
+        assert_announcements_decidable("v", &addresses)
+            .expect("every transaction here can be judged");
+        let signals = scan_signals(&addresses, &hashes);
+        assert_eq!(signals.len(), 1, "only the spend is an announcement");
+        assert_eq!(signals[0].txid, "a7".repeat(32));
     }
 
     /// A 64-hex txid filled with `seed`.

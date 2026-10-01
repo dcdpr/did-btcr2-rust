@@ -2721,6 +2721,83 @@ mod tests {
             set.cleanup();
         }
 
+        /// The capture's announcement gate and the live resolve judge a
+        /// transaction whose prevouts were left out the same way, through the
+        /// same classifier: both refuse an announcement whose spend from the
+        /// beacon cannot be decided, and both accept one whose supplied
+        /// prevout decides it, whatever the other inputs carry.
+        #[test]
+        fn the_capture_gate_and_the_resolver_agree_on_a_missing_prevout() {
+            // `true`: the beacon input's own prevout is left out, so no
+            // supplied prevout decides the spend. `false`: a second input's
+            // prevout is left out and the beacon input's still decides it.
+            for strip_beacon_input in [true, false] {
+                let case = if strip_beacon_input {
+                    "the beacon input's prevout left out"
+                } else {
+                    "another input's prevout left out"
+                };
+                let decidable = !strip_beacon_input;
+                let set = ScratchSet::new(Network::Signet, "signet", "prevout-parity");
+                let mut body = tx(
+                    &txid(1),
+                    op_return(set.update_hash),
+                    ANNOUNCED_AT,
+                    &set.beacon,
+                );
+                if strip_beacon_input {
+                    body["vin"][0]["prevout"] = Value::Null;
+                } else {
+                    let mut extra = body["vin"][0].clone();
+                    extra["vout"] = json!(1);
+                    extra["prevout"] = Value::Null;
+                    body["vin"]
+                        .as_array_mut()
+                        .expect("vin is a list")
+                        .push(extra);
+                }
+                set.indexer.history(&set.beacon, vec![body.clone()]);
+                let bodies = BTreeMap::from([(set.beacon.clone(), vec![body])]);
+
+                let gate = validate::validate_signals(&set.target(), &bodies);
+                let capture = set.capture();
+                if decidable {
+                    assert_eq!(
+                        gate.unwrap_or_else(|e| panic!("{case}: the gate accepts: {e}"))
+                            .len(),
+                        1,
+                        "{case}"
+                    );
+                    capture.unwrap_or_else(|e| panic!("{case}: the resolve accepts: {e}"));
+                } else {
+                    let gate = gate.expect_err("the gate refuses");
+                    assert!(
+                        matches!(
+                            &gate,
+                            ValidateError::UndecidableAnnouncement { txid: t, address, .. }
+                                if *t == txid(1) && *address == set.beacon
+                        ),
+                        "{case}: got {gate:?}"
+                    );
+                    let capture = capture.expect_err("the resolve refuses");
+                    assert!(
+                        matches!(
+                            &capture,
+                            CaptureError::ResolveFailed {
+                                source: did_btcr2_client::Error::Resolver(
+                                    did_btcr2::resolver::Error::MissingPrevout { txid: t, .. }
+                                ),
+                                ..
+                            } if t.to_string() == txid(1)
+                        ),
+                        "{case}: got {capture:?}"
+                    );
+                    assert!(set.files_written().is_empty(), "{case}: nothing is written");
+                }
+                set.cleanup();
+            }
+        }
+
         /// A resolve that returns a document other than the stated one, with a
         /// recording missing a recorded announcement, is an outcome mismatch:
         /// the signals gate does not run before the document is judged.
