@@ -1,7 +1,7 @@
 #![warn(clippy::unwrap_used)]
 //! Panic-sweep policy: test code is exempted via clippy.toml.
 
-use crate::beacon::BeaconType;
+use crate::beacon::{BeaconSpend, BeaconType};
 use crate::canonical_hash::CanonicalHash as _;
 use crate::document::{
     AnnouncingBlock, InitialDocument, ResolutionOptions, ResolutionResult, SidecarData,
@@ -83,6 +83,26 @@ pub enum Error {
         /// The address the supplied history was keyed by.
         address: String,
     },
+
+    /// A transaction in a beacon's history has the shape of a beacon signal
+    /// (its last output is `OP_RETURN <32 bytes>`), none of its supplied
+    /// prevouts is locked to the beacon address, and at least one input that
+    /// is not a coinbase input came without its prevout. Whether it spends
+    /// from the beacon (resolve.md:132) cannot be decided, and treating it as
+    /// no signal could silently resolve to an older document. A driver
+    /// precondition, not a spec error: every history transaction must carry
+    /// each input's `prevout`.
+    #[error(
+        "transaction {txid} in the history of beacon {address} has the shape of a beacon \
+         signal, but an input came without its prevout, so whether it spends from the \
+         beacon cannot be decided"
+    )]
+    MissingPrevout {
+        /// Transaction id of the transaction that cannot be judged.
+        txid: Txid,
+        /// The beacon address whose history carried it.
+        address: String,
+    },
 }
 
 /// Problem details for the spec-level outcomes of a walk; `None` for a driver
@@ -108,7 +128,8 @@ impl ProblemDetails for Error {
             Error::Btcr2Error(e) => e.details(),
             Error::MissingBlockMediantime { .. }
             | Error::MissingChainTip { .. }
-            | Error::UnrequestedBeaconHistory { .. } => None,
+            | Error::UnrequestedBeaconHistory { .. }
+            | Error::MissingPrevout { .. } => None,
         }
     }
 }
@@ -690,14 +711,6 @@ impl Resolver {
             let beacon_type = beacon.ty;
             let beacon_address = beacon.address().clone();
             for tx in txs {
-                // resolve.md:132: a Beacon Signal is a transaction that spends from the
-                // Beacon Address. Anything else in the address history (a payment to the
-                // beacon, a change output from another address) is not a signal, whatever
-                // its last output holds. Checked first, so such a transaction never reaches
-                // the chain-tip check either.
-                if !crate::beacon::spends_from(&tx, &beacon_address) {
-                    continue;
-                }
                 // Spec MANDATES the last output (resolve.md:133 + terminology.md:221: Signal
                 // Bytes live in the LAST output). Do not scan all outputs — that would be
                 // non-conformant. Real-world OP_RETURN+change handling is tracked as a
@@ -728,6 +741,27 @@ impl Resolver {
                     continue;
                 };
                 let signal_bytes = Sha256Hash::from(signal_arr);
+
+                // resolve.md:132: a Beacon Signal is a transaction that spends from the
+                // Beacon Address. Anything else in the address history (a payment to the
+                // beacon, a change output from another address) is not a signal, whatever
+                // its last output holds. Judged before the status, so such a transaction
+                // never reaches the chain-tip check either. A transaction whose spend
+                // cannot be judged because the driver left out a prevout is refused
+                // rather than skipped: skipping it could drop a real update and return an
+                // older document. Only a signal-shaped transaction is judged, so a history
+                // entry that could never be a signal is skipped above whatever its
+                // prevouts.
+                match crate::beacon::classify_spend(&tx, &beacon_address) {
+                    BeaconSpend::Spends => {}
+                    BeaconSpend::DoesNotSpend => continue,
+                    BeaconSpend::Undecidable => {
+                        return Err(Error::MissingPrevout {
+                            txid: tx.txid,
+                            address: address.clone(),
+                        });
+                    }
+                }
 
                 let (block_time, block_height, block_hash) = match tx.status {
                     // resolve.md "Find Beacon Signals": "Unconfirmed mempool
@@ -1045,8 +1079,9 @@ impl Resolver<WaitingForResponses> {
     /// it, with `prevout` on every input (see [`ResolverState::Requests`]);
     /// the resolver cannot tell a truncated page from a short history. The
     /// history may be passed unfiltered: the resolver keeps only the
-    /// transactions that spend from the beacon, and a transaction whose inputs
-    /// carry no `prevout` is never a signal. A requested address absent from
+    /// transactions that spend from the beacon, and refuses a signal-shaped
+    /// transaction whose spend a missing `prevout` leaves undecided
+    /// ([`Error::MissingPrevout`]). A requested address absent from
     /// the map is an empty history. Any other key — an address the document
     /// declares no beacon at, or a beacon an earlier round already scanned —
     /// was not requested in this round, and the next [`Resolver::resolve`]
@@ -1120,9 +1155,12 @@ pub enum ResolverState {
     /// the first page an indexer serves. The driver need not filter it: the
     /// resolver keeps only the transactions that spend from the beacon
     /// (resolve.md:132), so a payment to the beacon or a change output from
-    /// another address is ignored. A transaction whose inputs carry no
-    /// `prevout` is never a signal, so a driver that strips prevouts hides
-    /// every signal. Esplora answers `/txs` with the first 25
+    /// another address is ignored. Telling the two apart needs each input's
+    /// `prevout`: a transaction whose last output has the shape of a signal,
+    /// none of whose supplied prevouts is locked to the beacon, and which has
+    /// an input other than a coinbase input without a `prevout`, is refused as
+    /// [`Error::MissingPrevout`] rather than skipped, because the missing
+    /// prevout could be the spend from the beacon. Esplora answers `/txs` with the first 25
     /// confirmed transactions and pages the rest on
     /// `/txs/chain/{last_seen_txid}`; a driver that fed back a single page
     /// would hide the oldest announcements from the resolver, which would
@@ -10139,56 +10177,183 @@ mod tests {
         );
     }
 
-    /// An input whose prevout is absent (a driver that stripped it) or a
-    /// coinbase input shows nothing being spent from the beacon, so a
-    /// signal-shaped transaction whose only input is one of those is not a
-    /// Beacon Signal.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
-    #[test]
-    fn an_input_without_a_prevout_does_not_make_a_beacon_signal() {
-        let (initial, _update_v2, _update_v3) = chained_two_updates();
-        // The beacon's own outpoint with the prevout stripped: only the
-        // prevout could show the input spends from the beacon.
-        let stripped = {
-            let mut input = beacon_input(&chain_first_beacon(&initial));
-            input["prevout"] = serde_json::Value::Null;
-            input
-        };
-        let coinbase = serde_json::json!({
+    /// `beacon_input(address)` with its prevout left out, as a driver that
+    /// strips prevouts serves it.
+    fn stripped_beacon_input(address: &str) -> serde_json::Value {
+        let mut input = beacon_input(address);
+        input["prevout"] = serde_json::Value::Null;
+        input
+    }
+
+    /// A coinbase input: the null outpoint (all-zero txid, index
+    /// `0xffff_ffff`) and no prevout.
+    fn coinbase_input() -> serde_json::Value {
+        serde_json::json!({
             "txid": "00".repeat(32),
             "vout": 4294967295u32,
             "scriptsig": "03a0bb0d",
             "sequence": 4294967295u32,
             "is_coinbase": true,
             "prevout": null,
-        });
+        })
+    }
 
-        for (case, input, seed) in [
-            ("null prevout", stripped, 0xf6u8),
-            ("coinbase", coinbase, 0xf7),
+    /// Resolve the chained document with `update_v2` in the sidecar, serving
+    /// `txs` as the history of its first beacon and nothing at the others.
+    /// The map is built by hand, so a transaction that does not spend from
+    /// the first beacon reaches the resolver as it is.
+    fn resolve_first_beacon_history(
+        initial: InitialDocument,
+        update_v2: Update,
+        txs: Vec<Transaction>,
+    ) -> Result<ResolutionResult, Error> {
+        let addresses = chain_beacon_addresses(&initial);
+        let mut served: Vec<(&str, Vec<Transaction>)> = vec![(addresses[0].as_str(), txs)];
+        served.extend(addresses[1..].iter().map(|a| (a.as_str(), Vec::new())));
+        let fixture = capture_fixture(served);
+        let sidecar = SidecarData::new(None, vec![update_v2], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        drive_capture_rounds(resolver, &fixture, "test/prevout").0
+    }
+
+    /// A coinbase input has no prevout by nature and spends nothing, so a
+    /// signal-shaped transaction whose only input is a coinbase input is not
+    /// a Beacon Signal, and its missing prevout is not a driver error.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_coinbase_input_does_not_make_a_beacon_signal() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let tx = synthetic_tx(
+            &"f7".repeat(32),
+            vec![coinbase_input()],
+            &[signal_script(update_v2.hash())],
+            confirmed_status(200, 1_700_000_000),
+        );
+        let result = resolve_first_beacon_history(initial, update_v2, vec![tx])
+            .expect("a coinbase input is not a missing prevout");
+        assert_eq!(
+            u64::from(result.document_metadata.version_id),
+            1,
+            "the transaction is not a Beacon Signal"
+        );
+    }
+
+    /// A real announcement whose beacon input came without its prevout cannot
+    /// be judged: the missing prevout is the one that spends from the beacon.
+    /// Skipping it would resolve to the genesis document while the chain
+    /// holds an update, so the resolver refuses the history and names the
+    /// transaction.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error() {
+        let (initial, _update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let other = chain_beacon_addresses(&initial)[1].clone();
+        let txid = "f6".repeat(32);
+        // Alone, and beside a supplied prevout locked elsewhere: neither
+        // settles whether the transaction spends from the beacon.
+        for (case, vin) in [
+            (
+                "stripped beacon input",
+                vec![stripped_beacon_input(&beacon)],
+            ),
+            (
+                "stripped input beside a foreign one",
+                vec![beacon_input(&other), stripped_beacon_input(&beacon)],
+            ),
         ] {
             let (initial, update_v2, _update_v3) = chained_two_updates();
             let tx = synthetic_tx(
-                &format!("{seed:02x}").repeat(32),
-                vec![input],
+                &txid,
+                vin,
                 &[signal_script(update_v2.hash())],
                 confirmed_status(200, 1_700_000_000),
             );
-            let sidecar = SidecarData::new(None, vec![update_v2], None, None);
-            let options = ResolutionOptions {
-                sidecar_data: Some(sidecar),
-                ..test_options()
-            };
-            let resolver = Resolver::new(initial, options).expect("the options are valid");
-            let result = try_drive_to_resolved(resolver, vec![tx])
-                .unwrap_or_else(|e| panic!("{case}: resolves without the signal: {e}"));
-            assert_eq!(
-                u64::from(result.document_metadata.version_id),
-                1,
-                "{case}: the transaction is not a Beacon Signal"
+            let err = resolve_first_beacon_history(initial, update_v2, vec![tx])
+                .expect_err("a transaction that cannot be judged is refused");
+            assert!(
+                matches!(
+                    &err,
+                    Error::MissingPrevout { txid: t, address }
+                        if t.to_string() == txid && *address == beacon
+                ),
+                "{case}: expected MissingPrevout naming the transaction and beacon, got {err:?}"
+            );
+            assert!(
+                err.details().is_none(),
+                "{case}: a driver precondition carries no problem details"
             );
         }
+    }
+
+    /// A missing prevout does not matter once another supplied prevout shows
+    /// the transaction spends from the beacon: it is a signal and applies.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let other = chain_beacon_addresses(&initial)[1].clone();
+        let mut spend = beacon_input(&beacon);
+        spend["vout"] = serde_json::json!(1);
+        let tx = synthetic_tx(
+            &"f5".repeat(32),
+            vec![stripped_beacon_input(&other), spend],
+            &[signal_script(update_v2.hash())],
+            confirmed_status(200, 1_700_000_000),
+        );
+        let result = resolve_first_beacon_history(initial, update_v2, vec![tx])
+            .expect("the supplied beacon prevout decides the spend");
+        assert_eq!(u64::from(result.document_metadata.version_id), 2);
+    }
+
+    /// A signal-shaped transaction whose prevouts are all supplied and none
+    /// locked to the beacon is a payment to it, not a signal: skipped, not an
+    /// error.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_signal_shaped_payment_with_every_prevout_supplied_is_skipped() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let other = chain_beacon_addresses(&initial)[1].clone();
+        let tx = synthetic_tx(
+            &"f4".repeat(32),
+            vec![beacon_input(&other)],
+            &[signal_script(update_v2.hash())],
+            confirmed_status(200, 1_700_000_000),
+        );
+        let result = resolve_first_beacon_history(initial, update_v2, vec![tx])
+            .expect("a payment to the beacon is not a signal");
+        assert_eq!(u64::from(result.document_metadata.version_id), 1);
+    }
+
+    /// Only a signal-shaped transaction is judged. A history entry whose last
+    /// output could never be a signal is skipped whatever its prevouts, so a
+    /// driver that strips them from such an entry does not fail the
+    /// resolution, and the real announcement beside it still applies.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132-133.
+    #[test]
+    fn a_non_signal_history_entry_without_prevouts_is_not_an_error() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let payment = synthetic_tx(
+            &"f3".repeat(32),
+            vec![stripped_beacon_input(&beacon)],
+            &[script_hex(&beacon)],
+            confirmed_status(150, 1_699_000_000),
+        );
+        let signal = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf2, &beacon);
+        let result = resolve_first_beacon_history(initial, update_v2, vec![payment, signal])
+            .expect("a non-signal entry is skipped whatever its prevouts");
+        assert_eq!(u64::from(result.document_metadata.version_id), 2);
     }
 
     /// One transaction spending from two declared beacons is a Beacon Signal

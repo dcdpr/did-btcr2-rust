@@ -6,6 +6,7 @@
 //! and the replay harness later serves them back keyed by the same address the
 //! resolver asked about.
 
+use did_btcr2::beacon::BeaconSpend;
 use did_btcr2_client::{BtcTransport, TransportError};
 use esploda::bitcoin::{Address, address::NetworkUnchecked};
 use esploda::esplora::Transaction;
@@ -196,7 +197,10 @@ impl<T: BtcTransport> BtcTransport for RecordingTransport<T> {
 /// address is not an announcement there, whatever its outputs, and an address
 /// key that does not parse, or a body that does not parse as an Esplora
 /// transaction, carries none (the capture's parse gate reports bad bodies).
-/// Over a
+/// A transaction with an announcement's last output whose spend cannot be
+/// judged, because an input other than a coinbase input came without its
+/// prevout and no supplied prevout is locked to the address, is refused as
+/// [`TransportError::Malformed`], the way the resolver refuses it. Over a
 /// [`RecordingTransport`] the bodies land in the recording's `blocks`, so a
 /// fixture carries each announcement's `mediantime` whether or not the
 /// resolve that produced it happened to ask: a replay under a `versionTime`
@@ -219,19 +223,31 @@ pub fn capture_announcement_blocks<T: BtcTransport>(
                 .and_then(|vout| vout.last())
                 .and_then(|out| out["scriptpubkey"].as_str())
                 .is_some_and(is_announcement_script);
+            if !announces {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_value::<Transaction>(tx.clone()) else {
+                continue;
+            };
+            match did_btcr2::beacon::classify_spend(&parsed, &beacon) {
+                BeaconSpend::Spends => {}
+                BeaconSpend::DoesNotSpend => continue,
+                BeaconSpend::Undecidable => {
+                    return Err(TransportError::Malformed(format!(
+                        "transaction {} in the history of {address} announces a signal, but an \
+                         input came without its prevout and no supplied prevout is locked to \
+                         the address, so whether it spends from the address cannot be decided \
+                         — the resolver refuses such a history; check that the endpoint \
+                         returns `prevout` on every input",
+                        parsed.txid
+                    )));
+                }
+            }
             let confirmed = tx["status"]["confirmed"].as_bool() == Some(true);
             let Some(hash) = tx["status"]["block_hash"].as_str() else {
                 continue;
             };
-            let Ok(parsed) = serde_json::from_value::<Transaction>(tx.clone()) else {
-                continue;
-            };
-            if announces
-                && confirmed
-                && is_block_hash(hash)
-                && did_btcr2::beacon::spends_from(&parsed, &beacon)
-                && !hashes.iter().any(|h| h == hash)
-            {
+            if confirmed && is_block_hash(hash) && !hashes.iter().any(|h| h == hash) {
                 hashes.push(hash.to_string());
             }
         }
@@ -793,6 +809,57 @@ mod tests {
         let fetched = capture_announcement_blocks(&transport, BASE, &at_spender)
             .expect("the announcement's block is fetched");
         assert_eq!(fetched, vec![hash_a]);
+    }
+
+    #[test]
+    fn announcement_blocks_refuse_an_announcement_whose_prevout_was_left_out() {
+        let hash_a = "aa".repeat(32);
+        let mut stripped = announcement(&"01".repeat(32), &hash_a, ADDR);
+        stripped["vin"][0]["prevout"] = Value::Null;
+        let addresses = BTreeMap::from([(ADDR.to_string(), vec![stripped])]);
+
+        let inner = FakeInner::new().with_block(&hash_a, &one_block_body(&hash_a));
+        let transport = RecordingTransport::new(inner);
+        let handle = transport.recording();
+        let error = capture_announcement_blocks(&transport, BASE, &addresses)
+            .expect_err("a spend that cannot be judged is refused, as the resolver refuses it");
+        let TransportError::Malformed(message) = &error else {
+            panic!("expected Malformed, got {error:?}");
+        };
+        assert!(
+            message.contains(&"01".repeat(32)) && message.contains(ADDR),
+            "names the transaction and the address: {message}"
+        );
+        assert!(handle.borrow().blocks.is_empty(), "nothing is fetched");
+    }
+
+    #[test]
+    fn announcement_blocks_judge_only_announcements_and_spare_a_coinbase_input() {
+        let hash_a = "aa".repeat(32);
+        // A payment whose last output is no announcement, prevout left out:
+        // it could never be a signal, so it is not judged.
+        let mut payment = announcement(&"02".repeat(32), &hash_a, ADDR);
+        payment["vin"][0]["prevout"] = Value::Null;
+        payment["vout"] =
+            json!([{ "scriptpubkey": "0014".to_string() + &"ab".repeat(20), "value": 1 }]);
+        // An announcement whose only input is a coinbase input: no prevout by
+        // nature, spends nothing.
+        let mut coinbase = announcement(&"03".repeat(32), &hash_a, ADDR);
+        coinbase["vin"] = json!([{
+            "txid": "00".repeat(32),
+            "vout": 4_294_967_295u32,
+            "is_coinbase": true,
+            "scriptsig": "03a0bb0d",
+            "sequence": 4_294_967_295u32,
+            "prevout": null,
+        }]);
+        let addresses = BTreeMap::from([(ADDR.to_string(), vec![payment, coinbase])]);
+
+        let inner = FakeInner::new().with_block(&hash_a, &one_block_body(&hash_a));
+        let transport = RecordingTransport::new(inner);
+        let fetched = capture_announcement_blocks(&transport, BASE, &addresses)
+            .expect("neither transaction is an undecidable announcement");
+        assert!(fetched.is_empty(), "neither is an announcement");
     }
 
     #[test]

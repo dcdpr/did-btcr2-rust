@@ -1796,6 +1796,10 @@ fn build_minted_fixture(
     // — blaming the chain for what is an endpoint or a serde fault. The vendor
     // capture path runs the same gate for the same reason.
     validate::assert_bodies_parse(&vector, addresses)?;
+    // An announcement whose spend a missing prevout leaves undecided would be
+    // passed over below and blamed on the chain; the resolver refuses it, so
+    // it is refused here first.
+    validate::assert_announcements_decidable(&vector, addresses)?;
     let sidecar = minted_sidecar(state);
     let hashes = validate::update_hashes(&vector, &sidecar)?;
     let signals = validate::scan_signals(addresses, &hashes);
