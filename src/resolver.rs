@@ -11,6 +11,7 @@ use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::address::Address;
+use esploda::bitcoin::hashes::Hash as _;
 use esploda::bitcoin::{BlockHash, Txid, opcodes::all::OP_RETURN, script::Instruction};
 use esploda::esplora::{Status, Transaction};
 use onlyerror::Error;
@@ -285,11 +286,26 @@ impl Resolver {
                 signals.extend(self.process_beacon_signals(next_signals)?);
 
                 // Process Next Update step 3 (resolve.md:180): sort the union
-                // of parked and new tuples by targetVersionId (ascending) with
-                // block_height as a tiebreaker; the spec removes the FIRST
-                // tuple, and that is what the version_time bound is evaluated
-                // against.
-                signals.sort_unstable_by_key(|s| (s.update.target_version_id, s.block_height));
+                // of parked and new tuples by targetVersionId (ascending), then
+                // block height; the spec removes the FIRST tuple, and that is
+                // what the version_time bound is evaluated against. The spec
+                // says nothing past block height, and two announcements for one
+                // targetVersionId in one block can lead to different results
+                // depending on which is taken first. Ties are broken by txid
+                // in display byte order, then by beacon address (one
+                // transaction spending from two declared beacons yields two
+                // tuples with the same txid). The sort is stable and the key
+                // is complete, so the order does not depend on the order the
+                // histories arrived in. The tiebreak is an open question to the
+                // spec authors.
+                signals.sort_by_cached_key(|s| {
+                    (
+                        s.update.target_version_id,
+                        s.block_height,
+                        txid_display_key(&s.txid),
+                        s.beacon_address.to_string(),
+                    )
+                });
 
                 // `may_request` is true: a parked tuple may need its block's
                 // mediantime, and this is the first pass over the merged pool.
@@ -389,6 +405,7 @@ impl Resolver {
             block_time,
             block_hash,
             beacon_address,
+            txid: _,
         }) = signals.next()
         {
             // Process Next Update step 4 (resolve.md:181): the tuple's Beacon
@@ -418,7 +435,8 @@ impl Resolver {
                 // and displace a later version's entry, turning a benign
                 // duplicate signal into a false LATE_PUBLISHING.
                 // A duplicate of the applied update can never lower
-                // `current_block_height`: within a pool the ascending sort
+                // `current_block_height`: within a pool the ascending
+                // (targetVersionId, block height, txid, beacon address) sort
                 // applies the lowest announcement first, and one from a
                 // beacon scanned later is at or above that height by the
                 // Find Beacon Signals height condition.
@@ -430,7 +448,7 @@ impl Resolver {
             // more than current_version_id (first bullet), evaluated against
             // THIS tuple's block. The duplicate branch above (`<= current`)
             // runs first and never reaches this, which is footnote 4: under
-            // the ascending (target_version_id, block_height) sort a duplicate
+            // the ascending (targetVersionId, block height, ...) sort a duplicate
             // announcement is processed before a later-version unique update,
             // so a DUPLICATE whose block is after versionTime must never abort
             // the loop and suppress a later unique update announced within
@@ -736,6 +754,7 @@ impl Resolver {
                     block_time,
                     block_height,
                     block_hash,
+                    txid: tx.txid,
                 });
             }
         }
@@ -820,6 +839,7 @@ impl Resolver {
                     block_time: beacon_signal.block_time,
                     block_hash: beacon_signal.block_hash,
                     beacon_address: beacon_signal.beacon_address,
+                    txid: beacon_signal.txid,
                 })
             })
             .collect()
@@ -952,6 +972,9 @@ struct AppliedSignal {
     /// transaction. Process Next Update step 4 (resolve.md:181) checks it
     /// against the document's beacons when the tuple is taken.
     beacon_address: Address,
+    /// The announcing transaction: the tiebreak, after block height, between
+    /// tuples for the same targetVersionId.
+    txid: Txid,
 }
 
 impl Resolver<WaitingForResponses> {
@@ -1091,6 +1114,20 @@ struct NextSignal {
     /// Confirming block hash, carried into [`AppliedSignal`] for the
     /// mediantime lookup.
     block_hash: BlockHash,
+    /// The announcing transaction, carried into [`AppliedSignal`] for the
+    /// tuple sort.
+    txid: Txid,
+}
+
+/// `txid`'s bytes in display order: the hex form Esplora, Bitcoin Core RPC
+/// and every JSON rendering show, so another implementation can reproduce
+/// the tuple order from the txid strings it already has without converting.
+/// `Txid`'s own ordering compares the internal (reversed) byte array, which
+/// orders the same strings differently.
+fn txid_display_key(txid: &Txid) -> [u8; 32] {
+    let mut bytes = txid.to_byte_array();
+    bytes.reverse();
+    bytes
 }
 
 /// Where the walk stops, from `resolutionOptions` (resolve.md "Process Next
@@ -5326,102 +5363,6 @@ mod tests {
         }
     }
 
-    /// Spec-authority ordering: the
-    /// version_time bound must be evaluated against the FIRST tuple AFTER the
-    /// (targetVersionId, block_height) sort (resolve.md:180-185), and that choice
-    /// must be deterministic regardless of the order in which beacon signals were
-    /// discovered (HashMap iteration order is non-deterministic).
-    ///
-    /// GIVEN two real updates from `sidecar-two-updates.json` and two
-    /// `NextSignal`s whose CONSTRUCTION order is reversed relative to their
-    /// (targetVersionId, block_height) order, WHEN `process_beacon_signals` + the
-    /// new sort runs in a loop (>= 8 iterations), THEN the first tuple (hence the
-    /// version_time stop decision) is identical every iteration AND equals the
-    /// (targetVersionId, block_height)-minimum tuple.
-    #[test]
-    fn version_time_bound_is_deterministic_across_signal_order() {
-        let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
-        let value: serde_json::Value = serde_json::from_str(raw).expect("fixture is valid JSON");
-        let sidecar = SidecarData::from_json_value(value).expect("sidecar deserializes");
-        assert_eq!(sidecar.updates.len(), 2);
-
-        // The two updates carry targetVersionId 2 and 3; their signal_bytes are
-        // their JSON Document Hashes (Update::hash()), which the lookup table is
-        // keyed by.
-        let update_lo = sidecar
-            .updates
-            .iter()
-            .min_by_key(|u| u.target_version_id)
-            .expect("two updates present")
-            .clone();
-        let update_hi = sidecar
-            .updates
-            .iter()
-            .max_by_key(|u| u.target_version_id)
-            .expect("two updates present")
-            .clone();
-        assert!(update_lo.target_version_id < update_hi.target_version_id);
-
-        // Give the LOWER-version update the HIGHER block height so the sort key
-        // (target_version_id, block_height) is driven by target_version_id, and
-        // construct the NextSignals in REVERSED order (hi first) to model a
-        // non-deterministic discovery order.
-        let resolver = resolver_with(sidecar, None);
-        let signal_hi = NextSignal {
-            beacon_type: BeaconType::Singleton,
-            beacon_address: first_beacon_address(&resolver),
-            signal_bytes: update_hi.hash(),
-            block_time: Utc::now(),
-            block_height: 50,
-            block_hash: zero_block_hash(),
-        };
-        let signal_lo = NextSignal {
-            beacon_type: BeaconType::Singleton,
-            beacon_address: first_beacon_address(&resolver),
-            signal_bytes: update_lo.hash(),
-            block_time: Utc::now(),
-            block_height: 100,
-            block_hash: zero_block_hash(),
-        };
-        let expected_first = (update_lo.target_version_id, 100u32);
-
-        for _ in 0..8 {
-            // Rebuild the NextSignal inputs each iteration in the reversed
-            // (hi, lo) construction order.
-            let next_signals = vec![
-                NextSignal {
-                    beacon_type: signal_hi.beacon_type,
-                    beacon_address: signal_hi.beacon_address.clone(),
-                    signal_bytes: signal_hi.signal_bytes,
-                    block_time: signal_hi.block_time,
-                    block_height: signal_hi.block_height,
-                    block_hash: signal_hi.block_hash,
-                },
-                NextSignal {
-                    beacon_type: signal_lo.beacon_type,
-                    beacon_address: signal_lo.beacon_address.clone(),
-                    signal_bytes: signal_lo.signal_bytes,
-                    block_time: signal_lo.block_time,
-                    block_height: signal_lo.block_height,
-                    block_hash: signal_lo.block_hash,
-                },
-            ];
-
-            let mut signals = resolver
-                .process_beacon_signals(next_signals)
-                .expect("both updates resolve from the lookup table");
-            signals.sort_unstable_by_key(|s| (s.update.target_version_id, s.block_height));
-
-            let first = &signals[0];
-            assert_eq!(
-                (first.update.target_version_id, first.block_height),
-                expected_first,
-                "first tuple after sort must be the (target_version_id, block_height)-minimum, \
-                 invariant across iterations regardless of discovery order"
-            );
-        }
-    }
-
     /// `Resolver::resolve` terminal state returns
     /// `ResolverState::Resolved(ResolutionResult { resolution_metadata, document,
     /// document_metadata })` — the spec resolution triple.
@@ -5753,6 +5694,27 @@ mod tests {
                 "block_hash": block_hash_hex,
                 "block_time": block_time,
             }),
+        );
+        assert_spends_from(&tx, from);
+        tx
+    }
+
+    /// A confirmed Singleton-beacon transaction announcing `signal` from the
+    /// beacon at `from`, with the txid given as the display-order hex Esplora
+    /// reports (the `txid` JSON field is display order), in the all-zero
+    /// block. For tests whose outcome depends on how two txids compare.
+    fn confirmed_signal_tx_with_txid(
+        signal: Sha256Hash,
+        block_height: u32,
+        block_time: i64,
+        txid_display_hex: &str,
+        from: &str,
+    ) -> Transaction {
+        let tx = synthetic_tx(
+            txid_display_hex,
+            vec![beacon_input(from)],
+            &[signal_script(signal)],
+            confirmed_status(block_height, block_time),
         );
         assert_spends_from(&tx, from);
         tx
@@ -7791,6 +7753,7 @@ mod tests {
             block_time: Utc::now(),
             block_height: 42,
             block_hash: zero_block_hash(),
+            txid: Txid::all_zeros(),
         };
 
         let err = resolver
@@ -7819,6 +7782,7 @@ mod tests {
             block_time: Utc::now(),
             block_height: 1,
             block_hash: zero_block_hash(),
+            txid: Txid::all_zeros(),
         };
 
         let err = resolver
@@ -7843,6 +7807,7 @@ mod tests {
             block_time: Utc::now(),
             block_height: 1,
             block_hash: zero_block_hash(),
+            txid: Txid::all_zeros(),
         };
 
         let err = resolver
@@ -9137,6 +9102,131 @@ mod tests {
             .expect("update #3 constructs against the post-removal document");
 
         (initial, update_v2, update_v3)
+    }
+
+    /// Two announcements for targetVersionId 2 in one block, from two beacons
+    /// of the same DID: B's removes beacon A, A's is a benign v2. Whichever is
+    /// taken first decides the result. Removal first: it applies, and A's
+    /// tuple is then ignored because A is gone. Benign first: it applies, and
+    /// the removal reaches the duplicate check with a different hash, which is
+    /// LATE_PUBLISHING. The spec orders by block height and no further, so the
+    /// resolver breaks the tie by txid in display byte order, then by beacon
+    /// address; the removal's txid is smaller in display order and larger in
+    /// `Txid`'s internal order, so a key built on the internal order would
+    /// pick the benign update and fail.
+    ///
+    /// The histories are served in every combination of key order and
+    /// within-history order, each on a fresh map. This has a limit: the pool
+    /// is collected in the order of the round's requested addresses, so the
+    /// map's iteration order is not consulted at all, and the two tied tuples
+    /// come from different histories, so reversing a history cannot reorder
+    /// them either. What the test discriminates is the sort key, through the
+    /// choice of txids: under the old two-field key the tie fell to
+    /// collection order (A before B, so the benign update first).
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:180.
+    #[test]
+    fn a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order() {
+        let (initial, benign_v2, _benign_v3) = chained_two_updates();
+        let (removal_initial, removal_v2, _removal_v3) = chained_removal_then_one_more();
+        assert_eq!(
+            initial.hash(),
+            removal_initial.hash(),
+            "both updates are built on the same genesis document"
+        );
+        assert_eq!(benign_v2.target_version_id, removal_v2.target_version_id);
+        let addresses = chain_beacon_addresses(&initial);
+        let (a, b) = (&addresses[0], &addresses[1]);
+
+        let removal_txid = format!("{}02", "00".repeat(31));
+        let benign_txid = format!("01{}", "00".repeat(31));
+        let removal_tx =
+            confirmed_signal_tx_with_txid(removal_v2.hash(), 200, 1_700_000_000, &removal_txid, b);
+        let benign_tx =
+            confirmed_signal_tx_with_txid(benign_v2.hash(), 200, 1_700_000_000, &benign_txid, a);
+        assert!(
+            txid_display_key(&removal_tx.txid) < txid_display_key(&benign_tx.txid),
+            "display order puts the removal first"
+        );
+        assert!(
+            benign_tx.txid < removal_tx.txid,
+            "internal order puts the benign update first"
+        );
+
+        let mut expected = initial.clone();
+        expected
+            .apply_update(&removal_v2, &AnnouncingBlock::fixed())
+            .expect("the removal applies to the genesis document");
+        let expected = Document::from(expected);
+
+        // Each history also lists a payment to the beacon from the third
+        // genesis beacon, in the same block, so reversing a history changes
+        // the order the resolver reads it in. The payments spend from neither
+        // A nor B and are not signals.
+        let a_history = vec![
+            benign_tx,
+            payment_to_beacon_tx(a, [0xa0; 32], 200, 1_700_000_000, 0xa0, &addresses[2]),
+        ];
+        let b_history = vec![
+            removal_tx,
+            payment_to_beacon_tx(b, [0xb0; 32], 200, 1_700_000_000, 0xb0, &addresses[2]),
+        ];
+        for repetition in 0..16 {
+            for a_first in [true, false] {
+                for reversed in [false, true] {
+                    let mut a_txs = a_history.clone();
+                    let mut b_txs = b_history.clone();
+                    if reversed {
+                        a_txs.reverse();
+                        b_txs.reverse();
+                    }
+                    let entries = if a_first {
+                        vec![
+                            (a.as_str(), a_txs),
+                            (b.as_str(), b_txs),
+                            (addresses[2].as_str(), Vec::new()),
+                        ]
+                    } else {
+                        vec![
+                            (b.as_str(), b_txs),
+                            (a.as_str(), a_txs),
+                            (addresses[2].as_str(), Vec::new()),
+                        ]
+                    };
+                    let fixture = capture_fixture(entries);
+
+                    let sidecar = SidecarData::new(
+                        None,
+                        vec![removal_v2.clone(), benign_v2.clone()],
+                        None,
+                        None,
+                    );
+                    let options = ResolutionOptions {
+                        sidecar_data: Some(sidecar),
+                        ..test_options()
+                    };
+                    let resolver =
+                        Resolver::new(initial.clone(), options).expect("the options are valid");
+                    let (result, _rounds) =
+                        drive_capture_rounds(resolver, &fixture, "test/same-block-tie");
+                    let context = format!(
+                        "repetition {repetition}, A first: {a_first}, reversed: {reversed}"
+                    );
+                    let result = result.unwrap_or_else(|e| {
+                        panic!("{context}: the tie resolves rather than erring: {e:?}")
+                    });
+                    assert_eq!(
+                        u64::from(result.document_metadata.version_id),
+                        2,
+                        "{context}: the removal is version 2"
+                    );
+                    assert_eq!(
+                        result.document, expected,
+                        "{context}: the resolved document is the removal's"
+                    );
+                }
+            }
+        }
     }
 
     /// Genesis beacons A, B, C; v2 (announced from B) removes A and adds D;
