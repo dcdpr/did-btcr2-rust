@@ -429,7 +429,11 @@ pub enum Sig {
 /// A named public type, separate from the BIP21/parse-concerned [`enum@Error`] in
 /// this module, so a downstream facade caller can name and match the
 /// announce error on its own.
+///
+/// Non-exhaustive: new refusals are added as the announcement rules follow the
+/// specification, so a match outside this crate needs a wildcard arm.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum AnnounceError {
     /// The transaction's last output is not `OP_RETURN`, or it has no outputs.
     MissingOpReturnSignal,
