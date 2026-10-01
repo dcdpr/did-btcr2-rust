@@ -536,6 +536,20 @@ pub fn check_prevout_ownership(
     Ok(())
 }
 
+/// True when at least one input of `tx` spends an output locked to
+/// `address`'s script: a Beacon Signal is a transaction that spends from the
+/// Beacon Address (did-btcr2/src/operations/resolve.md:132,
+/// did-btcr2/src/terminology.md:50). An input without a prevout, such as a
+/// coinbase input or one whose prevout the data source left out, does not
+/// count. The network is not compared, only the script.
+pub fn spends_from(tx: &esploda::esplora::Transaction, address: &Address) -> bool {
+    let script = address.script_pubkey();
+    tx.inputs
+        .iter()
+        .filter_map(|input| input.previous_output.as_ref())
+        .any(|prevout| prevout.script_pubkey == script)
+}
+
 /// Validate that an externally-built transaction is a well-formed singleton
 /// beacon signal: its last output must be exactly `OP_RETURN <32-byte push>`.
 ///
@@ -1164,6 +1178,115 @@ mod tests {
                 check_prevout_ownership(&secp, &other, 0, BeaconInputScheme::P2tr, &spk),
                 Err(AnnounceError::KeyDoesNotOwnPrevout { index: 0 })
             ));
+        }
+    }
+
+    mod spends_from_tests {
+        use super::super::spends_from;
+        use esploda::bitcoin::{
+            Address, Network as BtcNetwork, PublicKey,
+            secp256k1::{KeyPair, Secp256k1, SecretKey},
+        };
+        use serde_json::{Value, json};
+
+        /// The beacon address: P2WPKH of the 0x07.. key.
+        fn beacon_address() -> Address {
+            let secp = Secp256k1::new();
+            let sk = SecretKey::from_slice(&[0x07; 32]).expect("valid key");
+            Address::p2wpkh(&PublicKey::new(sk.public_key(&secp)), BtcNetwork::Regtest)
+                .expect("compressed key yields p2wpkh")
+        }
+
+        /// An unrelated address: P2TR of the 0x11.. key.
+        fn other_address() -> Address {
+            let secp = Secp256k1::new();
+            let sk = SecretKey::from_slice(&[0x11; 32]).expect("valid key");
+            let (xonly, _) = KeyPair::from_secret_key(&secp, &sk).x_only_public_key();
+            Address::p2tr(&secp, xonly, None, BtcNetwork::Regtest)
+        }
+
+        fn script_hex(address: &Address) -> String {
+            hex::encode(address.script_pubkey().as_bytes())
+        }
+
+        /// One `vin` entry spending an output locked to `address`.
+        fn input_from(address: &Address, n: u8) -> Value {
+            json!({
+                "txid": hex::encode([n; 32]),
+                "vout": 0,
+                "scriptsig": "",
+                "sequence": 4294967295u32,
+                "is_coinbase": false,
+                "prevout": {"scriptpubkey": script_hex(address), "value": 1000},
+            })
+        }
+
+        /// A transaction with the given inputs and a single 32-byte OP_RETURN output.
+        fn tx(vin: Vec<Value>) -> esploda::esplora::Transaction {
+            serde_json::from_value(json!({
+                "txid": hex::encode([0xaa; 32]),
+                "version": 2,
+                "locktime": 0,
+                "vin": vin,
+                "vout": [{"scriptpubkey": format!("6a20{}", "00".repeat(32)), "value": 0}],
+                "size": 100,
+                "weight": 400,
+                "fee": 1000,
+                "status": {"confirmed": false},
+            }))
+            .expect("synthetic transaction parses")
+        }
+
+        #[test]
+        fn spends_from_accepts_an_input_locked_to_the_address() {
+            let beacon = beacon_address();
+            assert!(spends_from(&tx(vec![input_from(&beacon, 1)]), &beacon));
+        }
+
+        #[test]
+        fn spends_from_accepts_a_mixed_input_transaction() {
+            let beacon = beacon_address();
+            let other = other_address();
+            let foreign_first = tx(vec![input_from(&other, 1), input_from(&beacon, 2)]);
+            let beacon_first = tx(vec![input_from(&beacon, 1), input_from(&other, 2)]);
+            assert!(spends_from(&foreign_first, &beacon));
+            assert!(spends_from(&beacon_first, &beacon));
+        }
+
+        #[test]
+        fn spends_from_rejects_inputs_locked_elsewhere() {
+            let beacon = beacon_address();
+            let other = other_address();
+            let paying_only = tx(vec![input_from(&other, 1), input_from(&other, 2)]);
+            assert!(!spends_from(&paying_only, &beacon));
+        }
+
+        #[test]
+        fn spends_from_rejects_an_input_without_a_prevout() {
+            let beacon = beacon_address();
+            let mut input = input_from(&beacon, 1);
+            input["prevout"] = Value::Null;
+            assert!(!spends_from(&tx(vec![input]), &beacon));
+        }
+
+        #[test]
+        fn spends_from_rejects_a_coinbase_input() {
+            let beacon = beacon_address();
+            let coinbase = json!({
+                "txid": "00".repeat(32),
+                "vout": 4294967295u32,
+                "scriptsig": "03a0bb0d",
+                "sequence": 4294967295u32,
+                "is_coinbase": true,
+                "prevout": null,
+            });
+            assert!(!spends_from(&tx(vec![coinbase]), &beacon));
+        }
+
+        #[test]
+        fn spends_from_rejects_a_transaction_with_no_inputs() {
+            let beacon = beacon_address();
+            assert!(!spends_from(&tx(vec![]), &beacon));
         }
     }
 }
