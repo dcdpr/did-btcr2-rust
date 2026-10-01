@@ -4785,16 +4785,31 @@ mod tests {
         // the regtest k1 qgpakaw4 document `resolver_with` builds, and is
         // served under that beacon.
         let mut resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let json: serde_json::Value = serde_json::from_str(UNCONFIRMED_FIXTURE).unwrap();
+        let first_tx = json["SingletonBeacon"][0].clone();
+        let beacon = first_beacon_address(&resolver).to_string();
+        assert_spends_from(
+            &serde_json::from_value(first_tx.clone()).expect("the fixture's first tx deserializes"),
+            &beacon,
+        );
 
         // Confirmed pass: discover the update hash this beacon tx announces, reusing
         // the production extraction path rather than re-parsing the OP_RETURN.
+        // Only the transaction the unconfirmed pass reuses is served, so the
+        // signal found is that transaction's and nothing else in the fixture
+        // stands in for it.
         let confirmed_txs = fixture_txs_under_first_beacon(
             &resolver,
-            serde_json::from_str(UNCONFIRMED_FIXTURE).unwrap(),
+            serde_json::json!({ "SingletonBeacon": [first_tx.clone()] }),
         );
         let confirmed_signals = resolver
             .find_next_signals(confirmed_txs)
             .expect("confirmed fixture yields a beacon signal");
+        assert_eq!(
+            confirmed_signals.len(),
+            1,
+            "the confirmed transaction spends from the beacon and is its one signal"
+        );
         let announced = confirmed_signals[0].signal_bytes;
 
         // Make that announced hash a *needed* signal by inserting it into the
@@ -4812,9 +4827,9 @@ mod tests {
             .insert(announced, sidecar.updates[0].clone());
 
         // Unconfirmed pass: the same tx, now in the mempool, on its own. A needed
-        // unconfirmed signal is not processed: no signal, no error.
-        let json: serde_json::Value = serde_json::from_str(UNCONFIRMED_FIXTURE).unwrap();
-        let mut first_tx = json["SingletonBeacon"][0].clone();
+        // unconfirmed signal is not processed: no signal, no error. It still
+        // spends from the beacon, so being unconfirmed is what skips it.
+        let mut first_tx = first_tx;
         first_tx["status"] = serde_json::json!({ "confirmed": false });
         let unconfirmed_txs = fixture_txs_under_first_beacon(
             &resolver,
