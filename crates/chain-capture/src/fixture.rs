@@ -181,7 +181,7 @@ fn write_atomic_to(path: &Path, fixture: &ChainFixture) -> Result<(), FixtureErr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST};
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, input_from};
     use serde_json::json;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -206,7 +206,7 @@ mod tests {
                 "txid": "aa".repeat(32),
                 "version": 2,
                 "locktime": 0,
-                "vin": [],
+                "vin": [input_from(BEACON_REGTEST)],
                 "vout": [{ "scriptpubkey": "6a2011".to_string() + &"22".repeat(31), "value": 0 }],
                 "size": 0,
                 "weight": 0,
