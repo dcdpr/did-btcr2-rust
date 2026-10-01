@@ -1727,15 +1727,35 @@ mod tests {
     use std::cell::RefCell;
 
     /// Build the served Esplora JSON-API transaction from a recovered broadcast
-    /// `bitcoin::Transaction`. The resolver reads only the LAST output's
-    /// scriptPubKey, the confirmed status, and the txid, so only those carry real
-    /// data; `status.confirmed` MUST be true or the re-resolve hits an
-    /// unconfirmed-beacon-tx error.
+    /// `bitcoin::Transaction`. The resolver reads the LAST output's
+    /// scriptPubKey, the confirmed status, the txid, and each input's prevout
+    /// script, so only those carry real data; `status.confirmed` MUST be true or
+    /// the re-resolve hits an unconfirmed-beacon-tx error. The announcement is
+    /// funded only from `beacon` (the facade's funding selection spends beacon
+    /// UTXOs alone), so every input's prevout is `beacon`'s script.
     fn esplora_tx_from_bitcoin(
         tx: &esploda::bitcoin::Transaction,
+        beacon: &esploda::bitcoin::Address,
         block_height: u32,
         block_time: i64,
     ) -> serde_json::Value {
+        let vin: Vec<serde_json::Value> = tx
+            .input
+            .iter()
+            .map(|input| {
+                serde_json::json!({
+                    "txid": input.previous_output.txid.to_string(),
+                    "vout": input.previous_output.vout,
+                    "is_coinbase": false,
+                    "scriptsig": "",
+                    "sequence": input.sequence.0,
+                    "prevout": {
+                        "scriptpubkey": beacon.script_pubkey().to_hex_string(),
+                        "value": 0,
+                    },
+                })
+            })
+            .collect();
         let vout: Vec<serde_json::Value> = tx
             .output
             .iter()
@@ -1746,11 +1766,11 @@ mod tests {
                 })
             })
             .collect();
-        serde_json::json!({
+        let json = serde_json::json!({
             "txid": tx.txid().to_string(),
             "version": tx.version,
             "locktime": 0,
-            "vin": [],
+            "vin": vin,
             "vout": vout,
             "size": 0,
             "weight": 0,
@@ -1761,7 +1781,14 @@ mod tests {
                 "block_hash": "0000000000000000000000000000000000000000000000000000000000000000",
                 "block_time": block_time,
             },
-        })
+        });
+        let bridged: esploda::esplora::Transaction =
+            serde_json::from_value(json.clone()).expect("the bridged transaction deserializes");
+        assert!(
+            did_btcr2::beacon::spends_from(&bridged, beacon),
+            "esplora_tx_from_bitcoin: the announcement does not spend from {beacon}"
+        );
+        json
     }
 
     /// Shared, interior-mutable state for the growing-/txs transport. Held behind
@@ -1776,6 +1803,9 @@ mod tests {
         /// Monotonic counter so each `/utxo` call hands back a distinct funding
         /// UTXO (never starves the second announce build).
         utxo_seq: Cell<u32>,
+        /// The beacon address of the most recent `/utxo` query: the address
+        /// the next broadcast announcement is funded from.
+        funding_address: RefCell<Option<String>>,
         /// Count of `POST /tx` calls (broadcasts).
         post_tx_calls: Cell<usize>,
     }
@@ -1837,7 +1867,16 @@ mod tests {
                 let tx: esploda::bitcoin::Transaction =
                     esploda::bitcoin::consensus::encode::deserialize(&raw)
                         .expect("the facade posts a consensus-encoded tx");
-                let esplora = esplora_tx_from_bitcoin(&tx, 100, 1_700_000_000);
+                let beacon = self
+                    .state
+                    .funding_address
+                    .borrow()
+                    .as_deref()
+                    .expect("a broadcast follows the /utxo query that funded it")
+                    .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+                    .expect("the queried beacon address parses")
+                    .assume_checked();
+                let esplora = esplora_tx_from_bitcoin(&tx, &beacon, 100, 1_700_000_000);
                 self.state.served_txs.borrow_mut().push(esplora);
                 return Ok(http::Response::builder()
                     .status(200)
@@ -1853,6 +1892,11 @@ mod tests {
                     .to_string()
                     .into_bytes()
             } else if path.contains("/address/") && path.ends_with("/utxo") {
+                let address = path
+                    .rsplit('/')
+                    .nth(1)
+                    .expect("an /address/{address}/utxo path names the address");
+                *self.state.funding_address.borrow_mut() = Some(address.to_string());
                 self.utxo_body()
             } else if path.ends_with("/fee-estimates") {
                 br#"{"6":1.0}"#.to_vec()

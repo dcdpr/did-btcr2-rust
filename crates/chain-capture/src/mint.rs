@@ -2433,11 +2433,33 @@ mod tests {
                 self.add_utxo(&address, txid, vout as u32, output.value);
             }
 
+            // Every input spends an output this chain handed out at `address`
+            // (the beacon's own UTXOs), so each prevout is the beacon's script.
+            let beacon_script = address
+                .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+                .expect("a funded beacon address parses")
+                .assume_checked()
+                .script_pubkey()
+                .to_hex_string();
+            let vin: Vec<Value> = tx
+                .input
+                .iter()
+                .map(|input| {
+                    json!({
+                        "txid": input.previous_output.txid.to_string(),
+                        "vout": input.previous_output.vout,
+                        "is_coinbase": false,
+                        "scriptsig": "",
+                        "sequence": input.sequence.0,
+                        "prevout": { "scriptpubkey": beacon_script, "value": 0 },
+                    })
+                })
+                .collect();
             let body = json!({
                 "txid": txid,
                 "version": tx.version,
                 "locktime": tx.lock_time.to_consensus_u32(),
-                "vin": [],
+                "vin": vin,
                 "vout": tx.output.iter().map(|output| json!({
                     "scriptpubkey": hex::encode(output.script_pubkey.as_bytes()),
                     "value": output.value,

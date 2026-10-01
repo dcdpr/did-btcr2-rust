@@ -1198,16 +1198,36 @@ mod tests {
         include_str!("../../../fixtures/spec-form/signed-update-with-expires.json");
 
     /// Build the served Esplora JSON-API transaction from a recovered
-    /// `bitcoin::Transaction`. The resolver reads only the LAST output's
-    /// scriptPubKey, the status, and the txid, so only those carry real data;
-    /// `status.confirmed` must be true or the beacon signal is rejected as
-    /// unconfirmed. `status.block_hash` is the all-zero hash the fake's
-    /// default block body answers to.
+    /// `bitcoin::Transaction`. The resolver reads the LAST output's
+    /// scriptPubKey, the status, the txid, and each input's prevout script, so
+    /// only those carry real data; `status.confirmed` must be true or the
+    /// beacon signal is rejected as unconfirmed. `status.block_hash` is the
+    /// all-zero hash the fake's default block body answers to. The
+    /// announcement is funded only from `beacon` (`funding::select` spends
+    /// beacon UTXOs alone), so every input's prevout is `beacon`'s script.
     fn esplora_tx_json(
         tx: &esploda::bitcoin::Transaction,
+        beacon: &Address,
         block_height: u32,
         block_time: i64,
     ) -> serde_json::Value {
+        let vin: Vec<serde_json::Value> = tx
+            .input
+            .iter()
+            .map(|input| {
+                serde_json::json!({
+                    "txid": input.previous_output.txid.to_string(),
+                    "vout": input.previous_output.vout,
+                    "is_coinbase": false,
+                    "scriptsig": "",
+                    "sequence": input.sequence.0,
+                    "prevout": {
+                        "scriptpubkey": beacon.script_pubkey().to_hex_string(),
+                        "value": 0,
+                    },
+                })
+            })
+            .collect();
         let vout: Vec<serde_json::Value> = tx
             .output
             .iter()
@@ -1218,11 +1238,11 @@ mod tests {
                 })
             })
             .collect();
-        serde_json::json!({
+        let json = serde_json::json!({
             "txid": tx.txid().to_string(),
             "version": tx.version,
             "locktime": 0,
-            "vin": [],
+            "vin": vin,
             "vout": vout,
             "size": 0,
             "weight": 0,
@@ -1233,7 +1253,14 @@ mod tests {
                 "block_hash": "00".repeat(32),
                 "block_time": block_time,
             },
-        })
+        });
+        let bridged: esploda::esplora::Transaction =
+            serde_json::from_value(json.clone()).expect("the bridged transaction deserializes");
+        assert!(
+            did_btcr2::beacon::spends_from(&bridged, beacon),
+            "esplora_tx_json: the announcement does not spend from {beacon}"
+        );
+        json
     }
 
     /// The fixture update, its DID, and a `/txs` body carrying one confirmed
@@ -1257,18 +1284,30 @@ mod tests {
             did.encode()
         );
 
+        let beacon_idx = 1;
         let tx = client
             .build_update_tx(
                 &doc,
                 update.clone(),
-                1,
+                beacon_idx,
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
             )
             .expect("the announce tx builds against the genesis document");
-        let txs = serde_json::Value::Array(vec![esplora_tx_json(tx.as_tx(), 100, 1_700_000_000)])
-            .to_string();
+        let beacon = doc
+            .beacons()
+            .nth(beacon_idx)
+            .expect("the genesis document declares the announcing beacon")
+            .address()
+            .clone();
+        let txs = serde_json::Value::Array(vec![esplora_tx_json(
+            tx.as_tx(),
+            &beacon,
+            100,
+            1_700_000_000,
+        )])
+        .to_string();
         (did, update, txs)
     }
 
