@@ -997,8 +997,11 @@ fn confirmations(tip: u32, height: u32) -> u32 {
 /// would resolve a DID on another chain to its genesis document with no error.
 /// It must be an absolute URI with a host and the http or https scheme
 /// (matched case-insensitively), and carry no query string (a query would end
-/// up in the middle of every request path). A trailing slash is dropped so
-/// `{base}/address/...` never contains `//`.
+/// up in the middle of every request path), no fragment (everything after it
+/// would be cut from every request path) and no user information (a
+/// credential would be copied into every request URI a driver logs or
+/// records). A trailing slash is dropped so `{base}/address/...` never
+/// contains `//`.
 fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
     use esploda::http::uri::Scheme;
 
@@ -1026,6 +1029,19 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
     if uri.query().is_some() {
         return Err(Btcr2Error::InvalidOptions(format!(
             "esplora_url `{url}` must not carry a query string"
+        )));
+    }
+    // `Uri` drops a fragment without a trace, so it is looked for in the
+    // string: `{base}/address/...` would parse back to the bare base and
+    // every request would go to the same URL.
+    if url.contains('#') {
+        return Err(Btcr2Error::InvalidOptions(format!(
+            "esplora_url `{url}` must not carry a fragment"
+        )));
+    }
+    if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
+        return Err(Btcr2Error::InvalidOptions(format!(
+            "esplora_url `{url}` must not carry user information"
         )));
     }
     Ok(base.to_owned())
@@ -5247,8 +5263,8 @@ mod tests {
     /// An `esplora_url` the request URIs cannot be formed from is
     /// `INVALID_OPTIONS` at construction, never a panic on the request path:
     /// a space in the host, a bare path with no scheme or host, a query
-    /// string and a scheme other than http or https are each rejected by
-    /// name. A trailing slash is tolerated and dropped so the request paths
+    /// string, a fragment, user information and a scheme other than http or
+    /// https are each rejected by name. A trailing slash is tolerated and dropped so the request paths
     /// carry no `//`, and the scheme is matched case-insensitively.
     #[test]
     fn esplora_url_is_validated_at_construction() {
@@ -5262,6 +5278,16 @@ mod tests {
             ),
             ("ftp://esplora.test/api", "http or https"),
             ("ws://esplora.test/api", "http or https"),
+            ("http://esplora.test/api#x", "must not carry a fragment"),
+            ("http://esplora.test/api/#", "must not carry a fragment"),
+            (
+                "http://user:pw@esplora.test/api",
+                "must not carry user information",
+            ),
+            (
+                "https://user@esplora.test/api",
+                "must not carry user information",
+            ),
         ] {
             let err = Resolver::new(
                 initial.clone(),
