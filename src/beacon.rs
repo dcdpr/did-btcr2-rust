@@ -168,7 +168,10 @@ impl Beacon {
 /// API contract: every `Prevout` passed to
 /// [`Update::build_unsigned`](crate::Update::build_unsigned) contributes one
 /// input to the [`UnsignedBeaconTx`], and each must be
-/// spendable by the beacon key that will sign the returned sighashes. The
+/// spendable by the beacon key that will sign the returned sighashes.
+/// `build_unsigned` itself requires at least one prevout locked to the beacon
+/// address (else [`AnnounceError::NoBeaconInput`]); ownership of every prevout
+/// is still checked at signing. The
 /// keyless build path does not touch any secret; the ownership cross-check
 /// therefore runs at the SIGNING site (where the beacon key lives): for each
 /// prevout the signer derives the expected script from the beacon key's public
@@ -440,6 +443,11 @@ pub enum AnnounceError {
     /// The prevouts slice was empty (would yield a consensus-invalid zero-input
     /// transaction).
     NoPrevouts,
+
+    /// No prevout is locked to the beacon address, so the transaction would not
+    /// spend from it and resolvers would not count it as a Beacon Signal
+    /// (did-btcr2/src/operations/update.md:151, resolve.md:132).
+    NoBeaconInput,
 
     /// `sum(prevout.value)` is less than the requested fee (would underflow
     /// change).

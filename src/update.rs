@@ -199,6 +199,24 @@ impl Update {
     /// none is copied into or scrubbed from the core. The beacon key stays with
     /// the wallet, which signs the returned [`Sighash`](crate::Sighash) values
     /// and cross-checks prevout ownership at the signing site.
+    ///
+    /// # Errors
+    ///
+    /// [`AnnounceError::NoPrevouts`](crate::AnnounceError::NoPrevouts) for an
+    /// empty `prevouts`, and
+    /// [`AnnounceError::NoBeaconInput`](crate::AnnounceError::NoBeaconInput)
+    /// when no prevout is locked to `beacon_address`'s script: a transaction
+    /// that does not spend from the beacon address is not a Beacon Signal
+    /// (did-btcr2/src/operations/update.md:151,
+    /// did-btcr2/src/operations/resolve.md:132). The rule here is "at least
+    /// one": other prevouts may be locked elsewhere. A wallet that wants to
+    /// fund only from the beacon enforces that itself, and the signer still
+    /// rejects any prevout its key does not own
+    /// ([`AnnounceError::KeyDoesNotOwnPrevout`](crate::AnnounceError::KeyDoesNotOwnPrevout)).
+    /// [`AnnounceError::InsufficientFunds`](crate::AnnounceError::InsufficientFunds)
+    /// when the prevouts do not cover `fee`, and
+    /// [`AnnounceError::UnsupportedScriptType`](crate::AnnounceError::UnsupportedScriptType)
+    /// for a prevout script outside the three schemes above.
     pub fn build_unsigned(
         &self,
         beacon_address: &esploda::bitcoin::Address,
@@ -217,16 +235,16 @@ impl Update {
             sighash::{EcdsaSighashType, Prevouts, SighashCache, TapSighashType},
         };
 
-        // The beacon_address is part of the announce contract (the signal is
-        // broadcast from a beacon-controlled tx). It is the caller's funding
-        // concern which UTXOs back it; this sans-I/O primitive does not bind
-        // outputs to it. Touch it so the parameter is part of the signature
-        // without implying a (currently absent) on-chain cross-check.
-        let _ = beacon_address;
-
         // Guard: a zero-input transaction is consensus-invalid even at fee == 0.
         if prevouts.is_empty() {
             return Err(AnnounceError::NoPrevouts);
+        }
+
+        // At least one input must spend from the beacon address, or the
+        // announcement is not a Beacon Signal (update.md:151, resolve.md:132).
+        let beacon_script = beacon_address.script_pubkey();
+        if !prevouts.iter().any(|p| p.script_pubkey == beacon_script) {
+            return Err(AnnounceError::NoBeaconInput);
         }
 
         // 1. The 32 signal bytes = JCS-SHA256 of the full signed update (the
@@ -1315,7 +1333,9 @@ mod tests {
     // -- ownership cross-check: a prevout locked to a foreign key is rejected
     //    BEFORE signing, instead of yielding a silently invalid transaction.
     //    The signing key is 0x07; the prevout is locked to a different key
-    //    (0x08), so the beacon key does not own it.
+    //    (0x08), so the signing key does not own it. The beacon address passed
+    //    to the build is the foreign key's, so the build-time beacon-input rule
+    //    is satisfied and the test reaches the signing-site guard.
 
     /// A distinct key whose scripts do NOT match `test_secret_key` (0x07).
     fn foreign_secret_key() -> BtcSecretKey {
@@ -1327,7 +1347,8 @@ mod tests {
         let update = sample_signed_update();
         let signing_sk = test_secret_key();
         let foreign = foreign_secret_key();
-        // scriptPubKey belongs to the foreign key, but we sign with 0x07.
+        // The beacon address and its prevout belong to the foreign key, but we
+        // sign with 0x07.
         let prevouts = vec![Prevout {
             outpoint: outpoint(0),
             value: 100_000,
@@ -1335,12 +1356,12 @@ mod tests {
         }];
         let unsigned = update
             .build_unsigned(
-                &p2pkh_address(&signing_sk),
+                &p2pkh_address(&foreign),
                 &prevouts,
                 1_000,
                 &change_address(),
             )
-            .expect("keyless build succeeds on a foreign-but-valid scriptPubKey");
+            .expect("the prevout is locked to the beacon address, so the build succeeds");
         let err = crate::test_signing::sign_and_finalize_for_test(&unsigned, &signing_sk)
             .expect_err("a P2PKH prevout the beacon key does not own must be rejected");
         assert!(matches!(
@@ -1361,12 +1382,12 @@ mod tests {
         }];
         let unsigned = update
             .build_unsigned(
-                &p2wpkh_address(&signing_sk),
+                &p2wpkh_address(&foreign),
                 &prevouts,
                 1_000,
                 &change_address(),
             )
-            .expect("keyless build succeeds on a foreign-but-valid scriptPubKey");
+            .expect("the prevout is locked to the beacon address, so the build succeeds");
         let err = crate::test_signing::sign_and_finalize_for_test(&unsigned, &signing_sk)
             .expect_err("a P2WPKH prevout the beacon key does not own must be rejected");
         assert!(matches!(
@@ -1388,13 +1409,8 @@ mod tests {
             script_pubkey: p2tr_address(&foreign).script_pubkey(),
         }];
         let unsigned = update
-            .build_unsigned(
-                &p2tr_address(&signing_sk),
-                &prevouts,
-                1_000,
-                &change_address(),
-            )
-            .expect("keyless build succeeds on a foreign-but-valid scriptPubKey");
+            .build_unsigned(&p2tr_address(&foreign), &prevouts, 1_000, &change_address())
+            .expect("the prevout is locked to the beacon address, so the build succeeds");
         let err = crate::test_signing::sign_and_finalize_for_test(&unsigned, &signing_sk)
             .expect_err("a P2TR prevout the beacon key does not own must be rejected");
         assert!(matches!(
@@ -1429,12 +1445,62 @@ mod tests {
                 1_000,
                 &change_address(),
             )
-            .expect("keyless build succeeds on foreign-but-valid scriptPubKeys");
+            .expect("input 0 is locked to the beacon address, so the build succeeds");
         let err = crate::test_signing::sign_and_finalize_for_test(&unsigned, &signing_sk)
             .expect_err("the second, foreign-owned prevout must be rejected");
         assert!(matches!(
             err,
             AnnounceError::KeyDoesNotOwnPrevout { index: 1 }
         ));
+    }
+
+    // -- beacon-input rule: at least one prevout must be locked to the beacon
+    //    address, or the transaction would not spend from it and resolvers
+    //    would not count it as a Beacon Signal (update.md:151, resolve.md:132).
+
+    #[test]
+    fn announce_rejects_prevouts_that_all_spend_from_elsewhere() {
+        let update = sample_signed_update();
+        let beacon = p2wpkh_address(&test_secret_key());
+        let foreign = foreign_secret_key();
+        let prevouts = vec![Prevout {
+            outpoint: outpoint(0),
+            value: 100_000,
+            script_pubkey: p2wpkh_address(&foreign).script_pubkey(),
+        }];
+        let err = update
+            .build_unsigned(&beacon, &prevouts, 1_000, &change_address())
+            .expect_err("no prevout spends from the beacon address");
+        assert!(matches!(err, AnnounceError::NoBeaconInput), "got {err:?}");
+    }
+
+    #[test]
+    fn announce_builds_with_one_beacon_prevout_among_foreign_ones() {
+        let update = sample_signed_update();
+        let signing_sk = test_secret_key();
+        let foreign = foreign_secret_key();
+        // Index 0 is locked to the beacon address, index 1 elsewhere: the
+        // build-time rule is "at least one", so this builds.
+        let prevouts = vec![
+            Prevout {
+                outpoint: outpoint(0),
+                value: 100_000,
+                script_pubkey: p2wpkh_address(&signing_sk).script_pubkey(),
+            },
+            Prevout {
+                outpoint: outpoint(1),
+                value: 100_000,
+                script_pubkey: p2wpkh_address(&foreign).script_pubkey(),
+            },
+        ];
+        let unsigned = update
+            .build_unsigned(
+                &p2wpkh_address(&signing_sk),
+                &prevouts,
+                1_000,
+                &change_address(),
+            )
+            .expect("one prevout spends from the beacon address");
+        assert_eq!(unsigned.as_tx().input.len(), 2);
     }
 }
