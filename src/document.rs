@@ -552,6 +552,11 @@ pub struct ResolutionOptions {
     pub expand_relative_urls: bool,
 
     /// The version of the identifier and/or DID document
+    ///
+    /// Resolution still scans every beacon declared up to that version before
+    /// returning it, so an unprocessable signal (`MISSING_UPDATE_DATA`) or a
+    /// beacon type this crate cannot scan yet (CAS, SMT: `Unsupported`) fails
+    /// the request even for `versionId=1`.
     pub version_id: Option<NonZeroU64>,
 
     /// A timestamp used during resolution as a bound for when to stop resolving

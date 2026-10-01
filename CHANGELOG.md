@@ -47,6 +47,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- Resolution scans the beacons before it stops at a requested `versionId` or
+  at deactivation (Find Beacon Signals precedes Process Next Update).
+  `versionId=1` now requests the genesis beacons' histories instead of
+  returning the genesis document at once, so an unknown-hash signal on a
+  genesis beacon raises `MISSING_UPDATE_DATA` at every `versionId`, and a
+  genesis document with a CAS or SMT beacon returns `Unsupported` for
+  `versionId=1` as it already did for later versions. Beacons added by the
+  deactivating or requested update are scanned before the document is
+  returned.
 - On-wire DID prefix flipped from `did:btc1:` to `did:btcr2:` (no back-compat;
   the parser rejects the old `did:btc1:` prefix).
 - `ResolutionOptions::esplora_url` is required for resolution; the built-in
