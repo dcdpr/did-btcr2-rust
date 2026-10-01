@@ -10485,4 +10485,206 @@ mod tests {
             .expect("a capture with no signals resolves");
         assert_eq!(u64::from(result.document_metadata.version_id), 1);
     }
+
+    /// A resolver over the in-memory chain's initial document with `updates`
+    /// as its sidecar and the offline test options.
+    fn chain_resolver(initial: InitialDocument, updates: Vec<Update>) -> Resolver {
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, updates, None, None)),
+            ..test_options()
+        };
+        Resolver::new(initial, options).expect("the options are valid")
+    }
+
+    /// An announced update whose `targetVersionId` is 1 can never be a
+    /// duplicate of an applied update (the first update targets version 2).
+    /// At version 1 it takes the `targetVersionId <= current_version_id`
+    /// branch of Check `update.targetVersionId`, and Confirm Duplicate Update
+    /// raises INVALID_DID_UPDATE for a `targetVersionId` below 2, before any
+    /// proof is verified.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:197-198, 209.
+    #[test]
+    fn an_announced_update_targeting_version_one_is_an_invalid_update() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let update = Document::from(initial.clone())
+            .construct_signed_update(
+                chain_benign_patch(&vm_id),
+                NonZeroU64::MIN,
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("construction does not check the target version");
+        assert_eq!(update.target_version_id, NonZeroU64::MIN);
+        let tx = confirmed_signal_tx(
+            update.hash(),
+            200,
+            1_700_000_000,
+            0xa5,
+            &chain_first_beacon(&initial),
+        );
+
+        let resolver = chain_resolver(initial, vec![update]);
+        match try_drive_to_resolved(resolver, vec![tx]) {
+            Err(Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg))) => assert!(
+                msg.contains("target_version_id must be >= 2"),
+                "unexpected rejection message: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    /// A transaction that spends from the beacon but has no outputs has no
+    /// last output to hold Signal Bytes, so it is not a Beacon Signal: it is
+    /// skipped, never indexed into, and the walk resolves the genesis
+    /// document.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:133.
+    #[test]
+    fn a_beacon_transaction_with_no_outputs_is_not_a_signal() {
+        let (initial, update_v2, _v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let tx = synthetic_tx(
+            &"a6".repeat(32),
+            vec![beacon_input(&beacon)],
+            &[],
+            confirmed_status(200, 1_700_000_000),
+        );
+        assert_spends_from(&tx, &beacon);
+        assert!(tx.outputs.is_empty(), "the transaction has no outputs");
+
+        let result = try_drive_to_resolved(chain_resolver(initial, vec![update_v2]), vec![tx])
+            .expect("a beacon transaction without outputs is skipped, not an error");
+        assert_eq!(u64::from(result.document_metadata.version_id), 1);
+    }
+
+    /// Pins current behavior: a last output `OP_RETURN OP_PUSHDATA1 0x20
+    /// <32 bytes>` (a non-minimal encoding of a 32-byte push) is accepted as a
+    /// Beacon Signal. The script is parsed with `instructions()`, which does
+    /// not enforce minimal pushes. The specification does not decide whether
+    /// a non-minimal push is Signal Bytes (terminology.md "Signal Bytes",
+    /// resolve.md:133), so a spec answer may flip this test.
+    #[test]
+    fn a_non_minimal_32_byte_push_is_accepted_as_a_signal() {
+        let (initial, update_v2, _v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let tx = synthetic_tx(
+            &"a7".repeat(32),
+            vec![beacon_input(&beacon)],
+            &[format!(
+                "6a4c20{}",
+                hex::encode(update_v2.hash().as_bytes())
+            )],
+            confirmed_status(200, 1_700_000_000),
+        );
+        assert_spends_from(&tx, &beacon);
+
+        let result = try_drive_to_resolved(chain_resolver(initial, vec![update_v2]), vec![tx])
+            .expect("the non-minimal push announces a known update");
+        assert_eq!(
+            u64::from(result.document_metadata.version_id),
+            2,
+            "the OP_PUSHDATA1 announcement was taken as a signal"
+        );
+    }
+
+    /// Signal Bytes are exactly 32 bytes: an `OP_RETURN` push of 31 bytes (the
+    /// first 31 bytes of a known update's hash) or of 33 bytes (the known hash
+    /// plus one byte) is not a Beacon Signal, even from a transaction that
+    /// spends from the beacon. Neither is truncated or prefix-matched to the
+    /// known update; both are skipped and the walk resolves the genesis
+    /// document.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:133.
+    #[test]
+    fn op_return_pushes_of_31_or_33_bytes_are_not_signals() {
+        let (initial, update_v2, _v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let hash = *update_v2.hash().as_bytes();
+        let short = synthetic_tx(
+            &"a8".repeat(32),
+            vec![beacon_input(&beacon)],
+            &[format!("6a1f{}", hex::encode(&hash[..31]))],
+            confirmed_status(200, 1_700_000_000),
+        );
+        let long = synthetic_tx(
+            &"a9".repeat(32),
+            vec![beacon_input(&beacon)],
+            &[format!("6a21{}00", hex::encode(hash))],
+            confirmed_status(201, 1_700_000_100),
+        );
+        assert_spends_from(&short, &beacon);
+        assert_spends_from(&long, &beacon);
+
+        let result =
+            try_drive_to_resolved(chain_resolver(initial, vec![update_v2]), vec![short, long])
+                .expect("wrong-length pushes are skipped, not an error");
+        assert_eq!(u64::from(result.document_metadata.version_id), 1);
+        assert_eq!(
+            result.document_metadata.confirmations,
+            Some(0),
+            "no announcement was taken"
+        );
+    }
+
+    /// The driver may answer a block request with more mediantimes than were
+    /// asked for. Only the requested blocks are read, so an extra entry for an
+    /// unrelated block changes nothing: the result equals the one answered
+    /// with the requested block alone.
+    #[test]
+    fn unrequested_block_times_are_ignored() {
+        let answer = |extra: bool| {
+            let (next, requests) = drive_to_block_requests();
+            assert_eq!(requests.len(), 1, "one confirming block, one request");
+            let mut mediantimes = HashMap::new();
+            mediantimes.insert(zero_block_hash(), ts(HEADER_TIME - 3600));
+            if extra {
+                let unrelated: BlockHash = "ab"
+                    .repeat(32)
+                    .parse()
+                    .expect("64 hex digits parse as a block hash");
+                mediantimes.insert(unrelated, ts(EXPIRES + 1));
+            }
+            drive_after_block_times(next.process_block_times(mediantimes))
+                .expect("the update applies once its block time is known")
+        };
+
+        let plain = answer(false);
+        let with_extra = answer(true);
+        assert_eq!(u64::from(plain.document_metadata.version_id), 2);
+        assert_eq!(with_extra.document, plain.document);
+        assert_eq!(
+            serde_json::to_value(&with_extra.document_metadata)
+                .expect("document metadata serializes"),
+            serde_json::to_value(&plain.document_metadata).expect("document metadata serializes"),
+        );
+    }
+
+    /// A request is built by appending a path to the Esplora base. Should the
+    /// two not form a URI, the step that builds the request reports
+    /// `InvalidOptions` naming the base and the path, rather than panicking.
+    /// `esplora_url` is checked when the resolver is built, so the base is
+    /// replaced afterwards to reach this branch.
+    #[test]
+    fn a_request_path_that_does_not_form_a_uri_is_invalid_options() {
+        let (_did, initial) = chain_initial_document();
+        let mut resolver = Resolver::new(initial, test_options()).expect("the options are valid");
+        resolver.rpc_host = "http://bad host".to_string();
+
+        match resolver.resolve() {
+            Err(Error::Btcr2Error(Btcr2Error::InvalidOptions(detail))) => {
+                assert!(
+                    detail.contains("does not form a request URI"),
+                    "unexpected detail: {detail}"
+                );
+                assert!(
+                    detail.contains("http://bad host"),
+                    "names the base: {detail}"
+                );
+                assert!(detail.contains("/address/"), "names the path: {detail}");
+            }
+            other => panic!("expected InvalidOptions, got {other:?}"),
+        }
+    }
 }
