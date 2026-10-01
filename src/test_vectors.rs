@@ -830,6 +830,26 @@ fn assert_signals_consistent(fixture: &ChainFixture, vector_id: &str) {
                 )
             });
 
+        // resolve.md:132: a Beacon Signal spends from its Beacon Address. A
+        // transaction that only pays the address (or is change from another
+        // one) is skipped by `find_next_signals`, so a signal recorded for it
+        // is one the resolver will never read.
+        let beacon = address
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{vector_id}: signal {txid} names address {address}, which does not parse \
+                     as a Bitcoin address ({e}) — re-run `{rerun}` rather than editing the \
+                     fixture"
+                )
+            })
+            .assume_checked();
+        assert!(
+            crate::beacon::spends_from(tx, &beacon),
+            "{vector_id}: signal txid {txid} does not spend from {address} — re-run `{rerun}` \
+             rather than editing the fixture"
+        );
+
         let Status::Confirmed {
             block_height,
             block_time,
@@ -1106,20 +1126,36 @@ fn announced_bytes(tx: &Transaction) -> Option<[u8; 32]> {
 }
 
 /// Every announcement the replayed chain serves: one per confirmed transaction
-/// whose last output is `OP_RETURN <32 bytes>`, counted once however many
-/// captured addresses list it, and carrying the set of those addresses. An
-/// unconfirmed announcement is left out, as the resolver leaves it out. The
-/// result is sorted by announcement.
+/// whose last output is `OP_RETURN <32 bytes>` and that spends from a captured
+/// address (resolve.md:132), counted once however many captured addresses list
+/// it. An unconfirmed announcement is left out, as the resolver leaves it out.
+/// The result is sorted by announcement.
 ///
-/// Keyed by txid, as the capture tool's signals gate keys it: a transaction
-/// that spends from one beacon and pays change to another sits in both address
-/// histories, and it is still one announcement with one `signals.json` entry.
-/// Counting it per address would make this cross-check reject a capture the
-/// gate accepted, and a re-capture would reproduce the same fixture.
+/// Each announcement carries every captured address whose history lists the
+/// transaction AND that the transaction spends from. A transaction that spends
+/// from one beacon and pays change to another sits in both address histories,
+/// but it is an announcement of the beacon it spends from only: the change
+/// listing is not attached, as the resolver does not read it as a signal. A
+/// transaction that spends from two captured addresses carries both.
+///
+/// Keyed by txid, as the capture tool's signals gate keys it, so a
+/// transaction listed by several addresses is still one announcement with one
+/// `signals.json` entry. Counting it per address would make this cross-check
+/// reject a capture the gate accepted, and a re-capture would reproduce the
+/// same fixture. An address key that does not parse carries no announcements.
 pub(crate) fn fixture_announcements(fixture: &ChainFixture) -> Vec<ChainAnnouncement> {
     let mut by_txid: BTreeMap<String, ChainAnnouncement> = BTreeMap::new();
     for (address, txs) in &fixture.addresses {
+        let Ok(beacon) = address
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+        else {
+            continue;
+        };
+        let beacon = beacon.assume_checked();
         for tx in txs {
+            if !crate::beacon::spends_from(tx, &beacon) {
+                continue;
+            }
             let Some(bytes) = announced_bytes(tx) else {
                 continue;
             };
@@ -1154,8 +1190,9 @@ pub(crate) fn fixture_announcements(fixture: &ChainFixture) -> Vec<ChainAnnounce
 /// `signals.json` and the replayed chain agree exactly: the same announcements,
 /// counted with multiplicity, on `txid`, `blockHeight`, `blockHash` and
 /// `signalBytes`; and each entry's `address` is one whose captured history
-/// carries its transaction (a transaction that spends from one beacon and pays
-/// change to another is carried by both).
+/// carries its transaction and that the transaction spends from (a
+/// transaction that spends from one beacon and pays change to another is an
+/// announcement of the first only; one that spends from two carries both).
 ///
 /// Multiset equality is what makes a flagged duplicate — a second entry for an
 /// update already announced — a real claim: it must be matched by a second
@@ -1201,8 +1238,9 @@ pub(crate) fn signals_match(
             .expect("the balance above matched every entry's txid to an announcement");
         if !addresses.contains(&entry.address) {
             return Err(format!(
-                "signals.json names address {} for transaction {}, but the replayed chain \
-                 carries that transaction only at {}",
+                "signals.json names address {} for transaction {}, but on the replayed chain \
+                 that transaction is an announcement only at {} (an address both listing it and \
+                 spent from by it)",
                 entry.address,
                 entry.txid,
                 addresses
@@ -5367,6 +5405,38 @@ fn chain_fixture_signals_consistent_rejects_an_absent_txid() {
     assert_signals_consistent(&fixture, "regtest/k1/synthetic");
 }
 
+/// A captured signal whose transaction is listed under its address but spends
+/// from another one (the address only received a payment or change) is not a
+/// Beacon Signal of that address: the resolver skips it, so the recorded
+/// signal is one it never reads.
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
+#[test]
+#[should_panic(expected = "does not spend from")]
+fn chain_fixture_signals_consistent_rejects_a_signal_that_does_not_spend_from_its_address() {
+    let hash = "7a".repeat(32);
+    let txid = "a1".repeat(32);
+    let fixture = chain_fixture_envelope(
+        serde_json::json!([{
+            "address": CAPTURED_ADDRESS,
+            "txid": txid,
+            "block_height": 660,
+            "block_time": 1_774_015_945i64,
+            "update_hash": hash.clone(),
+        }]),
+        serde_json::json!({
+            CAPTURED_ADDRESS: [chain_signal_tx_json(
+                SECOND_CAPTURED_ADDRESS,
+                &hash,
+                &txid,
+                660,
+                1_774_015_945,
+            )],
+        }),
+    );
+    assert_signals_consistent(&fixture, "regtest/k1/synthetic");
+}
+
 /// A `signals` height that disagrees with the transaction's own confirmation
 /// height would make a confirmations assertion compare against a stale copy.
 #[test]
@@ -8324,6 +8394,14 @@ fn entry_for_one_tx_at_two_addresses() -> SignalEntry {
     serde_json::from_value(json).expect("the synthetic entry deserializes")
 }
 
+/// A transaction listed by two captured histories is one announcement. An
+/// address is attached for every history that lists the transaction AND that
+/// the transaction spends from, so the change-output listing is not attached:
+/// the resolver does not read it as a signal of that address. (One spending
+/// from both addresses carries both; see
+/// `fixture_announcements_attach_every_address_a_transaction_spends_from`.)
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
 #[test]
 fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
     let fixture = fixture_with_one_tx_at_two_addresses(None);
@@ -8336,27 +8414,75 @@ fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
          {announcements:?}"
     );
     assert_eq!(
+        announcements[0].addresses,
+        BTreeSet::from([CAPTURED_ADDRESS.to_string()]),
+        "the change-output listing at the second address is not attached"
+    );
+    assert_eq!(
         signals_match(&[entry_for_one_tx_at_two_addresses()], &announcements),
         Ok(()),
         "the one signals.json entry the capture gate accepted must match the replay too"
     );
 }
 
+/// A `signals.json` entry naming the address that only received change from
+/// the transaction records a signal the resolver never reads there: the
+/// transaction does not spend from that address.
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
 #[test]
-fn signals_match_accepts_an_entry_naming_the_change_address() {
+fn signals_match_rejects_an_entry_naming_the_change_address() {
     let fixture = fixture_with_one_tx_at_two_addresses(None);
     let announcements = fixture_announcements(&fixture);
-    assert_eq!(
-        announcements[0].addresses,
-        BTreeSet::from([
-            CAPTURED_ADDRESS.to_string(),
-            SECOND_CAPTURED_ADDRESS.to_string()
-        ]),
-        "both histories that list the transaction are carried"
-    );
     let mut entry = entry_for_one_tx_at_two_addresses();
     entry.address = SECOND_CAPTURED_ADDRESS.to_string();
-    assert_eq!(signals_match(&[entry], &announcements), Ok(()));
+    let err = signals_match(&[entry], &announcements)
+        .expect_err("the change address does not announce the transaction");
+    for part in [
+        SECOND_CAPTURED_ADDRESS,
+        CAPTURED_ADDRESS,
+        "d1".repeat(32).as_str(),
+    ] {
+        assert!(err.contains(part), "the message must carry {part}: {err}");
+    }
+}
+
+/// One transaction that spends from two captured addresses, listed in both
+/// histories, is one announcement carrying both addresses: it is a Beacon
+/// Signal of each.
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
+#[test]
+fn fixture_announcements_attach_every_address_a_transaction_spends_from() {
+    let hash = "7f".repeat(32);
+    let txid = "d3".repeat(32);
+    let mut tx = chain_signal_tx_json(CAPTURED_ADDRESS, &hash, &txid, 660, 1_774_015_945);
+    let mut second = chain_beacon_vin(SECOND_CAPTURED_ADDRESS);
+    second["vout"] = serde_json::json!(1);
+    tx["vin"]
+        .as_array_mut()
+        .expect("chain_signal_tx_json emits a vin array")
+        .push(second);
+    let fixture = chain_fixture_envelope(
+        serde_json::json!([]),
+        serde_json::json!({
+            CAPTURED_ADDRESS: [tx.clone()],
+            SECOND_CAPTURED_ADDRESS: [tx],
+        }),
+    );
+    let announcements = fixture_announcements(&fixture);
+    assert_eq!(announcements.len(), 1, "{announcements:?}");
+    let mut addresses: Vec<String> = announcements[0].addresses.iter().cloned().collect();
+    addresses.sort();
+    let mut expected = vec![
+        CAPTURED_ADDRESS.to_string(),
+        SECOND_CAPTURED_ADDRESS.to_string(),
+    ];
+    expected.sort();
+    assert_eq!(
+        addresses, expected,
+        "both spent-from addresses are attached"
+    );
 }
 
 #[test]
@@ -8370,7 +8496,6 @@ fn signals_match_rejects_an_entry_naming_an_address_that_does_not_carry_it() {
     for part in [
         "bcrt1qelsewhere",
         CAPTURED_ADDRESS,
-        SECOND_CAPTURED_ADDRESS,
         "d1".repeat(32).as_str(),
     ] {
         assert!(err.contains(part), "the message must carry {part}: {err}");
