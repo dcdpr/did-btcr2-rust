@@ -44,9 +44,55 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   and the write gated on an exact match between the announcements on chain
   and the recorded signals. A negative set is captured when its resolve fails
   with a specification error code.
+- `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
+  with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
+  an Esplora transaction spends from a Beacon Address, judged by prevout script
+  (resolve.md:132). A coinbase input (the null outpoint) has no prevout by
+  nature; any other input without one makes an otherwise unmatched
+  transaction `Undecidable`. `spends_from` is true only for `Spends`.
+- `AnnounceError::NoBeaconInput`: `Update::build_unsigned` was given no
+  prevout locked to the beacon address (update.md:151).
+- `resolver::Error::UnrequestedBeaconHistory`: a history keyed by an address
+  the resolver did not request in that round.
+- `resolver::Error::MissingPrevout`: a transaction whose last output is
+  `OP_RETURN <32 bytes>` matched no supplied prevout to the beacon while an
+  input other than a coinbase input came without its prevout. Both are
+  driver preconditions and carry no problem-details body.
 
 ### Changed
 
+- **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
+  a match outside the crate needs a wildcard arm. Both already change shape in
+  this release.
+- A beacon signal is read only from a transaction that spends from the Beacon
+  Address (resolve.md:132). A payment to a beacon address, whatever its last
+  output holds, no longer raises `MISSING_UPDATE_DATA`, demands a chain tip or
+  moves `confirmations`.
+- A driver must pass each history transaction with `prevout` on every input.
+  A signal-shaped transaction that no supplied prevout ties to the beacon and
+  that has an input other than a coinbase input without one is refused as
+  `resolver::Error::MissingPrevout` rather than skipped, so a driver that
+  strips prevouts gets an error instead of an older document. Other history
+  entries are not judged.
+- `Update::build_unsigned` refuses a set of prevouts none of which is locked
+  to the beacon address (`AnnounceError::NoBeaconInput`); an announcement
+  funded entirely from elsewhere would not be a beacon signal.
+- A history keyed by an address the resolver did not request in that round is
+  `resolver::Error::UnrequestedBeaconHistory`. A driver that re-sends every
+  beacon's history each round now fails; answer only the round's requests. The
+  round's histories are read in document order, not map order.
+- Announcements of the same `targetVersionId` in the same block are processed
+  in txid order (the hex display byte order Esplora shows), then by beacon
+  address. resolve.md:180 sorts by `targetVersionId` and block height only, so
+  the result no longer depends on the order the histories arrive in.
+- A block above the caller's chain tip counts zero confirmations (was one), in
+  the `minConf` check and in `didDocumentMetadata.confirmations`.
+- `esplora_url` must use the http or https scheme (matched
+  case-insensitively) and must not carry a fragment or user information, as
+  well as no query string; anything else is `INVALID_OPTIONS` at construction.
+- `chain-capture` counts an announcement only at an address it spends from,
+  with the resolver's classifier, and refuses a capture holding a
+  signal-shaped transaction whose spend a missing prevout leaves undecided.
 - Resolution scans the beacons before it stops at a requested `versionId` or
   at deactivation (Find Beacon Signals precedes Process Next Update).
   `versionId=1` now requests the genesis beacons' histories instead of
