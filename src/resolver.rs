@@ -8218,6 +8218,149 @@ mod tests {
         );
     }
 
+    /// A genesis document that is itself deactivated: the genesis beacons are
+    /// scanned, then Process Next Update step 2 runs before the first tuple is
+    /// taken, so the known v2 waiting in the pool is never applied.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:177.
+    #[test]
+    fn a_deactivated_genesis_document_stops_before_applying_any_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(v2.hash(), 200, 1_700_000_000, 0x61, &addresses[0]);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
+            ..test_options()
+        };
+        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
+        resolver.contemporary_doc.fields.deactivated = true;
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/deactivated-genesis");
+        let result = result.expect("a deactivated genesis document resolves");
+        assert!(result.document_metadata.deactivated);
+        assert_eq!(
+            result.document_metadata.version_id,
+            NonZeroU64::MIN,
+            "no update is applied to a deactivated document"
+        );
+        assert_eq!(
+            rounds,
+            vec![addresses],
+            "the genesis beacons are scanned once"
+        );
+    }
+
+    /// `versionId=1` with a CAS genesis beacon: a beacon this crate cannot
+    /// scan cannot be shown to be empty, so even the genesis version cannot be
+    /// returned.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    #[test]
+    fn version_id_one_with_a_cas_genesis_beacon_is_unsupported() {
+        let (_did, initial) = chain_initial_document();
+        let options = ResolutionOptions {
+            version_id: Some(NonZeroU64::MIN),
+            ..test_options()
+        };
+        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
+        resolver.contemporary_doc.fields.service.head.ty = BeaconType::Cas;
+
+        let err = resolver
+            .resolve()
+            .expect_err("an unscannable genesis beacon fails versionId 1");
+        assert!(
+            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+            "expected Unsupported, got {err:?}"
+        );
+    }
+
+    /// `versionId=1` with an SMT genesis beacon: as for CAS, the beacon cannot
+    /// be scanned, so the genesis version cannot be returned.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    #[test]
+    fn version_id_one_with_an_smt_genesis_beacon_is_unsupported() {
+        let (_did, initial) = chain_initial_document();
+        let options = ResolutionOptions {
+            version_id: Some(NonZeroU64::MIN),
+            ..test_options()
+        };
+        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
+        resolver.contemporary_doc.fields.service.head.ty = BeaconType::SparseMerkleTree;
+
+        let err = resolver
+            .resolve()
+            .expect_err("an unscannable genesis beacon fails versionId 1");
+        assert!(
+            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+            "expected Unsupported, got {err:?}"
+        );
+    }
+
+    /// `versionId=2` where v2 adds a beacon whose history holds a known v3
+    /// with `expires` in its proof: the pool resumed after that rescan meets
+    /// the versionId stop at its entry, before the mediantime prefetch, so no
+    /// block is requested (the fixture holds no block body; a request panics).
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    #[test]
+    fn after_the_version_stop_a_known_expiring_update_on_an_added_beacon_needs_no_block_request() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let (_, v2) = chained_beacon_rotation();
+        let mut after2 = initial.clone();
+        after2
+            .apply_update(&v2, &AnnouncingBlock::fixed())
+            .expect("v2 applies to the initial document");
+        let v3 = signed_update_with_expires(
+            &Document::from(after2),
+            &did,
+            &vm_id,
+            &chain_benign_patch(&vm_id),
+            NonZeroU64::new(3).expect("3 is non-zero"),
+        );
+        assert!(
+            v3.proof.inner.expires.is_some(),
+            "v3's proof carries expires"
+        );
+
+        let addresses = chain_beacon_addresses(&initial);
+        let announce_v2 = confirmed_signal_tx(v2.hash(), 200, 1_700_000_000, 0x62, &addresses[0]);
+        let announce_v3 = confirmed_signal_tx_in_block(
+            v3.hash(),
+            210,
+            1_700_000_600,
+            &"ab".repeat(32),
+            0x63,
+            ROTATED_BEACON_ADDRESS,
+        );
+        let fixture = genesis_capture_fixture(
+            &initial,
+            vec![announce_v2],
+            vec![(ROTATED_BEACON_ADDRESS, vec![announce_v3])],
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2, v3], None, None)),
+            version_id: NonZeroU64::new(2),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v2-stop-resumed");
+        let result = result.expect("versionId 2 resolves");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert!(
+            rounds.iter().flatten().all(|path| !path.contains("block/")),
+            "no block is requested after the version stop: {rounds:?}"
+        );
+        assert_eq!(
+            rounds,
+            vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
+            "the genesis beacons, then the beacon v2 added"
+        );
+    }
+
     /// The routing key is the address in the path.
     #[test]
     fn routing_by_address_from_txs_uri_reads_the_address() {
