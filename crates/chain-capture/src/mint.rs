@@ -2040,6 +2040,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST};
     use did_btcr2_client::TransportError;
     use serde_json::json;
     use std::cell::RefCell;
@@ -4147,7 +4148,7 @@ mod tests {
             .enumerate()
             .map(|(index, hash)| announcement(*hash, 0xd0 + index as u8, 100 + index as u32))
             .collect();
-        BTreeMap::from([("bcrt1qbeacon".to_string(), txs)])
+        BTreeMap::from([(BEACON_REGTEST.to_string(), txs)])
     }
 
     #[test]
@@ -4286,7 +4287,7 @@ mod tests {
             .expect("the minted sidecar hashes");
         // Only the FIRST update is announced.
         let addresses = BTreeMap::from([(
-            "bcrt1qbeacon".to_string(),
+            BEACON_REGTEST.to_string(),
             vec![announcement(hashes[0], 0xd0, 100)],
         )]);
 
@@ -4324,7 +4325,7 @@ mod tests {
             vec![signed_update(2, "announced")],
         );
         let addresses = BTreeMap::from([(
-            "bcrt1qproxy".to_string(),
+            CHANGE_REGTEST.to_string(),
             vec![json!({ "not": "an esplora transaction" })],
         )]);
 
@@ -4341,7 +4342,7 @@ mod tests {
             matches!(
                 error,
                 MintError::Validate(validate::ValidateError::UnparseableBody { ref address, .. })
-                    if address == "bcrt1qproxy"
+                    if address == CHANGE_REGTEST
             ),
             "the refusal must name the endpoint fault and the address, not a \
              missing announcement: {error:?}"

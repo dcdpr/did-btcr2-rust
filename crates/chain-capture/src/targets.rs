@@ -1278,6 +1278,7 @@ fn confirmations(vector: &str, path: &Path, value: &Value) -> Result<Option<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_addresses::BEACON_REGTEST;
     use std::collections::BTreeSet;
 
     /// With `BTCR2_REQUIRE_TEST_SUITE` set, an empty submodule fails here by
@@ -2124,7 +2125,7 @@ mod tests {
     fn entry(update: Option<u64>, seed: u8, height: u32, bytes: u8, tip: u32) -> Value {
         let mut entry = serde_json::json!({
             "beaconId": format!("{REGTEST_DID}#initialP2WPKH"),
-            "address": "bcrt1qbeacon",
+            "address": BEACON_REGTEST,
             "txid": format!("{seed:02x}").repeat(32),
             "blockHeight": height,
             "blockHash": format!("{:064x}", height),
@@ -2472,7 +2473,7 @@ mod tests {
             entries: vec![SignalRecord {
                 update: Some(1),
                 duplicate: false,
-                address: "bcrt1qbeacon".to_string(),
+                address: BEACON_REGTEST.to_string(),
                 txid: "a1".repeat(32),
                 block_height: 315,
                 block_hash: "00".repeat(32),

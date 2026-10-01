@@ -31,6 +31,8 @@ mod pace;
 mod record;
 mod secret;
 mod targets;
+#[cfg(test)]
+mod test_addresses;
 mod validate;
 
 use crate::secret::Secret;

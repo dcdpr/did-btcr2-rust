@@ -340,8 +340,7 @@ mod tests {
     use serde_json::json;
 
     const BASE: &str = "http://localhost:3000";
-    const ADDR: &str = "bcrt1qexample";
-    const OTHER: &str = "bcrt1qother";
+    use crate::test_addresses::{BEACON_REGTEST as ADDR, OTHER};
 
     /// A transport that answers only the paths a test set up.
     ///
@@ -796,24 +795,24 @@ mod tests {
     #[test]
     fn txs_page_from_path_classifies_first_and_continuation_pages() {
         assert_eq!(
-            txs_page_from_path("/address/bcrt1qa/txs"),
-            Some(TxsPage::First("bcrt1qa"))
+            txs_page_from_path(&format!("/address/{ADDR}/txs")),
+            Some(TxsPage::First(ADDR))
         );
         assert_eq!(
-            txs_page_from_path("/api/address/bcrt1qa/txs/chain/abcd?x=1"),
+            txs_page_from_path(&format!("/api/address/{ADDR}/txs/chain/abcd?x=1")),
             Some(TxsPage::Continuation {
-                address: "bcrt1qa",
+                address: ADDR,
                 last_seen: "abcd"
             })
         );
         for other in [
-            "/address/bcrt1qa/utxo",
-            "/address/bcrt1qa/txs/mempool",
-            "/address/bcrt1qa/txs/chain",
-            "/blocks/tip/height",
-            "/tx",
+            format!("/address/{ADDR}/utxo"),
+            format!("/address/{ADDR}/txs/mempool"),
+            format!("/address/{ADDR}/txs/chain"),
+            "/blocks/tip/height".to_string(),
+            "/tx".to_string(),
         ] {
-            assert_eq!(txs_page_from_path(other), None, "{other}");
+            assert_eq!(txs_page_from_path(&other), None, "{other}");
         }
     }
 
@@ -1003,28 +1002,28 @@ mod tests {
     #[test]
     fn address_extraction_ignores_a_query_string() {
         assert_eq!(
-            address_from_txs_path("/address/bcrt1qexample/txs?limit=50"),
-            Some("bcrt1qexample")
+            address_from_txs_path(&format!("/address/{ADDR}/txs?limit=50")),
+            Some(ADDR)
         );
         assert_eq!(
-            address_from_txs_path("http://host:3000/address/bcrt1qexample/txs"),
-            Some("bcrt1qexample")
+            address_from_txs_path(&format!("http://host:3000/address/{ADDR}/txs")),
+            Some(ADDR)
         );
     }
 
     #[test]
     fn address_extraction_rejects_every_other_path() {
         for path in [
-            "/address/bcrt1qexample/utxo",
-            "/address/bcrt1qexample",
-            "/blocks/tip/height",
-            "/txs",
-            "/tx",
-            "/",
-            "",
+            format!("/address/{ADDR}/utxo"),
+            format!("/address/{ADDR}"),
+            "/blocks/tip/height".to_string(),
+            "/txs".to_string(),
+            "/tx".to_string(),
+            "/".to_string(),
+            String::new(),
         ] {
             assert_eq!(
-                address_from_txs_path(path),
+                address_from_txs_path(&path),
                 None,
                 "`{path}` is not a beacon transaction-list path"
             );

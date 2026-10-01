@@ -181,6 +181,7 @@ fn write_atomic_to(path: &Path, fixture: &ChainFixture) -> Result<(), FixtureErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST};
     use serde_json::json;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -200,7 +201,7 @@ mod tests {
     fn sample_fixture() -> ChainFixture {
         let mut addresses = BTreeMap::new();
         addresses.insert(
-            "bcrt1qpopulated".to_string(),
+            BEACON_REGTEST.to_string(),
             vec![json!({
                 "txid": "aa".repeat(32),
                 "version": 2,
@@ -218,7 +219,7 @@ mod tests {
                 },
             })],
         );
-        addresses.insert("bcrt1qempty".to_string(), Vec::new());
+        addresses.insert(CHANGE_REGTEST.to_string(), Vec::new());
 
         ChainFixture {
             captured_at: "2026-07-30T01:00:00Z".to_string(),
@@ -228,7 +229,7 @@ mod tests {
             did: "did:btcr2:k1qgph7nre".to_string(),
             tip_height: 212,
             signals: vec![CapturedSignal {
-                address: "bcrt1qpopulated".to_string(),
+                address: BEACON_REGTEST.to_string(),
                 txid: "aa".repeat(32),
                 block_height: 120,
                 block_time: 1_700_000_000,
@@ -296,12 +297,12 @@ mod tests {
             fixture.signals[0].update_hash
         );
         assert_eq!(
-            parsed.addresses.get("bcrt1qempty").map(Vec::len),
+            parsed.addresses.get(CHANGE_REGTEST).map(Vec::len),
             Some(0),
             "an address captured as empty must survive as an empty list, not vanish"
         );
         assert!(
-            parsed.addresses.contains_key("bcrt1qempty"),
+            parsed.addresses.contains_key(CHANGE_REGTEST),
             "captured-and-empty must stay distinguishable from never-captured"
         );
         assert!(parsed.sidecar.is_none());
@@ -378,7 +379,7 @@ mod tests {
 
         let parsed: ChainFixture = serde_json::from_str(&body).expect("the written body reparses");
         assert_eq!(parsed.addresses, fixture.addresses);
-        assert!(parsed.addresses.contains_key("bcrt1qempty"));
+        assert!(parsed.addresses.contains_key(CHANGE_REGTEST));
 
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
     }
