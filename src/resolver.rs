@@ -615,6 +615,14 @@ impl Resolver {
             let beacon_type = beacon.ty;
             let beacon_address = beacon.address().clone();
             for tx in txs {
+                // resolve.md:132: a Beacon Signal is a transaction that spends from the
+                // Beacon Address. Anything else in the address history (a payment to the
+                // beacon, a change output from another address) is not a signal, whatever
+                // its last output holds. Checked first, so such a transaction never reaches
+                // the chain-tip check either.
+                if !crate::beacon::spends_from(&tx, &beacon_address) {
+                    continue;
+                }
                 // Spec MANDATES the last output (resolve.md:133 + terminology.md:221: Signal
                 // Bytes live in the LAST output). Do not scan all outputs — that would be
                 // non-conformant. Real-world OP_RETURN+change handling is tracked as a
@@ -918,9 +926,12 @@ impl Resolver<WaitingForResponses> {
     ///
     /// `histories` is keyed by the beacon address exactly as it appears in
     /// each request's path (`/address/{address}/txs` → `address`), and each
-    /// value is that address's complete confirmed history (see
-    /// [`ResolverState::Requests`]); the resolver cannot tell a truncated page
-    /// from a short history. A requested address absent from the map is an
+    /// value is that address's complete confirmed history as Esplora returns
+    /// it, with `prevout` on every input (see [`ResolverState::Requests`]);
+    /// the resolver cannot tell a truncated page from a short history. The
+    /// history may be passed unfiltered: the resolver keeps only the
+    /// transactions that spend from the beacon, and a transaction whose inputs
+    /// carry no `prevout` is never a signal. A requested address absent from the map is an
     /// empty history. An address the document declares no beacon at was never
     /// requested, and the next [`Resolver::resolve`] reports it as
     /// [`Error::UnrequestedBeaconHistory`] rather than attributing its
@@ -988,9 +999,14 @@ pub enum ResolverState {
     /// history came from which request. A requested address left out of the
     /// map is an empty history; an address no request named is a driver
     /// error ([`Error::UnrequestedBeaconHistory`]). Under each key, the
-    /// COMPLETE confirmed transaction history of that address —
-    /// every transaction that spends from it, oldest included — not only the
-    /// first page an indexer serves. Esplora answers `/txs` with the first 25
+    /// COMPLETE confirmed transaction history of that address as Esplora
+    /// returns it, oldest included, with `prevout` on every input — not only
+    /// the first page an indexer serves. The driver need not filter it: the
+    /// resolver keeps only the transactions that spend from the beacon
+    /// (resolve.md:132), so a payment to the beacon or a change output from
+    /// another address is ignored. A transaction whose inputs carry no
+    /// `prevout` is never a signal, so a driver that strips prevouts hides
+    /// every signal. Esplora answers `/txs` with the first 25
     /// confirmed transactions and pages the rest on
     /// `/txs/chain/{last_seen_txid}`; a driver that fed back a single page
     /// would hide the oldest announcements from the resolver, which would
@@ -9304,6 +9320,289 @@ mod tests {
             rounds,
             vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
             "the added beacon was scanned; the conflict was parked and then ignored"
+        );
+    }
+
+    /// An address no test document declares (the BIP 173 testnet P2WSH test
+    /// vector): the payer of the third-party payments below.
+    const THIRD_PARTY_ADDRESS: &str =
+        "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7";
+
+    /// The `status` JSON of a transaction confirmed at `block_height`.
+    fn confirmed_status(block_height: u32, block_time: i64) -> serde_json::Value {
+        serde_json::json!({
+            "confirmed": true,
+            "block_height": block_height,
+            "block_hash": "00".repeat(32),
+            "block_time": block_time,
+        })
+    }
+
+    /// A confirmed payment from `payer` to `beacon` whose last output is
+    /// `OP_RETURN <signal_bytes>`: shaped like a Beacon Signal and listed in
+    /// the beacon's history, but spending from `payer`, not from the beacon.
+    fn payment_to_beacon_tx(
+        beacon: &str,
+        signal_bytes: [u8; 32],
+        block_height: u32,
+        block_time: i64,
+        txid_seed: u8,
+        payer: &str,
+    ) -> Transaction {
+        synthetic_tx(
+            &format!("{txid_seed:02x}").repeat(32),
+            vec![beacon_input(payer)],
+            &[
+                script_hex(beacon),
+                // The payer's input deliberately does not spend from the beacon: this is someone else's payment.
+                format!("6a20{}", hex::encode(signal_bytes)),
+            ],
+            confirmed_status(block_height, block_time),
+        )
+    }
+
+    /// Anyone can pay a beacon address, and a payment whose last output is
+    /// `OP_RETURN <32 bytes>` is listed in the beacon's history like a
+    /// signal. It does not spend from the beacon, so it is not a Beacon
+    /// Signal: its unknown bytes do not raise MISSING_UPDATE_DATA, and the
+    /// real announcement beside it still applies.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        assert!(
+            !chain_beacon_addresses(&initial).contains(&THIRD_PARTY_ADDRESS.to_string()),
+            "the payer is not a beacon of the document"
+        );
+        let real = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf0, &beacon);
+        let payment = payment_to_beacon_tx(
+            &beacon,
+            [0x5a; 32],
+            210,
+            1_700_000_010,
+            0xf1,
+            THIRD_PARTY_ADDRESS,
+        );
+
+        let sidecar = SidecarData::new(None, vec![update_v2], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let result = try_drive_to_resolved(resolver, vec![real, payment])
+            .expect("a third-party payment does not make the DID unresolvable");
+
+        assert_eq!(u64::from(result.document_metadata.version_id), 2);
+        assert_eq!(
+            result.document_metadata.confirmations,
+            Some(TEST_CHAIN_TIP - 200 + 1),
+            "confirmations derive from the real announcement"
+        );
+    }
+
+    /// A transaction that does not spend from the beacon is dropped before the
+    /// chain tip is consulted, so a resolve without a chain tip over a history
+    /// holding only a third-party payment reports no missing tip: there is no
+    /// Beacon Signal whose confirmations would need it.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_third_party_payment_is_ignored_without_consulting_the_chain_tip() {
+        let (initial, _update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let payment = payment_to_beacon_tx(
+            &beacon,
+            [0x5b; 32],
+            210,
+            1_700_000_010,
+            0xf2,
+            THIRD_PARTY_ADDRESS,
+        );
+
+        let options = ResolutionOptions {
+            chain_tip_height: None,
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let result = try_drive_to_resolved(resolver, vec![payment])
+            .expect("no Beacon Signal, so no chain tip is needed");
+
+        assert_eq!(u64::from(result.document_metadata.version_id), 1);
+    }
+
+    /// A third party can copy a known announcement's bytes into a payment to
+    /// the beacon at a lower height than the real one. The copy is not a
+    /// Beacon Signal, so it is not the announcement the update is applied
+    /// from, and confirmations count from the real announcement's block.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_third_party_copy_of_a_known_announcement_does_not_set_confirmations() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let copy = payment_to_beacon_tx(
+            &beacon,
+            *update_v2.hash().as_bytes(),
+            150,
+            1_699_999_950,
+            0xf3,
+            THIRD_PARTY_ADDRESS,
+        );
+        let real = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf4, &beacon);
+
+        let sidecar = SidecarData::new(None, vec![update_v2], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let result = drive_to_resolved(resolver, vec![copy, real]);
+
+        assert_eq!(u64::from(result.document_metadata.version_id), 2);
+        assert_eq!(
+            result.document_metadata.confirmations,
+            Some(TEST_CHAIN_TIP - 200 + 1),
+            "confirmations derive from the real announcement at 200, not the copy at 150"
+        );
+    }
+
+    /// A signal-shaped transaction that spends from another declared beacon
+    /// and shows up in this beacon's history (it paid change here) is a
+    /// signal of the beacon it spends from, not of this one. Served only
+    /// under the first beacon, it announces nothing.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
+        let foreign =
+            confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf5, &addresses[1]);
+        let fixture = capture_fixture(vec![
+            (addresses[0].as_str(), vec![foreign]),
+            (addresses[1].as_str(), Vec::new()),
+            (addresses[2].as_str(), Vec::new()),
+        ]);
+
+        let sidecar = SidecarData::new(None, vec![update_v2], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/other-beacon-spend");
+
+        let result = result.expect("the transaction is not a signal of the first beacon");
+        assert_eq!(u64::from(result.document_metadata.version_id), 1);
+        assert_eq!(
+            rounds,
+            vec![addresses],
+            "one round over the genesis beacons"
+        );
+    }
+
+    /// An input whose prevout is absent (a driver that stripped it) or a
+    /// coinbase input shows nothing being spent from the beacon, so a
+    /// signal-shaped transaction whose only input is one of those is not a
+    /// Beacon Signal.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn an_input_without_a_prevout_does_not_make_a_beacon_signal() {
+        let (initial, _update_v2, _update_v3) = chained_two_updates();
+        // The beacon's own outpoint with the prevout stripped: only the
+        // prevout could show the input spends from the beacon.
+        let stripped = {
+            let mut input = beacon_input(&chain_first_beacon(&initial));
+            input["prevout"] = serde_json::Value::Null;
+            input
+        };
+        let coinbase = serde_json::json!({
+            "txid": "00".repeat(32),
+            "vout": 4294967295u32,
+            "scriptsig": "03a0bb0d",
+            "sequence": 4294967295u32,
+            "is_coinbase": true,
+            "prevout": null,
+        });
+
+        for (case, input, seed) in [
+            ("null prevout", stripped, 0xf6u8),
+            ("coinbase", coinbase, 0xf7),
+        ] {
+            let (initial, update_v2, _update_v3) = chained_two_updates();
+            let tx = synthetic_tx(
+                &format!("{seed:02x}").repeat(32),
+                vec![input],
+                &[signal_script(update_v2.hash())],
+                confirmed_status(200, 1_700_000_000),
+            );
+            let sidecar = SidecarData::new(None, vec![update_v2], None, None);
+            let options = ResolutionOptions {
+                sidecar_data: Some(sidecar),
+                ..test_options()
+            };
+            let resolver = Resolver::new(initial, options).expect("the options are valid");
+            let result = try_drive_to_resolved(resolver, vec![tx])
+                .unwrap_or_else(|e| panic!("{case}: resolves without the signal: {e}"));
+            assert_eq!(
+                u64::from(result.document_metadata.version_id),
+                1,
+                "{case}: the transaction is not a Beacon Signal"
+            );
+        }
+    }
+
+    /// One transaction spending from two declared beacons is a Beacon Signal
+    /// of each, and both histories list it. The resolver builds two tuples
+    /// that share its txid and height and differ only in beacon address; the
+    /// first applies, the second reaches the duplicate check with the same
+    /// hash and passes. One update, confirmations from that transaction.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    #[test]
+    fn one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
+        let (a, b) = (&addresses[0], &addresses[1]);
+        let mut second = beacon_input(b);
+        second["vout"] = serde_json::json!(1);
+        let tx = synthetic_tx(
+            &"f8".repeat(32),
+            vec![beacon_input(a), second],
+            &[signal_script(update_v2.hash())],
+            confirmed_status(200, 1_700_000_000),
+        );
+        assert_spends_from(&tx, a);
+        assert_spends_from(&tx, b);
+        let fixture = capture_fixture(vec![
+            (a.as_str(), vec![tx.clone()]),
+            (b.as_str(), vec![tx]),
+            (addresses[2].as_str(), Vec::new()),
+        ]);
+
+        let sidecar = SidecarData::new(None, vec![update_v2], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/two-beacon-spend");
+
+        let result = result.expect("one announcement seen from two beacons is one update");
+        assert_eq!(u64::from(result.document_metadata.version_id), 2);
+        assert_eq!(
+            result.document_metadata.confirmations,
+            Some(TEST_CHAIN_TIP - 200 + 1),
+            "confirmations derive from the shared transaction's block"
+        );
+        assert_eq!(rounds.len(), 1, "both beacons are scanned in one round");
+        assert!(
+            rounds[0].contains(a) && rounds[0].contains(b),
+            "the round scanned both beacons: {rounds:?}"
         );
     }
 
