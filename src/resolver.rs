@@ -1300,9 +1300,14 @@ pub(crate) fn address_from_txs_uri(uri: &esploda::http::Uri) -> &str {
 
 /// Answer a [`ResolverState::Requests`] with `txs` as the history of the
 /// FIRST address it requested (document order: the request list is built in
-/// service order) and nothing for the rest. The single-batch test drivers use
-/// this where the announcing beacon is immaterial — every genesis beacon is a
-/// declared beacon, so any of them attributes the batch acceptably.
+/// service order) and nothing for the rest.
+///
+/// Panics unless every transaction in `txs` spends from that address. The
+/// resolver drops a transaction that does not spend from the address whose
+/// history carries it, so a batch served under the wrong beacon would make a
+/// test that expects a skip or a no-op pass for the wrong reason. A test that
+/// deliberately serves a transaction that does not spend from the first
+/// beacon builds its history map by hand.
 #[cfg(test)]
 pub(crate) fn history_under_first_request(
     requests: &HashMap<BeaconType, Vec<esploda::Req>>,
@@ -1313,7 +1318,21 @@ pub(crate) fn history_under_first_request(
         .flatten()
         .next()
         .expect("the round requested at least one beacon address");
-    HashMap::from([(address_from_txs_uri(first.uri()).to_string(), txs)])
+    let address = address_from_txs_uri(first.uri()).to_string();
+    let owner = address
+        .parse::<Address<esploda::bitcoin::address::NetworkUnchecked>>()
+        .expect("a requested beacon address parses")
+        .assume_checked();
+    for tx in &txs {
+        assert!(
+            crate::beacon::spends_from(tx, &owner),
+            "history_under_first_request: transaction {} does not spend from the first \
+             requested beacon {address}; serve it under the beacon it spends from, or build \
+             the history map by hand",
+            tx.txid
+        );
+    }
+    HashMap::from([(address, txs)])
 }
 
 #[cfg(test)]
@@ -6493,10 +6512,24 @@ mod tests {
         resolver: Resolver,
         txs: Vec<Transaction>,
     ) -> Result<ResolutionResult, Error> {
+        try_drive_with_history(resolver, |requests| {
+            history_under_first_request(requests, txs)
+        })
+    }
+
+    /// [`try_drive_to_resolved`] with the first round's answer built by
+    /// `history` from that round's requests, for a test that serves a
+    /// transaction under a beacon it does not spend from on purpose.
+    fn try_drive_with_history(
+        resolver: Resolver,
+        history: impl FnOnce(
+            &HashMap<BeaconType, Vec<esploda::Req>>,
+        ) -> HashMap<String, Vec<Transaction>>,
+    ) -> Result<ResolutionResult, Error> {
         let ResolverState::Requests(next_state, requests) = resolver.resolve()? else {
             panic!("expected Requests from Init step");
         };
-        let transactions = history_under_first_request(&requests, txs);
+        let transactions = history(&requests);
         let mut state = next_state.process_responses(transactions).resolve()?;
         loop {
             match state {
@@ -10091,8 +10124,10 @@ mod tests {
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = try_drive_to_resolved(resolver, vec![real, payment])
-            .expect("a third-party payment does not make the DID unresolvable");
+        let result = try_drive_with_history(resolver, |_| {
+            HashMap::from([(beacon.clone(), vec![real, payment])])
+        })
+        .expect("a third-party payment does not make the DID unresolvable");
 
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
@@ -10126,10 +10161,38 @@ mod tests {
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = try_drive_to_resolved(resolver, vec![payment])
-            .expect("no Beacon Signal, so no chain tip is needed");
+        let result = try_drive_with_history(resolver, |_| {
+            HashMap::from([(beacon.clone(), vec![payment])])
+        })
+        .expect("no Beacon Signal, so no chain tip is needed");
 
         assert_eq!(u64::from(result.document_metadata.version_id), 1);
+    }
+
+    /// The single-batch driver refuses to serve a transaction under a beacon
+    /// it does not spend from: the resolver would drop it, and a test
+    /// expecting a skip would pass for that reason instead of its own.
+    #[test]
+    #[should_panic(expected = "does not spend from the first requested beacon")]
+    fn the_single_batch_driver_refuses_a_transaction_that_does_not_spend_from_its_beacon() {
+        let (initial, update_v2, _update_v3) = chained_two_updates();
+        let beacon = chain_first_beacon(&initial);
+        let payment = payment_to_beacon_tx(
+            &beacon,
+            *update_v2.hash().as_bytes(),
+            200,
+            1_700_000_000,
+            0xf6,
+            THIRD_PARTY_ADDRESS,
+        );
+        let resolver = Resolver::new(initial, test_options()).expect("the options are valid");
+        let ResolverState::Requests(_next, requests) = resolver
+            .resolve()
+            .expect("Init step yields beacon requests")
+        else {
+            panic!("expected Requests from Init step");
+        };
+        let _ = history_under_first_request(&requests, vec![payment]);
     }
 
     /// A third party can copy a known announcement's bytes into a payment to
@@ -10158,7 +10221,10 @@ mod tests {
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = drive_to_resolved(resolver, vec![copy, real]);
+        let result = try_drive_with_history(resolver, |_| {
+            HashMap::from([(beacon.clone(), vec![copy, real])])
+        })
+        .expect("the resolver reaches a terminal state without error");
 
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
