@@ -252,17 +252,14 @@ impl Resolver {
 
         match fsm {
             ResolverFsm::Init => {
-                // This captures Section 7.2.2, step 6.
-                if let TargetCondition::VersionId(version_id) = self.target_condition
-                    && version_id == self.current_version_id
-                {
-                    return Ok(ResolverState::Resolved(self.terminal_state()));
-                }
-
-                // Step 1 is deferred to step 10.
-                // Step 2, 3: unnecessary
-
-                // Step 4. (Create RPC requests)
+                // Find Beacon Signals runs before the first Process Next
+                // Update (resolve.md:44-47), and the versionId and
+                // deactivation stops are that step's steps 1 and 2
+                // (resolve.md:176-179). So even `versionId=1`, or a genesis
+                // document that is itself deactivated, scans the genesis
+                // beacons first: an announcement there whose update cannot
+                // be found invalidates the DID at every version
+                // (beacons.md:12).
                 self.next_signals_requests()
             }
 
@@ -341,6 +338,16 @@ impl Resolver {
         signals: Vec<AppliedSignal>,
         may_request: bool,
     ) -> Result<ResolverState, Error> {
+        // Process Next Update steps 1 and 2 come before the first tuple is
+        // taken, so they run here, ahead of the mediantime prefetch: a pool
+        // reached after the requested version, or after a deactivation, must
+        // not trigger a block request for an update that will never be taken.
+        // This covers the first pool after Init and a pool resumed after a
+        // rescan.
+        if let Some(stop) = self.stop_before_next_update() {
+            return self.stop(stop);
+        }
+
         // Two checks read the confirming block's mediantime, which the
         // transaction status does not carry: resolve.md "Check update.proof"
         // compares `expires` against it, and "Process Next Update" step 5
@@ -515,26 +522,6 @@ impl Resolver {
                 // Beacon Signals finds nothing.
                 self.current_block_height = Some(block_height);
 
-                // resolve.md "Process Next Update" step 1: the spec re-checks
-                // the requested versionId at the top of every iteration, so
-                // the check has to run after each apply — and BEFORE the
-                // deactivation check below, because step 1 precedes step 2:
-                // a versionId equal to the version a deactivating update
-                // produced resolves that (deactivated) document.
-                if let TargetCondition::VersionId(version_id) = self.target_condition
-                    && version_id == self.current_version_id
-                {
-                    return Ok(ResolverState::Resolved(self.terminal_state()));
-                }
-
-                // resolve.md "Process Next Update" step 2 — once the document
-                // is deactivated, resolve it as the final didDocument and
-                // process no further beacon signals; a versionId still in
-                // force names a version that will never exist (NOT_FOUND).
-                if self.contemporary_doc.fields.deactivated {
-                    return self.history_exhausted();
-                }
-
                 // Step 10.2.5 - 10.2.6.
                 let unsecured_update = UnsecuredUpdate::from(&update);
 
@@ -549,6 +536,10 @@ impl Resolver {
                 // scanned now, and its tuples are merged with the ones still
                 // waiting, before the next tuple is taken. `request_cache`
                 // makes this a no-op unless the beacon set actually grew.
+                // This comes BEFORE the versionId and deactivation stops: a
+                // beacon added by the requested or the deactivating update
+                // is scanned too, and the stops are re-checked when the pool
+                // resumes (at the entry of this function).
                 let ResolverState::Requests(fsm, requests) = self.next_signals_requests()? else {
                     unreachable!("next_signals_requests only builds Requests")
                 };
@@ -559,6 +550,12 @@ impl Resolver {
                         self.with_state(WaitingForResponses),
                         requests,
                     ));
+                }
+
+                // Nothing new to scan: Process Next Update steps 1 and 2 for
+                // the next iteration.
+                if let Some(stop) = self.stop_before_next_update() {
+                    return self.stop(stop);
                 }
             }
 
@@ -589,6 +586,34 @@ impl Resolver {
             Resolver::from_waiting_for_responses(fsm).history_exhausted()
         } else {
             Ok(ResolverState::Requests(fsm, signals))
+        }
+    }
+
+    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:176-179),
+    /// evaluated before the next tuple is taken and only once every beacon
+    /// declared so far has been scanned. Step 1 precedes step 2: a versionId
+    /// equal to the version a deactivating update produced resolves that
+    /// (deactivated) document.
+    fn stop_before_next_update(&self) -> Option<Stop> {
+        if let TargetCondition::VersionId(version_id) = self.target_condition
+            && version_id == self.current_version_id
+        {
+            return Some(Stop::Resolve);
+        }
+        if self.contemporary_doc.fields.deactivated {
+            return Some(Stop::Exhausted);
+        }
+        None
+    }
+
+    /// Take the stop [`Resolver::stop_before_next_update`] found.
+    fn stop(self, stop: Stop) -> Result<ResolverState, Error> {
+        match stop {
+            Stop::Resolve => Ok(ResolverState::Resolved(self.terminal_state())),
+            // Once deactivated, resolve the document as it stands and process
+            // no further beacon signals; a versionId still in force names a
+            // version that will never exist (NOT_FOUND).
+            Stop::Exhausted => self.history_exhausted(),
         }
     }
 
@@ -952,6 +977,16 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
         )));
     }
     Ok(base.to_owned())
+}
+
+/// Which of Process Next Update's two early exits applies
+/// (resolve.md:176-179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// Step 1: the requested versionId is the current version.
+    Resolve,
+    /// Step 2: the document is deactivated.
+    Exhausted,
 }
 
 /// The spec's `updates` tuple (resolve.md:33,150-157): a beacon signal paired
@@ -2896,11 +2931,11 @@ mod tests {
     ///    the capture's `/block/{hash}` bodies, and a capture missing one fails
     ///    naming the block.
     ///
-    /// THERE IS DELIBERATELY NO `versionId = 1` PROBE here, and one must not be
-    /// "restored". At `Init` the FSM returns `Resolved` when a `VersionId`
-    /// target equals `current_version_id`, which starts at 1 — so `VersionId(1)`
-    /// issues zero requests, never touches the capture, and cannot distinguish a
-    /// real walk from a short-circuit. Mid-walk target conditions are covered
+    /// THERE IS DELIBERATELY NO `versionId = 1` PROBE here. `VersionId(1)`
+    /// scans the genesis beacons and then stops before taking any tuple
+    /// (Process Next Update step 1), so it shows the beacons were read but
+    /// cannot show that the walk applies anything or stops where asked
+    /// mid-history. Mid-walk target conditions are covered
     /// where a set records them, as `resolve/NN/` cases
     /// ([`drive_resolve_options_with`]).
     ///
@@ -7229,8 +7264,8 @@ mod tests {
     ///    MOST RECENT applied update's block" can fail; on a single-signal vendor
     ///    row there is only one height it could have used.
     /// 4. **Mid-walk version bounds.** On a two-version chain `versionId = 1`
-    ///    short-circuits at `Init` and `versionId = 2` is the terminal state, so
-    ///    no bound stops the walk in the MIDDLE. This chain has four versions,
+    ///    stops before the first tuple and `versionId = 2` is the terminal
+    ///    state, so no bound stops the walk in the MIDDLE. This chain has four versions,
     ///    which makes 2 and 3 real bounds.
     ///
     /// Everything asserted against — the DID, the network, the heights, the
@@ -7394,7 +7429,8 @@ mod tests {
         // is re-checked after every applied update, so the walk asks for the
         // added beacon's history right after v2 applies (round 2) and takes
         // v3 from that answer before v4. The deactivating v4 then resolves
-        // the document immediately: no round follows it. Everything is read
+        // the document after scanning any beacon it added (it adds none), so
+        // no round follows it. Everything is read
         // off the capture — the genesis beacons off the no-signal resolve, the
         // added one as the announcing address the genesis document does not
         // carry — so a re-mint does not touch this test. A resolver that did
@@ -7405,8 +7441,8 @@ mod tests {
             rounds.len(),
             2,
             "{id}: the beacon v2 adds is scanned after v2 applies, and applying the \
-             deactivating update must resolve immediately and process no further beacon \
-             signals — rounds: {rounds:?}"
+             deactivating update must resolve after scanning any beacon it added (none) and \
+             process no further beacon signals — rounds: {rounds:?}"
         );
         let requested: BTreeSet<String> = rounds[0].iter().cloned().collect();
         assert_eq!(
@@ -7448,20 +7484,26 @@ mod tests {
              this history — added at {added_height}, genesis at {first} and {last}"
         );
 
-        // --- versionId = 1: the documented Init-time short-circuit -----------
+        // --- versionId = 1: scan the genesis beacons, then stop ---------------
         //
-        // NOT a walk probe. At `Init` the FSM returns `Resolved` when a
-        // `VersionId` target equals `current_version_id`, which starts at 1, so
-        // this bound issues ZERO requests and never touches the capture. That is
-        // exactly why `drive_resolve` does not use it on the vendor rows. It is
-        // pinned HERE as the documented behaviour it is: an empty round log.
+        // Find Beacon Signals precedes Process Next Update, whose step 1 holds
+        // the versionId stop, so even the bound equal to the starting version
+        // reads the genesis beacons' histories once. The stop is taken before
+        // any tuple is applied and before any block is requested, so the walk
+        // ends after exactly that one round.
         let (v1, v1_rounds) =
             drive_capture_rounds(resolver_for(Some(NonZeroU64::MIN), None), &f, id);
         let v1 = v1.unwrap_or_else(|e| panic!("{id}: the versionId = 1 bound must resolve: {e}"));
-        assert!(
-            v1_rounds.is_empty(),
-            "{id}: a versionId bound equal to the starting version short-circuits at Init and \
-             must issue NO beacon requests — rounds: {v1_rounds:?}"
+        assert_eq!(
+            v1_rounds.len(),
+            1,
+            "{id}: a versionId bound equal to the starting version scans the genesis beacons \
+             and stops — rounds: {v1_rounds:?}"
+        );
+        let v1_requested: BTreeSet<String> = v1_rounds[0].iter().cloned().collect();
+        assert_eq!(
+            v1_requested, genesis_beacons,
+            "{id}: the versionId = 1 round must request exactly the genesis beacon addresses"
         );
         assert_eq!(
             v1.document_metadata.version_id.get(),
@@ -7471,7 +7513,7 @@ mod tests {
         assert_eq!(
             resolved_document_json(&v1.document, id),
             genesis_json,
-            "{id}: the versionId = 1 short-circuit must restate the genesis document"
+            "{id}: the versionId = 1 bound must restate the genesis document"
         );
 
         // --- versionId = 2 and 3: the walk stops in the MIDDLE ----------------
@@ -7958,6 +8000,222 @@ mod tests {
             .expect("the rotation update constructs against the initial document");
 
         (initial, update)
+    }
+
+    /// The initial document plus a signed v2 update that both APPENDS a
+    /// Singleton beacon at [`ROTATED_BEACON_ADDRESS`] and sets `deactivated`.
+    fn chained_deactivation_adding_a_beacon() -> (InitialDocument, Update) {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let patch: json_patch::Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/service/-", "value": {
+                "id": format!("{}#rotatedBeacon", did.encode()),
+                "type": "SingletonBeacon",
+                "serviceEndpoint": format!("bitcoin:{ROTATED_BEACON_ADDRESS}"),
+            }},
+            {"op": "add", "path": "/deactivated", "value": true}
+        ]))
+        .expect("the deactivating patch is a valid RFC 6902 op array");
+        let update = Document::from(initial.clone())
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the deactivating update constructs against the initial document");
+        (initial, update)
+    }
+
+    /// A capture fixture serving `genesis_first` under the first genesis
+    /// beacon, nothing under the other genesis beacons, and `extra` as given.
+    fn genesis_capture_fixture(
+        initial: &InitialDocument,
+        genesis_first: Vec<Transaction>,
+        extra: Vec<(&str, Vec<Transaction>)>,
+    ) -> ChainFixture {
+        let addresses = chain_beacon_addresses(initial);
+        let mut served: Vec<(&str, Vec<Transaction>)> =
+            vec![(addresses[0].as_str(), genesis_first)];
+        served.extend(addresses[1..].iter().map(|a| (a.as_str(), Vec::new())));
+        served.extend(extra);
+        capture_fixture(served)
+    }
+
+    /// `versionId=1` still runs Find Beacon Signals over the genesis beacons
+    /// before Process Next Update step 1 returns the genesis document, so an
+    /// announcement on a genesis beacon whose update is in no sidecar raises
+    /// MISSING_UPDATE_DATA (beacons.md:12: an unprocessable signal invalidates
+    /// the DID at every version).
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    #[test]
+    fn version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data() {
+        let (_did, initial) = chain_initial_document();
+        let addresses = chain_beacon_addresses(&initial);
+        let unknown = Sha256Hash::from([0x5a; 32]);
+        let tx = confirmed_signal_tx(unknown, 100, 1_700_000_000, 0x51, &addresses[0]);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            version_id: Some(NonZeroU64::MIN),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v1-unknown");
+        match result {
+            Err(Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash })) => {
+                assert_eq!(update_hash, unknown, "the error carries the announced hash");
+            }
+            other => panic!("expected MissingUpdateData, got {other:?}"),
+        }
+        assert_eq!(
+            rounds,
+            vec![addresses],
+            "only the genesis beacons are scanned"
+        );
+    }
+
+    /// `versionId=1` over an empty history resolves the genesis document after
+    /// exactly one round, the genesis beacon set.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    #[test]
+    fn version_id_one_resolves_after_scanning_the_genesis_beacons() {
+        let (_did, initial) = chain_initial_document();
+        let addresses = chain_beacon_addresses(&initial);
+        let fixture = genesis_capture_fixture(&initial, Vec::new(), Vec::new());
+        let options = ResolutionOptions {
+            version_id: Some(NonZeroU64::MIN),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v1-empty");
+        let result = result.expect("an empty history resolves version 1");
+        assert_eq!(result.document_metadata.version_id, NonZeroU64::MIN);
+        assert!(!result.document_metadata.deactivated);
+        assert_eq!(rounds, vec![addresses], "one round: the genesis beacon set");
+    }
+
+    /// `versionId=1` over a pool holding a known v2 whose proof carries
+    /// `expires`: the versionId stop is taken before the mediantime prefetch,
+    /// so no block is requested (the fixture holds none; a request panics).
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    #[test]
+    fn a_version_id_stop_issues_no_block_request_for_a_later_update() {
+        let (initial, update, tx) = update_with_expires();
+        let addresses = chain_beacon_addresses(&initial);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+            version_id: Some(NonZeroU64::MIN),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v1-expires");
+        let result = result.expect("versionId 1 resolves");
+        assert_eq!(result.document_metadata.version_id, NonZeroU64::MIN);
+        assert_eq!(rounds, vec![addresses], "one round, and no block request");
+    }
+
+    /// A deactivating update that adds a beacon: the added beacon is scanned
+    /// (Find Beacon Signals) before Process Next Update step 2 resolves the
+    /// deactivated document.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:177.
+    #[test]
+    fn a_deactivating_update_that_adds_a_beacon_scans_it_before_resolving() {
+        let (initial, deactivate) = chained_deactivation_adding_a_beacon();
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(deactivate.hash(), 200, 1_700_000_000, 0x52, &addresses[0]);
+        let fixture = genesis_capture_fixture(
+            &initial,
+            vec![tx],
+            vec![(ROTATED_BEACON_ADDRESS, Vec::new())],
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![deactivate], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/deactivate-add");
+        let result = result.expect("the deactivated document resolves");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert!(result.document_metadata.deactivated);
+        assert_eq!(
+            rounds,
+            vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
+            "the beacon the deactivating update added is scanned before resolving"
+        );
+    }
+
+    /// The beacon a deactivating update added carries an announcement whose
+    /// update is in no sidecar: scanning it raises MISSING_UPDATE_DATA before
+    /// the deactivation stop is reached.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    #[test]
+    fn an_unknown_signal_on_a_beacon_added_by_a_deactivating_update_is_missing_update_data() {
+        let (initial, deactivate) = chained_deactivation_adding_a_beacon();
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(deactivate.hash(), 200, 1_700_000_000, 0x53, &addresses[0]);
+        let unknown = Sha256Hash::from([0x5b; 32]);
+        let late = confirmed_signal_tx(unknown, 210, 1_700_000_600, 0x54, ROTATED_BEACON_ADDRESS);
+        let fixture = genesis_capture_fixture(
+            &initial,
+            vec![tx],
+            vec![(ROTATED_BEACON_ADDRESS, vec![late])],
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![deactivate], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) =
+            drive_capture_rounds(resolver, &fixture, "test/deactivate-add-unknown");
+        match result {
+            Err(Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash })) => {
+                assert_eq!(update_hash, unknown, "the error carries the announced hash");
+            }
+            other => panic!("expected MissingUpdateData, got {other:?}"),
+        }
+        assert_eq!(rounds.len(), 2, "the added beacon was scanned: {rounds:?}");
+    }
+
+    /// `versionId=2` where v2 adds a beacon: the added beacon is scanned before
+    /// Process Next Update step 1 returns version 2.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    #[test]
+    fn a_version_id_stop_scans_the_beacon_the_requested_update_added() {
+        let (initial, rotation) = chained_beacon_rotation();
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(rotation.hash(), 200, 1_700_000_000, 0x55, &addresses[0]);
+        let fixture = genesis_capture_fixture(
+            &initial,
+            vec![tx],
+            vec![(ROTATED_BEACON_ADDRESS, Vec::new())],
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![rotation], None, None)),
+            version_id: NonZeroU64::new(2),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v2-adds");
+        let result = result.expect("versionId 2 resolves");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(
+            rounds,
+            vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
+            "the beacon v2 added is scanned before version 2 is returned"
+        );
     }
 
     /// The routing key is the address in the path.
