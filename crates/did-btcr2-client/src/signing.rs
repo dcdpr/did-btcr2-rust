@@ -219,20 +219,23 @@ mod tests {
     #[test]
     fn sign_beacon_tx_rejects_foreign_prevout() {
         // Build a one-input unsigned tx whose single prevout is a P2TR output
-        // owned by a DIFFERENT key. build_unsigned is keyless (it only infers the
-        // scheme), so the foreign prevout passes construction; the signing-site
-        // ownership guard must then fail closed BEFORE producing any signature.
+        // owned by a DIFFERENT key. The beacon address passed to the build is
+        // that foreign output's address, so construction passes (its one input
+        // spends from the beacon address); the signing-site ownership guard must
+        // then fail closed for our key BEFORE producing any signature.
         let (doc, did) = created_doc();
         let signed = signed_update(&doc, &did);
-        let addr = beacon_address(&doc, 2); // funding/change is our P2TR beacon
+        let addr = beacon_address(&doc, 2); // change goes to our P2TR beacon
         let secp = Secp256k1::new();
         let foreign_sk = SecretKey::from_slice(&[0x09; 32]).expect("valid foreign key");
         let foreign_internal = foreign_sk.x_only_public_key(&secp).0;
         let foreign_spk = ScriptBuf::new_v1_p2tr(&secp, foreign_internal, None);
+        let foreign_beacon = esploda::bitcoin::Address::from_script(&foreign_spk, addr.network)
+            .expect("a P2TR script has an address");
         let p = prevout(&foreign_spk, 100_000);
         let unsigned = signed
-            .build_unsigned(&addr, &[p], 1_000, &addr)
-            .expect("build_unsigned accepts the (keyless) foreign prevout");
+            .build_unsigned(&foreign_beacon, &[p], 1_000, &addr)
+            .expect("the prevout is locked to the beacon address, so the build succeeds");
 
         let err = sign_beacon_tx(&unsigned, &beacon_sk())
             .expect_err("a prevout the beacon key does not own must fail closed");
