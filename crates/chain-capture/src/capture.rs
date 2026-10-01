@@ -793,7 +793,7 @@ fn render_summary(
 mod tests {
     use super::*;
     use crate::targets::{CaptureSignals, SignalRecord, TargetError};
-    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, OTHER};
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, OTHER, input_from};
     use crate::validate::{ValidateError, update_hashes};
     use did_btcr2::identifier::{Did, Network, Sha256Hash};
     use serde_json::json;
@@ -905,13 +905,14 @@ mod tests {
         }
     }
 
-    /// An Esplora transaction body announcing `hash` in its last output.
-    fn announcement(hash: [u8; 32], height: u32) -> Value {
-        json!({
+    /// An Esplora transaction body announcing `hash` in its last output,
+    /// spending from `from`.
+    fn announcement(hash: [u8; 32], height: u32, from: &str) -> Value {
+        let body = json!({
             "txid": "a1".repeat(32),
             "version": 2,
             "locktime": 0,
-            "vin": [],
+            "vin": [input_from(from)],
             "vout": [
                 { "scriptpubkey": "0014abababababababababababababababababababab", "value": 0 },
                 { "scriptpubkey": format!("6a20{}", hex::encode(hash)), "value": 0 },
@@ -925,7 +926,18 @@ mod tests {
                 "block_hash": "00".repeat(32),
                 "block_time": 1_700_000_000i64,
             },
-        })
+        });
+        let parsed: esploda::esplora::Transaction =
+            serde_json::from_value(body.clone()).expect("the announcement body deserializes");
+        let beacon = from
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+            .expect("a test address parses")
+            .assume_checked();
+        assert!(
+            did_btcr2::beacon::spends_from(&parsed, &beacon),
+            "announcement builder does not spend from {from}"
+        );
+        body
     }
 
     fn bodies(entries: Vec<(&str, Vec<Value>)>) -> BTreeMap<String, Vec<Value>> {
@@ -1071,7 +1083,10 @@ mod tests {
         let mut target = synthetic_target(vector, sidecar, Some(93));
         target.signals = announcement_record(hashes[0], 120, 212);
         let addresses = bodies(vec![
-            (BEACON_REGTEST, vec![announcement(hashes[0], 120)]),
+            (
+                BEACON_REGTEST,
+                vec![announcement(hashes[0], 120, BEACON_REGTEST)],
+            ),
             (CHANGE_REGTEST, Vec::new()),
         ]);
 
@@ -1707,7 +1722,10 @@ mod tests {
         target: &VectorTarget,
         resolved: Result<ResolutionResult, did_btcr2_client::Error>,
     ) -> Result<Option<ResolutionResult>, CaptureError> {
-        let recorded = bodies(vec![(BEACON_REGTEST, vec![announcement([0x11; 32], 208)])]);
+        let recorded = bodies(vec![(
+            BEACON_REGTEST,
+            vec![announcement([0x11; 32], 208, BEACON_REGTEST)],
+        )]);
         check_outcome(target, resolved, &recorded)
     }
 
