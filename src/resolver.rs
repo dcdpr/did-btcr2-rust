@@ -89,7 +89,8 @@ pub enum Error {
     },
 
     /// A transaction in a beacon's history has the shape of a beacon signal
-    /// (its last output is `OP_RETURN <32 bytes>`), none of its supplied
+    /// (its last output is `OP_RETURN <32 bytes>`), is confirmed at or above
+    /// the current block height with at least `minConf` confirmations, none of its supplied
     /// prevouts is locked to the beacon address, and at least one input that
     /// is not a coinbase input came without its prevout. Whether it spends
     /// from the beacon (resolve.md:132) cannot be decided, and treating it as
@@ -746,27 +747,6 @@ impl Resolver {
                 };
                 let signal_bytes = Sha256Hash::from(signal_arr);
 
-                // resolve.md:132: a Beacon Signal is a transaction that spends from the
-                // Beacon Address. Anything else in the address history (a payment to the
-                // beacon, a change output from another address) is not a signal, whatever
-                // its last output holds. Judged before the status, so such a transaction
-                // never reaches the chain-tip check either. A transaction whose spend
-                // cannot be judged because the driver left out a prevout is refused
-                // rather than skipped: skipping it could drop a real update and return an
-                // older document. Only a signal-shaped transaction is judged, so a history
-                // entry that could never be a signal is skipped above whatever its
-                // prevouts.
-                match crate::beacon::classify_spend(&tx, &beacon_address) {
-                    BeaconSpend::Spends => {}
-                    BeaconSpend::DoesNotSpend => continue,
-                    BeaconSpend::Undecidable => {
-                        return Err(Error::MissingPrevout {
-                            txid: tx.txid,
-                            address: address.clone(),
-                        });
-                    }
-                }
-
                 let (block_time, block_height, block_hash) = match tx.status {
                     // resolve.md "Find Beacon Signals": "Unconfirmed mempool
                     // transactions MUST NOT be processed." Skipped whether or
@@ -792,6 +772,18 @@ impl Resolver {
                     continue;
                 }
 
+                // resolve.md:132: a Beacon Signal is a transaction that spends from the
+                // Beacon Address. Anything else in the address history (a payment to the
+                // beacon, a change output from another address) is not a signal, whatever
+                // its last output holds, and never reaches the chain-tip check. Only a
+                // signal-shaped transaction that survived the status and height filters
+                // is judged, so a missing prevout matters only where it could change the
+                // result.
+                let spend = crate::beacon::classify_spend(&tx, &beacon_address);
+                if spend == BeaconSpend::DoesNotSpend {
+                    continue;
+                }
+
                 // resolve.md "Find Beacon Signals": the transaction must have
                 // at least `minConf` confirmations (6 when not provided).
                 // Confirmations are `tip - height + 1` against the caller's
@@ -808,6 +800,16 @@ impl Resolver {
                 })?;
                 if confirmations(tip, block_height) < self.min_conf.get() {
                     continue;
+                }
+
+                // A settled signal whose spend cannot be judged because the driver left
+                // out a prevout is refused rather than skipped: skipping it could drop a
+                // real update and return an older document.
+                if spend == BeaconSpend::Undecidable {
+                    return Err(Error::MissingPrevout {
+                        txid: tx.txid,
+                        address: address.clone(),
+                    });
                 }
 
                 signals.push(NextSignal {
@@ -1100,7 +1102,8 @@ impl Resolver<WaitingForResponses> {
     /// the resolver cannot tell a truncated page from a short history. The
     /// history may be passed unfiltered: the resolver keeps only the
     /// transactions that spend from the beacon, and refuses a signal-shaped
-    /// transaction whose spend a missing `prevout` leaves undecided
+    /// transaction it would otherwise process (confirmed, in range, at least
+    /// `minConf` confirmations) whose spend a missing `prevout` leaves undecided
     /// ([`Error::MissingPrevout`]). A requested address absent from
     /// the map is an empty history. Any other key — an address the document
     /// declares no beacon at, or a beacon an earlier round already scanned —
@@ -1179,6 +1182,7 @@ pub enum ResolverState {
     /// `prevout`: a transaction whose last output has the shape of a signal,
     /// none of whose supplied prevouts is locked to the beacon, and which has
     /// an input other than a coinbase input without a `prevout`, is refused as
+    /// soon as it passes the status, height and `minConf` filters, as
     /// [`Error::MissingPrevout`] rather than skipped, because the missing
     /// prevout could be the spend from the beacon. Esplora answers `/txs` with the first 25
     /// confirmed transactions and pages the rest on
@@ -10450,6 +10454,50 @@ mod tests {
         let result = resolve_first_beacon_history(initial, update_v2, vec![payment, signal])
             .expect("a non-signal entry is skipped whatever its prevouts");
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
+    }
+
+    /// A missing prevout is refused only where it could change the result. An
+    /// unconfirmed transaction, and one with fewer than `minConf`
+    /// confirmations, is skipped whatever it spends, so a signal-shaped one
+    /// with its beacon prevout left out is skipped too, and the settled
+    /// announcement beside it still applies.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:132 (spends from the beacon)
+    /// and "Find Beacon Signals" (unconfirmed transactions and those below
+    /// `minConf` are not processed).
+    #[test]
+    fn an_unsettled_signal_without_its_prevout_is_skipped_not_refused() {
+        for (case, txid, status) in [
+            (
+                "unconfirmed",
+                "e9",
+                serde_json::json!({ "confirmed": false }),
+            ),
+            (
+                "below minConf",
+                "e8",
+                confirmed_status(TEST_CHAIN_TIP - 1, 1_800_000_000),
+            ),
+        ] {
+            let (initial, update_v2, _update_v3) = chained_two_updates();
+            let beacon = chain_first_beacon(&initial);
+            let unsettled = synthetic_tx(
+                &txid.repeat(32),
+                vec![stripped_beacon_input(&beacon)],
+                &[signal_script(update_v2.hash())],
+                status,
+            );
+            let signal = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xe7, &beacon);
+            let result = resolve_first_beacon_history(initial, update_v2, vec![signal, unsettled])
+                .unwrap_or_else(|err| {
+                    panic!("{case}: an unsettled transaction is not judged, got {err:?}")
+                });
+            assert_eq!(
+                u64::from(result.document_metadata.version_id),
+                2,
+                "{case}: the settled announcement still applies"
+            );
+        }
     }
 
     /// One transaction spending from two declared beacons is a Beacon Signal

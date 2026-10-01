@@ -55,8 +55,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `resolver::Error::UnrequestedBeaconHistory`: a history keyed by an address
   the resolver did not request in that round.
 - `resolver::Error::MissingPrevout`: a transaction whose last output is
-  `OP_RETURN <32 bytes>` matched no supplied prevout to the beacon while an
-  input other than a coinbase input came without its prevout. Both are
+  `OP_RETURN <32 bytes>`, and that passed the status, height and `minConf`
+  filters, matched no supplied prevout to the beacon while an input other
+  than a coinbase input came without its prevout. Both are
   driver preconditions and carry no problem-details body.
 
 ### Changed
@@ -73,7 +74,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   that has an input other than a coinbase input without one is refused as
   `resolver::Error::MissingPrevout` rather than skipped, so a driver that
   strips prevouts gets an error instead of an older document. Other history
-  entries are not judged.
+  entries, and signal-shaped ones that are unconfirmed, below the current
+  block height or short of `minConf`, are skipped as before and not judged.
 - `Update::build_unsigned` refuses a set of prevouts none of which is locked
   to the beacon address (`AnnounceError::NoBeaconInput`); an announcement
   funded entirely from elsewhere would not be a beacon signal.
