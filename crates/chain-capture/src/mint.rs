@@ -2040,7 +2040,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST};
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, input_from};
     use did_btcr2_client::TransportError;
     use serde_json::json;
     use std::cell::RefCell;
@@ -4116,13 +4116,14 @@ mod tests {
         }
     }
 
-    /// An Esplora transaction whose LAST output announces `hash`.
-    fn announcement(hash: [u8; 32], txid_seed: u8, height: u32) -> Value {
-        json!({
+    /// An Esplora transaction whose LAST output announces `hash`, spending
+    /// from `from`.
+    fn announcement(hash: [u8; 32], txid_seed: u8, height: u32, from: &str) -> Value {
+        let body = json!({
             "txid": format!("{txid_seed:02x}").repeat(32),
             "version": 2,
             "locktime": 0,
-            "vin": [],
+            "vin": [input_from(from)],
             "vout": [
                 { "scriptpubkey": "0014abababababababababababababababababababab", "value": 0 },
                 { "scriptpubkey": format!("6a20{}", hex::encode(hash)), "value": 0 },
@@ -4136,7 +4137,18 @@ mod tests {
                 "block_hash": "00".repeat(32),
                 "block_time": 1_700_000_000i64,
             },
-        })
+        });
+        let parsed: esploda::esplora::Transaction =
+            serde_json::from_value(body.clone()).expect("the announcement body deserializes");
+        let beacon = from
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+            .expect("a test address parses")
+            .assume_checked();
+        assert!(
+            did_btcr2::beacon::spends_from(&parsed, &beacon),
+            "announcement builder does not spend from {from}"
+        );
+        body
     }
 
     /// Captured bodies announcing every update in `state`, all from one address.
@@ -4146,7 +4158,14 @@ mod tests {
         let txs = hashes
             .iter()
             .enumerate()
-            .map(|(index, hash)| announcement(*hash, 0xd0 + index as u8, 100 + index as u32))
+            .map(|(index, hash)| {
+                announcement(
+                    *hash,
+                    0xd0 + index as u8,
+                    100 + index as u32,
+                    BEACON_REGTEST,
+                )
+            })
             .collect();
         BTreeMap::from([(BEACON_REGTEST.to_string(), txs)])
     }
@@ -4288,7 +4307,7 @@ mod tests {
         // Only the FIRST update is announced.
         let addresses = BTreeMap::from([(
             BEACON_REGTEST.to_string(),
-            vec![announcement(hashes[0], 0xd0, 100)],
+            vec![announcement(hashes[0], 0xd0, 100, BEACON_REGTEST)],
         )]);
 
         let error = build_minted_fixture(

@@ -7,6 +7,8 @@
 //! resolver asked about.
 
 use did_btcr2_client::{BtcTransport, TransportError};
+use esploda::bitcoin::{Address, address::NetworkUnchecked};
+use esploda::esplora::Transaction;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -188,8 +190,13 @@ impl<T: BtcTransport> BtcTransport for RecordingTransport<T> {
 }
 
 /// Fetch `GET {base_url}/block/{hash}` through `transport` for the block of
-/// every confirmed announcement-shaped transaction — last output `OP_RETURN
-/// <32-byte push>` — in `addresses`, one request per distinct block. Over a
+/// every confirmed announcement in `addresses` — a transaction whose last
+/// output is `OP_RETURN <32-byte push>` and that spends from the address whose
+/// history carries it — one request per distinct block. A payment to an
+/// address is not an announcement there, whatever its outputs, and an address
+/// key that does not parse, or a body that does not parse as an Esplora
+/// transaction, carries none (the capture's parse gate reports bad bodies).
+/// Over a
 /// [`RecordingTransport`] the bodies land in the recording's `blocks`, so a
 /// fixture carries each announcement's `mediantime` whether or not the
 /// resolve that produced it happened to ask: a replay under a `versionTime`
@@ -201,18 +208,32 @@ pub fn capture_announcement_blocks<T: BtcTransport>(
     addresses: &BTreeMap<String, Vec<Value>>,
 ) -> Result<Vec<String>, TransportError> {
     let mut hashes: Vec<String> = Vec::new();
-    for tx in addresses.values().flatten() {
-        let announces = tx["vout"]
-            .as_array()
-            .and_then(|vout| vout.last())
-            .and_then(|out| out["scriptpubkey"].as_str())
-            .is_some_and(is_announcement_script);
-        let confirmed = tx["status"]["confirmed"].as_bool() == Some(true);
-        let Some(hash) = tx["status"]["block_hash"].as_str() else {
+    for (address, txs) in addresses {
+        let Ok(beacon) = address.parse::<Address<NetworkUnchecked>>() else {
             continue;
         };
-        if announces && confirmed && is_block_hash(hash) && !hashes.iter().any(|h| h == hash) {
-            hashes.push(hash.to_string());
+        let beacon = beacon.assume_checked();
+        for tx in txs {
+            let announces = tx["vout"]
+                .as_array()
+                .and_then(|vout| vout.last())
+                .and_then(|out| out["scriptpubkey"].as_str())
+                .is_some_and(is_announcement_script);
+            let confirmed = tx["status"]["confirmed"].as_bool() == Some(true);
+            let Some(hash) = tx["status"]["block_hash"].as_str() else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_value::<Transaction>(tx.clone()) else {
+                continue;
+            };
+            if announces
+                && confirmed
+                && is_block_hash(hash)
+                && did_btcr2::beacon::spends_from(&parsed, &beacon)
+                && !hashes.iter().any(|h| h == hash)
+            {
+                hashes.push(hash.to_string());
+            }
         }
     }
     for hash in &hashes {
@@ -226,6 +247,11 @@ pub fn capture_announcement_blocks<T: BtcTransport>(
 
 /// `OP_RETURN OP_PUSHBYTES_32 <32 bytes>` as lowercase hex: `6a20` and 64
 /// hex digits, the shape of every beacon announcement's signal output.
+///
+/// This matches only the minimal `6a20` push. The resolver parses the script
+/// and also accepts the non-minimal `OP_PUSHDATA1 0x20` form of the same push;
+/// the specification does not decide whether a non-minimal push is Signal
+/// Bytes, so the two are left as they are.
 fn is_announcement_script(hex: &str) -> bool {
     hex.len() == 68 && hex.starts_with("6a20") && hex.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -340,7 +366,7 @@ mod tests {
     use serde_json::json;
 
     const BASE: &str = "http://localhost:3000";
-    use crate::test_addresses::{BEACON_REGTEST as ADDR, OTHER};
+    use crate::test_addresses::{BEACON_REGTEST as ADDR, OTHER, input_from};
 
     /// A transport that answers only the paths a test set up.
     ///
@@ -457,24 +483,40 @@ mod tests {
         Ok(transport.execute(req)?.body().clone())
     }
 
-    fn one_tx_body() -> String {
-        json!([{
-            "txid": "aa".repeat(32),
+    /// An Esplora transaction confirmed at height 120 in block `hash`,
+    /// spending from `from`, whose only output announces `11…11`.
+    fn announcement(txid: &str, hash: &str, from: &str) -> Value {
+        let body = json!({
+            "txid": txid,
             "version": 2,
             "locktime": 0,
-            "vin": [],
-            "vout": [{ "scriptpubkey": "6a20".to_string() + &"11".repeat(32), "value": 0 }],
+            "vin": [input_from(from)],
+            "vout": [{ "scriptpubkey": format!("6a20{}", "11".repeat(32)), "value": 0 }],
             "size": 0,
             "weight": 0,
             "fee": 0,
             "status": {
                 "confirmed": true,
                 "block_height": 120,
-                "block_hash": "00".repeat(32),
+                "block_hash": hash,
                 "block_time": 1_700_000_000i64,
             },
-        }])
-        .to_string()
+        });
+        let parsed: Transaction =
+            serde_json::from_value(body.clone()).expect("the announcement body deserializes");
+        let beacon = from
+            .parse::<Address<NetworkUnchecked>>()
+            .expect("a test address parses")
+            .assume_checked();
+        assert!(
+            did_btcr2::beacon::spends_from(&parsed, &beacon),
+            "announcement builder does not spend from {from}"
+        );
+        body
+    }
+
+    fn one_tx_body() -> String {
+        json!([announcement(&"aa".repeat(32), &"00".repeat(32), ADDR)]).to_string()
     }
 
     /// A block hash as Esplora prints it: 64 lowercase hex characters.
@@ -695,26 +737,17 @@ mod tests {
         // unconfirmed announcement (no block to fetch).
         let hash_a = "aa".repeat(32);
         let hash_b = "bb".repeat(32);
-        let announcement = |txid: &str, hash: &str| {
-            json!({
-                "txid": txid,
-                "version": 2, "locktime": 0, "vin": [],
-                "vout": [{ "scriptpubkey": format!("6a20{}", "11".repeat(32)), "value": 0 }],
-                "size": 0, "weight": 0, "fee": 0,
-                "status": { "confirmed": true, "block_height": 120, "block_hash": hash, "block_time": 1_700_000_000 },
-            })
-        };
-        let mut pending = announcement(&"04".repeat(32), &hash_b);
+        let mut pending = announcement(&"04".repeat(32), &hash_b, OTHER);
         pending["status"] = json!({ "confirmed": false });
-        let mut payment = announcement(&"03".repeat(32), &hash_b);
+        let mut payment = announcement(&"03".repeat(32), &hash_b, OTHER);
         payment["vout"] =
             json!([{ "scriptpubkey": "0014".to_string() + &"ab".repeat(20), "value": 1 }]);
         let addresses = BTreeMap::from([
             (
                 ADDR.to_string(),
                 vec![
-                    announcement(&"01".repeat(32), &hash_a),
-                    announcement(&"02".repeat(32), &hash_a),
+                    announcement(&"01".repeat(32), &hash_a, ADDR),
+                    announcement(&"02".repeat(32), &hash_a, ADDR),
                 ],
             ),
             (OTHER.to_string(), vec![payment, pending]),
@@ -733,6 +766,33 @@ mod tests {
             vec![&hash_a],
             "the body is recorded under its hash; the payment's block is not fetched"
         );
+    }
+
+    #[test]
+    fn announcement_blocks_skip_a_payment_that_does_not_spend_from_the_address() {
+        // A signal-shaped transaction spending from OTHER, listed in ADDR's
+        // history because it pays ADDR: it is not an announcement there.
+        let hash_a = "aa".repeat(32);
+        let payment = announcement(&"01".repeat(32), &hash_a, OTHER);
+        let paid_only = BTreeMap::from([(ADDR.to_string(), vec![payment.clone()])]);
+
+        let inner = FakeInner::new().with_block(&hash_a, &one_block_body(&hash_a));
+        let transport = RecordingTransport::new(inner);
+        let handle = transport.recording();
+        let fetched = capture_announcement_blocks(&transport, BASE, &paid_only)
+            .expect("nothing to fetch is not an error");
+        assert!(fetched.is_empty(), "a payment's block is not fetched");
+        assert!(handle.borrow().blocks.is_empty());
+
+        // Listed at the address it spends from, the same transaction's block
+        // is fetched.
+        let at_spender = BTreeMap::from([
+            (ADDR.to_string(), vec![payment.clone()]),
+            (OTHER.to_string(), vec![payment]),
+        ]);
+        let fetched = capture_announcement_blocks(&transport, BASE, &at_spender)
+            .expect("the announcement's block is fetched");
+        assert_eq!(fetched, vec![hash_a]);
     }
 
     #[test]
