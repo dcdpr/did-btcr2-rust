@@ -627,10 +627,25 @@ const CURATED: &[ConformanceRow] = &[
         // "the Beacon Type defines how Beacon Signals MUST be processed" is
         // exercised by the Singleton path only; the CAS and SMT arms are
         // DeferredAggregation elsewhere in this table.
+        //
+        // What Find Beacon Signals finds is only a transaction that spends
+        // from the Beacon Address (resolve.md:132): the four acceptance tests
+        // pin that a payment to the beacon, a copy of a known announcement by
+        // a third party, a signal spending from another beacon and an input
+        // without a prevout are not found. One transaction spending from two
+        // beacons is one update. The tie test pins that the processing order
+        // does not depend on the order the driver supplies the histories in;
+        // resolve.md:180's sort has no MUST row of its own, so it is cited here.
         status: Status::Covered(&[
             "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
             "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
             "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+            "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+            "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+            "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+            "resolver::tests::an_input_without_a_prevout_does_not_make_a_beacon_signal",
+            "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+            "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
         ]),
     },
     ConformanceRow {
@@ -952,12 +967,15 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST NOT",
         prefix: "a transaction must be included in a bitcoin block and have at least `resolutiono",
         // The 5-vs-6 boundary under the default `minConf`, the `minConf: 1`
-        // override, and the unconfirmed-mempool half.
+        // override, and the unconfirmed-mempool half. A block above the
+        // caller's chain tip has zero confirmations, so it is not a signal
+        // even at `minConf: 1`.
         status: Status::Covered(&[
             "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
             "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
             "resolver::tests::unconfirmed_needed_signal_is_skipped",
             "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+            "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
         ]),
     },
     ConformanceRow {
@@ -973,9 +991,11 @@ const CURATED: &[ConformanceRow] = &[
         // Test code that inserts under a foreign hash (e.g.
         // `unconfirmed_needed_signal_is_skipped`) is test-only. The
         // CAS-retrieval arm is DeferredAggregation (CAS retrieval returns
-        // Unsupported); INVALID_SIGNAL_DATA lands with it.
+        // Unsupported); INVALID_SIGNAL_DATA lands with it. MISSING_UPDATE_DATA
+        // is raised even when the requested version is the genesis one.
         status: Status::Covered(&[
             "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+            "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
         ]),
     },
     ConformanceRow {
