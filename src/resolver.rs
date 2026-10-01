@@ -68,14 +68,15 @@ pub enum Error {
     },
 
     /// The caller answered a [`ResolverState::Requests`] with a history keyed
-    /// by an address that is not a beacon of the current document, so no
-    /// request for it was ever issued. Every tuple must carry the Beacon
-    /// Address whose history announced it (resolve.md:152), and that address
-    /// can only be one the document declares. A driver precondition, not a
-    /// spec error: the history is not judged, it is refused.
+    /// by an address the resolver did not request in that round: an address
+    /// the document declares no beacon at, or a beacon an earlier round
+    /// already scanned. Every tuple must carry the Beacon Address whose
+    /// history announced it (resolve.md:152), and each beacon's history is
+    /// read once, in the round that requested it. A driver precondition, not
+    /// a spec error: the history is not judged, it is refused.
     #[error(
-        "a history for address {address} was supplied, but the document declares no beacon at \
-         that address and the resolver did not request it"
+        "a history for address {address} was supplied, but the resolver did not request that \
+         address in this round"
     )]
     UnrequestedBeaconHistory {
         /// The address the supplied history was keyed by.
@@ -145,6 +146,10 @@ pub struct Resolver<T = ()> {
     current_block_height: Option<u32>,
     rpc_host: String,
     request_cache: HashSet<esploda::http::Uri>,
+    /// The beacon addresses requested in the current round, in document
+    /// order: the only history keys `process_responses` accepts, and the
+    /// order the round's tuples are collected in.
+    round_addresses: Vec<String>,
     /// `mediantime` of confirming blocks, fetched for updates whose proof
     /// carries `expires` and for every applicable update under a
     /// `versionTime` bound.
@@ -209,6 +214,7 @@ impl Resolver {
             current_block_height: None,
             rpc_host,
             request_cache: HashSet::new(),
+            round_addresses: Vec::new(),
             block_mediantimes: HashMap::new(),
             pending_signals: Vec::new(),
             fsm: ResolverFsm::Init,
@@ -597,21 +603,47 @@ impl Resolver {
     // `ResolverState::Requests`). The requests of a round are built from the
     // contemporary document at the round's start and nothing applies before
     // the answer arrives, so every requested address is still a beacon of
-    // that document here and the lookup is exact. A key the document does not
-    // declare was never requested and is refused.
+    // that document here and the lookup is exact. A key this round did not
+    // request is refused, and the round's addresses are read in document
+    // order, so the map's iteration order never reaches the tuple pool.
     fn find_next_signals(
         &self,
-        histories: HashMap<String, Vec<Transaction>>,
+        mut histories: HashMap<String, Vec<Transaction>>,
     ) -> Result<Vec<NextSignal>, Error> {
+        // The requests are built from `beacon.descriptor`
+        // (`/address/{descriptor}/txs`), `round_addresses` holds
+        // `beacon.address().to_string()`, and the driver keys each history by
+        // the address path segment of the request it answered. For a
+        // singleton beacon the two strings are the same address, so this
+        // allow-list compares like with like; were the two forms ever to
+        // differ, the history would show up here as an unrequested key.
+        // Several unrequested keys are sorted first, so the one reported does
+        // not depend on the map's iteration order.
+        let mut unrequested: Vec<&String> = histories
+            .keys()
+            .filter(|key| !self.round_addresses.contains(*key))
+            .collect();
+        unrequested.sort();
+        if let Some(address) = unrequested.first() {
+            return Err(Error::UnrequestedBeaconHistory {
+                address: (*address).clone(),
+            });
+        }
+
         let mut signals = Vec::new();
-        for (address, txs) in histories {
-            let beacon = self
+        for address in &self.round_addresses {
+            let txs = histories.remove(address).unwrap_or_default();
+            // Every requested address was a beacon of the document when the
+            // round was built, and nothing applies before the answer arrives.
+            let Some(beacon) = self
                 .contemporary_doc
                 .fields
                 .service
                 .iter()
-                .find(|beacon| beacon.address().to_string() == address)
-                .ok_or(Error::UnrequestedBeaconHistory { address })?;
+                .find(|beacon| beacon.address().to_string() == *address)
+            else {
+                continue;
+            };
             let beacon_type = beacon.ty;
             let beacon_address = beacon.address().clone();
             for tx in txs {
@@ -710,8 +742,12 @@ impl Resolver {
         Ok(signals)
     }
 
+    /// Build the round's requests: one per beacon not yet scanned, in
+    /// document order. `round_addresses` is replaced on every call (empty when
+    /// nothing is new), so no earlier round's set survives.
     fn next_signals_requests(mut self) -> Result<ResolverState, Error> {
         let mut map: HashMap<_, Vec<_>> = HashMap::new();
+        let mut round_addresses = Vec::new();
 
         for beacon in &self.contemporary_doc.fields.service {
             match beacon.ty {
@@ -722,6 +758,7 @@ impl Resolver {
                     if !self.request_cache.contains(req.uri()) {
                         self.request_cache.insert(req.uri().clone());
                         map.entry(beacon.ty).or_default().push(req);
+                        round_addresses.push(beacon.address().to_string());
                     }
                 }
                 BeaconType::Cas => {
@@ -736,6 +773,7 @@ impl Resolver {
                 }
             }
         }
+        self.round_addresses = round_addresses;
 
         Ok(ResolverState::Requests(Resolver::from_init(self), map))
     }
@@ -820,6 +858,7 @@ impl<T> Resolver<T> {
             current_block_height: self.current_block_height,
             rpc_host: self.rpc_host,
             request_cache: self.request_cache,
+            round_addresses: self.round_addresses,
             block_mediantimes: self.block_mediantimes,
             pending_signals: self.pending_signals,
             fsm: self.fsm,
@@ -931,11 +970,12 @@ impl Resolver<WaitingForResponses> {
     /// the resolver cannot tell a truncated page from a short history. The
     /// history may be passed unfiltered: the resolver keeps only the
     /// transactions that spend from the beacon, and a transaction whose inputs
-    /// carry no `prevout` is never a signal. A requested address absent from the map is an
-    /// empty history. An address the document declares no beacon at was never
-    /// requested, and the next [`Resolver::resolve`] reports it as
-    /// [`Error::UnrequestedBeaconHistory`] rather than attributing its
-    /// signals to any beacon.
+    /// carry no `prevout` is never a signal. A requested address absent from
+    /// the map is an empty history. Any other key — an address the document
+    /// declares no beacon at, or a beacon an earlier round already scanned —
+    /// was not requested in this round, and the next [`Resolver::resolve`]
+    /// reports it as [`Error::UnrequestedBeaconHistory`] rather than
+    /// attributing its signals to any beacon.
     pub fn process_responses(mut self, histories: HashMap<String, Vec<Transaction>>) -> Resolver {
         self.fsm = ResolverFsm::FindNextSignals(histories);
 
@@ -997,8 +1037,8 @@ pub enum ResolverState {
     /// builds carries the Beacon Address whose history announced it
     /// (resolve.md:152), and the driver is the only party that knows which
     /// history came from which request. A requested address left out of the
-    /// map is an empty history; an address no request named is a driver
-    /// error ([`Error::UnrequestedBeaconHistory`]). Under each key, the
+    /// map is an empty history; an address no request of this round named
+    /// is a driver error ([`Error::UnrequestedBeaconHistory`]). Under each key, the
     /// COMPLETE confirmed transaction history of that address as Esplora
     /// returns it, oldest included, with `prevout` on every input — not only
     /// the first page an indexer serves. The driver need not filter it: the
@@ -4760,6 +4800,16 @@ mod tests {
         HashMap::from([(first_beacon_address(resolver).to_string(), txs)])
     }
 
+    /// `resolver` after its Init step has issued the first round, so a test
+    /// that calls `find_next_signals` directly answers a round the resolver
+    /// actually requested (every beacon of the initial document).
+    fn after_first_round(resolver: Resolver) -> Resolver {
+        let ResolverState::Requests(next, _) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        Resolver::from_waiting_for_responses(next)
+    }
+
     /// The address of `resolver`'s first declared beacon: the attribution the
     /// unit tests give a synthetic signal when which beacon announced it does
     /// not matter, only that a declared one did.
@@ -4784,7 +4834,8 @@ mod tests {
         // status. The fixture's transaction spends from the first beacon of
         // the regtest k1 qgpakaw4 document `resolver_with` builds, and is
         // served under that beacon.
-        let mut resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let mut resolver =
+            after_first_round(resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)));
         let json: serde_json::Value = serde_json::from_str(UNCONFIRMED_FIXTURE).unwrap();
         let first_tx = json["SingletonBeacon"][0].clone();
         let beacon = first_beacon_address(&resolver).to_string();
@@ -4885,7 +4936,7 @@ mod tests {
 
         // Empty sidecar → the announced hash is not present in the lookup table, so
         // the unconfirmed tx is not a signal we are waiting on.
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = after_first_round(resolver_with(SidecarData::default(), None));
         let transactions = fixture_txs_under_first_beacon(&resolver, json);
 
         let signals = resolver
@@ -4908,7 +4959,8 @@ mod tests {
     /// is still extracted.
     #[test]
     fn malformed_op_return_tail_is_rejected_as_signal() {
-        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let resolver =
+            after_first_round(resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)));
 
         // Well-formed signal (6a 20 <32B>) — must still be extracted.
         let good_signal = Sha256Hash::from([0x11u8; 32]);
@@ -8686,7 +8738,9 @@ mod tests {
         let (_initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
         let (_did, initial) = chain_initial_document();
         let addresses = chain_beacon_addresses(&initial);
-        let mut resolver = Resolver::new(initial, test_options()).expect("the options are valid");
+        let mut resolver = after_first_round(
+            Resolver::new(initial, test_options()).expect("the options are valid"),
+        );
         let histories = || {
             HashMap::from([(
                 addresses[0].clone(),
@@ -9666,6 +9720,105 @@ mod tests {
             err.details().is_none(),
             "a driver precondition carries no spec problem details"
         );
+    }
+
+    /// Each beacon's history is read once, in the round that requested it. In
+    /// the round that scans only the rotated beacon, a history re-supplied for
+    /// a genesis beacon was not requested: the driver is answering a request
+    /// the resolver did not make, and the resolver refuses it as a driver
+    /// error rather than reading the history a second time.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:41-47.
+    #[test]
+    fn a_resupplied_genesis_history_in_a_later_round_is_a_driver_error() {
+        let (initial, update) = chained_beacon_rotation();
+        let addresses = chain_beacon_addresses(&initial);
+        let rotation_tx = confirmed_signal_tx(
+            update.hash(),
+            200,
+            1_700_000_000,
+            0xe1,
+            addresses[0].as_str(),
+        );
+        let sidecar = SidecarData::new(None, vec![update], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let ResolverState::Requests(next, _) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let mut genesis: HashMap<String, Vec<Transaction>> = addresses
+            .iter()
+            .map(|address| (address.clone(), Vec::new()))
+            .collect();
+        genesis.insert(addresses[0].clone(), vec![rotation_tx.clone()]);
+
+        let ResolverState::Requests(next, requests) = next
+            .process_responses(genesis)
+            .resolve()
+            .expect("the rotation applies and the rotated beacon is requested")
+        else {
+            panic!("expected Requests for the rotated beacon");
+        };
+        let requested: Vec<&str> = requests
+            .values()
+            .flatten()
+            .map(|req| address_from_txs_uri(req.uri()))
+            .collect();
+        assert_eq!(
+            requested,
+            vec![ROTATED_BEACON_ADDRESS],
+            "the second round requests only the rotated beacon"
+        );
+
+        let resupplied = HashMap::from([(addresses[0].clone(), vec![rotation_tx])]);
+        let err = next
+            .process_responses(resupplied)
+            .resolve()
+            .expect_err("a genesis history re-supplied in a later round is refused");
+        assert!(
+            matches!(&err, Error::UnrequestedBeaconHistory { address } if *address == addresses[0]),
+            "expected UnrequestedBeaconHistory naming {}, got {err:?}",
+            addresses[0]
+        );
+        assert!(
+            err.details().is_none(),
+            "a driver precondition carries no spec problem details"
+        );
+    }
+
+    /// With several unrequested keys the error names the smallest, so which
+    /// one is reported does not depend on the map's iteration order. Each
+    /// repetition builds a fresh map, whose iteration order is randomized.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:41-47.
+    #[test]
+    fn unrequested_history_errors_name_the_smallest_address() {
+        assert!(
+            ROTATED_BEACON_ADDRESS < SECOND_ROTATED_BEACON_ADDRESS,
+            "the test expects the rotated address to sort first"
+        );
+        for _ in 0..16 {
+            let (initial, _update_v2, _update_v3) = chained_two_updates();
+            let resolver = Resolver::new(initial, test_options()).expect("the options are valid");
+            let ResolverState::Requests(next, _) = resolver.resolve().expect("Init step") else {
+                panic!("expected Requests from Init step");
+            };
+            let bogus = HashMap::from([
+                (SECOND_ROTATED_BEACON_ADDRESS.to_string(), Vec::new()),
+                (ROTATED_BEACON_ADDRESS.to_string(), Vec::new()),
+            ]);
+            let err = next
+                .process_responses(bogus)
+                .resolve()
+                .expect_err("histories for undeclared addresses are refused");
+            assert!(
+                matches!(&err, Error::UnrequestedBeaconHistory { address } if address == ROTATED_BEACON_ADDRESS),
+                "expected UnrequestedBeaconHistory naming {ROTATED_BEACON_ADDRESS}, got {err:?}"
+            );
+        }
     }
 
     /// A request the capture has no key for is a bug in the fixture or in the
