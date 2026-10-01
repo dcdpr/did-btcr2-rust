@@ -2462,33 +2462,61 @@ mod tests {
         );
         parse(serde_json::json!([entry(Some(1), 0xa1, 310, 0x11, 310)]))
             .expect("an entry at recordedTip is accepted");
+
+        // A tip well below the announcement: the record is malformed, not a
+        // signal with one confirmation.
+        let low_tip = serde_json::json!([entry(Some(1), 0xa1, 120, 0x11, 100)]);
+        let detail = malformed_detail(parse(low_tip));
+        assert!(
+            detail.contains("120") && detail.contains("100"),
+            "names the height and the tip: {detail}"
+        );
     }
 
     /// A record built past the parser with an entry above its tip fails the
-    /// derivation rather than counting 1.
+    /// derivation rather than counting 1. The record, not the chain, is at
+    /// fault: its tip was taken below a signal it records, so capturing again
+    /// against the same set reproduces the refusal.
     #[test]
     fn derived_confirmations_refuse_an_entry_above_the_recorded_tip() {
-        let signals = CaptureSignals {
-            recorded_tip: 310,
+        let above = |recorded_tip: u32, block_height: u32| CaptureSignals {
+            recorded_tip,
             entries: vec![SignalRecord {
                 update: Some(1),
                 duplicate: false,
                 address: BEACON_REGTEST.to_string(),
                 txid: "a1".repeat(32),
-                block_height: 315,
+                block_height,
                 block_hash: "00".repeat(32),
                 signal_bytes: [0x11; 32],
-                recorded_tip: 310,
+                recorded_tip,
                 cohort: None,
             }],
         };
-        let error = signals
+        let error = above(310, 315)
             .derived_confirmations("signet/k1/qabove", 2, None)
             .expect_err("315 is above the tip 310");
         assert!(
             matches!(error, TargetError::MalformedFixture { ref detail, .. }
                 if detail.contains("315") && detail.contains("310")),
             "got: {error}"
+        );
+
+        let signals = CaptureSignals {
+            recorded_tip: 100,
+            entries: vec![SignalRecord {
+                block_height: 120,
+                recorded_tip: 100,
+                ..above(310, 315).entries.remove(0)
+            }],
+        };
+        let error = signals
+            .derived_confirmations("signet/k1/qabove", 2, None)
+            .expect_err("120 is above the tip 100");
+        assert!(
+            matches!(error, TargetError::MalformedFixture { ref detail, .. }
+                if detail.contains("120") && detail.contains("100")),
+            "never counted as one confirmation; got: {error}"
         );
     }
 
