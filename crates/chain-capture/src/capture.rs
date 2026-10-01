@@ -2146,13 +2146,28 @@ mod tests {
         }
 
         /// An Esplora body for a transaction confirmed at `height` whose last
-        /// output is `last_script`.
-        fn tx(txid: &str, last_script: String, height: u32) -> Value {
-            json!({
+        /// output is `last_script`, spending one output of the beacon at
+        /// `from` (the history it is served in).
+        fn tx(txid: &str, last_script: String, height: u32, from: &str) -> Value {
+            let beacon = from
+                .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+                .expect("a test beacon address parses")
+                .assume_checked();
+            let body = json!({
                 "txid": txid,
                 "version": 2,
                 "locktime": 0,
-                "vin": [],
+                "vin": [{
+                    "txid": "11".repeat(32),
+                    "vout": 0,
+                    "is_coinbase": false,
+                    "scriptsig": "",
+                    "sequence": 4_294_967_295u32,
+                    "prevout": {
+                        "scriptpubkey": beacon.script_pubkey().to_hex_string(),
+                        "value": 2_000,
+                    },
+                }],
                 "vout": [
                     { "scriptpubkey": "0014abababababababababababababababababababab", "value": 1_000 },
                     { "scriptpubkey": last_script, "value": 0 },
@@ -2166,7 +2181,14 @@ mod tests {
                     "block_hash": block_hash(height),
                     "block_time": 1_700_000_000i64 + i64::from(height),
                 },
-            })
+            });
+            let parsed: esploda::esplora::Transaction =
+                serde_json::from_value(body.clone()).expect("the scripted body deserializes");
+            assert!(
+                did_btcr2::beacon::spends_from(&parsed, &beacon),
+                "the scripted transaction does not spend from {from}"
+            );
+            body
         }
 
         fn op_return(bytes: [u8; 32]) -> String {
@@ -2253,7 +2275,7 @@ mod tests {
                 }
                 indexer.history(
                     &beacon,
-                    vec![tx(&txid(1), op_return(update_hash), ANNOUNCED_AT)],
+                    vec![tx(&txid(1), op_return(update_hash), ANNOUNCED_AT, &beacon)],
                 );
                 indexer.tip(LIVE_TIP);
 
@@ -2740,7 +2762,12 @@ mod tests {
         #[test]
         fn paced_capture_retries_a_rate_limited_answer_and_records_the_success() {
             let set = ScratchSet::new(Network::Signet, "signet", "retry");
-            let body = vec![tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT)];
+            let body = vec![tx(
+                &txid(1),
+                op_return(set.update_hash),
+                ANNOUNCED_AT,
+                &set.beacon,
+            )];
             set.indexer.script(
                 &format!("/address/{}/txs", set.beacon),
                 vec![
@@ -2829,8 +2856,13 @@ mod tests {
             set.indexer.history(
                 &set.beacon,
                 vec![
-                    tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT),
-                    tx(&txid(2), op_return(set.update_hash), 308),
+                    tx(
+                        &txid(1),
+                        op_return(set.update_hash),
+                        ANNOUNCED_AT,
+                        &set.beacon,
+                    ),
+                    tx(&txid(2), op_return(set.update_hash), 308, &set.beacon),
                 ],
             );
         }
@@ -2902,8 +2934,13 @@ mod tests {
             set.indexer.history(
                 &set.beacon,
                 vec![
-                    tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT),
-                    tx(&txid(3), op_return([0x77; 32]), 315),
+                    tx(
+                        &txid(1),
+                        op_return(set.update_hash),
+                        ANNOUNCED_AT,
+                        &set.beacon,
+                    ),
+                    tx(&txid(3), op_return([0x77; 32]), 315, &set.beacon),
                 ],
             );
 
@@ -2932,7 +2969,11 @@ mod tests {
                 &txid(4),
                 "0014cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_string(),
                 315,
+                &set.beacon,
             );
+            // A payment TO the beacon from elsewhere: it spends nothing of the
+            // beacon's, and carries no OP_RETURN.
+            dust["vin"] = json!([]);
             dust["vout"] = json!([{
                 "scriptpubkey": "0014cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
                 "value": 546,
@@ -2940,7 +2981,12 @@ mod tests {
             set.indexer.history(
                 &set.beacon,
                 vec![
-                    tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT),
+                    tx(
+                        &txid(1),
+                        op_return(set.update_hash),
+                        ANNOUNCED_AT,
+                        &set.beacon,
+                    ),
                     dust.clone(),
                 ],
             );

@@ -3312,18 +3312,45 @@ mod tests {
     /// Test bridge: turn a [`SignedBeaconTx`] into an
     /// `esploda::esplora::Transaction` with a synthetic `Status::Confirmed`.
     ///
-    /// The resolver reads only the LAST output's `script_pubkey`, the `status`,
-    /// and the `txid`, so only those carry real data. The esplora `value`/`fee`
+    /// The resolver reads the LAST output's `script_pubkey`, the `status`, the
+    /// `txid`, and each input's prevout script, so only those carry real data.
+    /// Each input's prevout comes from `prevouts`, the list the transaction was
+    /// built from; every one of them is a `beacon` output, so the bridged
+    /// transaction spends from `beacon` as an Esplora history of it would show.
+    /// The esplora `value`/`fee`
     /// fields are BTC `Decimal` in memory but sats-on-the-wire (serde adapters
     /// convert at the JSON boundary), so we build the whole struct via JSON and
     /// `serde_json::from_value` rather than stuffing sats into a Decimal field
     fn bridge_to_esplora(
         signed: &crate::beacon::SignedBeaconTx,
+        beacon: &Address,
+        prevouts: &[crate::beacon::Prevout],
         block_height: u32,
         block_time: i64,
     ) -> esploda::esplora::Transaction {
         let tx = signed.as_tx();
         let txid = tx.txid();
+        let vin: Vec<serde_json::Value> = tx
+            .input
+            .iter()
+            .map(|input| {
+                let prevout = prevouts
+                    .iter()
+                    .find(|p| p.outpoint == input.previous_output)
+                    .expect("every input spends one of the prevouts it was built from");
+                serde_json::json!({
+                    "txid": input.previous_output.txid.to_string(),
+                    "vout": input.previous_output.vout,
+                    "is_coinbase": false,
+                    "scriptsig": "",
+                    "sequence": input.sequence.0,
+                    "prevout": {
+                        "scriptpubkey": prevout.script_pubkey.to_hex_string(),
+                        "value": prevout.value,
+                    },
+                })
+            })
+            .collect();
         let vout: Vec<serde_json::Value> = tx
             .output
             .iter()
@@ -3338,7 +3365,7 @@ mod tests {
             "txid": txid.to_string(),
             "version": tx.version,
             "locktime": 0,
-            "vin": [],
+            "vin": vin,
             "vout": vout,
             "size": 0,
             "weight": 0,
@@ -3352,7 +3379,13 @@ mod tests {
                 "block_time": block_time,
             },
         });
-        serde_json::from_value(json).expect("the bridged esplora transaction JSON deserializes")
+        let bridged: esploda::esplora::Transaction = serde_json::from_value(json)
+            .expect("the bridged esplora transaction JSON deserializes");
+        assert!(
+            crate::beacon::spends_from(&bridged, beacon),
+            "bridge_to_esplora: the announcement does not spend from {beacon}"
+        );
+        bridged
     }
 
     /// The first default beacon (in `generate_beacons` order) whose descriptor
@@ -3417,14 +3450,25 @@ mod tests {
         let (beacon_address, prevout) =
             beacon_prevout(&initial, |a| a.script_pubkey().is_v0_p2wpkh(), 10_000);
         let unsigned = update
-            .build_unsigned(&beacon_address, &[prevout], 1_000, &beacon_address)
+            .build_unsigned(
+                &beacon_address,
+                std::slice::from_ref(&prevout),
+                1_000,
+                &beacon_address,
+            )
             .expect("build_unsigned");
         let signed =
             crate::test_signing::sign_and_finalize_for_test(&unsigned, &source_beacon_secret_key())
                 .expect("sign produces a signed beacon tx");
 
         // The OP_RETURN signal bytes equal the update hash (the sidecar key).
-        let bridged = bridge_to_esplora(&signed, 100, 1_700_000_000);
+        let bridged = bridge_to_esplora(
+            &signed,
+            &beacon_address,
+            std::slice::from_ref(&prevout),
+            100,
+            1_700_000_000,
+        );
 
         // Sidecar holds the update; its lookup table is keyed by update.hash().
         let sidecar = SidecarData::new(None, vec![update.clone()], None, None);
@@ -3437,16 +3481,19 @@ mod tests {
         let resolver =
             Resolver::new(initial.clone(), resolution_options).expect("the options are valid");
 
-        // Drive the FSM: Init -> feed the bridged tx as the history of a
-        // declared beacon -> resolve. Which genesis beacon is immaterial here;
-        // the bridged tx is served under the first one requested.
+        // Drive the FSM: Init -> feed the bridged tx as the history of the
+        // P2WPKH beacon it spends from -> resolve.
         let ResolverState::Requests(next_state, requests) = resolver
             .resolve()
             .expect("Init step yields beacon requests")
         else {
             panic!("expected Requests from Init step");
         };
-        let transactions = crate::resolver::history_under_first_request(&requests, vec![bridged]);
+        assert!(
+            !requests.is_empty(),
+            "the Init step requests the genesis beacons"
+        );
+        let transactions = HashMap::from([(beacon_address.to_string(), vec![bridged])]);
         let fsm = next_state.process_responses(transactions);
 
         // The resolver may need additional empty-signal steps to terminate.
@@ -3525,7 +3572,12 @@ mod tests {
         let (beacon_address, prevout1) =
             beacon_prevout(&genesis, |a| a.script_pubkey().is_v0_p2wpkh(), 10_000);
         let unsigned1 = update1
-            .build_unsigned(&beacon_address, &[prevout1], 1_000, &beacon_address)
+            .build_unsigned(
+                &beacon_address,
+                std::slice::from_ref(&prevout1),
+                1_000,
+                &beacon_address,
+            )
             .expect("build_unsigned update #1");
         let signed1 = crate::test_signing::sign_and_finalize_for_test(
             &unsigned1,
@@ -3535,17 +3587,46 @@ mod tests {
         let (_addr2, prevout2) =
             beacon_prevout(&genesis, |a| a.script_pubkey().is_v0_p2wpkh(), 10_000);
         let unsigned2 = update2
-            .build_unsigned(&beacon_address, &[prevout2], 1_000, &beacon_address)
+            .build_unsigned(
+                &beacon_address,
+                std::slice::from_ref(&prevout2),
+                1_000,
+                &beacon_address,
+            )
             .expect("build_unsigned update #2");
         let signed2 = crate::test_signing::sign_and_finalize_for_test(
             &unsigned2,
             &source_beacon_secret_key(),
         )
         .expect("announce update #2");
-        let b1 = bridge_to_esplora(&signed1, 100, 1_700_000_000);
-        let b1_dup = bridge_to_esplora(&signed1, 100, 1_700_000_000);
-        let b2 = bridge_to_esplora(&signed2, 101, 1_700_000_100);
-        let b2_dup = bridge_to_esplora(&signed2, 101, 1_700_000_100);
+        let b1 = bridge_to_esplora(
+            &signed1,
+            &beacon_address,
+            std::slice::from_ref(&prevout1),
+            100,
+            1_700_000_000,
+        );
+        let b1_dup = bridge_to_esplora(
+            &signed1,
+            &beacon_address,
+            std::slice::from_ref(&prevout1),
+            100,
+            1_700_000_000,
+        );
+        let b2 = bridge_to_esplora(
+            &signed2,
+            &beacon_address,
+            std::slice::from_ref(&prevout2),
+            101,
+            1_700_000_100,
+        );
+        let b2_dup = bridge_to_esplora(
+            &signed2,
+            &beacon_address,
+            std::slice::from_ref(&prevout2),
+            101,
+            1_700_000_100,
+        );
 
         let sidecar = SidecarData::new(None, vec![update1.clone(), update2.clone()], None, None);
         let resolution_options = ResolutionOptions {
@@ -3563,10 +3644,14 @@ mod tests {
         else {
             panic!("expected Requests from Init step");
         };
-        // Each update arrives TWICE on the first genesis beacon: the dups must
-        // not trip a false late-publishing.
+        // Each update arrives TWICE on the P2WPKH beacon it spends from: the
+        // dups must not trip a false late-publishing.
+        assert!(
+            !requests.is_empty(),
+            "the Init step requests the genesis beacons"
+        );
         let transactions =
-            crate::resolver::history_under_first_request(&requests, vec![b1, b1_dup, b2, b2_dup]);
+            HashMap::from([(beacon_address.to_string(), vec![b1, b1_dup, b2, b2_dup])]);
         let fsm = next_state.process_responses(transactions);
 
         let mut state = fsm.resolve().expect(
@@ -3635,7 +3720,12 @@ mod tests {
         let (beacon_address, prevout1) =
             beacon_prevout(&genesis, |a| a.script_pubkey().is_v0_p2wpkh(), 10_000);
         let unsigned1 = update1
-            .build_unsigned(&beacon_address, &[prevout1], 1_000, &beacon_address)
+            .build_unsigned(
+                &beacon_address,
+                std::slice::from_ref(&prevout1),
+                1_000,
+                &beacon_address,
+            )
             .expect("build_unsigned update #1");
         let signed1 = crate::test_signing::sign_and_finalize_for_test(
             &unsigned1,
@@ -3645,15 +3735,32 @@ mod tests {
         let (_addr2, prevout2) =
             beacon_prevout(&genesis, |a| a.script_pubkey().is_v0_p2wpkh(), 10_000);
         let unsigned2 = deactivate
-            .build_unsigned(&beacon_address, &[prevout2], 1_000, &beacon_address)
+            .build_unsigned(
+                &beacon_address,
+                std::slice::from_ref(&prevout2),
+                1_000,
+                &beacon_address,
+            )
             .expect("build_unsigned the deactivate update");
         let signed2 = crate::test_signing::sign_and_finalize_for_test(
             &unsigned2,
             &source_beacon_secret_key(),
         )
         .expect("announce the deactivate update");
-        let bridged1 = bridge_to_esplora(&signed1, 100, 1_700_000_000);
-        let bridged2 = bridge_to_esplora(&signed2, 101, 1_700_000_100);
+        let bridged1 = bridge_to_esplora(
+            &signed1,
+            &beacon_address,
+            std::slice::from_ref(&prevout1),
+            100,
+            1_700_000_000,
+        );
+        let bridged2 = bridge_to_esplora(
+            &signed2,
+            &beacon_address,
+            std::slice::from_ref(&prevout2),
+            101,
+            1_700_000_100,
+        );
 
         // Sidecar carries both updates (keyed by hash()); re-resolve from genesis.
         let sidecar = SidecarData::new(None, vec![update1.clone(), deactivate.clone()], None, None);
@@ -3672,8 +3779,11 @@ mod tests {
         else {
             panic!("expected Requests from Init step");
         };
-        let transactions =
-            crate::resolver::history_under_first_request(&requests, vec![bridged1, bridged2]);
+        assert!(
+            !requests.is_empty(),
+            "the Init step requests the genesis beacons"
+        );
+        let transactions = HashMap::from([(beacon_address.to_string(), vec![bridged1, bridged2])]);
         let fsm = next_state.process_responses(transactions);
 
         let mut state = fsm
