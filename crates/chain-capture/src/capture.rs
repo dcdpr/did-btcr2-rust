@@ -793,6 +793,7 @@ fn render_summary(
 mod tests {
     use super::*;
     use crate::targets::{CaptureSignals, SignalRecord, TargetError};
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, OTHER};
     use crate::validate::{ValidateError, update_hashes};
     use did_btcr2::identifier::{Did, Network, Sha256Hash};
     use serde_json::json;
@@ -886,14 +887,14 @@ mod tests {
     }
 
     /// The `signals.json` record of [`announcement`]'s transaction on
-    /// `bcrt1qbeacon`, against `recorded_tip`.
+    /// [`BEACON_REGTEST`], against `recorded_tip`.
     fn announcement_record(hash: [u8; 32], height: u32, recorded_tip: u32) -> CaptureSignals {
         CaptureSignals {
             recorded_tip,
             entries: vec![SignalRecord {
                 update: Some(1),
                 duplicate: false,
-                address: "bcrt1qbeacon".to_string(),
+                address: BEACON_REGTEST.to_string(),
                 txid: "a1".repeat(32),
                 block_height: height,
                 block_hash: "00".repeat(32),
@@ -1070,8 +1071,8 @@ mod tests {
         let mut target = synthetic_target(vector, sidecar, Some(93));
         target.signals = announcement_record(hashes[0], 120, 212);
         let addresses = bodies(vec![
-            ("bcrt1qbeacon", vec![announcement(hashes[0], 120)]),
-            ("bcrt1qquiet", Vec::new()),
+            (BEACON_REGTEST, vec![announcement(hashes[0], 120)]),
+            (CHANGE_REGTEST, Vec::new()),
         ]);
 
         let outcome = emit_to(
@@ -1109,7 +1110,7 @@ mod tests {
             "a vendor vector reads its sidecar and expectations from the test-suite: {body}"
         );
         assert_eq!(
-            written["addresses"]["bcrt1qquiet"],
+            written["addresses"][CHANGE_REGTEST],
             json!([]),
             "an address that returned nothing is captured-and-empty, not dropped"
         );
@@ -1141,7 +1142,7 @@ mod tests {
         let mut target = synthetic_target(vector, sidecar, Some(93));
         target.signals = announcement_record(hashes[0], 120, 212);
         // Bodies that carry no announcement at all: the gate must refuse.
-        let addresses = bodies(vec![("bcrt1qbeacon", Vec::new())]);
+        let addresses = bodies(vec![(BEACON_REGTEST, Vec::new())]);
 
         let error = emit_to(
             &root,
@@ -1706,7 +1707,7 @@ mod tests {
         target: &VectorTarget,
         resolved: Result<ResolutionResult, did_btcr2_client::Error>,
     ) -> Result<Option<ResolutionResult>, CaptureError> {
-        let recorded = bodies(vec![("bcrt1qbeacon", vec![announcement([0x11; 32], 208)])]);
+        let recorded = bodies(vec![(BEACON_REGTEST, vec![announcement([0x11; 32], 208)])]);
         check_outcome(target, resolved, &recorded)
     }
 
@@ -2664,7 +2665,7 @@ mod tests {
         /// missing it.
         fn record_an_unfetched_announcement(set: &ScratchSet) {
             let mut later = set.entry(Some(2), false, &txid(9), 309);
-            later["address"] = json!("tb1qneverfetched");
+            later["address"] = json!(OTHER);
             later["signalBytes"] = json!(hex::encode([0x55; 32]));
             set.write_signals(vec![
                 set.entry(Some(1), false, &txid(1), ANNOUNCED_AT),

@@ -458,6 +458,7 @@ pub fn validate_signals(
 mod tests {
     use super::*;
     use crate::targets::{self, CaptureSignals, ExpectedOutcome, SignalRecord};
+    use crate::test_addresses::{BEACON, BEACON_REGTEST, CHANGE, OTHER};
     use did_btcr2::identifier::{Did, Network};
     use serde_json::json;
     use std::str::FromStr as _;
@@ -647,7 +648,7 @@ mod tests {
         let one = update(2, "a");
         let hashes = update_hashes("v", &sidecar(vec![one])).expect("hashes");
         let addresses = bodies(&[(
-            "bcrt1qbeacon",
+            BEACON_REGTEST,
             vec![tx(
                 &[
                     // A change output ahead of the announcement, as a real
@@ -662,7 +663,7 @@ mod tests {
 
         let signals = scan_signals(&addresses, &hashes);
         assert_eq!(signals.len(), 1);
-        assert_eq!(signals[0].address, "bcrt1qbeacon");
+        assert_eq!(signals[0].address, BEACON_REGTEST);
         assert_eq!(signals[0].txid, "a1".repeat(32));
         assert_eq!(signals[0].block_height, 120);
         assert_eq!(signals[0].block_time, 1_700_000_000);
@@ -673,7 +674,7 @@ mod tests {
     fn scan_signals_ignores_an_announcement_that_is_not_the_last_output() {
         let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
         let addresses = bodies(&[(
-            "bcrt1qbeacon",
+            BEACON_REGTEST,
             vec![tx(
                 &[
                     op_return(hashes[0]),
@@ -697,11 +698,11 @@ mod tests {
         let trailing_garbage = format!("{}51", op_return(hashes[0]));
         let addresses = bodies(&[
             (
-                "bcrt1qshort",
+                BEACON,
                 vec![tx(&[short_push], 0xb1, Some((120, 1_700_000_000)))],
             ),
             (
-                "bcrt1qplain",
+                CHANGE,
                 vec![tx(
                     &["0014abababababababababababababababababababab".to_string()],
                     0xb2,
@@ -709,7 +710,7 @@ mod tests {
                 )],
             ),
             (
-                "bcrt1qtrailing",
+                OTHER,
                 vec![tx(&[trailing_garbage], 0xb3, Some((120, 1_700_000_000)))],
             ),
         ]);
@@ -740,7 +741,7 @@ mod tests {
         SignalRecord {
             update: Some(update),
             duplicate: false,
-            address: "tb1qbeacon".to_string(),
+            address: BEACON.to_string(),
             txid: txid(seed),
             block_height: height,
             block_hash: block_hash(height),
@@ -782,7 +783,7 @@ mod tests {
         );
         // Listed newest first: the returned signals are in chain order anyway.
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![announce(0xa2, 305, U2), announce(0xa1, 300, U1)],
         )]);
 
@@ -793,7 +794,7 @@ mod tests {
         assert_eq!(proved[0].block_height, 300);
         assert_eq!(proved[0].block_time, 1_700_000_300);
         assert_eq!(proved[0].update_hash, hex::encode(U1));
-        assert_eq!(proved[0].address, "tb1qbeacon");
+        assert_eq!(proved[0].address, BEACON);
         assert_eq!(proved[1].txid, txid(0xa2));
         assert_eq!(proved[1].block_height, 305);
     }
@@ -811,7 +812,7 @@ mod tests {
             ],
         );
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![
                 announce(0xa1, 300, U1),
                 announce(0xa2, 305, U2),
@@ -835,7 +836,7 @@ mod tests {
             vec![record(1, 0xa1, 300, U1, 330), record(2, 0xa2, 305, U2, 330)],
         );
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![
                 announce(0xa1, 300, U1),
                 announce(0xa2, 305, U2),
@@ -867,7 +868,7 @@ mod tests {
             vec![record(1, 0xa1, 300, U1, 310), record(2, 0xa2, 299, U2, 310)],
         );
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![announce(0xa1, 300, U1), announce(0xa2, 299, U2)],
         )]);
 
@@ -882,7 +883,7 @@ mod tests {
             310,
             vec![record(1, 0xa1, 300, U1, 310), record(2, 0xa2, 305, U2, 310)],
         );
-        let addresses = bodies(&[("tb1qbeacon", vec![announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(BEACON, vec![announce(0xa1, 300, U1)])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("a recorded signal the chain lacks is refused");
@@ -897,7 +898,7 @@ mod tests {
     fn signals_gate_refuses_a_different_block_hash() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![tx_in_block(
                 &txid(0xa1),
                 300,
@@ -931,7 +932,7 @@ mod tests {
     fn signals_gate_refuses_a_different_height_or_different_bytes() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let moved = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![tx_in_block(
                 &txid(0xa1),
                 301,
@@ -952,7 +953,7 @@ mod tests {
             "got: {error}"
         );
 
-        let other_bytes = bodies(&[("tb1qbeacon", vec![announce(0xa1, 300, U2)])]);
+        let other_bytes = bodies(&[(BEACON, vec![announce(0xa1, 300, U2)])]);
         let error = validate_signals(&set_target_with(&record), &other_bytes)
             .expect_err("different signal bytes are refused");
         assert!(
@@ -971,7 +972,7 @@ mod tests {
     fn signals_gate_refuses_an_announcement_above_the_recorded_tip() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![announce(0xa1, 300, U1), announce(0xa2, 315, U2)],
         )]);
 
@@ -1021,14 +1022,14 @@ mod tests {
                 "block_time": 1_700_000_315i64,
             },
         });
-        let addresses = bodies(&[("tb1qbeacon", vec![dust.clone(), announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(BEACON, vec![dust.clone(), announce(0xa1, 300, U1)])]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
             .expect("dust above the recorded tip does not block the capture");
         assert_eq!(proved.len(), 1, "the dust is not a signal");
         assert_eq!(proved[0].txid, txid(0xa1));
         assert_eq!(
-            addresses["tb1qbeacon"][0], dust,
+            addresses[BEACON][0], dust,
             "the dust body stays in the recording untouched"
         );
     }
@@ -1040,7 +1041,7 @@ mod tests {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let short_push = format!("6a1f{}", hex::encode([0x33; 31]));
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![
                 announce(0xa1, 300, U1),
                 tx_in_block(&txid(0xe1), 320, &block_hash(320), &short_push),
@@ -1056,7 +1057,7 @@ mod tests {
     fn signals_gate_refuses_an_unconfirmed_announcement() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![announce(0xa1, 300, U1), tx(&[op_return(U2)], 0xc9, None)],
         )]);
 
@@ -1072,12 +1073,12 @@ mod tests {
     #[test]
     fn signals_gate_refuses_an_unparseable_body_first() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[("tb1qbeacon", vec![json!({ "not": "a transaction" })])]);
+        let addresses = bodies(&[(BEACON, vec![json!({ "not": "a transaction" })])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("an unusable body is refused before anything is compared");
         assert!(
-            matches!(error, ValidateError::UnparseableBody { ref address, .. } if address == "tb1qbeacon"),
+            matches!(error, ValidateError::UnparseableBody { ref address, .. } if address == BEACON),
             "got: {error}"
         );
     }
@@ -1092,7 +1093,7 @@ mod tests {
             code: "MISSING_UPDATE_DATA".to_string(),
         };
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[("tb1qbeacon", vec![announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(BEACON, vec![announce(0xa1, 300, U1)])]);
 
         target.signals = record;
         let proved =
@@ -1110,15 +1111,15 @@ mod tests {
         // appears in both address histories; it is still one announcement.
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[
-            ("tb1qbeacon", vec![announce(0xa1, 300, U1)]),
-            ("tb1qchange", vec![announce(0xa1, 300, U1)]),
+            (BEACON, vec![announce(0xa1, 300, U1)]),
+            (CHANGE, vec![announce(0xa1, 300, U1)]),
         ]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
             .expect("one transaction, one entry");
         assert_eq!(proved.len(), 1);
         assert_eq!(
-            proved[0].address, "tb1qbeacon",
+            proved[0].address, BEACON,
             "the address the record names is kept"
         );
     }
@@ -1128,23 +1129,23 @@ mod tests {
         // The same spend-with-change transaction, recorded under the beacon
         // that received the change: that history carries it too, so it matches.
         let mut entry = record(1, 0xa1, 300, U1, 310);
-        entry.address = "tb1qchange".to_string();
+        entry.address = CHANGE.to_string();
         let record = signals(310, vec![entry]);
         let addresses = bodies(&[
-            ("tb1qbeacon", vec![announce(0xa1, 300, U1)]),
-            ("tb1qchange", vec![announce(0xa1, 300, U1)]),
+            (BEACON, vec![announce(0xa1, 300, U1)]),
+            (CHANGE, vec![announce(0xa1, 300, U1)]),
         ]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
             .expect("the named address carries the transaction");
         assert_eq!(proved.len(), 1);
-        assert_eq!(proved[0].address, "tb1qchange");
+        assert_eq!(proved[0].address, CHANGE);
     }
 
     #[test]
     fn signals_gate_refuses_a_record_naming_an_address_that_does_not_carry_it() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[("tb1qother", vec![announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(OTHER, vec![announce(0xa1, 300, U1)])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("an address that does not carry the transaction is refused");
@@ -1159,7 +1160,7 @@ mod tests {
             "got: {error}"
         );
         let message = error.to_string();
-        for part in ["address", "tb1qbeacon", "tb1qother", txid(0xa1).as_str()] {
+        for part in ["address", BEACON, OTHER, txid(0xa1).as_str()] {
             assert!(
                 message.contains(part),
                 "message must carry {part}: {message}"
@@ -1171,8 +1172,8 @@ mod tests {
     fn signals_gate_address_refusal_lists_every_carrying_address() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[
-            ("tb1qother", vec![announce(0xa1, 300, U1)]),
-            ("tb1qthird", vec![announce(0xa1, 300, U1)]),
+            (OTHER, vec![announce(0xa1, 300, U1)]),
+            (CHANGE, vec![announce(0xa1, 300, U1)]),
         ]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
@@ -1186,7 +1187,7 @@ mod tests {
         else {
             panic!("got: {error}");
         };
-        assert_eq!(recorded, "tb1qbeacon");
-        assert_eq!(on_chain, "tb1qother, tb1qthird");
+        assert_eq!(recorded, BEACON);
+        assert_eq!(on_chain, &format!("{OTHER}, {CHANGE}"));
     }
 }
