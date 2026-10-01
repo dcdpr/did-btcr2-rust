@@ -631,8 +631,10 @@ const CURATED: &[ConformanceRow] = &[
         // What Find Beacon Signals finds is only a transaction that spends
         // from the Beacon Address (resolve.md:132): the four acceptance tests
         // pin that a payment to the beacon, a copy of a known announcement by
-        // a third party, a signal spending from another beacon and an input
-        // without a prevout are not found. One transaction spending from two
+        // a third party, a signal spending from another beacon and a coinbase
+        // input are not found, while an announcement whose spend a missing
+        // prevout leaves undecided is refused and a missing prevout beside a
+        // beacon prevout hides nothing. One transaction spending from two
         // beacons is one update. The tie test pins that the processing order
         // does not depend on the order the driver supplies the histories in;
         // resolve.md:180's sort has no MUST row of its own, so it is cited here.
@@ -643,7 +645,9 @@ const CURATED: &[ConformanceRow] = &[
             "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
             "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
             "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
-            "resolver::tests::an_input_without_a_prevout_does_not_make_a_beacon_signal",
+            "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+            "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+            "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
             "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
             "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
         ]),

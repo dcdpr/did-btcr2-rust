@@ -544,18 +544,76 @@ pub fn check_prevout_ownership(
     Ok(())
 }
 
-/// True when at least one input of `tx` spends an output locked to
-/// `address`'s script: a Beacon Signal is a transaction that spends from the
-/// Beacon Address (did-btcr2/src/operations/resolve.md:132,
-/// did-btcr2/src/terminology.md:50). An input without a prevout, such as a
-/// coinbase input or one whose prevout the data source left out, does not
-/// count. The network is not compared, only the script.
-pub fn spends_from(tx: &esploda::esplora::Transaction, address: &Address) -> bool {
+/// Whether a transaction spends from a Beacon Address, as far as the
+/// prevouts the data source supplied can tell.
+///
+/// A Beacon Signal is a transaction that spends from the Beacon Address
+/// (did-btcr2/src/operations/resolve.md:132, did-btcr2/src/terminology.md:50).
+/// Deciding that needs the script of every output the transaction spends, which
+/// an Esplora transaction carries as each input's `prevout`. Only a coinbase
+/// input has no prevout by nature; any other input without one is data the
+/// source left out, and it may be the very input that spends from the beacon.
+/// [`classify_spend`] returns this three-way answer and [`spends_from`] the
+/// boolean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeaconSpend {
+    /// At least one supplied prevout is locked to the address's script. The
+    /// transaction spends from the address whatever the other inputs are.
+    Spends,
+    /// Every input either has a prevout, none of which is locked to the
+    /// address's script, or is a coinbase input. The transaction does not
+    /// spend from the address: a payment to it, or the change of a spend from
+    /// somewhere else.
+    DoesNotSpend,
+    /// No supplied prevout is locked to the address's script, and at least one
+    /// input that is not a coinbase input has no prevout. The missing prevout
+    /// could be the one that spends from the address, so the transaction can
+    /// be judged neither a signal nor not one.
+    Undecidable,
+}
+
+/// Classify how `tx` relates to `address` from its inputs' prevouts; see
+/// [`BeaconSpend`].
+///
+/// Only the script is compared, not the network. A coinbase input is one
+/// that spends the null outpoint (an all-zero txid and output index
+/// `0xffff_ffff`); its missing prevout is expected and never makes the
+/// answer [`BeaconSpend::Undecidable`]. A transaction with no inputs does not
+/// spend.
+pub fn classify_spend(tx: &esploda::esplora::Transaction, address: &Address) -> BeaconSpend {
     let script = address.script_pubkey();
-    tx.inputs
-        .iter()
-        .filter_map(|input| input.previous_output.as_ref())
-        .any(|prevout| prevout.script_pubkey == script)
+    let mut prevout_missing = false;
+    for input in &tx.inputs {
+        match &input.previous_output {
+            Some(prevout) if prevout.script_pubkey == script => return BeaconSpend::Spends,
+            Some(_) => {}
+            None if is_coinbase_input(input) => {}
+            None => prevout_missing = true,
+        }
+    }
+    if prevout_missing {
+        BeaconSpend::Undecidable
+    } else {
+        BeaconSpend::DoesNotSpend
+    }
+}
+
+/// True when `input` spends the null outpoint, which only a coinbase input
+/// does. Esplora's `is_coinbase` flag is not part of the parsed input, so the
+/// outpoint is checked directly.
+fn is_coinbase_input(input: &esploda::esplora::TxIn) -> bool {
+    use esploda::bitcoin::hashes::Hash as _;
+    input.index == u32::MAX && input.txid == esploda::bitcoin::Txid::all_zeros()
+}
+
+/// True when [`classify_spend`] finds that `tx` spends from `address`:
+/// at least one supplied prevout is locked to the address's script.
+///
+/// [`BeaconSpend::Undecidable`] is `false` here. A caller that must not treat
+/// a transaction whose prevouts were left out as "not a signal" uses
+/// [`classify_spend`], as the resolver does.
+pub fn spends_from(tx: &esploda::esplora::Transaction, address: &Address) -> bool {
+    classify_spend(tx, address) == BeaconSpend::Spends
 }
 
 /// Validate that an externally-built transaction is a well-formed singleton
@@ -1190,7 +1248,7 @@ mod tests {
     }
 
     mod spends_from_tests {
-        use super::super::spends_from;
+        use super::super::{BeaconSpend, classify_spend, spends_from};
         use esploda::bitcoin::{
             Address, Network as BtcNetwork, PublicKey,
             secp256k1::{KeyPair, Secp256k1, SecretKey},
@@ -1295,6 +1353,114 @@ mod tests {
         fn spends_from_rejects_a_transaction_with_no_inputs() {
             let beacon = beacon_address();
             assert!(!spends_from(&tx(vec![]), &beacon));
+        }
+
+        /// A coinbase input: the null outpoint, no prevout.
+        fn coinbase_input() -> Value {
+            json!({
+                "txid": "00".repeat(32),
+                "vout": 4294967295u32,
+                "scriptsig": "03a0bb0d",
+                "sequence": 4294967295u32,
+                "is_coinbase": true,
+                "prevout": null,
+            })
+        }
+
+        /// `input_from(address, n)` with its prevout left out.
+        fn stripped_input(address: &Address, n: u8) -> Value {
+            let mut input = input_from(address, n);
+            input["prevout"] = Value::Null;
+            input
+        }
+
+        #[test]
+        fn classify_spend_finds_a_spend_from_a_supplied_prevout() {
+            let beacon = beacon_address();
+            assert_eq!(
+                classify_spend(&tx(vec![input_from(&beacon, 1)]), &beacon),
+                BeaconSpend::Spends
+            );
+        }
+
+        #[test]
+        fn classify_spend_finds_a_spend_even_when_another_prevout_is_missing() {
+            let beacon = beacon_address();
+            let other = other_address();
+            for vin in [
+                vec![stripped_input(&other, 1), input_from(&beacon, 2)],
+                vec![input_from(&beacon, 1), stripped_input(&other, 2)],
+            ] {
+                assert_eq!(classify_spend(&tx(vin), &beacon), BeaconSpend::Spends);
+            }
+        }
+
+        #[test]
+        fn classify_spend_does_not_spend_when_every_prevout_is_locked_elsewhere() {
+            let beacon = beacon_address();
+            let other = other_address();
+            let paying_only = tx(vec![input_from(&other, 1), input_from(&other, 2)]);
+            assert_eq!(
+                classify_spend(&paying_only, &beacon),
+                BeaconSpend::DoesNotSpend
+            );
+        }
+
+        #[test]
+        fn classify_spend_is_undecidable_when_a_prevout_is_missing_and_none_matches() {
+            let beacon = beacon_address();
+            let other = other_address();
+            // The stripped input is the one that spends from the beacon.
+            assert_eq!(
+                classify_spend(&tx(vec![stripped_input(&beacon, 1)]), &beacon),
+                BeaconSpend::Undecidable
+            );
+            // A supplied foreign prevout does not settle it either.
+            assert_eq!(
+                classify_spend(
+                    &tx(vec![input_from(&other, 1), stripped_input(&other, 2)]),
+                    &beacon
+                ),
+                BeaconSpend::Undecidable
+            );
+        }
+
+        #[test]
+        fn classify_spend_treats_a_coinbase_input_as_not_spending() {
+            let beacon = beacon_address();
+            let other = other_address();
+            assert_eq!(
+                classify_spend(&tx(vec![coinbase_input()]), &beacon),
+                BeaconSpend::DoesNotSpend
+            );
+            assert_eq!(
+                classify_spend(&tx(vec![coinbase_input(), input_from(&other, 1)]), &beacon),
+                BeaconSpend::DoesNotSpend
+            );
+        }
+
+        #[test]
+        fn classify_spend_needs_both_halves_of_the_null_outpoint_for_a_coinbase() {
+            let beacon = beacon_address();
+            let mut zero_txid = coinbase_input();
+            zero_txid["vout"] = json!(0);
+            let mut max_index = coinbase_input();
+            max_index["txid"] = json!(hex::encode([0x01; 32]));
+            for input in [zero_txid, max_index] {
+                assert_eq!(
+                    classify_spend(&tx(vec![input]), &beacon),
+                    BeaconSpend::Undecidable
+                );
+            }
+        }
+
+        #[test]
+        fn classify_spend_does_not_spend_with_no_inputs() {
+            let beacon = beacon_address();
+            assert_eq!(
+                classify_spend(&tx(vec![]), &beacon),
+                BeaconSpend::DoesNotSpend
+            );
         }
     }
 }
