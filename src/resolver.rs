@@ -24,12 +24,16 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// Two kinds live here. Spec errors — the [`Btcr2Error`] pass-through and the
 /// two sentinels the walk raises itself — carry a problem-details body via
 /// [`ProblemDetails`]. Driver preconditions (`MissingBlockMediantime`,
-/// `MissingChainTip`, `UnrequestedBeaconHistory`) do not:
+/// `MissingChainTip`, `UnrequestedBeaconHistory`, `MissingPrevout`) do not:
 /// they mean the caller driving the sans-I/O loop did not supply what a
 /// request asked for (or supplied something no request asked for), which is
 /// a bug in the driver and not a statement about the DID, so they are
 /// deliberately not folded into the spec vocabulary.
+///
+/// Non-exhaustive: driver preconditions are added as the driver contract is
+/// tightened, so a match outside this crate needs a wildcard arm.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Update hash does not match
     UpdateHashMismatch,
