@@ -757,8 +757,9 @@ impl Resolver {
                 // resolve.md "Find Beacon Signals": the transaction must have
                 // at least `minConf` confirmations (6 when not provided).
                 // Confirmations are `tip - height + 1` against the caller's
-                // tip; a tip behind the block (indexer lag) saturates to one.
-                // Fewer than `minConf` is skipped whether or not the sidecar
+                // tip, and zero for a block above it (see [`confirmations`]):
+                // `minConf` is at least one, so such a signal is skipped as not
+                // yet part of the settled history. Fewer than `minConf` is skipped whether or not the sidecar
                 // holds the update — the same rule as an unconfirmed
                 // transaction — never an error: the signal is not yet part of
                 // the settled history. No tip at all is the driver's omission
@@ -767,8 +768,7 @@ impl Resolver {
                     txid: tx.txid,
                     block_height,
                 })?;
-                let confirmations = tip.saturating_sub(block_height).saturating_add(1);
-                if confirmations < self.min_conf.get() {
+                if confirmations(tip, block_height) < self.min_conf.get() {
                     continue;
                 }
 
@@ -916,8 +916,9 @@ impl<T> Resolver<T> {
     /// every terminal arm of [`Resolver::resolve`] returns the spec triple
     /// identically (PATTERNS.md §"ResolverState::Resolved" guidance).
     ///
-    /// `confirmations` is `tip.saturating_sub(current_block_height)
-    /// .saturating_add(1)` for the most recently applied unique update, and
+    /// `confirmations` is [`confirmations`]`(tip, current_block_height)` for
+    /// the most recently applied unique update (zero for a block above the
+    /// tip, which the minConf check never lets apply), and
     /// `0` when the tip is known but no update was applied — the spec starts
     /// `block_confirmations` at `0` and lists `confirmations` as REQUIRED
     /// (resolve.md "Process", footnote 2). `None` is reserved for a caller
@@ -926,7 +927,7 @@ impl<T> Resolver<T> {
     fn terminal_state(&self) -> ResolutionResult {
         let confirmations = self.chain_tip_height.map(|tip| {
             self.current_block_height
-                .map_or(0, |height| tip.saturating_sub(height).saturating_add(1))
+                .map_or(0, |height| confirmations(tip, height))
         });
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
@@ -945,16 +946,28 @@ impl<T> Resolver<T> {
     }
 }
 
+/// Confirmations of a block at `height` against the caller's chain tip:
+/// `tip - height + 1`, and zero for a block above the tip. Such a block is not
+/// yet visible to the caller. The tip is fixed once per resolve while the
+/// histories arrive over several rounds, so a block can land above it
+/// mid-walk.
+fn confirmations(tip: u32, height: u32) -> u32 {
+    tip.checked_sub(height).map_or(0, |d| d.saturating_add(1))
+}
+
 /// Check the caller's Esplora base URL once, up front, so every request URI
 /// the resolver later formats from it is well-formed.
 ///
 /// The URL is required: the resolver has no default endpoint, because the
 /// right one depends on the DID's network and a silent fallback to one chain
 /// would resolve a DID on another chain to its genesis document with no error.
-/// It must be an absolute URI with a scheme and a host and carry no query
-/// string (a query would end up in the middle of every request path). A
-/// trailing slash is dropped so `{base}/address/...` never contains `//`.
+/// It must be an absolute URI with a host and the http or https scheme
+/// (matched case-insensitively), and carry no query string (a query would end
+/// up in the middle of every request path). A trailing slash is dropped so
+/// `{base}/address/...` never contains `//`.
 fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
+    use esploda::http::uri::Scheme;
+
     let Some(url) = esplora_url else {
         return Err(Btcr2Error::InvalidOptions(
             "esplora_url is required: the resolver builds every beacon request from it and \
@@ -969,6 +982,11 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
     if uri.scheme().is_none() || uri.authority().is_none() {
         return Err(Btcr2Error::InvalidOptions(format!(
             "esplora_url `{url}` must be an absolute URI with a scheme and a host"
+        )));
+    }
+    if uri.scheme() != Some(&Scheme::HTTP) && uri.scheme() != Some(&Scheme::HTTPS) {
+        return Err(Btcr2Error::InvalidOptions(format!(
+            "esplora_url `{url}` must use the http or https scheme"
         )));
     }
     if uri.query().is_some() {
@@ -5190,9 +5208,10 @@ mod tests {
 
     /// An `esplora_url` the request URIs cannot be formed from is
     /// `INVALID_OPTIONS` at construction, never a panic on the request path:
-    /// a space in the host, a bare path with no scheme or host, and a query
-    /// string are each rejected by name. A trailing slash is tolerated and
-    /// dropped so the request paths carry no `//`.
+    /// a space in the host, a bare path with no scheme or host, a query
+    /// string and a scheme other than http or https are each rejected by
+    /// name. A trailing slash is tolerated and dropped so the request paths
+    /// carry no `//`, and the scheme is matched case-insensitively.
     #[test]
     fn esplora_url_is_validated_at_construction() {
         let (_did, initial) = chain_initial_document();
@@ -5203,6 +5222,8 @@ mod tests {
                 "http://esplora.test/api?x=1",
                 "must not carry a query string",
             ),
+            ("ftp://esplora.test/api", "http or https"),
+            ("ws://esplora.test/api", "http or https"),
         ] {
             let err = Resolver::new(
                 initial.clone(),
@@ -5243,6 +5264,16 @@ mod tests {
                 "the request URI is the base plus the path, got {uri}"
             );
         }
+
+        let (_did, initial) = chain_initial_document();
+        Resolver::new(
+            initial,
+            ResolutionOptions {
+                esplora_url: Some("HTTPS://esplora.test/api".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("an upper-case https scheme is accepted");
     }
 
     /// `versionId` and `versionTime` together are `INVALID_OPTIONS`, raised
@@ -5460,9 +5491,53 @@ mod tests {
         );
     }
 
-    /// `confirmations == tip - current_block_height + 1` with
-    /// saturating arithmetic (tip > h, tip == h, tip < h), `0` when the tip is
-    /// known but nothing applied, and `None` without a tip. This exercises only `terminal_state`'s formatting
+    /// `confirmations(tip, height)` in its three regimes: below the tip,
+    /// at the tip, above the tip.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:139.
+    #[test]
+    fn confirmations_count_from_the_tip_and_zero_above_it() {
+        assert_eq!(confirmations(100, 90), 11);
+        assert_eq!(confirmations(100, 100), 1);
+        assert_eq!(confirmations(100, 150), 0);
+        assert_eq!(confirmations(u32::MAX, 0), u32::MAX, "saturates at the top");
+    }
+
+    /// A signal one block above the caller's chain tip has zero
+    /// confirmations, which is below any `minConf` (at least one), so it is
+    /// skipped as not yet part of the settled history: the walk resolves the
+    /// genesis document.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:139.
+    #[test]
+    fn a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
+        let height = 200;
+        let tx = confirmed_signal_tx(v2.hash(), height, 1_700_000_000, 0x71, &addresses[0]);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
+            min_conf: Some(NonZeroU32::MIN),
+            chain_tip_height: Some(height - 1),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, _rounds) = drive_capture_rounds(resolver, &fixture, "test/above-tip");
+        let result = result.expect("a signal above the tip is skipped, not an error");
+        assert_eq!(
+            result.document_metadata.version_id,
+            NonZeroU64::MIN,
+            "the signal above the tip is not applied"
+        );
+        assert_eq!(result.document_metadata.confirmations, Some(0));
+    }
+
+    /// `confirmations == tip - current_block_height + 1` for a block at or
+    /// below the tip (tip > h, tip == h), `0` for a block above the tip
+    /// (not yet visible to the caller), `0` when the tip is known but nothing
+    /// applied, and `None` without a tip. This exercises only `terminal_state`'s formatting
     /// of `current_block_height`, which is unchanged; the *accounting* of that
     /// height (most-recently-applied unique update, not a running min across
     /// distinct updates) is driven end-to-end by
@@ -5471,7 +5546,7 @@ mod tests {
     ///
     /// Spec: did-btcr2/src/operations/resolve.md:38,58.
     #[test]
-    fn metadata_confirmations_saturate_against_chain_tip() {
+    fn metadata_confirmations_count_zero_for_a_block_above_the_tip() {
         // terminal_state computes confirmations from chain_tip_height +
         // current_block_height. Drive the field directly to cover the three
         // arithmetic regimes plus the no-tip case.
@@ -5491,11 +5566,11 @@ mod tests {
             Some(1)
         );
 
-        // tip < h (clock skew / indexer lag): saturating → 0 + 1 = 1.
+        // tip < h: the block is above the caller's tip and counts zero.
         resolver.current_block_height = Some(150);
         assert_eq!(
             resolver.terminal_state().document_metadata.confirmations,
-            Some(1)
+            Some(0)
         );
 
         // Tip known, no applied update → confirmations 0: the spec's starting
