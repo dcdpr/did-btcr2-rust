@@ -7,7 +7,7 @@
 //! half so a `--dry-run` / offline path can stop after build).
 
 use std::collections::HashMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
@@ -28,23 +28,51 @@ use crate::signing::sign_beacon_tx;
 use crate::transport::BtcTransport;
 use crate::url::{network_base_url, network_from_name, network_name, resolve_base_url};
 
+/// Upstream requests one [`Client::resolve`] may make by default: the
+/// chain-tip fetch, every address-history page and every block request each
+/// count one. A typical resolve makes a handful.
+pub const DEFAULT_REQUEST_BUDGET: NonZeroUsize = match NonZeroUsize::new(1000) {
+    Some(n) => n,
+    None => panic!("the default request budget is non-zero"),
+};
+
 /// The `did:btcr2` client facade.
 ///
-/// Holds the Esplora base URL and an injected [`BtcTransport`]. The transport is
-/// a type parameter so a production [`UreqTransport`](crate::transport::UreqTransport)
-/// and an in-process fake share one code path.
+/// Holds the Esplora base URL, an injected [`BtcTransport`] and the
+/// per-resolve request budget. The transport is a type parameter so a
+/// production [`UreqTransport`](crate::transport::UreqTransport) and an
+/// in-process fake share one code path.
 pub struct Client<T: BtcTransport> {
     base_url: String,
     transport: T,
+    request_budget: NonZeroUsize,
 }
 
 impl<T: BtcTransport> Client<T> {
-    /// Create a client against an explicit Esplora base URL.
+    /// Create a client against an explicit Esplora base URL, with the
+    /// [`DEFAULT_REQUEST_BUDGET`].
     pub fn new(base_url: String, transport: T) -> Self {
         Self {
             base_url,
             transport,
+            request_budget: DEFAULT_REQUEST_BUDGET,
         }
+    }
+
+    /// Set the per-resolve request budget (default [`DEFAULT_REQUEST_BUDGET`]).
+    ///
+    /// It is operational policy: a resolve that needs more upstream requests
+    /// fails with `RESOURCE_LIMIT_EXCEEDED`; it never changes which document a
+    /// successful resolve returns. It bounds one resolve, not the total
+    /// traffic of many.
+    pub fn with_request_budget(mut self, budget: NonZeroUsize) -> Self {
+        self.request_budget = budget;
+        self
+    }
+
+    /// The per-resolve request budget.
+    pub fn request_budget(&self) -> NonZeroUsize {
+        self.request_budget
     }
 
     /// Create a client by selecting the Esplora base URL from a network name,
@@ -149,18 +177,29 @@ impl<T: BtcTransport> Client<T> {
     /// sans-I/O resolver FSM to completion, issuing each beacon request —
     /// and, when an update's proof carries `expires`, each block request —
     /// through the injected transport.
+    ///
+    /// Every transport call it makes — the chain-tip fetch, each page of each
+    /// beacon address's history, each block request — spends one request from
+    /// the [request budget](Client::with_request_budget). The call that would
+    /// exceed it is not made; the resolve fails with
+    /// [`Btcr2Error::ResourceLimitExceeded`](did_btcr2::error::Btcr2Error::ResourceLimitExceeded)
+    /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
     pub fn resolve(
         &self,
         did: &Did,
         mut opts: ResolutionOptions,
     ) -> Result<ResolutionResult, Error> {
+        let mut budget = esplora::RequestBudget::new(self.request_budget);
         // Chain-tip GET, only when the caller did not pin one: a pinned tip is
         // what makes a capture's `confirmations` reproducible, and fetching a
         // value that would then be discarded would still fail the whole
         // resolve on an endpoint that cannot answer it.
         if opts.chain_tip_height.is_none() {
-            opts.chain_tip_height =
-                Some(esplora::chain_tip_height(&self.transport, &self.base_url)?);
+            opts.chain_tip_height = Some(esplora::chain_tip_height(
+                &self.transport,
+                &self.base_url,
+                &mut budget,
+            )?);
         }
         if opts.esplora_url.is_none() {
             opts.esplora_url = Some(self.base_url.clone());
@@ -184,8 +223,11 @@ impl<T: BtcTransport> Client<T> {
                     let mut responses: HashMap<String, Vec<Transaction>> = HashMap::new();
                     for req in beacons.into_values().flatten() {
                         let address = address_segment(req.uri().path())?.to_string();
-                        let txs =
-                            esplora::address_history(&self.transport, req.map(|()| Vec::new()))?;
+                        let txs = esplora::address_history(
+                            &self.transport,
+                            req.map(|()| Vec::new()),
+                            &mut budget,
+                        )?;
                         responses.entry(address).or_default().extend(txs);
                     }
                     fsm = next_state.process_responses(responses);
@@ -200,6 +242,7 @@ impl<T: BtcTransport> Client<T> {
                     let mut mediantimes = HashMap::new();
                     for req in requests {
                         let requested = block_hash_segment(req.uri().path()).to_string();
+                        budget.spend()?;
                         let resp = self.transport.execute(req.map(|()| Vec::new()))?;
                         let status = resp.status().as_u16();
                         if !(200..300).contains(&status) {
@@ -1516,7 +1559,7 @@ mod tests {
             .body(Vec::new())
             .expect("a static URI builds");
 
-        let err = esplora::address_history(&transport, req)
+        let err = esplora::address_history(&transport, req, &mut fresh_budget())
             .expect_err("a continuation that repeats its own page is malformed");
         assert!(
             matches!(&err, Error::Transport(TransportError::Malformed(msg)) if msg.contains(&last_seen)),
@@ -1571,7 +1614,7 @@ mod tests {
             .body(Vec::new())
             .expect("a static URI builds");
 
-        let err = esplora::address_history(&transport, req)
+        let err = esplora::address_history(&transport, req, &mut fresh_budget())
             .expect_err("a continuation that revisits an earlier page is malformed");
         assert!(
             matches!(&err, Error::Transport(TransportError::Malformed(msg)) if msg.contains(&a)),
@@ -1595,40 +1638,159 @@ mod tests {
         );
     }
 
-    /// A server that answers every continuation with another full page of
-    /// never-before-seen transactions defeats the cycle guard. The walk is
-    /// bounded by [`esplora::MAX_ADDRESS_PAGES`]: having fetched that many
-    /// pages it refuses to ask for one more and reports the history as
-    /// malformed, naming the cap.
-    #[test]
-    fn address_history_stops_at_the_page_cap() {
+    /// A budget of the default size, for driving `address_history` directly.
+    fn fresh_budget() -> esplora::RequestBudget {
+        esplora::RequestBudget::new(DEFAULT_REQUEST_BUDGET)
+    }
+
+    /// A k1 signet DID with no announced updates, created through the facade.
+    fn fresh_k1_did() -> Did {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let doc = client
+            .create(&test_public_key(), Network::Signet)
+            .expect("create succeeds");
+        doc.as_ref()["id"]
+            .as_str()
+            .expect("document has a string id")
+            .parse()
+            .expect("document id parses as a Did")
+    }
+
+    /// A transport whose every address history is endless: a full first page,
+    /// then a fresh full page for every continuation.
+    fn endless_history_transport() -> FakeTransport {
         let first_page: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
             .map(|i| filler_tx_json(0x6000 + i, 150 - i))
             .collect();
-        let transport = FakeTransport {
+        FakeTransport {
             synthesize_full_pages: true,
             ..FakeTransport::new(&serde_json::Value::Array(first_page).to_string())
-        };
-        let req = http::Request::get("http://fake/address/tb1qtest/txs")
-            .body(Vec::new())
-            .expect("a static URI builds");
+        }
+    }
 
-        let err =
-            esplora::address_history(&transport, req).expect_err("an endless history is malformed");
+    /// Unwrap a resolve error as `RESOURCE_LIMIT_EXCEEDED` and return its
+    /// detail.
+    fn resource_limit_detail(err: Error) -> String {
+        let details = err.details().expect("a resource-limit error has details");
+        assert_eq!(
+            details["type"], "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
+            "{details}"
+        );
+        match err {
+            Error::Btcr2(Btcr2Error::ResourceLimitExceeded(detail)) => detail,
+            other => panic!("expected ResourceLimitExceeded, got {other:?}"),
+        }
+    }
+
+    /// A server that answers every continuation with another full page of
+    /// never-before-seen transactions defeats the cycle guard. The default
+    /// request budget bounds the walk: the tip fetch and 999 pages are made,
+    /// the next page is refused, and the resolve fails as
+    /// `RESOURCE_LIMIT_EXCEEDED` naming the budget.
+    #[test]
+    fn resolve_stops_at_the_default_request_budget() {
+        let did = fresh_k1_did();
+        let client = Client::new("http://fake".to_string(), endless_history_transport());
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("an endless history exhausts the budget");
+        let detail = resource_limit_detail(err);
         assert!(
-            matches!(
-                &err,
-                Error::Transport(TransportError::Malformed(msg))
-                    if msg.contains(&esplora::MAX_ADDRESS_PAGES.to_string())
-            ),
-            "the error names the page cap: {err:?}"
+            detail.contains("1000") && detail.contains("request budget"),
+            "the detail names the budget and its value: {detail}"
         );
         assert_eq!(
-            transport.call_count(),
-            esplora::MAX_ADDRESS_PAGES,
-            "the first page plus {} continuations were fetched; the next was refused",
-            esplora::MAX_ADDRESS_PAGES - 1
+            client.transport.call_count(),
+            DEFAULT_REQUEST_BUDGET.get(),
+            "exactly the budget's number of calls is made"
         );
+    }
+
+    /// A configured budget replaces the default: seven calls are made, the
+    /// eighth is refused, and the detail names seven.
+    #[test]
+    fn resolve_honours_a_configured_request_budget() {
+        let did = fresh_k1_did();
+        let budget = NonZeroUsize::new(7).expect("7 is non-zero");
+        let client = Client::new("http://fake".to_string(), endless_history_transport())
+            .with_request_budget(budget);
+        assert_eq!(client.request_budget(), budget);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("an endless history exhausts the budget");
+        let detail = resource_limit_detail(err);
+        assert!(
+            detail.contains(" 7 ") && detail.contains("request budget"),
+            "{detail}"
+        );
+        assert_eq!(client.transport.call_count(), 7);
+    }
+
+    /// The chain-tip fetch counts: with a budget of one and no pinned tip, the
+    /// tip is fetched and the first history page is refused.
+    #[test]
+    fn request_budget_counts_the_tip_fetch() {
+        let did = fresh_k1_did();
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_request_budget(NonZeroUsize::MIN);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("a budget of one covers only the tip");
+        resource_limit_detail(err);
+        let paths = client.transport.seen_paths();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert!(paths[0].ends_with("/blocks/tip/height"), "{paths:?}");
+    }
+
+    /// The budget is an exact bound, not an approximate one: a resolve that
+    /// needs K calls (tip, every history page, the block request) succeeds
+    /// with a budget of K and fails after exactly K - 1 calls with K - 1.
+    #[test]
+    fn resolve_fits_a_budget_equal_to_its_requests_and_fails_one_below() {
+        let (did, update, txs) = announced_expiring_update();
+        let opts = || ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update.clone()], None, None)),
+            ..Default::default()
+        };
+
+        let measured = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
+        let result = measured.resolve(&did, opts()).expect("the update applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        let needed = measured.transport.call_count();
+        let paths = measured.transport.seen_paths();
+        assert!(
+            paths.iter().any(|p| p.ends_with("/blocks/tip/height"))
+                && paths.iter().any(|p| p.ends_with("/txs"))
+                && paths.iter().any(|p| p.contains("/block/")),
+            "the measured resolve exercises all three kinds of call: {paths:?}"
+        );
+
+        let exact = Client::new("http://fake".to_string(), FakeTransport::new(&txs))
+            .with_request_budget(NonZeroUsize::new(needed).expect("a resolve makes calls"));
+        let result = exact
+            .resolve(&did, opts())
+            .expect("a budget equal to the calls needed suffices");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(exact.transport.call_count(), needed);
+
+        let short = Client::new("http://fake".to_string(), FakeTransport::new(&txs))
+            .with_request_budget(NonZeroUsize::new(needed - 1).expect("more than one call"));
+        let err = short
+            .resolve(&did, opts())
+            .expect_err("one request short of the need fails");
+        let detail = resource_limit_detail(err);
+        assert!(detail.contains(&(needed - 1).to_string()), "{detail}");
+        assert_eq!(short.transport.call_count(), needed - 1);
+    }
+
+    #[test]
+    fn client_defaults_to_the_default_request_budget() {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        assert_eq!(client.request_budget(), DEFAULT_REQUEST_BUDGET);
+        assert_eq!(DEFAULT_REQUEST_BUDGET.get(), 1000);
     }
 
     /// A first page short of [`esplora::ESPLORA_PAGE_SIZE`] confirmed
