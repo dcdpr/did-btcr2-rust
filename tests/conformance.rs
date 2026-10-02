@@ -1975,10 +1975,14 @@ fn parent_probe_fails_on_a_drifted_snapshot() {
 
     if std::env::var("BLESS").as_deref() == Ok("1") {
         assert_eq!(result.ok(), Some(ProbeOutcome::Blessed));
+        // The section is cut up to the next `## ` heading, so it keeps the
+        // blank separator line that precedes `## After`.
         assert_eq!(
-            snapshot_after, parent_section,
-            "BLESS rewrites the snapshot"
+            snapshot_after,
+            format!("{parent_section}\n"),
+            "BLESS rewrites the snapshot with the section exactly as cut"
         );
+        assert_eq!(snapshot_drift(&snapshot_after, parent_section), None);
         return;
     }
     let payload = result.expect_err("a drifted snapshot must fail the probe");
