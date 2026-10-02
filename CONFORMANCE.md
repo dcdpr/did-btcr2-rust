@@ -141,6 +141,37 @@ The justified non-gaps are:
 - `update-data-distribution.md:cas-retrieval-hash-verified` (MUST NOT) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `update-data-distribution.md:ipfs-chunking` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 
+## Implementation limits
+
+The specification sets none of these bounds: did-btcr2 is silent on document and patch
+size, and did-btcr2/src/beacons.md:12 allows any number of beacons. They are this
+implementation's choices and have been raised with the spec editors.
+
+| Limit | Value | Checked | Failure |
+|-------|-------|---------|---------|
+| Document size, in UTF-8 bytes of the JCS serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
+| Nesting depth, in containers with the root at 1 | `64` | As above | As above |
+| JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
+| Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:41-47), so such an update past the limit fails resolution | `RESOURCE_LIMIT_EXCEEDED` |
+| Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
+
+The size check runs after each operation, so before rejection a document can exceed the
+size limit by one operation's effect: a `copy` at most doubles it, and an `add` or
+`replace` adds the value the update carries.
+
+From each address-history page the client keeps only transactions that carry a signal
+(`OP_RETURN` with 32 bytes in the last output) and spend from the beacon, or whose spend
+it cannot judge. The resolver ignores every other transaction, so the filter changes no
+result.
+
+The first three limits decide validity and are fixed, so two resolvers built from this
+crate never disagree about a DID. The beacon cap and the request budget are resolver
+policy: past them the DID is not invalid, and the resolution fails with
+`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers
+with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to
+the implementation). Every other method-specific `https://btcr2.dev/` error type answers
+500.
+
 ## Self-Check Scope
 
 This matrix detects NEW or drifted spec MUST/SHALL rows: the INDEX cross-check guard
