@@ -85,6 +85,35 @@ Exactly this, and nothing more:
   and sets no socket read timeout, so the host bounds the declared length (a header matcher —
   Caddy's `request_body max_size` does not check it) and the body read time in Caddy (§6)
   before a request reaches the binary. See §10.
+- **Resource limits:** what one request can make the resolver spend is bounded, and every bound
+  fails with a typed answer rather than a slow one.
+  - `--request-budget <n>` (default 1000; `0` is refused at the flag) is the number of upstream
+    Esplora requests one resolution may make. Counted: the chain-tip fetch, each address-history
+    page, each block request. The request that would exceed it is not made; the resolution
+    answers `503` with type `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` and a detail
+    naming the budget. A genesis-only resolution is four calls, so the default leaves room for a
+    long history and still ends a walk over an address whose history never ends.
+  - A DID document declaring more than 32 beacons — a genesis sent in a `POST` sidecar, or a
+    document an update grows — answers the same `503` before any address-history request. The
+    cap is fixed: the method lets a DID declare any number of beacons, so this is a limit of
+    this service, not a fault of the DID.
+  - No `Retry-After` is sent with that `503`: retrying the same resolver fails the same way. The
+    journal line after it names the limit that was hit.
+  - The update and document bounds are fixed and are not operator settings: a document past
+    256 KiB (its RFC 8785 serialisation) or 64 levels of nesting, or an update with more than
+    1000 patch operations, is invalid. A sidecar update over the operation limit is refused
+    while the body is parsed (`400 INVALID_OPTIONS`, like any malformed sidecar).
+  - What the budget does not do: it bounds one resolution, not the service's total upstream
+    traffic. One unauthenticated `POST` can still cost up to the budget in Esplora calls, and a
+    stream of them costs that each time, so a hosted Esplora's rate limit is protected only by
+    rate limiting at the proxy, not by the `503`. And one counted call is one request handed to
+    the HTTP client, which follows up to 10 redirects (ureq's default) — so one counted call can
+    be more than one upstream request.
+  - The history walk keeps, from each page as it arrives, only signal-shaped transactions that
+    spend from the beacon (or whose spend cannot be judged because Esplora left out a prevout).
+    Payments to the beacon and ordinary spends from it are dropped page by page and cost no
+    memory; they count only against the budget. There is no longer a page cap: a busy beacon
+    address is bounded by the budget alone.
 - **Liveness:** `GET /health` or `HEAD /health` → `200`, body `{"status":"ok"}` (`HEAD` returns the
   headers only), without touching Esplora. Point an uptime poller or `curl -I` at
   `https://<host>/health`; the proxy's own upstream health checks are unnecessary.
@@ -95,8 +124,8 @@ Exactly this, and nothing more:
   on its `Content-Type`), `sidecar_updates`
   (the length of the sidecar's `updates` array when a `POST` carried one and reached the
   resolver, else `null`). `/health` requests are logged in the
-  same shape (`did` and `network` `null`, `cache` `n/a`); the error chain behind a 500 follows
-  on its own line. Under systemd that is `journalctl -u did-btcr2-resolver-http`; the
+  same shape (`did` and `network` `null`, `cache` `n/a`); the error chain behind a 500 or a
+  503 follows on its own line. Under systemd that is `journalctl -u did-btcr2-resolver-http`; the
   encoded-target pass-through check above reads the `path` field.
   - `method`, `path` and `accept` are client text and are escaped **twice**: first with Rust's
     `char::escape_default` (so a control character or a non-ASCII character cannot reach a
@@ -254,7 +283,8 @@ systemctl daemon-reload && systemctl enable --now did-btcr2-resolver-http
 curl -s http://127.0.0.1:8080/health     # {"status":"ok"}
 ```
 Verification line: `ss -ltn` lists `127.0.0.1:8080` and no `0.0.0.0:8080`; the journal shows
-`listening on 127.0.0.1:8080`.
+`listening on 127.0.0.1:8080`. The unit keeps the flag defaults `--threads 4` and
+`--request-budget 1000` (§1).
 
 **Why the sandbox block can be this aggressive.** The binary's complete runtime requirement set
 is: listen on TCP `127.0.0.1:8080`; connect outbound on TCP 443 and resolve DNS; read
@@ -540,10 +570,12 @@ does; the resolution options of a `POST` live in the body only.
 **What a sidecar that does not verify answers:** a `genesisDocument` whose hash does not match
 an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal, or present but failing
 proof or hash verification → `500` with the did:btcr2 error type kept verbatim
-(`…MISSING_UPDATE_DATA` / `…INVALID_DID_UPDATE` under `https://btcr2.dev/`). That `500` is the
-DID Resolution §12.1 catch-all for error types the specification does not map and is the
-conformant answer today; the mapping of did:btcr2 method errors onto DID Resolution statuses is
-open upstream (`w3c/did-resolution` PR #358) and is not this binary's to invent.
+(`…MISSING_UPDATE_DATA` / `…INVALID_DID_UPDATE` under `https://btcr2.dev/`). DID Resolution's
+HTTP(S) binding table does not list these types, and since `w3c/did-resolution` #358 (merged as
+`a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to choose; this
+binding answers `500` for them. The one exception is `…RESOURCE_LIMIT_EXCEEDED`, a limit of this
+service rather than a fault of the DID (§1): it answers `503` without `Retry-After`, because
+retrying the same resolver fails the same way.
 
 **After a mutinynet reset:** mutinynet is periodically reset. The update's signal is then gone
 from the chain, the resolver never consults the sidecar's updates, and the `POST` answers `200`
