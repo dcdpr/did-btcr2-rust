@@ -16,13 +16,13 @@ use crate::zcap::proof::{CryptoSuiteName, ProofInner, ProofType};
 use crate::zcap::{derive_root_capability, proof::ProofPurpose};
 use crate::{
     identifier::TryNetworkExt,
-    json_tools,
+    json_tools, limits,
     resolver::Resolver,
     update::{UnsecuredUpdate, Update},
 };
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::Address;
-use json_patch::Patch;
+use json_patch::{Patch, PatchOperation};
 use nonempty::NonEmpty;
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -148,6 +148,45 @@ fn check_id_unchanged(before: &Value, after: &Value) -> Result<(), Btcr2Error> {
         return Err(Btcr2Error::InvalidDidUpdate(
             "update may not change the DID document id".into(),
         ));
+    }
+    Ok(())
+}
+
+/// Apply `ops` to `doc` one operation at a time, refusing a patch over
+/// [`limits::MAX_PATCH_OPERATIONS`] and any operation that leaves `doc` past
+/// the document bounds ([`limits::check_document`]). `doc` is always the
+/// caller's clone.
+///
+/// Checking after each operation bounds what a hostile patch can allocate:
+/// the document can exceed the size limit by at most one operation's effect
+/// (a `copy` at most doubles it; an `add` or `replace` adds the size of the
+/// value the update carried). One call with a check afterwards would already
+/// have built the 2^n-fold document.
+///
+/// Every failure is `INVALID_DID_UPDATE` (did-btcr2/src/operations/update.md:
+/// the patch must apply; did-btcr2/src/operations/resolve.md applies it the
+/// same way).
+fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Btcr2Error> {
+    if ops.len() > limits::MAX_PATCH_OPERATIONS {
+        return Err(Btcr2Error::InvalidDidUpdate(format!(
+            "the update's JSON Patch has {} operations; the limit is {}",
+            ops.len(),
+            limits::MAX_PATCH_OPERATIONS
+        )));
+    }
+    for (i, op) in ops.iter().enumerate() {
+        json_patch::patch(doc, std::slice::from_ref(op)).map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!(
+                "Unable to apply JSON Patch: operation '/{i}' failed at path '{}': {}",
+                e.path, e.kind
+            ))
+        })?;
+        // remove and test never grow a document, so the walk after them is skipped.
+        if !matches!(op, PatchOperation::Remove(_) | PatchOperation::Test(_)) {
+            limits::check_document(doc).map_err(|breach| {
+                Btcr2Error::InvalidDidUpdate(format!("JSON Patch operation {i}: {breach}"))
+            })?;
+        }
     }
     Ok(())
 }
@@ -1040,12 +1079,12 @@ impl Document {
         let source_hash = self.hash();
 
         // Apply the patch to a clone so `self` is left untouched. The resolver's
-        // apply_update applies the identical call to its own json_data, so the
-        // two target documents canonicalize to the same JCS bytes.
+        // apply_update applies the identical call (the same bounded helper) to
+        // its own json_data, so the two target documents canonicalize to the
+        // same JCS bytes and an update the resolver would refuse on a limit is
+        // never constructed.
         let mut target_value = self.json_data.clone();
-        json_patch::patch(&mut target_value, patch).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("Unable to apply JSON Patch: {e}"))
-        })?;
+        apply_patch_bounded(&mut target_value, patch)?;
 
         check_id_unchanged(&self.json_data, &target_value)?;
 
@@ -1591,10 +1630,11 @@ impl InitialDocument {
         // Apply the patch to a clone and commit only after every check below
         // passes, so a rejected update never leaves a half-mutated document
         // behind for the resolver to keep iterating with.
+        // The patch is applied one operation at a time under the document
+        // bounds, so a hostile patch is refused before it can grow the clone
+        // without bound, and before the targetHash comparison below.
         let mut patched = self.json_data.clone();
-        json_patch::patch(&mut patched, &update.patch).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("Unable to apply JSON Patch: {e}"))
-        })?;
+        apply_patch_bounded(&mut patched, &update.patch)?;
 
         // The post-patch document id MUST still equal this DID (resolve.md:222).
         // Checked on the raw JSON before the typed parse, so an id change is
@@ -5939,6 +5979,188 @@ mod tests {
             serde_json::to_string(target.as_ref()).expect("document serializes"),
             serde_json::to_string(before.as_ref()).expect("document serializes")
         );
+    }
+
+    /// Sign `patch` over the source document with a wrong targetHash, so the
+    /// signature verifies and the patch is applied, and only the target hash
+    /// check (which runs last) could reject it.
+    fn signed_update_with_wrong_target_hash(patch: &Patch) -> (InitialDocument, Update) {
+        let (did, vm_id, initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let unsigned = UnsecuredUpdate::construct(
+            patch,
+            document.hash(),
+            Sha256Hash::from([0xAB; 32]),
+            version,
+        );
+        let update = crate::test_signing::sign_unsigned_update_for_test(
+            &unsigned,
+            &did,
+            &vm_id,
+            &source_secret_key(),
+            None,
+            None,
+        );
+        (initial, update)
+    }
+
+    /// 25 copies of the whole document, each into a new member (`/x0`,
+    /// `/x1`, ...): each one doubles the document, so unchecked it would grow
+    /// 2^25-fold. (Copying into the same member every time would replace it
+    /// and grow the document only linearly.)
+    fn root_copy_doubling_patch() -> Patch {
+        let ops = (0..25)
+            .map(|i| serde_json::json!({"op": "copy", "from": "", "path": format!("/x{i}")}))
+            .collect();
+        serde_json::from_value(Value::Array(ops))
+            .expect("copy operations are a valid RFC 6902 patch")
+    }
+
+    /// Nest `/x` one level deeper with every three operations, up to 300.
+    fn move_nesting_patch() -> Patch {
+        let mut ops = vec![serde_json::json!({"op": "add", "path": "/x", "value": {}})];
+        while ops.len() + 3 <= 300 {
+            ops.push(serde_json::json!({"op": "add", "path": "/w", "value": {}}));
+            ops.push(serde_json::json!({"op": "move", "from": "/x", "path": "/w/x"}));
+            ops.push(serde_json::json!({"op": "move", "from": "/w", "path": "/x"}));
+        }
+        serde_json::from_value(Value::Array(ops)).expect("a valid RFC 6902 patch")
+    }
+
+    /// A key holder's update that copies the document into itself is refused
+    /// once the document passes the size bound, after at most one doubling
+    /// past it, and before the target hash is compared.
+    #[test]
+    fn apply_update_rejects_a_root_copy_doubling_patch_before_the_target_hash() {
+        let (mut target, update) =
+            signed_update_with_wrong_target_hash(&root_copy_doubling_patch());
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("the doubling patch must be rejected");
+        let Btcr2Error::InvalidDidUpdate(msg) = &err else {
+            panic!("expected INVALID_DID_UPDATE, got {err:?}");
+        };
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+        assert!(!msg.contains("target hash"), "{msg}");
+        let index: usize = msg
+            .strip_prefix("JSON Patch operation ")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|i| i.parse().ok())
+            .unwrap_or_else(|| panic!("the message names the operation: {msg}"));
+        assert!(index < 12, "rejected after a few doublings, not 25: {msg}");
+        assert_eq!(target, before);
+    }
+
+    /// Moving a subtree into a fresh container over and over nests it one
+    /// level per round; the depth bound refuses it without recursing.
+    #[test]
+    fn apply_update_rejects_a_move_nesting_patch_before_the_target_hash() {
+        let (mut target, update) = signed_update_with_wrong_target_hash(&move_nesting_patch());
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("the nesting patch must be rejected");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg)
+                if msg.contains("deeper than 64") && !msg.contains("target hash")),
+            "got {err:?}"
+        );
+        assert_eq!(target, before);
+    }
+
+    /// An update well inside the bounds (about 100 KB over 201 operations)
+    /// is constructed and applied as before.
+    #[test]
+    fn apply_update_applies_a_large_bounded_patch() {
+        let (_did, vm_id, initial, document) = source_documents();
+        let mut ops = vec![serde_json::json!({"op": "add", "path": "/alsoKnownAs", "value": []})];
+        for i in 0..200 {
+            let uri = format!("https://example.com/{i:04}/{}", "a".repeat(480));
+            ops.push(serde_json::json!({"op": "add", "path": "/alsoKnownAs/-", "value": uri}));
+        }
+        let patch: Patch = serde_json::from_value(Value::Array(ops)).expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect("a bounded patch is constructed");
+
+        let mut applied = initial.clone();
+        applied
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("a bounded patch applies");
+        assert_eq!(applied.hash(), update.target_hash);
+        let size = crate::limits::jcs_len(applied.as_ref());
+        assert!(
+            size > 100_000 && size < crate::limits::MAX_DOCUMENT_BYTES,
+            "{size}"
+        );
+        assert_eq!(update.target_version_id, version);
+    }
+
+    /// The write side refuses what the resolver would refuse, so an update
+    /// that can never apply is never signed and announced.
+    #[test]
+    fn construct_signed_update_refuses_a_patch_past_the_document_bounds() {
+        let (_did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let err = document
+            .construct_signed_update(
+                root_copy_doubling_patch(),
+                version,
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect_err("the doubling patch must be refused");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("exceeds 262144 bytes")),
+            "got {err:?}"
+        );
+        let err = document
+            .construct_signed_update(move_nesting_patch(), version, &vm_id, source_secret_key())
+            .expect_err("the nesting patch must be refused");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("deeper than 64")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn construct_signed_update_refuses_a_patch_over_the_operation_limit() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let ops =
+            vec![serde_json::json!({"op": "test", "path": "/id", "value": did.encode()}); 1001];
+        let patch: Patch = serde_json::from_value(Value::Array(ops)).expect("a valid patch");
+        let err = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect_err("1001 operations must be refused");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("1001") && msg.contains("1000")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn apply_update_reports_the_index_of_the_failing_operation() {
+        let patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/alsoKnownAs", "value": []},
+            {"op": "add", "path": "/alsoKnownAs/-", "value": "https://example.com/a"},
+            {"op": "remove", "path": "/doesNotExist"}
+        ]))
+        .expect("a valid patch");
+        let (mut target, update) = signed_update_with_wrong_target_hash(&patch);
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("the third operation fails");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg)
+                if msg.contains("Unable to apply JSON Patch: operation '/2'")
+                    && msg.contains("/doesNotExist")),
+            "got {err:?}"
+        );
+        assert_eq!(target, before);
     }
 
     /// A resolution result is an owned value a caller may keep and hand out
