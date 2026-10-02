@@ -424,6 +424,7 @@ dependencies = [
  "nonempty",
  "onlyerror",
  "rand 0.8.8",
+ "ryu-js",
  "secp256k1",
  "serde",
  "serde_jcs",
