@@ -50,6 +50,8 @@ const HELP_TEXT: &str = concat!(
     "                                 regtest and custom need an override or answer 501. Every custom\n",
     "                                 network shares the one `custom` override.\n",
     "  --threads <n>                  Request-handler threads (default 4; must be > 0)\n",
+    "  --request-budget <n>           Upstream Esplora requests one resolution may make (default 1000;\n",
+    "                                 must be > 0); past it the answer is 503 RESOURCE_LIMIT_EXCEEDED\n",
     "  -h, --help                     Show this help\n",
     "  -V, --version                  Show the version\n",
     "\n",
@@ -70,6 +72,8 @@ struct Args {
     bind: String,
     /// `--threads <n>`: request-handler workers.
     threads: NonZeroUsize,
+    /// `--request-budget <n>`: upstream requests one resolve may make.
+    request_budget: NonZeroUsize,
     /// `--esplora-url <network>=<url>` entries, keyed by network name.
     esplora_urls: HashMap<String, String>,
 }
@@ -86,6 +90,7 @@ impl OnlyArgs for Args {
         let mut args = args.into_iter();
         let mut bind: Option<String> = None;
         let mut threads: Option<NonZeroUsize> = None;
+        let mut request_budget: Option<NonZeroUsize> = None;
         let mut raw_urls: Vec<String> = Vec::new();
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -94,6 +99,11 @@ impl OnlyArgs for Args {
                 // accept connections and never answer them.
                 Some(p @ "--threads") => {
                     threads = Some(args.next().parse_int::<NonZeroUsize, _>(p)?);
+                }
+                // A zero budget would fail every resolution before its first
+                // request, so it is refused at the flag like zero threads.
+                Some(p @ "--request-budget") => {
+                    request_budget = Some(args.next().parse_int::<NonZeroUsize, _>(p)?);
                 }
                 Some(p @ "--esplora-url") => raw_urls.push(args.next().parse_str(p)?),
                 Some("--help") | Some("-h") => Self::help(),
@@ -104,6 +114,7 @@ impl OnlyArgs for Args {
         Ok(Self {
             bind: bind.unwrap_or_else(|| "127.0.0.1:8080".to_string()),
             threads: threads.unwrap_or(NonZeroUsize::new(4).expect("4 is non-zero")),
+            request_budget: request_budget.unwrap_or(did_btcr2_client::DEFAULT_REQUEST_BUDGET),
             esplora_urls: parse_overrides(raw_urls)?,
         })
     }
@@ -173,7 +184,7 @@ fn run() -> Result<(), RunError> {
         Arc::new(server),
         args.threads,
         CachingResolver::new(
-            ClientResolver::new(args.esplora_urls),
+            ClientResolver::new(args.esplora_urls).with_request_budget(args.request_budget),
             CACHE_TTL,
             CACHE_CAPACITY,
         ),
@@ -212,6 +223,11 @@ mod tests {
         let parsed = Args::parse(args_from_strings(&[])).expect("no flags is valid");
         assert_eq!(parsed.bind, "127.0.0.1:8080");
         assert_eq!(parsed.threads, NonZeroUsize::new(4).expect("4"));
+        assert_eq!(parsed.request_budget.get(), 1000);
+        assert_eq!(
+            parsed.request_budget,
+            did_btcr2_client::DEFAULT_REQUEST_BUDGET
+        );
         assert!(parsed.esplora_urls.is_empty());
     }
 
@@ -222,6 +238,8 @@ mod tests {
             "0.0.0.0:9000",
             "--threads",
             "8",
+            "--request-budget",
+            "25",
             "--esplora-url",
             "regtest=http://localhost:3000",
             "--esplora-url",
@@ -230,6 +248,7 @@ mod tests {
         .expect("every flag is valid");
         assert_eq!(parsed.bind, "0.0.0.0:9000");
         assert_eq!(parsed.threads, NonZeroUsize::new(8).expect("8"));
+        assert_eq!(parsed.request_budget, NonZeroUsize::new(25).expect("25"));
         assert_eq!(parsed.esplora_urls.len(), 2);
         assert_eq!(
             parsed.esplora_urls.get("regtest").map(String::as_str),
@@ -247,6 +266,22 @@ mod tests {
             .expect_err("zero workers would never answer");
         assert!(
             matches!(error, CliError::ParseIntError(ref flag, _, _) if flag == "--threads"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn request_budget_zero_is_rejected_at_the_flag() {
+        let error = Args::parse(args_from_strings(&["--request-budget", "0"]))
+            .expect_err("a zero budget would fail every resolution");
+        assert!(
+            matches!(error, CliError::ParseIntError(ref flag, _, _) if flag == "--request-budget"),
+            "{error:?}"
+        );
+        let error = Args::parse(args_from_strings(&["--request-budget", "many"]))
+            .expect_err("the budget is a number");
+        assert!(
+            matches!(error, CliError::ParseIntError(ref flag, _, _) if flag == "--request-budget"),
             "{error:?}"
         );
     }
@@ -311,6 +346,8 @@ mod tests {
         assert!(HELP_TEXT.contains("--bind"));
         assert!(HELP_TEXT.contains("--esplora-url <network>=<url>"));
         assert!(HELP_TEXT.contains("--threads"));
+        assert!(HELP_TEXT.contains("--request-budget"));
+        assert!(HELP_TEXT.contains("503 RESOURCE_LIMIT_EXCEEDED"));
         assert!(HELP_TEXT.contains("Health:   GET|HEAD /health -> 200"));
         for network in NETWORK_NAMES {
             assert!(HELP_TEXT.contains(network), "help names {network}");

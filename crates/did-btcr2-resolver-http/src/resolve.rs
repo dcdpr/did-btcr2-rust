@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
 use did_btcr2::identifier::Did;
-use did_btcr2_client::{Client, Error, UreqTransport, network_name};
+use did_btcr2_client::{Client, DEFAULT_REQUEST_BUDGET, Error, UreqTransport, network_name};
 
 /// How long a successful result is served from memory before the next request
 /// for it resolves again: one block interval, so `confirmations` and a freshly
@@ -305,18 +305,38 @@ pub struct ClientResolver {
     /// `network_name()` string -> Esplora base URL, from `--esplora-url`.
     overrides: HashMap<String, String>,
     transport: UreqTransport,
+    /// Upstream requests one resolution may make; from `--request-budget`.
+    request_budget: NonZeroUsize,
 }
 
 impl ClientResolver {
     /// Build a resolver with the given per-network endpoint overrides. Keys
     /// are `did_btcr2_client::network_name` outputs: `mainnet`, `signet`,
     /// `regtest`, `testnet`, `testnet4`, `mutinynet`, `custom` (every custom
-    /// network shares one override).
+    /// network shares one override). The request budget starts at
+    /// [`DEFAULT_REQUEST_BUDGET`].
     pub fn new(overrides: HashMap<String, String>) -> Self {
         Self {
             overrides,
             transport: UreqTransport::new(),
+            request_budget: DEFAULT_REQUEST_BUDGET,
         }
+    }
+
+    /// Bound every resolution this resolver runs to `budget` upstream Esplora
+    /// requests (the chain tip, each address-history page, each block). Past
+    /// it the resolution fails as `RESOURCE_LIMIT_EXCEEDED`, which the binding
+    /// answers with 503. The budget is not part of the cache key: it changes
+    /// whether a resolution completes, never what a completed one returns, and
+    /// errors are never cached.
+    pub fn with_request_budget(mut self, budget: NonZeroUsize) -> Self {
+        self.request_budget = budget;
+        self
+    }
+
+    /// The upstream request budget each resolution gets.
+    pub fn request_budget(&self) -> NonZeroUsize {
+        self.request_budget
     }
 
     /// The override URL for the DID's network, if one was configured.
@@ -335,7 +355,9 @@ impl Resolve for ClientResolver {
         // response reports current confirmations; nothing is cached here —
         // the cache is [`CachingResolver`], which wraps this type in
         // production.
-        Client::for_did(did, None, esplora_url, self.transport.clone())?.resolve(did, opts)
+        Client::for_did(did, None, esplora_url, self.transport.clone())?
+            .with_request_budget(self.request_budget)
+            .resolve(did, opts)
     }
 }
 
@@ -414,6 +436,18 @@ mod tests {
                 other => panic!("expected NoDefaultEndpoint, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn client_resolver_carries_the_request_budget() {
+        let resolver = ClientResolver::new(HashMap::new());
+        assert_eq!(resolver.request_budget(), DEFAULT_REQUEST_BUDGET);
+        assert_eq!(resolver.request_budget().get(), 1000);
+        let budget = NonZeroUsize::new(25).expect("25 is non-zero");
+        let resolver = resolver.with_request_budget(budget);
+        assert_eq!(resolver.request_budget(), budget);
+        // A clone (one per worker) keeps the configured budget.
+        assert_eq!(resolver.clone().request_budget(), budget);
     }
 
     #[test]
