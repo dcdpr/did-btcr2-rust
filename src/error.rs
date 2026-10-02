@@ -107,6 +107,12 @@ pub enum Btcr2Error {
     // implementations and may keep or rename this variant and its code.
     #[error("Not yet implemented: {0}")]
     Unsupported(String),
+
+    /// A resolver resource limit was reached: the beacon cap or the per-resolve
+    /// request budget. Resolver policy, not one of the specification's method
+    /// errors; the DID is not judged invalid.
+    #[error("Resource limit exceeded: {0}")]
+    ResourceLimitExceeded(String),
 }
 
 impl Btcr2Error {
@@ -131,6 +137,7 @@ impl Btcr2Error {
             Self::ProofTransformation(_) => "Proof transformation error",
             Self::ProofGeneration(_) => "Proof generation error",
             Self::Unsupported(_) => "Not yet implemented",
+            Self::ResourceLimitExceeded(_) => "Resource limit exceeded",
         }
     }
 
@@ -164,7 +171,8 @@ impl ProblemDetails for Btcr2Error {
             | Self::ProofVerification(_)
             | Self::ProofTransformation(_)
             | Self::ProofGeneration(_)
-            | Self::Unsupported(_) => "https://btcr2.dev/context/v1",
+            | Self::Unsupported(_)
+            | Self::ResourceLimitExceeded(_) => "https://btcr2.dev/context/v1",
         };
 
         let name = match self {
@@ -185,6 +193,9 @@ impl ProblemDetails for Btcr2Error {
             // btcr2-namespaced code is subject to the deferred error-vocabulary
             // audit, which may rename it.
             Self::Unsupported(_) => "UNSUPPORTED_BEACON",
+            // Resolver policy (beacon cap, request budget), not a code in
+            // the specification's error registry.
+            Self::ResourceLimitExceeded(_) => "RESOURCE_LIMIT_EXCEEDED",
         };
 
         Some(json!({
@@ -207,6 +218,7 @@ impl ProblemDetails for Btcr2Error {
                 Self::ProofTransformation(detail) => detail.clone(),
                 Self::ProofGeneration(detail) => detail.clone(),
                 Self::Unsupported(detail) => detail.clone(),
+                Self::ResourceLimitExceeded(detail) => detail.clone(),
             },
         }))
     }
@@ -248,6 +260,29 @@ mod tests {
             "https://btcr2.dev/context/v1#UNSUPPORTED_BEACON",
         );
         assert_eq!(details["detail"], message);
+    }
+
+    /// `ResourceLimitExceeded` is resolver policy in the method namespace:
+    /// the `type` carries `RESOURCE_LIMIT_EXCEEDED`, the `title` is the fixed
+    /// summary and the `detail` names the limit and its value.
+    #[test]
+    fn resource_limit_exceeded_problem_details_carries_code_and_detail() {
+        let message = "the DID document declares 33 beacons; this resolver processes at most 32";
+        let err = Btcr2Error::ResourceLimitExceeded(message.into());
+        let details = err
+            .details()
+            .expect("ResourceLimitExceeded yields problem details");
+
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
+        );
+        assert_eq!(details["title"], "Resource limit exceeded");
+        assert_eq!(details["detail"], message);
+        assert_eq!(
+            err.to_string(),
+            format!("Resource limit exceeded: {message}")
+        );
     }
 
     /// `NotFound` is the DID Resolution `NOT_FOUND` error: its `type` is the
@@ -310,6 +345,7 @@ mod tests {
             Btcr2Error::ProofTransformation(detail.into()),
             Btcr2Error::ProofGeneration(detail.into()),
             Btcr2Error::Unsupported(detail.into()),
+            Btcr2Error::ResourceLimitExceeded(detail.into()),
         ];
         for err in &variants {
             assert_eq!(
@@ -523,6 +559,7 @@ mod tests {
             Btcr2Error::ProofTransformation("x".into()),
             Btcr2Error::ProofGeneration("x".into()),
             Btcr2Error::Unsupported("x".into()),
+            Btcr2Error::ResourceLimitExceeded("x".into()),
         ];
         for err in all {
             let ty = err.details().expect("every variant has a body")["type"]
