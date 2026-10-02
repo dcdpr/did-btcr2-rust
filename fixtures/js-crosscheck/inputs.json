@@ -1,0 +1,14 @@
+{
+  "cases": [
+    { "name": "prefix-sharing-keys", "kind": "value",
+      "json": { "a b": 1, "a": 2, "a!": 3, "ab": 4, "a\"": 5 } },
+    { "name": "non-ascii-keys", "kind": "value",
+      "json": { "é": 1, "€": 2, "😀": 3, "": 4, "דּ": 5, "\u0080": 6, "z": 7, "\r": 8 } },
+    { "name": "escape-class-keys", "kind": "value",
+      "json": { "a#": 1, "a\"b": 2, "a\\b": 3, "a]": 4, "\n": 5, "A": 6, "\u0001": 7, "/": 8, "\u007f": 9 } },
+    { "name": "numbers", "kind": "value",
+      "json": [9007199254740993, -9007199254740993, 9999999999999999999, 18446744073709551615, -9223372036854775808, 123456789012345678901234567890, 1e21, 1e-7, -0.0, 0.1, 333333333.33333329, 5e-324, 1.7976931348623157e308] },
+    { "name": "signed-update-with-non-ascii-and-prefix-keys", "kind": "update", "file": "signed-update.json" },
+    { "name": "golden-signed-update", "kind": "update", "file": "../spec-form/golden-signed-update.json" }
+  ]
+}

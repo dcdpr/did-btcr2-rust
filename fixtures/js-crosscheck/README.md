@@ -1,0 +1,24 @@
+# JS cross-check fixtures
+
+- **What:** canonical strings and SHA-256 hashes computed by the JS implementation's own
+  `canonicalize()` and `hash()` from `@did-btcr2/common`, for comparison with this crate's
+  RFC 8785 canonicalizer and `Update::json_document_hash`.
+- **JS source:** https://github.com/dcdpr/did-btcr2-js at
+  `c123573af6029f747004b0a3af2bb5a45e65232c`, `json-canonicalize` 1.2.0 (from the JS
+  repository's `pnpm-lock.yaml`), Node v24.13.1 (recorded in `outputs.json` as
+  `node_version`).
+- **How it was generated** (from the parent of this repository's checkout):
+  1. `npx --yes pnpm@11.4.0 -C ~/src/did-btcr2-js install --frozen-lockfile`
+  2. `npx --yes pnpm@11.4.0 -C ~/src/did-btcr2-js --filter @did-btcr2/common build`
+  3. `node did-btcr2-rust/fixtures/js-crosscheck/generate.mjs ~/src/did-btcr2-js`
+- **Run once; the outputs are committed. Nothing in CI runs Node.**
+- **Inputs are ours** (`inputs.json`): hand-written value cases (prefix-sharing keys,
+  non-ASCII keys, keys from each escape class, numbers around and beyond 2^53) plus two
+  signed updates minted by this crate's deterministic test signer:
+  `../spec-form/golden-signed-update.json` and `signed-update.json`, the latter written and
+  verified by `document::tests::golden_cross_implementation_signed_update_bytes`.
+- **The generator is ours** (`generate.mjs`, Node built-ins only). No JS code is copied;
+  the JS repository is MPL-2.0.
+- **Read by** `update::tests::json_document_hashes_match_the_js_implementation`, which asserts
+  the pinned JS commit and `json-canonicalize` version.
+- **Regenerating** at another JS commit is a deliberate change to the test's pinned commit.
