@@ -122,7 +122,8 @@ impl<T: BtcTransport> Client<T> {
     /// intermediate document is nonconforming as an initial document — e.g. an
     /// empty `service` or `capabilityInvocation` array, which is permitted for an
     /// intermediate document but violates the initial document's non-empty
-    /// invariants.
+    /// invariants — or past the size or nesting bound in `did_btcr2::limits`,
+    /// which resolution would reject as `INVALID_DID_DOCUMENT`.
     ///
     /// The resulting `x1` DID is NOT deterministically resolvable: resolving it
     /// requires the genesis (intermediate) document to be supplied as sidecar
@@ -794,7 +795,12 @@ mod tests {
     /// vector); inlined so the client-crate test does not depend on the
     /// `did-btcr2` crate's test-suite submodule.
     fn x1_intermediate_document() -> IntermediateDocument {
-        let json = serde_json::json!({
+        IntermediateDocument::from_json_value(x1_intermediate_json(), Network::Regtest)
+            .expect("the inline intermediate document is structurally valid")
+    }
+
+    fn x1_intermediate_json() -> serde_json::Value {
+        serde_json::json!({
             "id": "did:btcr2:_",
             "@context": [
                 "https://www.w3.org/ns/did/v1.1",
@@ -815,9 +821,25 @@ mod tests {
                 "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF",
                 "type": "SingletonBeacon"
             }]
-        });
-        IntermediateDocument::from_json_value(json, Network::Regtest)
-            .expect("the inline intermediate document is structurally valid")
+        })
+    }
+
+    /// Creation refuses a genesis that resolution would reject as
+    /// INVALID_DID_DOCUMENT, so no unresolvable DID is ever minted.
+    #[test]
+    fn create_external_refuses_a_genesis_past_the_size_bound() {
+        let transport = FakeTransport::new("[]");
+        let client = Client::new("http://unused".to_string(), transport);
+        let mut json = x1_intermediate_json();
+        json["padding"] = serde_json::json!("p".repeat(270_000));
+        let intermediate = IntermediateDocument::from_json_value(json, Network::Regtest)
+            .expect("the padded document parses as an intermediate document");
+
+        let err = client
+            .create_external(intermediate, Network::Regtest)
+            .expect_err("an oversized genesis must not mint a DID");
+        assert_eq!(err.spec_code().as_deref(), Some("INVALID_DID_DOCUMENT"));
+        assert_eq!(client.transport.call_count(), 0);
     }
 
     #[test]
