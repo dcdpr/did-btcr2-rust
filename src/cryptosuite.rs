@@ -53,7 +53,7 @@ impl CryptoSuite {
             self.configure_proof(&serde_json::to_value(&inner).expect("JSON is always valid JCS"));
 
         // Transform document
-        let transformed_data = self.transform(unsecured_update);
+        let transformed_data = self.transform(unsecured_update.as_ref());
 
         // Hash the data
         let hash_data = self.hash(&transformed_data, &proof_config);
@@ -139,7 +139,7 @@ impl CryptoSuite {
         let proof_bytes = multibase_decode(&update.proof.proof_value)?;
 
         // Transform document
-        let transformed_data = self.transform(&unsecured_update);
+        let transformed_data = self.transform(unsecured_update.as_ref());
 
         // Configure proof.
         //
@@ -178,8 +178,8 @@ impl CryptoSuite {
     }
 
     // bip340 cryptosuite spec Section 3.3.3
-    fn transform(&self, unsecured_update: &UnsecuredUpdate) -> String {
-        crate::jcs::canonicalize(unsecured_update.as_ref())
+    fn transform(&self, document: &Value) -> String {
+        crate::jcs::canonicalize(document)
     }
 
     // bip340 cryptosuite spec Section 3.3.4
@@ -718,10 +718,7 @@ mod tests {
             .as_object_mut()
             .expect("update json is a JSON object")
             .remove("proof");
-        let unsecured = UnsecuredUpdate {
-            json: unsecured_json,
-        };
-        let transformed = suite.transform(&unsecured);
+        let transformed = suite.transform(&unsecured_json);
 
         // hash = Sha256(Sha256(proof_config) || Sha256(transformed)).
         let hash = suite.hash(&transformed, &proof_config);
@@ -945,5 +942,151 @@ mod tests {
             "{ctx}: a flipped signature byte must fail the BIP340 check itself, not an earlier \
              structural check, got {err:?}"
         );
+    }
+
+    // The bip340-jcs-2025 test vectors of the cryptosuite specification
+    // (dcdpr/data-integrity-schnorr-secp256k1, TestVectors/), vendored under
+    // fixtures/bip340-jcs-2025 with their provenance in its README. The `.txt`
+    // files carry no trailing newline, so they are compared byte for byte.
+    use crate::key::PublicKeyExt;
+
+    const SPEC_UNSIGNED: &str = include_str!("../fixtures/bip340-jcs-2025/unsigned.json");
+    const SPEC_CANON_DOC: &str = include_str!("../fixtures/bip340-jcs-2025/canonDocJCS.txt");
+    const SPEC_DOC_HASH: &str = include_str!("../fixtures/bip340-jcs-2025/docHashJCS.txt");
+    const SPEC_PROOF_CONFIG: &str = include_str!("../fixtures/bip340-jcs-2025/proofConfigJCS.json");
+    const SPEC_PROOF_CANON: &str = include_str!("../fixtures/bip340-jcs-2025/proofCanonJCS.txt");
+    const SPEC_PROOF_HASH: &str = include_str!("../fixtures/bip340-jcs-2025/proofHashJCS.txt");
+    const SPEC_HASH_DATA: &str = include_str!("../fixtures/bip340-jcs-2025/hashDataJCS.txt");
+    const SPEC_FINAL_HASH: &str = include_str!("../fixtures/bip340-jcs-2025/finalHashJCS.txt");
+    const SPEC_SIGNED: &str = include_str!("../fixtures/bip340-jcs-2025/signedJCS.json");
+    const SPEC_SIG_HEX: &str = include_str!("../fixtures/bip340-jcs-2025/sigHexJCS.txt");
+    const SPEC_SIG_BASE58: &str = include_str!("../fixtures/bip340-jcs-2025/sigBTC58JCS.txt");
+    const SPEC_PUBLIC_KEY_MULTIBASE: &str =
+        include_str!("../fixtures/bip340-jcs-2025/publicKeyMultibase.txt");
+
+    fn spec_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("a vendored specification vector is valid JSON")
+    }
+
+    /// The specification's signed credential split as `verify_proof` splits a secured
+    /// document: the document without `proof`, the proof options (`proof` without
+    /// `proofValue`), and the `proofValue` string.
+    fn spec_signed_parts() -> (Value, Value, String) {
+        let mut document = spec_json(SPEC_SIGNED);
+        let mut proof_options = document
+            .as_object_mut()
+            .expect("signedJCS.json is a JSON object")
+            .remove("proof")
+            .expect("signedJCS.json carries a proof");
+        let proof_value = proof_options
+            .as_object_mut()
+            .expect("the proof is a JSON object")
+            .remove("proofValue")
+            .expect("the proof carries a proofValue");
+        let proof_value = proof_value
+            .as_str()
+            .expect("proofValue is a string")
+            .to_string();
+        (document, proof_options, proof_value)
+    }
+
+    fn sha256_hex(text: &str) -> String {
+        hex::encode(Sha256::digest(text.as_bytes()))
+    }
+
+    #[test]
+    fn bip340_jcs_2025_vectors_canonicalize_and_hash() {
+        let suite = CryptoSuite;
+        let (document, proof_options, _) = spec_signed_parts();
+
+        // Transformation: the unsigned credential, and the signed one with its proof
+        // removed, both canonicalize to the specification's canonical document.
+        let canon_doc = suite.transform(&spec_json(SPEC_UNSIGNED));
+        assert_eq!(canon_doc, SPEC_CANON_DOC);
+        assert_eq!(suite.transform(&document), SPEC_CANON_DOC);
+
+        // Proof configuration: the published options, and the signed proof without
+        // its proofValue, both canonicalize to the specification's canonical config.
+        let proof_canon = suite.configure_proof(&spec_json(SPEC_PROOF_CONFIG));
+        assert_eq!(proof_canon, SPEC_PROOF_CANON);
+        assert_eq!(suite.configure_proof(&proof_options), SPEC_PROOF_CANON);
+
+        // Hashing: each part, their concatenation (proof config first), and the
+        // final hash that is signed.
+        assert_eq!(sha256_hex(&canon_doc), SPEC_DOC_HASH);
+        assert_eq!(sha256_hex(&proof_canon), SPEC_PROOF_HASH);
+        assert_eq!(
+            format!("{SPEC_PROOF_HASH}{SPEC_DOC_HASH}"),
+            SPEC_HASH_DATA,
+            "hashData is the proof config hash followed by the document hash"
+        );
+        let final_hash = suite.hash(&canon_doc, &proof_canon);
+        assert_eq!(hex::encode(final_hash.as_bytes()), SPEC_FINAL_HASH);
+    }
+
+    #[test]
+    fn bip340_jcs_2025_vector_signature_verifies() {
+        let suite = CryptoSuite;
+        let (document, proof_options, proof_value) = spec_signed_parts();
+
+        // The proofValue is the published base58-btc signature, and it decodes to
+        // the published signature bytes.
+        assert_eq!(proof_value, SPEC_SIG_BASE58);
+        let sig = multibase_decode(&ProofValue(proof_value))
+            .expect("the specification's proofValue is a base58-btc 64-byte signature");
+        assert_eq!(hex::encode(sig.as_ref()), SPEC_SIG_HEX);
+
+        // The specification's public key round-trips through the Multikey encoding.
+        let key = PublicKey::from_multikey(SPEC_PUBLIC_KEY_MULTIBASE)
+            .expect("the specification's publicKeyMultibase is a secp256k1 Multikey");
+        assert_eq!(key.to_multikey(), SPEC_PUBLIC_KEY_MULTIBASE);
+
+        // Every verification step on the specification's credential accepts its
+        // signature.
+        let hash = suite.hash(
+            &suite.transform(&document),
+            &suite.configure_proof(&proof_options),
+        );
+        suite
+            .proof_verify(hash, sig, key)
+            .expect("the specification's signature verifies under its public key");
+    }
+
+    #[test]
+    fn bip340_jcs_2025_vector_rejects_a_flipped_byte_and_a_changed_document() {
+        let suite = CryptoSuite;
+        let (document, proof_options, proof_value) = spec_signed_parts();
+        let sig = multibase_decode(&ProofValue(proof_value))
+            .expect("the specification's proofValue is a base58-btc 64-byte signature");
+        let key = PublicKey::from_multikey(SPEC_PUBLIC_KEY_MULTIBASE)
+            .expect("the specification's publicKeyMultibase is a secp256k1 Multikey");
+        let proof_config = suite.configure_proof(&proof_options);
+
+        // One flipped byte in the `s` half of the signature.
+        let mut bytes: [u8; 64] = *sig.as_ref();
+        bytes[32] ^= 0x01;
+        let flipped = Signature::from_slice(&bytes)
+            .expect("a length-preserving byte flip still parses as a Signature");
+        let hash = suite.hash(&suite.transform(&document), &proof_config);
+        let err = suite
+            .proof_verify(hash, flipped, key)
+            .expect_err("a flipped signature byte must fail verification");
+        match err {
+            Btcr2Error::InvalidUpdateProof(_) => {}
+            other => panic!("expected InvalidUpdateProof, got {other:?}"),
+        }
+
+        // One character added to the credential's name.
+        let mut changed = document;
+        assert_eq!(changed["name"], "Alumni Credential");
+        changed["name"] = Value::String("Alumni Credential!".into());
+        let hash = suite.hash(&suite.transform(&changed), &proof_config);
+        let err = suite
+            .proof_verify(hash, sig, key)
+            .expect_err("a changed document must fail verification");
+        match err {
+            Btcr2Error::InvalidUpdateProof(_) => {}
+            other => panic!("expected InvalidUpdateProof, got {other:?}"),
+        }
     }
 }
