@@ -10,8 +10,9 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use chrono::{DateTime, Utc};
+use did_btcr2::beacon::BeaconSpend;
 use did_btcr2::error::Btcr2Error;
-use esploda::bitcoin::{BlockHash, Txid};
+use esploda::bitcoin::{Address, BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
 
 use crate::error::{Error, TransportError};
@@ -75,8 +76,28 @@ fn fetch_txs<T: BtcTransport>(
     Ok(serde_json::from_slice(resp.body())?)
 }
 
-/// Fetch the COMPLETE confirmed history behind a core `GET
-/// {base}/address/{a}/txs` request, following Esplora's pagination.
+/// Whether a history entry can matter to the resolver: it has the shape of a
+/// signal ([`did_btcr2::beacon::signal_bytes`]) and it spends from the beacon
+/// or cannot be judged (an input without its prevout), so the resolver can
+/// still refuse it as a missing prevout. The resolver skips every transaction
+/// that is not signal-shaped before it judges spends, and skips those that do
+/// not spend from the beacon after, so dropping them here changes no
+/// resolution. They are dropped as the page arrives: payments to the beacon
+/// and ordinary spends from a busy address cost no retained memory. The
+/// resolver applies its own filter too.
+fn keep(tx: &Transaction, beacon: &Address) -> bool {
+    // The shape test reads only the last output, so it runs first and spares
+    // most traffic the scan over the inputs.
+    did_btcr2::beacon::signal_bytes(tx).is_some()
+        && !matches!(
+            did_btcr2::beacon::classify_spend(tx, beacon),
+            BeaconSpend::DoesNotSpend
+        )
+}
+
+/// Fetch the signal-bearing part of the COMPLETE confirmed history behind a
+/// core `GET {base}/address/{a}/txs` request for `beacon`, following
+/// Esplora's pagination.
 ///
 /// The sans-I/O core asks for an address once and treats the answer as the
 /// whole history; Esplora answers the first page only. A beacon address that
@@ -87,8 +108,12 @@ fn fetch_txs<T: BtcTransport>(
 /// history, or resolve to the genesis document. So: page on
 /// `/txs/chain/{last_seen_txid}` from the oldest confirmed transaction of each
 /// page until a page carries fewer than [`ESPLORA_PAGE_SIZE`] confirmed
-/// transactions. Mempool entries (first page only) are carried through
-/// unchanged; the core skips them itself. A continuation whose oldest
+/// transactions. Each page is filtered as it arrives: only transactions that
+/// are signal-shaped and spend from `beacon`, or cannot be judged, are
+/// returned (see `keep`); mempool entries (first page only) pass the same
+/// filter, and the core skips them itself. Paging is decided on the page the
+/// indexer served, before filtering, so a page that filters to empty still
+/// continues. A continuation whose oldest
 /// confirmed txid was ALREADY used as a continuation key — its own page, or
 /// any earlier page: a cycle of any length — is a malformed history, reported
 /// as [`TransportError::Malformed`]. A history that never ends is bounded by
@@ -97,6 +122,7 @@ fn fetch_txs<T: BtcTransport>(
 pub fn address_history<T: BtcTransport>(
     transport: &T,
     first: http::Request<Vec<u8>>,
+    beacon: &Address,
     budget: &mut RequestBudget,
 ) -> Result<Vec<Transaction>, Error> {
     let txs_uri = first.uri().to_string();
@@ -122,7 +148,7 @@ pub fn address_history<T: BtcTransport>(
                 "address history continuation from {txid} was already served"
             ))));
         }
-        history.append(&mut page);
+        history.extend(page.into_iter().filter(|tx| keep(tx, beacon)));
         let (Some(last_seen), true) = (last_seen, confirmed >= ESPLORA_PAGE_SIZE) else {
             return Ok(history);
         };
