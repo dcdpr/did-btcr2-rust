@@ -750,3 +750,273 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
         "genesis document hash does not match the identifier"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Resource limits on attacker-chosen input
+// ---------------------------------------------------------------------------
+
+const RESOURCE_LIMIT_EXCEEDED: &str = "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED";
+
+/// An in-memory Esplora that records every request path. The chain tip is
+/// height 200; an address history is empty, or, when `endless`, every page is
+/// a fresh full page of 25 distinct confirmed transactions that announce
+/// nothing, so the walk never reaches its end.
+#[derive(Clone, Default)]
+struct CountingTransport {
+    paths: Arc<Mutex<Vec<String>>>,
+    endless: bool,
+}
+
+impl CountingTransport {
+    fn endless() -> Self {
+        Self {
+            endless: true,
+            ..Self::default()
+        }
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.paths.lock().expect("path log lock").clone()
+    }
+}
+
+/// A confirmed transaction with no inputs paying a foreign script: not a
+/// signal, so the client's page filter drops it.
+fn filler_tx(seed: usize) -> Value {
+    json!({
+        "txid": format!("{seed:08x}").repeat(8),
+        "version": 2,
+        "locktime": 0,
+        "vin": [],
+        "vout": [{ "scriptpubkey": format!("0014{}", "ab".repeat(20)), "value": 546 }],
+        "size": 0,
+        "weight": 0,
+        "fee": 0,
+        "status": {
+            "confirmed": true,
+            "block_height": 100,
+            "block_hash": "00".repeat(32),
+            "block_time": 1_700_000_100,
+        },
+    })
+}
+
+impl did_btcr2_client::BtcTransport for CountingTransport {
+    fn execute(
+        &self,
+        req: http::Request<Vec<u8>>,
+    ) -> Result<http::Response<Vec<u8>>, did_btcr2_client::TransportError> {
+        let path = req.uri().path().to_string();
+        let ordinal = {
+            let mut paths = self.paths.lock().expect("path log lock");
+            paths.push(path.clone());
+            paths.len()
+        };
+        let body = if path.ends_with("/blocks/tip/height") {
+            b"200".to_vec()
+        } else if path.contains("/address/") && path.contains("/txs") {
+            if self.endless {
+                // Seeded from the request ordinal, so no txid repeats across
+                // pages and the pager's cycle guard never fires.
+                let page: Vec<Value> = (0..25).map(|i| filler_tx(ordinal * 100 + i)).collect();
+                serde_json::to_vec(&page).expect("a page serialises")
+            } else {
+                b"[]".to_vec()
+            }
+        } else {
+            return Ok(http::Response::builder()
+                .status(404)
+                .body(b"not served by this test".to_vec())
+                .expect("static status is valid"));
+        };
+        Ok(http::Response::builder()
+            .status(200)
+            .body(body)
+            .expect("static status is valid"))
+    }
+}
+
+/// A resolver that drives the real client against `transport`, exactly as
+/// production does against Esplora, with an optional request budget.
+fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scripted {
+    Scripted(Arc::new(move |did, opts| {
+        let client = did_btcr2_client::Client::new("http://fake".to_string(), transport.clone());
+        let client = match budget {
+            Some(n) => client
+                .with_request_budget(std::num::NonZeroUsize::new(n).expect("a non-zero budget")),
+            None => client,
+        };
+        client.resolve(did, opts)
+    }))
+}
+
+/// The attack: a genesis document computed offline that declares 33 beacons,
+/// sent as the POST sidecar of the `x1` DID it hashes to. Each beacon would
+/// cost the resolver an address-history walk upstream; the resolver refuses
+/// the document before it asks for any history, and the binding answers 503
+/// (a limit of this service, not a fault of the DID) with no `Retry-After`.
+#[test]
+fn post_beacon_cap_is_503_before_any_history_request() {
+    use did_btcr2::document::IntermediateDocument;
+    use did_btcr2::identifier::Network;
+
+    let transport = CountingTransport::default();
+    let client = did_btcr2_client::Client::new("http://fake".to_string(), transport.clone());
+
+    // 33 distinct regtest beacon addresses: three from each of eleven fresh
+    // key-based documents.
+    let mut endpoints: Vec<Value> = Vec::new();
+    for _ in 0..11 {
+        let key = did_btcr2::KeyPair::generate().public_key;
+        let document = client
+            .create(&key, Network::Regtest)
+            .expect("a key-based document is created offline");
+        let services = document.as_ref()["service"]
+            .as_array()
+            .expect("the document declares services")
+            .clone();
+        endpoints.extend(services.iter().map(|s| s["serviceEndpoint"].clone()));
+    }
+    assert_eq!(endpoints.len(), 33);
+    let distinct: std::collections::HashSet<String> =
+        endpoints.iter().map(|e| e.to_string()).collect();
+    assert_eq!(distinct.len(), 33, "every beacon address is distinct");
+
+    let services: Vec<Value> = endpoints
+        .into_iter()
+        .enumerate()
+        .map(|(i, endpoint)| {
+            json!({
+                "id": format!("did:btcr2:_#service-{i}"),
+                "type": "SingletonBeacon",
+                "serviceEndpoint": endpoint,
+            })
+        })
+        .collect();
+    let genesis = json!({
+        "id": "did:btcr2:_",
+        "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"],
+        "verificationMethod": [{
+            "id": "did:btcr2:_#key-0",
+            "type": "Multikey",
+            "controller": "did:btcr2:_",
+            "publicKeyMultibase": "zQ3shTHn9hZ1BHtoZayz4VmPAZT97p2v8swmuPEUwBKHCanTL"
+        }],
+        "authentication": ["did:btcr2:_#key-0"],
+        "assertionMethod": ["did:btcr2:_#key-0"],
+        "capabilityInvocation": ["did:btcr2:_#key-0"],
+        "capabilityDelegation": ["did:btcr2:_#key-0"],
+        "service": services,
+    });
+    let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+        .expect("the 33-beacon genesis is a valid intermediate document");
+    let (did, _) = client
+        .create_external(intermediate, Network::Regtest)
+        .expect("the beacon count is not a validity rule, so the DID mints");
+    let did = did.encode();
+    assert!(did.starts_with("did:btcr2:x1"), "{did}");
+    assert!(transport.paths().is_empty(), "minting makes no request");
+
+    let payload = json!({ "sidecar": { "genesisDocument": genesis } }).to_string();
+    let resp = handle(
+        &post_full(&resolve_path(did), payload.as_bytes()),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, 503);
+    assert_error_result(&resp, RESOURCE_LIMIT_EXCEEDED);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("33") && detail.contains("32"),
+        "the detail names the count and the limit: {detail}"
+    );
+    assert!(
+        resp.headers
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("Retry-After")),
+        "{:?}",
+        resp.headers
+    );
+    assert!(resp.diagnostic.is_some(), "the operator sees the limit hit");
+    let paths = transport.paths();
+    assert!(
+        paths.iter().all(|p| !p.contains("/address/")),
+        "no history request was made: {paths:?}"
+    );
+}
+
+/// The attack: a DID whose beacon address has an endless history (a busy
+/// third-party address), so the history walk never finishes on its own. The
+/// request budget stops it: exactly the budget's calls reach the upstream,
+/// the next is never made, and the binding answers 503.
+#[test]
+fn post_request_budget_exhaustion_is_503() {
+    let transport = CountingTransport::endless();
+    let resp = handle(
+        &post_full(&resolve_path(VALID_DID), b"{}"),
+        &client_resolver(transport.clone(), Some(5)),
+    );
+    assert_eq!(resp.status, 503);
+    assert_error_result(&resp, RESOURCE_LIMIT_EXCEEDED);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("more than 5 upstream requests"),
+        "the detail names the budget: {detail}"
+    );
+    let paths = transport.paths();
+    assert_eq!(paths.len(), 5, "exactly the budget's calls: {paths:?}");
+    assert!(paths[0].ends_with("/blocks/tip/height"), "{paths:?}");
+    assert!(
+        paths[1..].iter().all(|p| p.contains("/address/")),
+        "the rest is the endless history walk: {paths:?}"
+    );
+
+    // The control: the same DID with a quiet history resolves well inside the
+    // same budget.
+    let quiet = CountingTransport::default();
+    let resp = handle(
+        &post_full(&resolve_path(VALID_DID), b"{}"),
+        &client_resolver(quiet.clone(), Some(5)),
+    );
+    assert_eq!(resp.status, 200);
+    assert_success_result(&resp);
+    assert!(quiet.paths().len() <= 5, "{:?}", quiet.paths());
+}
+
+/// The attack: a sidecar update whose patch carries more operations than an
+/// update may (1000), each a step the resolver would otherwise apply and
+/// check. The sidecar is refused while the body is parsed, as every malformed
+/// sidecar is: 400 `INVALID_OPTIONS`, and the resolver is never reached.
+#[test]
+fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
+    let mut sidecar = clean_sidecar();
+    let operations: Vec<Value> = (0..1001)
+        .map(|i| json!({ "op": "add", "path": format!("/x{i}"), "value": i }))
+        .collect();
+    sidecar["updates"][0]["patch"] = Value::Array(operations);
+    let payload = json!({ "sidecar": sidecar }).to_string();
+    let resp = handle(
+        &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+        &Untouchable,
+    );
+    assert_eq!(resp.status, 400);
+    assert_error_result(&resp, INVALID_OPTIONS);
+    assert_eq!(
+        error_detail(&resp),
+        "sidecar does not parse as sidecar data"
+    );
+    assert!(resp.diagnostic.is_none());
+
+    // The control: the same update at exactly the limit parses and reaches
+    // the resolver (which then answers; the patch is never applied here).
+    let mut sidecar = clean_sidecar();
+    let operations: Vec<Value> = (0..1000)
+        .map(|i| json!({ "op": "add", "path": format!("/x{i}"), "value": i }))
+        .collect();
+    sidecar["updates"][0]["patch"] = Value::Array(operations);
+    let payload = json!({ "sidecar": sidecar }).to_string();
+    let resp = handle(
+        &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+        &ok(),
+    );
+    assert_eq!(resp.status, 200);
+}
