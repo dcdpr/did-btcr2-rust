@@ -2,7 +2,7 @@
 //! announces its updates, plus parsing of beacon types and BIP21 service
 //! endpoints.
 
-use crate::identifier::Network;
+use crate::identifier::{Network, Sha256Hash};
 use esploda::bitcoin::address::Address;
 use esploda::bitcoin::blockdata::{opcodes::all::OP_RETURN, script::Instruction};
 use onlyerror::Error;
@@ -235,7 +235,7 @@ pub enum BeaconInputScheme {
 /// A BIP341 taproot sighash is a *tagged* hash and the legacy/segwit sighashes
 /// are double-SHA256 — none is a plain SHA-256 digest — so this is a dedicated
 /// domain newtype, NOT a reuse of
-/// [`Sha256Hash`](crate::identifier::Sha256Hash). Fixed 32-byte structural
+/// [`Sha256Hash`]. Fixed 32-byte structural
 /// invariant; follows the repo two-constructor newtype rule
 /// ([`From<[u8; 32]>`](Sighash::from) infallible +
 /// [`TryFrom<Vec<u8>>`](Sighash::try_from) length-validating), no
@@ -620,12 +620,44 @@ pub fn spends_from(tx: &esploda::esplora::Transaction, address: &Address) -> boo
     classify_spend(tx, address) == BeaconSpend::Spends
 }
 
+/// The Signal Bytes of `tx`: its last output, when that output is exactly
+/// `OP_RETURN <32-byte push>` and the whole script parses. `None` for any
+/// other shape. The specification puts the Signal Bytes in the last output
+/// (did-btcr2/src/operations/resolve.md:133, did-btcr2/src/terminology.md:221);
+/// other outputs are not scanned. This is the one definition of a
+/// signal-shaped transaction: the resolver skips every transaction for which
+/// it is `None` before judging spends, so a driver may drop such transactions
+/// from a history page, and also those [`classify_spend`] finds do not spend
+/// from the beacon.
+pub fn signal_bytes(tx: &esploda::esplora::Transaction) -> Option<Sha256Hash> {
+    // Only the last output is read. Scanning every output would be
+    // non-conformant; an OP_RETURN followed by a change output is not a
+    // signal under the current specification.
+    let txout = tx.outputs.last()?;
+    // An output whose script does not parse cleanly is rejected: a malformed
+    // or over-long OP_RETURN tail must not be loosely matched as a signal.
+    // Collecting as a Result (instead of `.flatten()`, which silently drops an
+    // unparseable trailing push and lets a garbage-tailed script masquerade as
+    // a valid two-instruction signal) rejects the whole output on any parse
+    // error.
+    let ops = txout
+        .script_pubkey
+        .instructions()
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let [Instruction::Op(OP_RETURN), Instruction::PushBytes(bytes)] = ops[..] else {
+        return None;
+    };
+    let signal = <[u8; 32]>::try_from(bytes.as_bytes()).ok()?;
+    Some(Sha256Hash::from(signal))
+}
+
 /// Validate that an externally-built transaction is a well-formed singleton
 /// beacon signal: its last output must be exactly `OP_RETURN <32-byte push>`.
 ///
-/// Re-asserts the same invariant the resolver matches on
-/// (`resolver.rs` `find_next_signals`), so a transaction that passes here is
-/// guaranteed to be picked up by the resolver's signal-extraction path.
+/// Re-asserts the invariant of [`signal_bytes`], the rule the resolver
+/// matches on, so a transaction that passes here is guaranteed to be picked
+/// up by the resolver's signal-extraction path.
 impl TryFrom<esploda::bitcoin::Transaction> for SignedBeaconTx {
     type Error = AnnounceError;
 
@@ -1465,6 +1497,92 @@ mod tests {
                 classify_spend(&tx(vec![]), &beacon),
                 BeaconSpend::DoesNotSpend
             );
+        }
+    }
+
+    mod signal_bytes_tests {
+        use super::super::signal_bytes;
+        use crate::identifier::Sha256Hash;
+        use serde_json::{Value, json};
+
+        /// A pay-to-witness-key-hash output script, standing in for a change
+        /// or payment output.
+        const P2WPKH_SCRIPT: &str = "0014000102030405060708090a0b0c0d0e0f10111213";
+
+        /// One output with the given hex `scriptpubkey`.
+        fn output(script_hex: &str) -> Value {
+            json!({"scriptpubkey": script_hex, "value": 0})
+        }
+
+        /// `OP_RETURN` followed by one push of `bytes`.
+        fn op_return(bytes: &[u8]) -> String {
+            let len = u8::try_from(bytes.len()).expect("direct push");
+            format!("6a{len:02x}{}", hex::encode(bytes))
+        }
+
+        /// A confirmed-looking transaction with no inputs and the given outputs.
+        fn tx(vout: Vec<Value>) -> esploda::esplora::Transaction {
+            serde_json::from_value(json!({
+                "txid": hex::encode([0xaa; 32]),
+                "version": 2,
+                "locktime": 0,
+                "vin": [],
+                "vout": vout,
+                "size": 100,
+                "weight": 400,
+                "fee": 1000,
+                "status": {"confirmed": false},
+            }))
+            .expect("synthetic transaction parses")
+        }
+
+        #[test]
+        fn signal_bytes_reads_a_32_byte_op_return_in_the_last_output() {
+            let signal = [0x5au8; 32];
+            let only = tx(vec![output(&op_return(&signal))]);
+            assert_eq!(signal_bytes(&only), Some(Sha256Hash::from(signal)));
+
+            let after_change = tx(vec![output(P2WPKH_SCRIPT), output(&op_return(&signal))]);
+            assert_eq!(signal_bytes(&after_change), Some(Sha256Hash::from(signal)));
+        }
+
+        /// did-btcr2/src/operations/resolve.md:133 puts the Signal Bytes in the
+        /// last output; an `OP_RETURN` earlier in the transaction is not read.
+        #[test]
+        fn signal_bytes_ignores_an_op_return_that_is_not_the_last_output() {
+            let tx = tx(vec![output(&op_return(&[0x5a; 32])), output(P2WPKH_SCRIPT)]);
+            assert_eq!(signal_bytes(&tx), None);
+        }
+
+        #[test]
+        fn signal_bytes_rejects_a_push_that_is_not_32_bytes() {
+            assert_eq!(
+                signal_bytes(&tx(vec![output(&op_return(&[0x5a; 31]))])),
+                None
+            );
+            assert_eq!(
+                signal_bytes(&tx(vec![output(&op_return(&[0x5a; 33]))])),
+                None
+            );
+        }
+
+        /// A push that announces 32 bytes but carries 31 does not parse, and the
+        /// whole output is rejected rather than read loosely.
+        #[test]
+        fn signal_bytes_rejects_a_script_that_does_not_parse() {
+            let truncated = format!("6a20{}", "5a".repeat(31));
+            assert_eq!(signal_bytes(&tx(vec![output(&truncated)])), None);
+        }
+
+        #[test]
+        fn signal_bytes_is_none_without_outputs() {
+            assert_eq!(signal_bytes(&tx(vec![])), None);
+        }
+
+        #[test]
+        fn signal_bytes_rejects_extra_instructions_after_the_push() {
+            let two_pushes = format!("{}01ff", op_return(&[0x5a; 32]));
+            assert_eq!(signal_bytes(&tx(vec![output(&two_pushes)])), None);
         }
     }
 }
