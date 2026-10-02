@@ -54,7 +54,7 @@ mod version_id_serde {
     //! `Sha256Hash` at identifier.rs:286-312.
     //!
     //! Paired round-trip test asserts that BOTH
-    //! `serde_json::to_string` AND `serde_jcs::to_string` produce `"5"`
+    //! `serde_json::to_string` AND the crate's RFC 8785 canonicalizer produce `"5"`
     //! (JSON string), not `5` (JSON number).
 
     use serde::{Deserialize, Deserializer, Serializer};
@@ -3255,7 +3255,7 @@ mod tests {
     }
 
     /// DocumentMetadata.version_id round-trips
-    /// through serde_json::to_string AND serde_jcs::to_string as the spec ASCII
+    /// through serde_json::to_string AND the RFC 8785 canonicalizer as the spec ASCII
     /// string form (`"5"`), NOT as a JSON number (`5`).
     ///
     /// Spec: did-btcr2/src/data-structures.md:363.
@@ -3278,7 +3278,9 @@ mod tests {
             json.contains(r#""versionId":"5""#),
             "expected ASCII string `\"5\"`, got: {json}"
         );
-        let jcs = serde_jcs::to_string(&meta).expect("serde_jcs serialize");
+        let jcs = crate::jcs::canonicalize(
+            &serde_json::to_value(&meta).expect("DocumentMetadata serializes"),
+        );
         assert!(
             jcs.contains(r#""versionId":"5""#),
             "expected ASCII string `\"5\"`, got: {jcs}"

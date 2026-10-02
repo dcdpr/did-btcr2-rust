@@ -179,7 +179,7 @@ impl CryptoSuite {
 
     // bip340 cryptosuite spec Section 3.3.3
     fn transform(&self, unsecured_update: &UnsecuredUpdate) -> String {
-        serde_jcs::to_string(unsecured_update.as_ref()).expect("JSON is always valid JCS")
+        crate::jcs::canonicalize(unsecured_update.as_ref())
     }
 
     // bip340 cryptosuite spec Section 3.3.4
@@ -196,7 +196,7 @@ impl CryptoSuite {
 
     // bip340 cryptosuite spec Section 3.3.5
     fn configure_proof(&self, options: &Value) -> String {
-        serde_jcs::to_string(options).expect("JSON is always valid JCS")
+        crate::jcs::canonicalize(options)
     }
 
     // bip340 cryptosuite spec Section 3.3.6
