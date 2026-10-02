@@ -209,4 +209,99 @@ mod tests {
         let expected = concat!(r#"{"\"\\\b\f\n\r\t\u0001\u001f/"#, "\u{7f}", r#"":1}"#);
         assert_eq!(canonicalize(&Value::Object(object)), expected);
     }
+
+    use std::path::{Path, PathBuf};
+
+    /// Walk `src/`, `tests/` and `crates/` under the package root and return
+    /// the number of `.rs` files visited, the `.rs` and `Cargo.toml` files that
+    /// contain `needle` (as paths relative to the package root, minus
+    /// `exclude`), and whether chain-capture's validation module was visited.
+    /// Any read error panics: a file the walk cannot read is not a file it
+    /// checked.
+    fn files_naming(needle: &str, exclude: Option<&Path>) -> (usize, Vec<PathBuf>, bool) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let validate = Path::new("crates/chain-capture/src/validate.rs");
+        let mut pending: Vec<PathBuf> = ["src", "tests", "crates"]
+            .iter()
+            .map(|dir| root.join(dir))
+            .collect();
+        let mut visited = 0;
+        let mut found = Vec::new();
+        let mut saw_validate = false;
+        while let Some(dir) = pending.pop() {
+            let entries = std::fs::read_dir(&dir)
+                .unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()));
+            for entry in entries {
+                let entry = entry.unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+                let path = entry.path();
+                let file_type = entry
+                    .file_type()
+                    .unwrap_or_else(|e| panic!("cannot stat {}: {e}", path.display()));
+                let name = entry.file_name();
+                if file_type.is_dir() {
+                    if name != "target" && name != "node_modules" {
+                        pending.push(path);
+                    }
+                    continue;
+                }
+                let is_rs = path.extension().is_some_and(|ext| ext == "rs");
+                if !is_rs && name != "Cargo.toml" {
+                    continue;
+                }
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("the walk stays under the package root")
+                    .to_path_buf();
+                if is_rs {
+                    visited += 1;
+                    saw_validate |= relative == validate;
+                }
+                let text = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+                if text.contains(needle) && exclude != Some(relative.as_path()) {
+                    found.push(relative);
+                }
+            }
+        }
+        (visited, found, saw_validate)
+    }
+
+    /// This module is the only caller of the canonicalizer crate: no other
+    /// source file or crate manifest in the workspace names it, so a second
+    /// canonicalization path cannot creep back in. The root manifest, outside
+    /// the walk, is the one place that declares the dependency.
+    #[test]
+    fn no_other_workspace_source_names_the_canonicalizer_crate() {
+        // Built at runtime so the needle does not appear in this file as one
+        // literal.
+        let needle = ["serde", "_jcs"].concat();
+        let this_module = Path::new("src/jcs.rs");
+
+        let (visited, found, saw_validate) = files_naming(&needle, Some(this_module));
+        assert!(
+            visited >= 40,
+            "the walk visited only {visited} .rs files; a source root was skipped"
+        );
+        assert!(
+            saw_validate,
+            "the walk never reached crates/chain-capture/src/validate.rs"
+        );
+        assert!(
+            found.is_empty(),
+            "only src/jcs.rs may call the canonicalizer crate: {found:?}"
+        );
+
+        // Positive control: without the exclusion the walk finds this module,
+        // so a broken needle or file filter cannot pass vacuously.
+        let (_, found, _) = files_naming(&needle, None);
+        assert_eq!(found, vec![this_module.to_path_buf()]);
+
+        let manifest =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .expect("the root manifest is readable");
+        assert!(
+            manifest.contains(&needle),
+            "the root manifest declares the canonicalizer dependency"
+        );
+    }
 }
