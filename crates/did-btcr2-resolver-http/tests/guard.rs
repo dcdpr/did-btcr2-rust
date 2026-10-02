@@ -429,7 +429,7 @@ fn status_cells(status: Status) -> (&'static str, String) {
     }
 }
 
-/// The binding's own POST rows in `tests/post.rs`, named by the third binding note.
+/// The binding's own POST rows in `tests/post.rs`, named by the last binding note.
 /// `binding_note_names_existing_post_tests` fails when one is renamed away;
 /// `every_post_test_is_in_the_binding_note` fails when a POST test is added
 /// without being named here.
@@ -445,7 +445,13 @@ const POST_TESTS: &[&str] = &[
     "post_accept_negotiation_applies",
     "clean_fixture_sidecar_resolves_through_the_binding",
     "post_error_from_the_resolver_keeps_the_get_mapping",
+    "post_beacon_cap_is_503_before_any_history_request",
+    "post_request_budget_exhaustion_is_503",
+    "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",
 ];
+
+/// The POST row the resource-limit binding note points at.
+const RESOURCE_LIMIT_TEST: &str = "post_beacon_cap_is_503_before_any_history_request";
 
 /// The 405 row in `tests/conformance.rs` the note points at.
 const POST_ALLOW_TEST: &str = "other_methods_on_resolver_path_are_405_with_allow_get_post";
@@ -453,7 +459,7 @@ const POST_ALLOW_TEST: &str = "other_methods_on_resolver_path_are_405_with_allow
 /// The cache-bypass invariant in `src/resolve.rs` the note points at.
 const POST_BYPASS_TEST: &str = "post_bypasses_the_cache_in_both_directions";
 
-/// The third binding note: why the POST binding adds no suite rows and where its
+/// The last binding note: why the POST binding adds no suite rows and where its
 /// own tests live. One line, no trailing newline.
 fn post_binding_note() -> String {
     let names = POST_TESTS
@@ -504,6 +510,14 @@ fn render() -> String {
          the percent-encoded `%3F` form is a DID URL and answers 501 `FEATURE_NOT_SUPPORTED` (test \
          `did_url_segment_is_501_feature_not_supported`).\n",
     );
+    out.push_str(&format!(
+        "- `RESOURCE_LIMIT_EXCEEDED` (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`: a \
+         document declaring more beacons than the resolver scans, or a resolution needing more \
+         upstream requests than `--request-budget`, default 1000) answers 503 with no \
+         `Retry-After`; DID Resolution leaves the status of a type absent from its table to the \
+         implementation (w3c/did-resolution#358). Every other did:btcr2 error type answers 500. \
+         Test `{RESOURCE_LIMIT_TEST}`.\n"
+    ));
     out.push_str(&post_binding_note());
     out.push_str("\n\n");
 
@@ -718,6 +732,11 @@ fn binding_note_names_existing_post_tests() {
         assert!(note.contains(&format!("`{name}`")), "note names `{name}`");
     }
     assert!(note.starts_with("- `POST /1.0/identifiers/{did}`"));
+    assert!(
+        POST_TESTS.contains(&RESOURCE_LIMIT_TEST),
+        "the resource-limit note names a POST row"
+    );
+    assert!(render().contains(&format!("Test `{RESOURCE_LIMIT_TEST}`.")));
     assert!(!note.ends_with('\n'), "render() supplies the line ends");
     assert!(
         render().contains(&format!("{note}\n\n**Totals:**")),
