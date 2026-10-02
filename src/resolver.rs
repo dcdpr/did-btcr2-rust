@@ -18,6 +18,18 @@ use onlyerror::Error;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
 
+/// Most beacons this resolver scans for one DID document. The specification
+/// lets a DID declare any number of beacons (did-btcr2/src/beacons.md:12),
+/// so this is a resource limit of this resolver, not a validity rule: a
+/// document past it fails resolution with RESOURCE_LIMIT_EXCEEDED, and the
+/// DID is not reported invalid. Every declared beacon service counts,
+/// including two that name the same address. The limit is checked before
+/// every Find Beacon Signals round, and that round precedes the versionId
+/// and deactivation stops (did-btcr2/src/operations/resolve.md:41-47), so an
+/// update that raises the count past the limit fails resolution even when it
+/// is the requested version or deactivates the DID.
+pub const MAX_BEACONS: usize = 32;
+
 /// Errors raised while the resolver FSM walks beacon signals and applies
 /// updates.
 ///
@@ -565,7 +577,8 @@ impl Resolver {
                 // This comes BEFORE the versionId and deactivation stops: a
                 // beacon added by the requested or the deactivating update
                 // is scanned too, and the stops are re-checked when the pool
-                // resumes (at the entry of this function).
+                // resumes (at the entry of this function). The beacon limit
+                // is checked here too, so it applies before those stops.
                 let ResolverState::Requests(fsm, requests) = self.next_signals_requests()? else {
                     unreachable!("next_signals_requests only builds Requests")
                 };
@@ -805,8 +818,19 @@ impl Resolver {
 
     /// Build the round's requests: one per beacon not yet scanned, in
     /// document order. `round_addresses` is replaced on every call (empty when
-    /// nothing is new), so no earlier round's set survives.
+    /// nothing is new), so no earlier round's set survives. A contemporary
+    /// document declaring more than [`MAX_BEACONS`] beacons fails here, before
+    /// any request is built.
     fn next_signals_requests(mut self) -> Result<ResolverState, Error> {
+        let declared = self.contemporary_doc.fields.service.len();
+        if declared > MAX_BEACONS {
+            return Err(Error::Btcr2Error(Btcr2Error::ResourceLimitExceeded(
+                format!(
+                    "the DID document declares {declared} beacons; this resolver processes at most {MAX_BEACONS}"
+                ),
+            )));
+        }
+
         let mut map: HashMap<_, Vec<_>> = HashMap::new();
         let mut round_addresses = Vec::new();
 
@@ -1170,6 +1194,14 @@ pub enum ResolverState {
     /// driver's job because the page size is the indexer's, not the spec's
     /// (`did-btcr2-client` does it). Mempool entries may be included; the
     /// resolver skips them.
+    ///
+    /// A driver may pre-filter a history page by keeping only the
+    /// transactions for which [`crate::beacon::signal_bytes`] is `Some` and
+    /// [`crate::beacon::classify_spend`] is not
+    /// [`BeaconSpend::DoesNotSpend`]: the resolver skips every other
+    /// transaction before it judges one, and filters again itself. A
+    /// contemporary document declaring more than [`MAX_BEACONS`] beacons
+    /// yields an error instead of a round.
     Requests(
         Resolver<WaitingForResponses>,
         HashMap<BeaconType, Vec<esploda::Req>>,
@@ -8372,6 +8404,190 @@ mod tests {
             rounds,
             vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
             "the beacon v2 added is scanned before version 2 is returned"
+        );
+    }
+
+    /// The initial document plus a signed v2 update that appends `count`
+    /// Singleton beacons, each at its own address (P2WPKH of a distinct test
+    /// key, none of them a genesis beacon), and also sets `deactivated` when
+    /// `deactivate` is set. Every declared beacon service counts toward the
+    /// resolver's beacon limit.
+    fn chained_update_adding_beacons(count: usize, deactivate: bool) -> (InitialDocument, Update) {
+        use esploda::bitcoin::secp256k1::{Secp256k1, SecretKey};
+        use esploda::bitcoin::{Address, Network as BtcNetwork, PublicKey};
+
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let secp = Secp256k1::new();
+        let mut ops: Vec<serde_json::Value> = (0..count)
+            .map(|i| {
+                let seed = u8::try_from(i + 1).expect("a small beacon count");
+                let sk = SecretKey::from_slice(&[seed; 32]).expect("a valid secret key");
+                let address =
+                    Address::p2wpkh(&PublicKey::new(sk.public_key(&secp)), BtcNetwork::Signet)
+                        .expect("a compressed key yields P2WPKH");
+                serde_json::json!({"op": "add", "path": "/service/-", "value": {
+                    "id": format!("{}#extraBeacon{i}", did.encode()),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": format!("bitcoin:{address}"),
+                }})
+            })
+            .collect();
+        if deactivate {
+            ops.push(serde_json::json!({"op": "add", "path": "/deactivated", "value": true}));
+        }
+        let patch: json_patch::Patch = serde_json::from_value(serde_json::Value::Array(ops))
+            .expect("the beacon-adding patch is a valid RFC 6902 op array");
+        let update = Document::from(initial.clone())
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the beacon-adding update constructs against the initial document");
+        (initial, update)
+    }
+
+    /// Unwrap the resource-limit error a beacon-cap test expects, checking its
+    /// problem type and that the detail names the declared count and the limit.
+    fn assert_beacon_limit_exceeded<T: std::fmt::Debug>(result: Result<T, Error>, declared: usize) {
+        match result {
+            Err(Error::Btcr2Error(err @ Btcr2Error::ResourceLimitExceeded(_))) => {
+                let details = err.details().expect("ResourceLimitExceeded has a body");
+                assert_eq!(
+                    details["type"],
+                    "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+                );
+                let detail = details["detail"].as_str().expect("detail is a string");
+                assert!(
+                    detail.contains(&declared.to_string())
+                        && detail.contains(&MAX_BEACONS.to_string()),
+                    "the detail names the count and the limit: {detail}"
+                );
+            }
+            other => panic!("expected ResourceLimitExceeded, got {other:?}"),
+        }
+    }
+
+    /// The specification allows any number of beacons
+    /// (did-btcr2/src/beacons.md:12); this resolver scans at most
+    /// [`MAX_BEACONS`], and a document past it fails before any request is
+    /// built.
+    #[test]
+    fn a_document_with_more_beacons_than_the_cap_fails_before_any_request() {
+        let mut resolver = resolver_with(SidecarData::default(), None);
+        let head = resolver.contemporary_doc.fields.service.head.clone();
+        while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS + 1 {
+            resolver
+                .contemporary_doc
+                .fields
+                .service
+                .tail
+                .push(head.clone());
+        }
+
+        let result = resolver.resolve().map(|_| ());
+        assert_beacon_limit_exceeded(result, MAX_BEACONS + 1);
+    }
+
+    /// A document declaring exactly [`MAX_BEACONS`] beacons is scanned.
+    #[test]
+    fn a_document_at_the_beacon_cap_is_scanned() {
+        let mut resolver = resolver_with(SidecarData::default(), None);
+        let head = resolver.contemporary_doc.fields.service.head.clone();
+        while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS {
+            resolver
+                .contemporary_doc
+                .fields
+                .service
+                .tail
+                .push(head.clone());
+        }
+
+        match resolver.resolve() {
+            Ok(ResolverState::Requests(_, requests)) => {
+                assert!(!requests.is_empty(), "the beacons are requested");
+            }
+            Ok(_) => panic!("expected a Requests round"),
+            Err(err) => panic!("expected a Requests round, got {err:?}"),
+        }
+    }
+
+    /// The limit applies to the contemporary document every round: an update
+    /// that raises the beacon count past it fails at the next round, and no
+    /// request is issued for any beacon it added.
+    #[test]
+    fn an_update_that_raises_the_beacon_count_past_the_cap_fails_at_the_next_round() {
+        let (initial, update) = chained_update_adding_beacons(30, false);
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(update.hash(), 200, 1_700_000_000, 0x71, &addresses[0]);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/beacon-cap-update");
+        assert_beacon_limit_exceeded(result, addresses.len() + 30);
+        assert_eq!(
+            rounds,
+            vec![addresses],
+            "only the genesis beacons are scanned"
+        );
+    }
+
+    /// The beacon limit is checked in the Find Beacon Signals round that
+    /// precedes the versionId stop (did-btcr2/src/operations/resolve.md:41-47),
+    /// so the requested version fails when it raises the beacon count past the
+    /// limit instead of being returned with its added beacons unscanned.
+    #[test]
+    fn the_requested_version_that_raises_the_beacon_count_past_the_cap_fails() {
+        let (initial, update) = chained_update_adding_beacons(30, false);
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(update.hash(), 200, 1_700_000_000, 0x72, &addresses[0]);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+            version_id: NonZeroU64::new(2),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/beacon-cap-v2");
+        assert_beacon_limit_exceeded(result, addresses.len() + 30);
+        assert_eq!(
+            rounds,
+            vec![addresses],
+            "only the genesis beacons are scanned"
+        );
+    }
+
+    /// The beacon limit is checked in the Find Beacon Signals round that
+    /// precedes the deactivation stop (did-btcr2/src/operations/resolve.md:41-47),
+    /// so a deactivating update that raises the beacon count past the limit
+    /// fails instead of resolving the deactivated document with its added
+    /// beacons unscanned.
+    #[test]
+    fn a_deactivating_update_that_raises_the_beacon_count_past_the_cap_fails() {
+        let (initial, update) = chained_update_adding_beacons(30, true);
+        let addresses = chain_beacon_addresses(&initial);
+        let tx = confirmed_signal_tx(update.hash(), 200, 1_700_000_000, 0x73, &addresses[0]);
+        let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) =
+            drive_capture_rounds(resolver, &fixture, "test/beacon-cap-deactivate");
+        assert_beacon_limit_exceeded(result, addresses.len() + 30);
+        assert_eq!(
+            rounds,
+            vec![addresses],
+            "only the genesis beacons are scanned"
         );
     }
 
