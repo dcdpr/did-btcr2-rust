@@ -335,9 +335,9 @@ impl Sha256Hash {
 impl Serialize for Sha256Hash {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let encoded = URL_SAFE_NO_PAD.encode(self.0);
-        // Emit a plain JSON string (NOT an array of bytes). serde_jcs uses
-        // the same Serialize trait, so JCS-canonical output is identical to
-        // serde_json's output for this type — preserves hash integrity per
+        // Emit a plain JSON string (NOT an array of bytes). Hashes are
+        // computed over the serde_json::Value this produces, so the canonical
+        // form is this same string — preserves hash integrity.
         serializer.serialize_str(&encoded)
     }
 }
@@ -1138,9 +1138,9 @@ mod sha256_hash_serde_tests {
         let json = serde_json::to_string(&hash).unwrap();
         assert_eq!(json, format!("\"{expected}\""));
 
-        // serde_jcs and serde_json must produce identical bytes for a
-        // Sha256Hash.
-        let jcs = serde_jcs::to_string(&hash).unwrap();
+        // The canonical form and serde_json's output must be identical bytes
+        // for a Sha256Hash.
+        let jcs = crate::jcs::canonicalize(&serde_json::to_value(hash).unwrap());
         assert_eq!(jcs, format!("\"{expected}\""));
 
         let parsed: Sha256Hash = serde_json::from_str(&json).unwrap();

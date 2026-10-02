@@ -47,9 +47,10 @@ rand = "0.8"
 # JSON processing
 json-patch = "4"
 serde = { version = "1", features = ["derive"] }
-serde_jcs = "0.1"
+# RFC 8785 canonicalization; the only caller is src/jcs.rs.
+serde_jcs = "0.2"
 serde_json = "1"
-# Stack formatting of floats for the document size bound; the same crate serde_jcs writes floats with.
+# Stack formatting of numbers for the document size bound; the same crate serde_jcs writes every number with.
 ryu-js = { version = "0.2", default-features = false }
 base64 = "0.22"
 
