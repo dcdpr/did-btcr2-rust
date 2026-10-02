@@ -327,4 +327,21 @@ mod tests {
         // A details object with no `type` is still a 500, never a panic.
         assert_eq!(problem_response(json!({}), None).status, 500);
     }
+
+    #[test]
+    fn conformance_records_the_request_budget_and_the_resource_limit_status() {
+        // Reaches outside this crate to the workspace root; fine for an unpublished binary crate.
+        let conformance = include_str!("../../../CONFORMANCE.md");
+        let budget = format!("`{}` by default", did_btcr2_client::DEFAULT_REQUEST_BUDGET);
+        assert!(
+            conformance.contains(&budget),
+            "CONFORMANCE.md does not state the default request budget ({budget})"
+        );
+        assert!(conformance.contains("RESOURCE_LIMIT_EXCEEDED"));
+        assert!(conformance.contains("503"));
+        assert_eq!(
+            status_for("https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"),
+            503
+        );
+    }
 }
