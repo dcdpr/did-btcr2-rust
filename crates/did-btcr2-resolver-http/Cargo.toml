@@ -31,3 +31,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 jsonschema = { version = "0.56", default-features = false }
 # The one socket smoke test's client (already a client-crate dependency).
 ureq = "3"
+# Request and response types for an in-test `BtcTransport` that counts the
+# upstream calls one resolution makes (already a client-crate dependency).
+http = "1"

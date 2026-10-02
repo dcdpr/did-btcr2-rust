@@ -475,6 +475,7 @@ dependencies = [
  "did-btcr2",
  "did-btcr2-client",
  "error-iter",
+ "http",
  "jsonschema",
  "onlyargs",
  "onlyerror",
