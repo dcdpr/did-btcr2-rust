@@ -191,6 +191,18 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
     Ok(())
 }
 
+/// Refuse an initial document past the document bounds
+/// ([`limits::check_document`]). Resolution and x1 creation both call this on
+/// the same post-substitution document, so creation never returns a DID that
+/// resolution rejects.
+fn check_genesis_bounds(initial: &InitialDocument) -> Result<(), Btcr2Error> {
+    limits::check_document(&initial.json_data).map_err(|breach| {
+        Btcr2Error::InvalidDidDocument(format!(
+            "the genesis document is past a document bound: {breach}"
+        ))
+    })
+}
+
 /// Sealed marker trait that selects the sequence type for fields constrained
 /// by the spec's "updatable document" invariant (≥1 capabilityInvocation and
 /// ≥1 service for resolved DIDs; unconstrained for intermediate placeholder-DID
@@ -1359,6 +1371,10 @@ impl InitialDocument {
     // Spec section 7.1.2
     /// Create a document from an external intermediate DID Document that has been prepared
     /// externally.
+    ///
+    /// Returns a typed error, and no DID, when the genesis is nonconforming as
+    /// an initial document or past the size or nesting bound in
+    /// [`crate::limits`] (`INVALID_DID_DOCUMENT`, as resolution would report it).
     pub fn from_external_intermediate(
         doc: IntermediateDocument,
         version: Option<DidVersion>,
@@ -1386,6 +1402,9 @@ impl InitialDocument {
         // genesis document (e.g. an empty `service` array) must surface as a typed
         // error here rather than panic.
         let initial_document = doc.into_initial(&did)?;
+        // Resolution refuses a genesis past the document bounds as
+        // INVALID_DID_DOCUMENT; refuse it here too, before the DID is returned.
+        check_genesis_bounds(&initial_document)?;
 
         // Step 9 is unimplemented (this is the caller's responsibility)
         // Optionally store canonicalBytes on a Content Addressable Storage (CAS) system like the
@@ -1396,11 +1415,17 @@ impl InitialDocument {
 
     // Spec section 7.2.1
     /// Create an initial document from an existing DID.
+    ///
+    /// The initial document, generated (k1) or supplied by the sidecar (x1),
+    /// must be within the bounds in [`crate::limits`]; past either one it is
+    /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first.
     pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Error> {
-        match did.components().id_type() {
-            IdType::Key(_) => Self::deterministically_generate(did, resolution_options),
-            IdType::External(hash) => Self::resolve_external(did, hash, resolution_options),
-        }
+        let initial = match did.components().id_type() {
+            IdType::Key(_) => Self::deterministically_generate(did, resolution_options)?,
+            IdType::External(hash) => Self::resolve_external(did, hash, resolution_options)?,
+        };
+        check_genesis_bounds(&initial)?;
+        Ok(initial)
     }
 
     // Spec section 7.2.1.1
@@ -1484,6 +1509,10 @@ impl InitialDocument {
         };
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
+        // The document bounds are checked twice: `into_initial` refuses an
+        // intermediate document already past them before substitution, and
+        // `from_did` checks the initial document returned here exactly
+        // (`check_genesis_bounds`, also covering the in-memory shortcut).
 
         // todo: Add a function to validate DID document conformance
 
@@ -1738,7 +1767,19 @@ impl IntermediateDocument {
     /// `sourceHash` will see a mismatch that is not a defect. Pinned over every
     /// external vector with updates by
     /// `external_source_hash_is_the_initial_document_after_placeholder_substitution`.
+    ///
+    /// A document past the size or nesting bound in [`crate::limits`] is
+    /// refused before substitution, as `INVALID_DID_DOCUMENT`.
     pub(crate) fn into_initial(self, did: &Did) -> Result<InitialDocument, Btcr2Error> {
+        // Substitution only lengthens strings and never changes nesting, so an
+        // intermediate document past a bound is past it after substitution too.
+        // Refuse it before the serialized, substituted copy is built (each
+        // placeholder grows about sixfold). The exact check runs on the result.
+        limits::check_document(&self.json_data).map_err(|breach| {
+            Btcr2Error::InvalidDidDocument(format!(
+                "the genesis document is past a document bound before placeholder substitution: {breach}"
+            ))
+        })?;
         let json_data = replace_text(&self.json_data, DID_PLACEHOLDER, did.encode())?;
 
         // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
@@ -2544,6 +2585,153 @@ mod tests {
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {:?}",
             result.map(|(did, _)| did)
         );
+    }
+
+    /// The endpoint-placeholder genesis with one extra top-level `padding`
+    /// member, parsed as an intermediate document (so a failure below is
+    /// isolated to the bound, not to the intermediate document's shape).
+    fn padded_intermediate(padding: Value) -> (Value, IntermediateDocument) {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        genesis["padding"] = padding;
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the padded genesis parses as an intermediate document");
+        (genesis, intermediate)
+    }
+
+    /// An intermediate whose own JCS serialization is past the size bound.
+    fn oversized_intermediate() -> (Value, IntermediateDocument) {
+        let (genesis, intermediate) = padded_intermediate(json!("p".repeat(270_000)));
+        assert!(crate::limits::jcs_len(&genesis) > crate::limits::MAX_DOCUMENT_BYTES);
+        (genesis, intermediate)
+    }
+
+    /// An intermediate under the size bound that placeholder substitution
+    /// pushes past it: each `did:btcr2:_` (11 bytes) becomes the full x1 DID.
+    fn substitution_pushed_intermediate() -> (Value, IntermediateDocument) {
+        let (genesis, intermediate) = padded_intermediate(json!(DID_PLACEHOLDER.repeat(5000)));
+        assert!(crate::limits::jcs_len(&genesis) < crate::limits::MAX_DOCUMENT_BYTES);
+        (genesis, intermediate)
+    }
+
+    /// The x1 DID that commits to `intermediate`, computed the way
+    /// `from_external_intermediate` does (which now refuses these geneses).
+    fn x1_did_for(intermediate: &IntermediateDocument) -> Did {
+        DidComponents::new(
+            DidVersion::default(),
+            Network::Regtest,
+            IdType::External(intermediate.hash()),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an External hash encodes to a valid DID")
+    }
+
+    fn resolve_genesis(did: &Did, genesis: Value) -> Result<InitialDocument, Error> {
+        let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": genesis }))
+            .expect("the sidecar deserializes");
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..Default::default()
+        };
+        InitialDocument::from_did(did, &resolution_options)
+    }
+
+    fn expect_invalid_did_document(result: Result<InitialDocument, Error>) -> String {
+        let err = result.expect_err("the genesis is past a document bound");
+        let details = err.details().expect("the error has a spec code");
+        assert_eq!(
+            details["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+            "{err:?}"
+        );
+        details["detail"]
+            .as_str()
+            .expect("detail is a string")
+            .to_owned()
+    }
+
+    #[test]
+    fn from_did_rejects_an_external_genesis_past_the_size_bound_before_substitution() {
+        let (genesis, intermediate) = oversized_intermediate();
+        let did = x1_did_for(&intermediate);
+        let msg = expect_invalid_did_document(resolve_genesis(&did, genesis));
+        assert!(msg.contains("before placeholder substitution"), "{msg}");
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+    }
+
+    #[test]
+    fn from_did_rejects_an_external_genesis_that_substitution_pushes_past_the_size_bound() {
+        let (genesis, intermediate) = substitution_pushed_intermediate();
+        let did = x1_did_for(&intermediate);
+        let msg = expect_invalid_did_document(resolve_genesis(&did, genesis));
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+        assert!(!msg.contains("before placeholder substitution"), "{msg}");
+    }
+
+    /// A shipped genesis that is both oversized and not the document the DID
+    /// committed to is `INVALID_DID`: the hash is judged first.
+    #[test]
+    fn from_did_judges_the_genesis_hash_before_the_size_bound() {
+        let small = IntermediateDocument::from_json_value(
+            genesis_with_placeholder_in_an_endpoint(),
+            Network::Regtest,
+        )
+        .expect("the genesis document is structurally valid");
+        let (did, _) =
+            InitialDocument::from_external_intermediate(small, None, Some(Network::Regtest))
+                .expect("the small genesis mints an x1 DID");
+        let (oversized, _) = oversized_intermediate();
+        let err = resolve_genesis(&did, oversized).expect_err("the genesis does not match");
+        let details = err.details().expect("the error has a spec code");
+        let kind = details["type"].as_str().expect("type is a string");
+        assert!(kind.ends_with("#INVALID_DID"), "{kind}");
+    }
+
+    #[test]
+    fn from_external_intermediate_refuses_a_genesis_past_the_size_bound() {
+        let (_, intermediate) = oversized_intermediate();
+        let result =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+            panic!(
+                "expected InvalidDidDocument and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert!(msg.contains("before placeholder substitution"), "{msg}");
+    }
+
+    #[test]
+    fn from_external_intermediate_refuses_a_genesis_that_substitution_pushes_past_the_size_bound() {
+        let (_, intermediate) = substitution_pushed_intermediate();
+        let result =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+            panic!(
+                "expected InvalidDidDocument and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+    }
+
+    #[test]
+    fn from_external_intermediate_refuses_a_genesis_past_the_depth_bound() {
+        // 65 nested objects inside one member: small in bytes, within
+        // serde_json's parse limit, one level past the depth bound.
+        let mut nested = json!({});
+        for _ in 1..65 {
+            nested = json!({ "a": nested });
+        }
+        let (_, intermediate) = padded_intermediate(nested);
+        let result =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+            panic!(
+                "expected InvalidDidDocument and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert!(msg.contains("deeper than 64"), "{msg}");
     }
 
     /// `controller` per DID Core 1.1 §5.1.2 on a resolved (`T = Did`)
