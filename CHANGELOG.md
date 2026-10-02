@@ -80,6 +80,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: hashes are computed over the RFC 8785 canonical form
+  (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
+  not by escaped UTF-8 bytes, and every number, integers included, is written
+  in its ECMAScript form, so an integer above 2^53 is hashed as the double it
+  rounds to, as other implementations hash it. The document size limit
+  measures the same bytes.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.

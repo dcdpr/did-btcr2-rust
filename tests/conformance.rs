@@ -724,7 +724,10 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "sha-256 hashes (`targethash` and `sourcehash`) must be produced using the [json",
-        status: Status::Covered(&["document::tests::golden_signed_update_bytes"]),
+        status: Status::Covered(&[
+            "document::tests::golden_signed_update_bytes",
+            "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly",
+        ]),
     },
     ConformanceRow {
         id: "data-structures.md:update-context-pinned-array",
@@ -1277,8 +1280,8 @@ fn render_matrix() -> String {
     out.push_str("| Limit | Value | Checked | Failure |\n");
     out.push_str("|-------|-------|---------|---------|\n");
     out.push_str(&format!(
-        "| Document size, in UTF-8 bytes of the JCS serialization the document hash is computed \
-         over | `{bytes}` | The genesis document, when resolving and when creating an x1 DID: an x1 \
+        "| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is \
+         computed over | `{bytes}` | The genesis document, when resolving and when creating an x1 DID: an x1 \
          genesis before placeholder substitution and again after it (creation refuses it, so no \
          DID is minted that resolution rejects). After each JSON Patch operation, when resolving \
          and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at \

@@ -59,7 +59,7 @@ coverage status:
 | `data-structures.md:base64url-no-pad-encoding` | MUST | Covered | `update::tests::unsigned_update_hashes_are_base64url_no_pad` |
 | `data-structures.md:did-doc-required-properties` | MUST | Covered | `document::tests::test_document_validation_missing_elements` |
 | `data-structures.md:relative-did-url-resolved-against-id` | MUST | Covered | `document::tests::apply_update_resolves_relative_did_url` |
-| `data-structures.md:source-target-hash-json-document-hashing` | MUST | Covered | `document::tests::golden_signed_update_bytes` |
+| `data-structures.md:source-target-hash-json-document-hashing` | MUST | Covered | `document::tests::golden_signed_update_bytes`, `jcs::tests::rfc8785_vectors_canonicalize_byte_exactly` |
 | `data-structures.md:update-context-pinned-array` | MUST | Covered | `document::tests::apply_update_rejects_unpinned_context` |
 | `data-structures.md:patch-result-conformant-doc` | MUST | Covered | `document::tests::construct_signed_update_round_trips` |
 | `data-structures.md:target-version-id-plus-one` | MUST | Covered | `resolver::tests::metadata_version_id_is_an_ascii_string` |
@@ -149,7 +149,7 @@ implementation's choices and have been raised with the spec editors.
 
 | Limit | Value | Checked | Failure |
 |-------|-------|---------|---------|
-| Document size, in UTF-8 bytes of the JCS serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
+| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
 | Nesting depth, in containers with the root at 1 | `64` | As above | As above |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:41-47), so such an update past the limit fails resolution | `RESOURCE_LIMIT_EXCEEDED` |
