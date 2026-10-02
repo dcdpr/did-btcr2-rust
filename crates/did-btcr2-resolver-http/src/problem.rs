@@ -66,9 +66,14 @@ impl ProblemDetails for Problem {
 /// error, and the 410. A bare document carries its own negotiated type instead.
 pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 
-/// DID Resolution §12.1: HTTP status for an error `type` URI. Anything not in
-/// the table — including every method-specific `https://btcr2.dev/…` type —
-/// is a 500, with the URI kept verbatim in the body.
+/// HTTP status for an error `type` URI, following the status table of DID
+/// Resolution §HTTP(S) Binding. A type the table does not list gets a status
+/// the implementation chooses (w3c/did-resolution#358). This binding answers
+/// 503 for `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` — a limit of
+/// this service (the beacon cap or the per-resolution request budget), not a
+/// fault of the DID — and 500 for every other unlisted type, including the
+/// rest of the method-specific `https://btcr2.dev/…` types. The URI is kept
+/// verbatim in the body either way.
 pub fn status_for(type_uri: &str) -> u16 {
     match type_uri {
         "https://www.w3.org/ns/did#INVALID_DID"
@@ -78,6 +83,7 @@ pub fn status_for(type_uri: &str) -> u16 {
         "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED" => 406,
         "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED"
         | "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED" => 501,
+        "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED" => 503,
         _ => 500,
     }
 }
@@ -112,8 +118,8 @@ pub(crate) fn internal(category: &str) -> Value {
         .expect("InternalError carries details")
 }
 
-/// Map a facade error to its RFC 9457 object and, for a 500, the full
-/// operator-facing chain. Spec-shaped core errors already carry problem
+/// Map a facade error to its RFC 9457 object and, for a 500 or a 503, the
+/// full operator-facing chain (for a 503 it names the limit that was hit). Spec-shaped core errors already carry problem
 /// details and pick their own status through [`status_for`] (a `NotFound`
 /// raised at genesis retrieval arrives wrapped in `Core`, one raised while
 /// stepping the resolver in `Resolver`, and both delegate to it); everything
@@ -154,7 +160,11 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Value, Option<String>)
             _ => None,
         })
         .unwrap_or_else(|| internal("the resolver failed internally"));
-    let diagnostic = (status_for(details["type"].as_str().unwrap_or("")) == 500).then_some(chain);
+    let diagnostic = matches!(
+        status_for(details["type"].as_str().unwrap_or("")),
+        500 | 503
+    )
+    .then_some(chain);
     (details, diagnostic)
 }
 
@@ -181,6 +191,8 @@ mod tests {
             ("https://btcr2.dev/context/v1#LATE_PUBLISHING_ERROR", 500),
             ("https://btcr2.dev/context/v1#INVALID_UPDATE_PROOF", 500),
             ("https://btcr2.dev/context/v1#INVALID_DID", 500),
+            ("https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED", 503),
+            ("https://www.w3.org/ns/did#RESOURCE_LIMIT_EXCEEDED", 500),
             ("https://www.w3.org/ns/did#invalid_did", 500),
             ("", 500),
             ("not a uri", 500),
@@ -188,6 +200,39 @@ mod tests {
         for (uri, status) in rows {
             assert_eq!(status_for(uri), *status, "{uri}");
         }
+    }
+
+    /// A resource limit of this service answers 503 and keeps the operator
+    /// diagnostic, so the log shows which limit was hit; a 501 carries none.
+    #[test]
+    fn resource_limit_errors_are_503_with_a_diagnostic() {
+        let err = did_btcr2_client::Error::Btcr2(Btcr2Error::ResourceLimitExceeded(
+            "the document declares 33 beacons; this resolver scans at most 32".into(),
+        ));
+        let (details, diagnostic) = map_client_error(err);
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+        );
+        assert_eq!(status_for(details["type"].as_str().unwrap()), 503);
+        let diagnostic = diagnostic.expect("a 503 keeps the operator diagnostic");
+        assert!(diagnostic.contains("33 beacons"), "{diagnostic}");
+
+        let response = problem_response(details, Some(diagnostic));
+        assert_eq!(response.status, 503);
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("retry-after")),
+            "{:?}",
+            response.headers
+        );
+
+        let (details, diagnostic) =
+            map_client_error(did_btcr2_client::Error::NoDefaultEndpoint("regtest"));
+        assert_eq!(status_for(details["type"].as_str().unwrap()), 501);
+        assert_eq!(diagnostic, None);
     }
 
     #[test]
