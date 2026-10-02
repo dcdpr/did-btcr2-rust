@@ -284,7 +284,6 @@ dependencies = [
  "onlyerror",
  "secp256k1",
  "serde",
- "serde_jcs",
  "serde_json",
  "sha2",
 ]
