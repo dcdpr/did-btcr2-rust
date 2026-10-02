@@ -5651,6 +5651,90 @@ mod tests {
         Update::from_json_string(&produced).expect("the blessed wire form parses as an Update");
     }
 
+    /// A deterministic golden for the cross-implementation hash check
+    /// (`fixtures/js-crosscheck/`): a real signed update whose patch carries
+    /// non-ASCII keys, keys that share a prefix and an integer above 2^53, the
+    /// inputs on which RFC 8785 key ordering and number serialization differ
+    /// from naive canonicalizers. Signed with the fixed test key and no aux
+    /// rand, so the bytes are stable. The committed bytes are then verified
+    /// against the source document, and a one-character change to the
+    /// proofValue is rejected.
+    #[test]
+    fn golden_cross_implementation_signed_update_bytes() {
+        let (_did, vm_id, initial, document) = source_documents();
+        let mut ops = serde_json::to_value(benign_patch(&vm_id)).expect("a patch serializes");
+        ops.as_array_mut()
+            .expect("a patch is an array")
+            .push(serde_json::json!({
+                "op": "add",
+                "path": "/crossCheck",
+                "value": {
+                    "a b": 1,
+                    "a": 2,
+                    "a\"": 3,
+                    "\u{e9}": "x",
+                    "\u{1f600}": "y",
+                    "\u{e000}": "z",
+                    "n": 9_007_199_254_740_993u64
+                }
+            }));
+        let patch: Patch = serde_json::from_value(ops).expect("a valid RFC 6902 op array");
+        let update = document
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect("the cross-implementation update constructs");
+        let produced = serde_json::to_string_pretty(update.as_ref())
+            .expect("signed update JSON serializes to pretty string");
+        let golden_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/js-crosscheck/signed-update.json"
+        );
+        bless_or_assert(&produced, golden_path);
+
+        let committed_text = std::fs::read_to_string(golden_path)
+            .unwrap_or_else(|e| panic!("read golden {golden_path}: {e}"));
+        let committed =
+            Update::from_json_string(&committed_text).expect("the committed golden parses");
+        let value = &committed.as_ref()["patch"][1]["value"];
+        assert_eq!(
+            value["n"],
+            serde_json::json!(9_007_199_254_740_993u64),
+            "the integer above 2^53 survives in the file, so only the canonicalizer rounds it"
+        );
+        for key in ["a b", "a", "\u{1f600}"] {
+            assert!(
+                value.get(key).is_some(),
+                "the patch value carries the key {key:?}"
+            );
+        }
+        let mut applied = initial.clone();
+        applied
+            .apply_update(&committed, &AnnouncingBlock::fixed())
+            .expect("the committed signed update verifies against its source document");
+
+        let mut tampered = committed.as_ref().clone();
+        let proof_value = tampered["proof"]["proofValue"]
+            .as_str()
+            .expect("proofValue is a string")
+            .to_owned();
+        let (head, last) = proof_value.split_at(proof_value.len() - 1);
+        let replacement = if last == "2" { "3" } else { "2" };
+        tampered["proof"]["proofValue"] = Value::String(format!("{head}{replacement}"));
+        let tampered =
+            Update::from_json_value(tampered).expect("a one-character proofValue change parses");
+        match initial
+            .clone()
+            .apply_update(&tampered, &AnnouncingBlock::fixed())
+        {
+            Err(Btcr2Error::InvalidDidUpdate(_)) => {}
+            other => panic!("expected InvalidDidUpdate for a changed proofValue, got {other:?}"),
+        }
+    }
+
     /// the deterministically generated genesis document is
     /// spec-conformant on `@context`/`controller`, matching the migrated
     /// test-suite resolve vectors (the interop oracle) and the

@@ -945,6 +945,158 @@ mod tests {
         assert_ne!(tampered.json_document_hash(), update.json_document_hash());
     }
 
+    /// The cross-implementation inputs in `fixtures/js-crosscheck/inputs.json`.
+    fn js_crosscheck_inputs() -> Value {
+        serde_json::from_str(include_str!("../fixtures/js-crosscheck/inputs.json"))
+            .expect("inputs.json is valid JSON")
+    }
+
+    /// The JSON value of one cross-check case: inline `json`, or the file named
+    /// by `file`, relative to `fixtures/js-crosscheck/`. A missing file panics;
+    /// a case is never skipped.
+    fn js_crosscheck_case_value(case: &Value) -> Value {
+        let name = case["name"].as_str().expect("every case has a name");
+        if let Some(file) = case.get("file") {
+            let file = file.as_str().expect("`file` is a string");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/js-crosscheck")
+                .join(file);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("case {name}: read {}: {e}", path.display()));
+            serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("case {name}: {} is not JSON: {e}", path.display()))
+        } else {
+            case.get("json")
+                .unwrap_or_else(|| panic!("case {name} has neither `json` nor `file`"))
+                .clone()
+        }
+    }
+
+    /// Both `update` cases of the cross-implementation inputs are signed
+    /// updates the core parses, and they are the two deterministic goldens the
+    /// document tests mint and verify.
+    #[test]
+    fn js_crosscheck_inputs_parse_as_updates() {
+        let inputs = js_crosscheck_inputs();
+        let cases = inputs["cases"].as_array().expect("`cases` is an array");
+        assert_eq!(cases.len(), 6, "six cross-check cases");
+        let mut update_files = Vec::new();
+        for case in cases {
+            if case["kind"] != "update" {
+                continue;
+            }
+            let name = case["name"].as_str().expect("every case has a name");
+            update_files.push(case["file"].as_str().expect("an update case names a file"));
+            let value = js_crosscheck_case_value(case);
+            assert!(
+                Update::from_json_value(value).is_ok(),
+                "case {name} parses as a signed update"
+            );
+        }
+        assert_eq!(
+            update_files,
+            [
+                "signed-update.json",
+                "../spec-form/golden-signed-update.json"
+            ]
+        );
+    }
+
+    /// The JS implementation pinned by the cross-check outputs.
+    const JS_CROSSCHECK_COMMIT: &str = "c123573af6029f747004b0a3af2bb5a45e65232c";
+    /// The `json-canonicalize` version that JS implementation locks.
+    const JS_CROSSCHECK_JSON_CANONICALIZE: &str = "1.2.0";
+
+    /// Canonical strings and SHA-256 hashes match the JS implementation's own
+    /// `canonicalize()` and `hash()` from `@did-btcr2/common` (did-btcr2-js at
+    /// [`JS_CROSSCHECK_COMMIT`], `json-canonicalize`
+    /// [`JS_CROSSCHECK_JSON_CANONICALIZE`]) for every input in
+    /// `fixtures/js-crosscheck/inputs.json`: keys that share a prefix, non-ASCII
+    /// keys whose UTF-16 order differs from their UTF-8 order, keys from each
+    /// escape class, numbers around and beyond 2^53, and two whole signed
+    /// updates, for which the JS hash also equals [`Update::json_document_hash`].
+    ///
+    /// The JS values were generated once by `fixtures/js-crosscheck/generate.mjs`
+    /// and are committed as `outputs.json`; no Node runs at test time. Both
+    /// sides start from the same JSON text, so an integer above 2^53 is rounded
+    /// by each canonicalizer, not by the fixture.
+    #[test]
+    fn json_document_hashes_match_the_js_implementation() {
+        let inputs = js_crosscheck_inputs();
+        let outputs: Value =
+            serde_json::from_str(include_str!("../fixtures/js-crosscheck/outputs.json"))
+                .expect("outputs.json is valid JSON");
+        assert_eq!(
+            outputs["js_commit"], JS_CROSSCHECK_COMMIT,
+            "pinned JS commit"
+        );
+        assert_eq!(
+            outputs["json_canonicalize_version"], JS_CROSSCHECK_JSON_CANONICALIZE,
+            "pinned json-canonicalize version"
+        );
+        assert_eq!(outputs["js_package"], "@did-btcr2/common", "JS package");
+
+        let input_cases = inputs["cases"]
+            .as_array()
+            .expect("inputs: `cases` is an array");
+        let output_cases = outputs["cases"]
+            .as_array()
+            .expect("outputs: `cases` is an array");
+        let input_names: Vec<&str> = input_cases
+            .iter()
+            .map(|c| c["name"].as_str().expect("every input case has a name"))
+            .collect();
+        let output_names: Vec<&str> = output_cases
+            .iter()
+            .map(|c| c["name"].as_str().expect("every output case has a name"))
+            .collect();
+        assert_eq!(
+            output_names, input_names,
+            "one output per input, same names, same order"
+        );
+
+        let mut updates_checked = 0;
+        for (input, output) in input_cases.iter().zip(output_cases) {
+            let name = input["name"].as_str().expect("every input case has a name");
+            let js_canonical = output["canonical"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name}: JS `canonical` is a string"));
+            let js_hash = output["sha256_hex"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name}: JS `sha256_hex` is a string"));
+            let value = js_crosscheck_case_value(input);
+            let canonical = crate::jcs::canonicalize(&value);
+
+            assert_eq!(canonical, js_canonical, "case {name}: canonical string");
+            assert_eq!(
+                hex::encode(crate::jcs::hash(&value).as_bytes()),
+                js_hash,
+                "case {name}: SHA-256 of the canonical string"
+            );
+            if name == "numbers" {
+                for written in [js_canonical, canonical.as_str()] {
+                    assert!(
+                        written.contains("9007199254740992")
+                            && written.contains("10000000000000000000")
+                            && !written.contains("9007199254740993"),
+                        "case {name}: integers above 2^53 are written as doubles: {written}"
+                    );
+                }
+            }
+            if input["kind"] == "update" {
+                let update = Update::from_json_value(value)
+                    .unwrap_or_else(|e| panic!("case {name}: parses as a signed update: {e}"));
+                assert_eq!(
+                    hex::encode(update.json_document_hash().as_bytes()),
+                    js_hash,
+                    "case {name}: JSON Document Hash of the signed update"
+                );
+                updates_checked += 1;
+            }
+        }
+        assert_eq!(updates_checked, 2, "both signed updates were compared");
+    }
+
     fn p2pkh_address(sk: &BtcSecretKey) -> Address {
         let secp = Secp256k1::new();
         let pk = PublicKey::new(sk.public_key(&secp));
