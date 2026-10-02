@@ -1,0 +1,40 @@
+{
+  "generator": "fixtures/js-crosscheck/generate.mjs",
+  "js_repository": "https://github.com/dcdpr/did-btcr2-js",
+  "js_commit": "c123573af6029f747004b0a3af2bb5a45e65232c",
+  "js_package": "@did-btcr2/common",
+  "json_canonicalize_version": "1.2.0",
+  "node_version": "v24.13.1",
+  "cases": [
+    {
+      "name": "prefix-sharing-keys",
+      "canonical": "{\"a\":2,\"a b\":1,\"a!\":3,\"a\\\"\":5,\"ab\":4}",
+      "sha256_hex": "1e516add0308cc4b87761efd36b027251bb1c7b77d0925f589f693140dfa5248"
+    },
+    {
+      "name": "non-ascii-keys",
+      "canonical": "{\"\\r\":8,\"z\":7,\"\":6,\"é\":1,\"€\":2,\"😀\":3,\"\":4,\"דּ\":5}",
+      "sha256_hex": "98513a779a16f27c0f4fcd24867c96377550ca1a2136490367939a24c3257394"
+    },
+    {
+      "name": "escape-class-keys",
+      "canonical": "{\"\\u0001\":7,\"\\n\":5,\"/\":8,\"A\":6,\"a\\\"b\":2,\"a#\":1,\"a\\\\b\":3,\"a]\":4,\"\":9}",
+      "sha256_hex": "d148e857145bac501a86beb5fab6055d89a4149bafa37ab468dd54a6a60ca70c"
+    },
+    {
+      "name": "numbers",
+      "canonical": "[9007199254740992,-9007199254740992,10000000000000000000,18446744073709552000,-9223372036854776000,1.2345678901234568e+29,1e+21,1e-7,0,0.1,333333333.3333333,5e-324,1.7976931348623157e+308]",
+      "sha256_hex": "0242d9a94ab2237d59295944cda45c701d528a4c5bc15f18b9a3588187583855"
+    },
+    {
+      "name": "signed-update-with-non-ascii-and-prefix-keys",
+      "canonical": "{\"@context\":[\"https://w3id.org/json-ld-patch/v1\",\"https://w3id.org/zcap/v1\",\"https://w3id.org/security/data-integrity/v2\",\"https://btcr2.dev/context/v1\"],\"patch\":[{\"op\":\"add\",\"path\":\"/assertionMethod/-\",\"value\":\"did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey\"},{\"op\":\"add\",\"path\":\"/crossCheck\",\"value\":{\"a\":2,\"a b\":1,\"a\\\"\":3,\"n\":9007199254740992,\"é\":\"x\",\"😀\":\"y\",\"\":\"z\"}}],\"proof\":{\"@context\":[\"https://w3id.org/json-ld-patch/v1\",\"https://w3id.org/zcap/v1\",\"https://w3id.org/security/data-integrity/v2\",\"https://btcr2.dev/context/v1\"],\"capability\":\"urn:zcap:root:did%3Abtcr2%3Ak1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku\",\"capabilityAction\":\"Write\",\"cryptosuite\":\"bip340-jcs-2025\",\"proofPurpose\":\"capabilityInvocation\",\"proofValue\":\"z5gU4XujNMPyPL5V2ZWyaccKqKqQgA2AKWnpm3hiMTmp4dEwHkDrbHbrj5XdQcErhhLx4s6PQMxRw1eLok2kXVjM2\",\"type\":\"DataIntegrityProof\",\"verificationMethod\":\"did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey\"},\"sourceHash\":\"AVNd7oNqPcesM1o_lbgiAaIIga4fS-jzcx8dJtO_BHo\",\"targetHash\":\"DZJZBg3lJ1Lvonpz4jQynbaGuFxcwKCfH9XFWdATdcw\",\"targetVersionId\":2}",
+      "sha256_hex": "20d2bef814323f483e134c1d75c82f4266b2478237fe43281c1b4ea199236376"
+    },
+    {
+      "name": "golden-signed-update",
+      "canonical": "{\"@context\":[\"https://w3id.org/json-ld-patch/v1\",\"https://w3id.org/zcap/v1\",\"https://w3id.org/security/data-integrity/v2\",\"https://btcr2.dev/context/v1\"],\"patch\":[{\"op\":\"add\",\"path\":\"/assertionMethod/-\",\"value\":\"did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey\"}],\"proof\":{\"@context\":[\"https://w3id.org/json-ld-patch/v1\",\"https://w3id.org/zcap/v1\",\"https://w3id.org/security/data-integrity/v2\",\"https://btcr2.dev/context/v1\"],\"capability\":\"urn:zcap:root:did%3Abtcr2%3Ak1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku\",\"capabilityAction\":\"Write\",\"cryptosuite\":\"bip340-jcs-2025\",\"proofPurpose\":\"capabilityInvocation\",\"proofValue\":\"z67p9eEjBcu1ob2WGPdf4t2cAP74DUG5Ymd2Yn5q2Efpi37z1Vtxq3b8bNQCAST2rbpYe1Ww2eFj8ZJiuDUdJcbWy\",\"type\":\"DataIntegrityProof\",\"verificationMethod\":\"did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey\"},\"sourceHash\":\"AVNd7oNqPcesM1o_lbgiAaIIga4fS-jzcx8dJtO_BHo\",\"targetHash\":\"C_708H68nLaXKhNCFHzIk4pIDvB5AjpenmkgSj2aioA\",\"targetVersionId\":2}",
+      "sha256_hex": "16d99e0c99e9e41274d64f7f1b06c9c68a9950a729be7a5c20f07a2a031dc9c2"
+    }
+  ]
+}
