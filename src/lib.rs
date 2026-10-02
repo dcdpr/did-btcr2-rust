@@ -24,6 +24,7 @@ pub mod document;
 pub mod error;
 pub mod identifier;
 pub mod key;
+pub mod limits;
 pub mod resolver;
 pub mod verification;
 
