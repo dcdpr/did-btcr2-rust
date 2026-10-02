@@ -20,6 +20,33 @@ pub enum Error {
 
     /// Invalid targetVersionId
     InvalidTargetVersionId,
+
+    /// The update's JSON Patch has more operations than the limit.
+    #[error("the update's JSON Patch has {count} operations; the limit is {limit}")]
+    TooManyPatchOperations {
+        /// Operations in the patch.
+        count: usize,
+        /// The limit, [`crate::limits::MAX_PATCH_OPERATIONS`].
+        limit: usize,
+    },
+}
+
+/// Direct callers of the update parser (library users, chain-capture) get the
+/// spec error code for an update this crate refuses to parse on a limit.
+/// Inside a sidecar the sidecar deserializer reports any malformed update, an
+/// oversized one included, as a sidecar that does not parse.
+impl crate::error::ProblemDetails for Error {
+    fn details(&self) -> Option<Value> {
+        match self {
+            Error::TooManyPatchOperations { count, limit } => Btcr2Error::InvalidDidUpdate(
+                format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
+            )
+            .details(),
+            Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
+                None
+            }
+        }
+    }
 }
 
 /// The `@context` every BTCR2 Unsigned Update carries, in this exact order
@@ -86,6 +113,15 @@ impl Update {
             .map_err(|_| Error::InvalidTargetVersionId)?
             .try_into()
             .map_err(|_| Error::InvalidTargetVersionId)?;
+        // Refuse an oversized patch before cloning and deserializing it.
+        if let Some(ops) = json.get("patch").and_then(Value::as_array)
+            && ops.len() > crate::limits::MAX_PATCH_OPERATIONS
+        {
+            return Err(Error::TooManyPatchOperations {
+                count: ops.len(),
+                limit: crate::limits::MAX_PATCH_OPERATIONS,
+            });
+        }
         // TODO: Check whether "proof" and "path" exists as a key.
         // TODO: Remove these clones
         let proof = serde_json::from_value(json["proof"].clone())?;
@@ -1502,5 +1538,67 @@ mod tests {
             )
             .expect("one prevout spends from the beacon address");
         assert_eq!(unsigned.as_tx().input.len(), 2);
+    }
+
+    /// The golden signed update's JSON with its `patch` replaced by `count`
+    /// copies of one `test` operation.
+    fn signed_update_json_with_operations(count: usize) -> Value {
+        let mut json = sample_signed_update().json;
+        json["patch"] = Value::Array(vec![
+            serde_json::json!({"op": "test", "path": "/id", "value": "x"});
+            count
+        ]);
+        json
+    }
+
+    #[test]
+    fn from_json_value_rejects_a_patch_over_the_operation_limit() {
+        let json = signed_update_json_with_operations(crate::limits::MAX_PATCH_OPERATIONS + 1);
+        let err = Update::from_json_value(json).expect_err("1001 operations are refused");
+        assert!(
+            matches!(
+                err,
+                Error::TooManyPatchOperations {
+                    count: 1001,
+                    limit: 1000
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn from_json_value_accepts_a_patch_at_the_operation_limit() {
+        let json = signed_update_json_with_operations(crate::limits::MAX_PATCH_OPERATIONS);
+        let update = Update::from_json_value(json).expect("1000 operations parse");
+        assert_eq!(update.patch.len(), 1000);
+    }
+
+    #[test]
+    fn too_many_patch_operations_reports_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        let details = Error::TooManyPatchOperations {
+            count: 1001,
+            limit: 1000,
+        }
+        .details()
+        .expect("the operation cap has a spec code");
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
+        );
+        let detail = details["detail"].as_str().expect("detail is a string");
+        assert!(detail.contains("1001"), "{detail}");
+        assert!(detail.contains("1000"), "{detail}");
+    }
+
+    #[test]
+    fn update_errors_without_a_spec_code_have_no_problem_details() {
+        use crate::error::ProblemDetails;
+        assert!(Error::InvalidTargetVersionId.details().is_none());
+        let json_err = serde_json::from_str::<Value>("{").expect_err("truncated JSON");
+        assert!(Error::Json(json_err).details().is_none());
+        let io_err = std::io::Error::other("unreadable");
+        assert!(Error::Io(io_err).details().is_none());
     }
 }
