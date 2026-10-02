@@ -137,6 +137,14 @@ impl Update {
         })
     }
 
+    /// The JSON Document Hash of this signed update, proof included
+    /// (did-btcr2/src/algorithms.md:136-139: RFC 8785 canonical form, then
+    /// SHA-256). A Singleton Beacon Signal carries these 32 bytes, and the
+    /// resolver matches sidecar updates on them.
+    pub fn json_document_hash(&self) -> Sha256Hash {
+        crate::jcs::hash(self.as_ref())
+    }
+
     /// The update's `@context`, and its proof's, must be the pinned BTCR2
     /// Unsigned Update context array — same URLs, same order
     /// (did-btcr2/src/operations/resolve.md, "Check update.proof"). Any other
@@ -208,8 +216,9 @@ impl Update {
     /// singleton beacon's funding inputs, produce an
     /// [`UnsignedBeaconTx`](crate::UnsignedBeaconTx) whose transaction's **last**
     /// output is `OP_RETURN <32-byte JSON Document Hash>` (the resolver reads
-    /// only `outputs.last()`). The 32 signal bytes are `self.hash().0` — the same
-    /// value the resolver's sidecar `update_lookup_table` keys on. No beacon
+    /// only `outputs.last()`). The 32 signal bytes are
+    /// [`Update::json_document_hash`] — the same value the resolver's sidecar
+    /// `update_lookup_table` keys on. No beacon
     /// secret key crosses into the core: the caller signs the returned sighashes
     /// (where the beacon key lives) and finalizes into a
     /// [`SignedBeaconTx`](crate::SignedBeaconTx).
@@ -283,9 +292,9 @@ impl Update {
             return Err(AnnounceError::NoBeaconInput);
         }
 
-        // 1. The 32 signal bytes = JCS-SHA256 of the full signed update (the
-        //    sidecar key the resolver matches on).
-        let signal: [u8; 32] = *self.hash().as_bytes();
+        // 1. The 32 signal bytes: the JSON Document Hash of the full signed
+        //    update (the sidecar key the resolver matches on).
+        let signal: [u8; 32] = *self.json_document_hash().as_bytes();
 
         // 2. Build the OP_RETURN signal output (value 0).
         let pb = PushBytesBuf::from(signal);
@@ -874,11 +883,66 @@ mod tests {
     }
 
     /// A signed Update to announce. The golden fixture is a real signed update;
-    /// `build_unsigned` only consumes `self.hash()`, so any valid Update
-    /// works as the signal source.
+    /// `build_unsigned` only consumes `self.json_document_hash()`, so any valid
+    /// Update works as the signal source.
     fn sample_signed_update() -> Update {
         let raw = include_str!("../fixtures/spec-form/golden-signed-update.json");
         Update::from_json_string(raw).expect("golden signed update parses")
+    }
+
+    /// The public hash is the canonicalizer's hash of the full signed update:
+    /// the same value the crate's internal hashing gives, and not the hash of
+    /// the unsigned update (the proof is part of the signal).
+    #[test]
+    fn json_document_hash_is_the_canonical_hash_of_the_signed_update() {
+        let update = sample_signed_update();
+        let hash = update.json_document_hash();
+        assert_eq!(hash, crate::jcs::hash(update.as_ref()));
+        assert_eq!(hash, update.hash());
+        assert_ne!(hash, UnsecuredUpdate::from(&update).hash());
+    }
+
+    /// Member order in the update's JSON text does not reach the hash.
+    #[test]
+    fn json_document_hash_ignores_key_order() {
+        let update = sample_signed_update();
+        let Value::Object(map) = update.as_ref() else {
+            panic!("the golden update is a JSON object");
+        };
+        let reversed = format!(
+            "{{{}}}",
+            map.iter()
+                .rev()
+                .map(|(k, v)| format!(
+                    "{}:{}",
+                    serde_json::to_string(k).expect("a key serializes"),
+                    serde_json::to_string(v).expect("a value serializes")
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_ne!(reversed, crate::jcs::canonicalize(update.as_ref()));
+        let reparsed = Update::from_json_string(&reversed).expect("reordered text parses");
+        assert_eq!(reparsed.json_document_hash(), update.json_document_hash());
+    }
+
+    /// The proof is inside the hashed bytes: one changed character of the
+    /// proof value changes the hash.
+    #[test]
+    fn json_document_hash_covers_the_proof() {
+        let update = sample_signed_update();
+        let mut json = update.as_ref().clone();
+        let proof_value = json["proof"]["proofValue"]
+            .as_str()
+            .expect("the golden proof has a proofValue")
+            .to_owned();
+        let last = proof_value.chars().last().expect("proofValue is not empty");
+        let replacement = if last == 'a' { 'b' } else { 'a' };
+        let mut changed = proof_value[..proof_value.len() - last.len_utf8()].to_owned();
+        changed.push(replacement);
+        json["proof"]["proofValue"] = Value::String(changed);
+        let tampered = Update::from_json_value(json).expect("tampered update still parses");
+        assert_ne!(tampered.json_document_hash(), update.json_document_hash());
     }
 
     fn p2pkh_address(sk: &BtcSecretKey) -> Address {
@@ -914,7 +978,8 @@ mod tests {
     }
 
     /// announce against a single P2PKH prevout → last output is the
-    /// 32-byte OP_RETURN signal == update.hash().0, and the input verifies.
+    /// 32-byte OP_RETURN signal == update.json_document_hash(), and the input
+    /// verifies.
     #[test]
     fn announce_signed_tx_p2pkh() {
         let update = sample_signed_update();
@@ -940,7 +1005,7 @@ mod tests {
             esploda::bitcoin::blockdata::script::Instruction::PushBytes(b) => b.as_bytes(),
             other => panic!("expected push, got {other:?}"),
         };
-        assert_eq!(push, update.hash().as_bytes());
+        assert_eq!(push, update.json_document_hash().as_bytes());
     }
 
     #[test]
@@ -965,7 +1030,7 @@ mod tests {
             esploda::bitcoin::blockdata::script::Instruction::PushBytes(b) => b.as_bytes(),
             other => panic!("expected push, got {other:?}"),
         };
-        assert_eq!(push, update.hash().as_bytes());
+        assert_eq!(push, update.json_document_hash().as_bytes());
     }
 
     #[test]
@@ -990,7 +1055,7 @@ mod tests {
             esploda::bitcoin::blockdata::script::Instruction::PushBytes(b) => b.as_bytes(),
             other => panic!("expected push, got {other:?}"),
         };
-        assert_eq!(push, update.hash().as_bytes());
+        assert_eq!(push, update.json_document_hash().as_bytes());
     }
 
     // -- positive oracle: each produced input passes Script::verify -------

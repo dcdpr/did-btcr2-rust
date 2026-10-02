@@ -13,6 +13,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `Update::json_document_hash`, the JSON Document Hash of a
+  signed update (the 32 bytes a Singleton Beacon Signal carries).
+  `Update::build_unsigned` writes it, and chain-capture now uses it instead of
+  computing its own.
 - `ResolutionOptions::min_conf` (`resolutionOptions.minConf`, default 6): a
   beacon signal is processed only once its transaction has that many
   confirmations against `chain_tip_height`; the CLI takes `--min-conf <n>`.
