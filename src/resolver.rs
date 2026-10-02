@@ -12,7 +12,7 @@ use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::address::Address;
 use esploda::bitcoin::hashes::Hash as _;
-use esploda::bitcoin::{BlockHash, Txid, opcodes::all::OP_RETURN, script::Instruction};
+use esploda::bitcoin::{BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
 use onlyerror::Error;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -716,36 +716,13 @@ impl Resolver {
             let beacon_type = beacon.ty;
             let beacon_address = beacon.address().clone();
             for tx in txs {
-                // Spec MANDATES the last output (resolve.md:133 + terminology.md:221: Signal
-                // Bytes live in the LAST output). Do not scan all outputs — that would be
-                // non-conformant. Real-world OP_RETURN+change handling is tracked as a
-                // potential upstream spec-amendment.
-                let Some(txout) = tx.outputs.last() else {
+                // A transaction whose last output is not exactly
+                // `OP_RETURN <32-byte push>` is not signal-shaped and is skipped
+                // before every other check, including the spend judgement
+                // below; a driver's history pre-filter relies on this order.
+                let Some(signal_bytes) = crate::beacon::signal_bytes(&tx) else {
                     continue;
                 };
-                // Reject (skip) an output whose script does not parse cleanly — a
-                // malformed or over-long OP_RETURN tail must NOT be loosely matched
-                // as a signal (strict wire-signal boundary). Collecting as a Result
-                // (instead of `.flatten()`, which silently discarded an unparseable
-                // trailing push's Err and let a garbage-tailed script masquerade as a
-                // valid 2-op signal) rejects the whole output on any parse error,
-                // without failing the rest of the transaction batch.
-                let Ok(ops) = txout
-                    .script_pubkey
-                    .instructions()
-                    .collect::<Result<Vec<_>, _>>()
-                else {
-                    continue;
-                };
-
-                // Extract the signal bytes
-                let [Instruction::Op(OP_RETURN), Instruction::PushBytes(bytes)] = ops[..] else {
-                    continue;
-                };
-                let Ok(signal_arr) = <[u8; 32]>::try_from(bytes.as_bytes()) else {
-                    continue;
-                };
-                let signal_bytes = Sha256Hash::from(signal_arr);
 
                 let (block_time, block_height, block_hash) = match tx.status {
                     // resolve.md "Find Beacon Signals": "Unconfirmed mempool
