@@ -43,8 +43,9 @@ pub enum LimitBreach {
     },
 }
 
-/// Byte length of the JCS serialization of `value` (what `serde_jcs::to_vec`
-/// produces), computed without building it. Unbounded: walks the whole value.
+/// Byte length of the RFC 8785 serialization of `value` (what the crate's
+/// canonicalizer writes), computed without building it. Unbounded: walks the
+/// whole value.
 pub fn jcs_len(value: &Value) -> usize {
     match walk(value, usize::MAX, usize::MAX) {
         Ok((bytes, _)) => bytes,
@@ -128,8 +129,8 @@ fn enter(parent_depth: usize, max_depth: usize) -> Result<usize, LimitBreach> {
 }
 
 /// Length of `s` as a JSON string literal: quotes plus each byte, with the
-/// escapes serde_json writes (two bytes for the short escapes, six for any
-/// other control character; everything else, `/` and non-ASCII included,
+/// escapes the canonicalizer writes (two bytes for the short escapes, six for
+/// any other control character; everything else, `/` and non-ASCII included,
 /// verbatim).
 fn string_len(s: &str) -> usize {
     let extra = s
@@ -143,30 +144,18 @@ fn string_len(s: &str) -> usize {
     2usize.saturating_add(s.len()).saturating_add(extra)
 }
 
-/// Length of `n` as the canonicalizer this crate hashes with (serde_jcs)
-/// writes it, computed on the stack. If hashing moves to another
-/// canonicalizer, this function must follow it;
-/// `jcs_len_matches_serde_jcs_for_edge_values` fails when they differ.
+/// Length of `n` as the crate's RFC 8785 canonicalizer writes it: the
+/// ECMAScript form of its f64 value, integers included (RFC 8785 §3.2.2.3),
+/// computed on the stack. If hashing moves to another canonicalizer, this
+/// function must follow it; `jcs_len_matches_the_canonicalizer_for_edge_values`
+/// fails when they differ.
 fn number_len(n: &Number) -> usize {
-    if let Some(u) = n.as_u64() {
-        return decimal_len(u);
-    }
-    if let Some(i) = n.as_i64() {
-        // only negative values reach here
-        return 1 + decimal_len(i.unsigned_abs());
-    }
     match n.as_f64() {
-        // "0", as serde_jcs writes both zeros
-        Some(f) if f.classify() == std::num::FpCategory::Zero => 1,
+        // -0.0 is written "0", like 0.0 (ryu_js formats both as "0")
         Some(f) if f.is_finite() => ryu_js::Buffer::new().format_finite(f).len(),
         // cannot occur for a serde_json::Number; fail closed
         _ => usize::MAX,
     }
-}
-
-/// Number of decimal digits in `u`.
-fn decimal_len(u: u64) -> usize {
-    u.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
 #[cfg(test)]
@@ -176,7 +165,7 @@ mod tests {
     use serde_json::json;
 
     fn jcs(value: &Value) -> usize {
-        serde_jcs::to_vec(value).unwrap().len()
+        crate::jcs::canonicalize(value).len()
     }
 
     fn edge_values() -> Vec<Value> {
@@ -210,6 +199,9 @@ mod tests {
             json!(i64::MIN),
             json!(i64::MAX),
             json!(9999999999999999999u64),
+            // parsed from text so the input is an integer, not an already-rounded f64
+            serde_json::from_str::<Value>("9007199254740993").unwrap(),
+            serde_json::from_str::<Value>("-9007199254740993").unwrap(),
             json!(""),
             json!("\"\\\u{8}\t\n\u{c}\r"),
             json!("\u{1}\u{1f}\u{b}"),
@@ -220,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn jcs_len_matches_serde_jcs_for_edge_values() {
+    fn jcs_len_matches_the_canonicalizer_for_edge_values() {
         let values = edge_values();
         for value in &values {
             assert_eq!(jcs_len(value), jcs(value), "length of {value}");
@@ -243,6 +235,30 @@ mod tests {
     }
 
     #[test]
+    fn number_lengths_follow_the_ecmascript_form_of_the_double() {
+        for (value, written) in [
+            (
+                serde_json::from_str::<Value>("9999999999999999999").unwrap(),
+                "10000000000000000000",
+            ),
+            (
+                serde_json::from_str::<Value>("9007199254740993").unwrap(),
+                "9007199254740992",
+            ),
+            (
+                serde_json::from_str::<Value>("-9007199254740993").unwrap(),
+                "-9007199254740992",
+            ),
+            (json!(-0.0), "0"),
+            (json!(i64::MIN), "-9223372036854776000"),
+            (json!(u64::MAX), "18446744073709552000"),
+        ] {
+            assert_eq!(crate::jcs::canonicalize(&value), written, "form of {value}");
+            assert_eq!(jcs_len(&value), written.len(), "length of {value}");
+        }
+    }
+
+    #[test]
     fn empty_containers_measure_two_bytes() {
         assert_eq!(jcs_len(&json!({})), 2);
         assert_eq!(jcs_len(&json!([])), 2);
@@ -251,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn jcs_len_matches_serde_jcs_for_a_did_document() {
+    fn jcs_len_matches_the_canonicalizer_for_a_did_document() {
         let doc: Value = serde_json::from_str(include_str!(
             "../fixtures/initialDidDoc-missing-verificationMethod-id.json"
         ))
@@ -261,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn jcs_len_matches_serde_jcs_for_a_number_dense_document() {
+    fn jcs_len_matches_the_canonicalizer_for_a_number_dense_document() {
         // 0 and its comma take two bytes each: about MAX_DOCUMENT_BYTES in all.
         for (element, count) in [
             (json!(0), MAX_DOCUMENT_BYTES / 2),
