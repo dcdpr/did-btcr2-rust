@@ -259,6 +259,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   update, sidecar data or a DID document is refused as not I-JSON
   (`update::Error::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
   instead of panicking when it is hashed.
+- `did-btcr2` package: ships every fixture its tests read (the bip340-jcs-2025
+  text vectors and a discovery-layout fixture were missing, so the packaged
+  tests did not compile) and the licence and provenance notes of the vendored
+  RFC 8785 and bip340-jcs-2025 vectors. The test that keeps the canonicalizer
+  crate out of other workspace sources prints a `SKIP:` line for the workspace
+  members the package does not carry, instead of failing.
 - `SecretKey`: the `Vec<u8>` a key is parsed from and the signing keypair are
   scrubbed after use; the type documents a best-effort scrub rather than a
   guarantee.

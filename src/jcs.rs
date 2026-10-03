@@ -393,22 +393,43 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    /// Walk `src/`, `tests/` and `crates/` under the package root and return
-    /// the number of `.rs` files visited, the `.rs` and `Cargo.toml` files that
-    /// contain `needle` (as paths relative to the package root, minus
-    /// `exclude`), and whether chain-capture's validation module was visited.
-    /// Any read error panics: a file the walk cannot read is not a file it
-    /// checked.
-    fn files_naming(needle: &str, exclude: Option<&Path>) -> (usize, Vec<PathBuf>, bool) {
+    /// What [`files_naming`] saw.
+    struct Walk {
+        /// `.rs` files visited.
+        visited: usize,
+        /// `.rs` and `Cargo.toml` files containing the needle, relative to
+        /// the package root, minus the excluded one.
+        found: Vec<PathBuf>,
+        /// Whether chain-capture's validation module was visited.
+        saw_validate: bool,
+        /// The source roots that do not exist under the package root.
+        absent: Vec<&'static str>,
+    }
+
+    /// Walk the source `roots` under the package root, recording the `.rs`
+    /// and `Cargo.toml` files that contain `needle`. A root that does not
+    /// exist is recorded in [`Walk::absent`]: the packaged crate ships without
+    /// `crates/`. Any other read error panics: a file the walk cannot read is
+    /// not a file it checked.
+    fn files_naming(roots: &[&'static str], needle: &str, exclude: Option<&Path>) -> Walk {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let validate = Path::new("crates/chain-capture/src/validate.rs");
-        let mut pending: Vec<PathBuf> = ["src", "tests", "crates"]
-            .iter()
-            .map(|dir| root.join(dir))
-            .collect();
-        let mut visited = 0;
-        let mut found = Vec::new();
-        let mut saw_validate = false;
+        let mut walk = Walk {
+            visited: 0,
+            found: Vec::new(),
+            saw_validate: false,
+            absent: Vec::new(),
+        };
+        let mut pending = Vec::new();
+        for name in roots {
+            let dir = root.join(name);
+            match std::fs::metadata(&dir) {
+                Ok(meta) if meta.is_dir() => pending.push(dir),
+                Ok(_) => panic!("{} is not a directory", dir.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => walk.absent.push(name),
+                Err(e) => panic!("cannot stat {}: {e}", dir.display()),
+            }
+        }
         while let Some(dir) = pending.pop() {
             let entries = std::fs::read_dir(&dir)
                 .unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()));
@@ -434,23 +455,31 @@ mod tests {
                     .expect("the walk stays under the package root")
                     .to_path_buf();
                 if is_rs {
-                    visited += 1;
-                    saw_validate |= relative == validate;
+                    walk.visited += 1;
+                    walk.saw_validate |= relative == validate;
                 }
                 let text = std::fs::read_to_string(&path)
                     .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
                 if text.contains(needle) && exclude != Some(relative.as_path()) {
-                    found.push(relative);
+                    walk.found.push(relative);
                 }
             }
         }
-        (visited, found, saw_validate)
+        walk
     }
+
+    /// The source roots the guard below walks.
+    const SOURCE_ROOTS: [&str; 3] = ["src", "tests", "crates"];
 
     /// This module is the only caller of the canonicalizer crate: no other
     /// source file or crate manifest in the workspace names it, so a second
     /// canonicalization path cannot creep back in. The root manifest, outside
     /// the walk, is the one place that declares the dependency.
+    ///
+    /// The packaged crate ships `src/` and `tests/` but not the other
+    /// workspace members under `crates/`: there the guard checks what is
+    /// present and prints a `SKIP:` line for the rest, so "not checked" is
+    /// visible in the test output.
     #[test]
     fn no_other_workspace_source_names_the_canonicalizer_crate() {
         // Built at runtime so the needle does not appear in this file as one
@@ -458,24 +487,43 @@ mod tests {
         let needle = ["serde", "_jcs"].concat();
         let this_module = Path::new("src/jcs.rs");
 
-        let (visited, found, saw_validate) = files_naming(&needle, Some(this_module));
+        let walk = files_naming(&SOURCE_ROOTS, &needle, Some(this_module));
         assert!(
-            visited >= 40,
-            "the walk visited only {visited} .rs files; a source root was skipped"
+            walk.absent.iter().all(|root| *root == "crates"),
+            "src/ and tests/ ship with the crate, yet {:?} are absent",
+            walk.absent
         );
+        if walk.absent.is_empty() {
+            assert!(
+                walk.visited >= 40,
+                "the walk visited only {} .rs files; a source root was skipped",
+                walk.visited
+            );
+            assert!(
+                walk.saw_validate,
+                "the walk never reached crates/chain-capture/src/validate.rs"
+            );
+        } else {
+            eprintln!(
+                "SKIP: crates/ not present (packaged crate); the other workspace members were \
+                 not checked for the canonicalizer crate"
+            );
+            assert!(
+                walk.visited >= 15,
+                "the walk visited only {} .rs files in src/ and tests/",
+                walk.visited
+            );
+        }
         assert!(
-            saw_validate,
-            "the walk never reached crates/chain-capture/src/validate.rs"
-        );
-        assert!(
-            found.is_empty(),
-            "only src/jcs.rs may call the canonicalizer crate: {found:?}"
+            walk.found.is_empty(),
+            "only src/jcs.rs may call the canonicalizer crate: {:?}",
+            walk.found
         );
 
         // Positive control: without the exclusion the walk finds this module,
         // so a broken needle or file filter cannot pass vacuously.
-        let (_, found, _) = files_naming(&needle, None);
-        assert_eq!(found, vec![this_module.to_path_buf()]);
+        let walk = files_naming(&SOURCE_ROOTS, &needle, None);
+        assert_eq!(walk.found, vec![this_module.to_path_buf()]);
 
         let manifest =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
@@ -484,5 +532,18 @@ mod tests {
             manifest.contains(&needle),
             "the root manifest declares the canonicalizer dependency"
         );
+    }
+
+    /// The skip branch of the guard above: a source root that does not exist
+    /// is reported as absent rather than failing the walk, and the roots that
+    /// do exist are still walked.
+    #[test]
+    fn an_absent_source_root_is_reported_not_fatal() {
+        let needle = ["serde", "_jcs"].concat();
+        let walk = files_naming(&["src", "does-not-exist"], &needle, None);
+        assert_eq!(walk.absent, ["does-not-exist"]);
+        assert_eq!(walk.found, [PathBuf::from("src/jcs.rs")]);
+        assert!(walk.visited >= 15, "src/ was walked: {}", walk.visited);
+        assert!(!walk.saw_validate);
     }
 }
