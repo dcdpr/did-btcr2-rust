@@ -439,7 +439,7 @@ impl Resolver {
         }
 
         // Step 10.
-        let mut contemporary_hash = self.contemporary_doc.hash();
+        let mut contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
 
         // Taken one at a time so the unprocessed remainder can be parked when
         // an applied update introduces a beacon.
@@ -564,10 +564,15 @@ impl Resolver {
                 let unsecured_update = UnsecuredUpdate::from(&update);
 
                 // Step 10.2.7 - 10.2.8.
-                self.update_hash_history.push(unsecured_update.hash());
+                self.update_hash_history
+                    .push(unsecured_update.hash().map_err(|e| {
+                        Btcr2Error::InvalidDidUpdate(format!(
+                            "the unsigned update is not I-JSON: {e}"
+                        ))
+                    })?);
 
                 // Step 10.2.9.
-                contemporary_hash = self.contemporary_doc.hash();
+                contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
 
                 // Find Beacon Signals runs before every Process Next Update
                 // (resolve.md:41-47): a beacon this update introduced is
@@ -994,6 +999,16 @@ impl<T> Resolver<T> {
 /// mid-walk.
 fn confirmations(tip: u32, height: u32) -> u32 {
     tip.checked_sub(height).map_or(0, |d| d.saturating_add(1))
+}
+
+/// The JSON Document Hash of the contemporary document, a failure to
+/// canonicalize it reported as `INVALID_DID_DOCUMENT`. Every document the
+/// resolver holds was parsed through the I-JSON check, so the failure is not
+/// expected; it is reported, not assumed away.
+fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, Btcr2Error> {
+    document
+        .hash()
+        .map_err(|e| Btcr2Error::InvalidDidDocument(format!("the DID document is not I-JSON: {e}")))
 }
 
 /// Check the caller's Esplora base URL once, up front, so every request URI
@@ -2043,7 +2058,7 @@ mod tests {
         let intermediate =
             IntermediateDocument::from_json_value(genesis_document.clone(), Network::Regtest)
                 .expect("the embedded-key genesis document is an intermediate document");
-        let genesis_bytes = intermediate.hash();
+        let genesis_bytes = intermediate.hash().unwrap();
         let (did, initial) = InitialDocument::from_external_intermediate(
             intermediate,
             Some(DidVersion::One),
@@ -5083,8 +5098,14 @@ mod tests {
     fn pending_announcement_resolves_to_the_confirmed_version() {
         let (initial, update1, update2) = chained_two_updates();
         let from = chain_first_beacon(&initial);
-        let tx_v2 = confirmed_signal_tx(update1.hash(), 100, 1_700_000_000, 0xa7, &from);
-        let tx_v3 = unconfirmed_signal_tx(update2.hash(), 0xa8, &from);
+        let tx_v2 = confirmed_signal_tx(
+            update1.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xa7,
+            &from,
+        );
+        let tx_v3 = unconfirmed_signal_tx(update2.json_document_hash(), 0xa8, &from);
 
         let sidecar = SidecarData::new(None, vec![update1, update2], None, None);
         let options = ResolutionOptions {
@@ -5505,7 +5526,7 @@ mod tests {
 
     /// A spec-form sidecar JSON deserializes into `SidecarData`;
     /// `update_lookup_table` contains one entry per spec-form update, keyed by
-    /// the JSON Document Hash (`Update::hash()`).
+    /// the JSON Document Hash (`Update::json_document_hash`).
     ///
     /// Spec: did-btcr2/src/operations/resolve.md §Process Sidecar Data lines 69-74
     /// (build a map from hash to update).
@@ -5521,10 +5542,10 @@ mod tests {
 
         // Each table entry is keyed by the JCS hash of the corresponding update.
         for update in &sidecar.updates {
-            let key = update.hash();
+            let key = update.json_document_hash();
             assert!(
                 sidecar.update_lookup_table.contains_key(&key),
-                "lookup table must be keyed by Update::hash()"
+                "lookup table must be keyed by Update::json_document_hash"
             );
         }
     }
@@ -5614,7 +5635,13 @@ mod tests {
         let (initial, v2, _v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
         let height = 200;
-        let tx = confirmed_signal_tx(v2.hash(), height, 1_700_000_000, 0x71, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            v2.json_document_hash(),
+            height,
+            1_700_000_000,
+            0x71,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
@@ -5964,7 +5991,7 @@ mod tests {
             NonZeroU64::new(2).expect("2 is non-zero"),
         );
         let tx = confirmed_signal_tx(
-            update.hash(),
+            update.json_document_hash(),
             100,
             HEADER_TIME,
             0xd1,
@@ -6096,7 +6123,7 @@ mod tests {
             NonZeroU64::new(2).expect("2 is non-zero"),
         );
         let tx = confirmed_signal_tx(
-            update.hash(),
+            update.json_document_hash(),
             100,
             HEADER_TIME,
             0xd1,
@@ -6126,7 +6153,7 @@ mod tests {
         let (next, requests) = answer_first_block_and_expect_next_round(next);
 
         let duplicate = confirmed_signal_tx_in_block(
-            update.hash(),
+            update.json_document_hash(),
             105,
             HEADER_TIME + 600,
             &"11".repeat(32),
@@ -6185,7 +6212,7 @@ mod tests {
         let (next, requests) = answer_first_block_and_expect_next_round(next);
 
         let duplicate = confirmed_signal_tx_in_block(
-            update1.hash(),
+            update1.json_document_hash(),
             105,
             HEADER_TIME + 600,
             &"11".repeat(32),
@@ -6193,7 +6220,7 @@ mod tests {
             ROTATED_BEACON_ADDRESS,
         );
         let applicable = confirmed_signal_tx_in_block(
-            update2.hash(),
+            update2.json_document_hash(),
             106,
             HEADER_TIME + 1200,
             &"22".repeat(32),
@@ -6335,14 +6362,14 @@ mod tests {
     fn resolver_never_requests_blocks_without_expires() {
         let (initial, update1, update2) = chained_two_updates();
         let tx1 = confirmed_signal_tx(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             HEADER_TIME,
             0xe1,
             &chain_first_beacon(&initial),
         );
         let tx2 = confirmed_signal_tx(
-            update2.hash(),
+            update2.json_document_hash(),
             101,
             HEADER_TIME + 600,
             0xe2,
@@ -6578,7 +6605,7 @@ mod tests {
         let (initial, update1, update2) = chained_two_updates();
         assert_eq!(
             update1.source_hash,
-            initial.hash(),
+            initial.hash().unwrap(),
             "update1.sourceHash must equal the locally-built initial doc hash"
         );
         assert_eq!(
@@ -6672,7 +6699,7 @@ mod tests {
         let version_time = 1_700_000_100i64;
 
         let tx_v2 = confirmed_signal_tx_in_block(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             version_time + 500,
             &"aa".repeat(32),
@@ -6680,7 +6707,7 @@ mod tests {
             &chain_first_beacon(&initial),
         );
         let tx_v3 = confirmed_signal_tx_in_block(
-            update2.hash(),
+            update2.json_document_hash(),
             200,
             version_time - 500,
             &"bb".repeat(32),
@@ -6724,7 +6751,7 @@ mod tests {
         let (initial, update1, _update2) = chained_two_updates();
         let version_time = 1_700_000_100i64;
         let tx = confirmed_signal_tx_in_block(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             version_time + 3600,
             &"aa".repeat(32),
@@ -6760,7 +6787,7 @@ mod tests {
     fn version_time_bound_requires_the_block_mediantime() {
         let (initial, update1, _update2) = chained_two_updates();
         let tx = confirmed_signal_tx_in_block(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             1_700_000_000,
             &"aa".repeat(32),
@@ -6816,7 +6843,7 @@ mod tests {
 
         // v2 unique @ height 100, block aa (mediantime < T) -> applied first.
         let tx_v2 = confirmed_signal_tx_in_block(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             1_700_000_000,
             &"aa".repeat(32),
@@ -6826,7 +6853,7 @@ mod tests {
         // v2 DUPLICATE @ height 200, block bb (mediantime > T) -> processed
         // before v3 under the (tvid, height) sort, must NOT abort the loop.
         let tx_v2_dup = confirmed_signal_tx_in_block(
-            update1.hash(),
+            update1.json_document_hash(),
             200,
             1_700_000_999,
             &"bb".repeat(32),
@@ -6835,7 +6862,7 @@ mod tests {
         );
         // v3 unique @ height 300, block cc (mediantime < T) -> must still apply.
         let tx_v3 = confirmed_signal_tx_in_block(
-            update2.hash(),
+            update2.json_document_hash(),
             300,
             1_700_000_050,
             &"cc".repeat(32),
@@ -6888,7 +6915,7 @@ mod tests {
 
         // v3 @ height 300, block cc (mediantime > T); v2 is announced nowhere.
         let tx_v3 = confirmed_signal_tx_in_block(
-            update2.hash(),
+            update2.json_document_hash(),
             300,
             1_700_000_050,
             &"cc".repeat(32),
@@ -6931,7 +6958,7 @@ mod tests {
         let mediantime_cc = 1_700_000_100i64;
 
         let tx_v3 = confirmed_signal_tx_in_block(
-            update2.hash(),
+            update2.json_document_hash(),
             300,
             1_700_000_050,
             &"cc".repeat(32),
@@ -6967,7 +6994,7 @@ mod tests {
         let (initial, update1, _update2) = chained_two_updates();
         let ninety_minutes_ahead = (Utc::now() + chrono::Duration::minutes(90)).timestamp();
         let tx = confirmed_signal_tx(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             ninety_minutes_ahead,
             0xb4,
@@ -7010,14 +7037,14 @@ mod tests {
         let (initial, update1, update2) = chained_two_updates();
         let make = |version_id: u64| {
             let tx_v2 = confirmed_signal_tx(
-                update1.hash(),
+                update1.json_document_hash(),
                 100,
                 1_700_000_000,
                 0xe5,
                 &chain_first_beacon(&initial),
             );
             let tx_v3 = confirmed_signal_tx(
-                update2.hash(),
+                update2.json_document_hash(),
                 200,
                 1_700_000_100,
                 0xe6,
@@ -7071,7 +7098,7 @@ mod tests {
 
         let make = |version_id: u64| {
             let tx = confirmed_signal_tx(
-                deactivate.hash(),
+                deactivate.json_document_hash(),
                 100,
                 1_700_000_000,
                 0xe7,
@@ -7106,7 +7133,7 @@ mod tests {
         // And with no versionId the deactivated document resolves as before.
         let latest = {
             let tx = confirmed_signal_tx(
-                deactivate.hash(),
+                deactivate.json_document_hash(),
                 100,
                 1_700_000_000,
                 0xe8,
@@ -7141,7 +7168,7 @@ mod tests {
 
         for (tip, expected_version) in [(104, 1), (105, 2)] {
             let tx = confirmed_signal_tx(
-                update1.hash(),
+                update1.json_document_hash(),
                 announced_at,
                 1_700_000_000,
                 0xc5,
@@ -7181,7 +7208,7 @@ mod tests {
 
         for (min_conf, expected_version) in [(None, 1), (Some(NonZeroU32::MIN), 2)] {
             let tx = confirmed_signal_tx(
-                update1.hash(),
+                update1.json_document_hash(),
                 tip,
                 1_700_000_000,
                 0xc6,
@@ -7219,7 +7246,7 @@ mod tests {
     fn confirmed_signal_without_chain_tip_is_a_driver_error() {
         let (initial, update1, _update2) = chained_two_updates();
         let tx = confirmed_signal_tx(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             1_700_000_000,
             0xc7,
@@ -7255,7 +7282,11 @@ mod tests {
     #[test]
     fn no_signals_resolve_without_a_chain_tip() {
         let (initial, update1, _update2) = chained_two_updates();
-        let pending = unconfirmed_signal_tx(update1.hash(), 0xc8, &chain_first_beacon(&initial));
+        let pending = unconfirmed_signal_tx(
+            update1.json_document_hash(),
+            0xc8,
+            &chain_first_beacon(&initial),
+        );
         let sidecar = SidecarData::new(None, vec![update1], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
@@ -7280,14 +7311,14 @@ mod tests {
         let (initial, update1, update2) = chained_two_updates();
 
         let tx_v2 = confirmed_signal_tx(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             1_700_000_000,
             0xc1,
             &chain_first_beacon(&initial),
         );
         let tx_v3 = confirmed_signal_tx(
-            update2.hash(),
+            update2.json_document_hash(),
             200,
             1_700_000_100,
             0xc2,
@@ -7337,14 +7368,14 @@ mod tests {
         // 200 (later duplicate). The higher-height duplicate must not raise the
         // applied confirmations height.
         let tx_low = confirmed_signal_tx(
-            update1.hash(),
+            update1.json_document_hash(),
             100,
             1_700_000_000,
             0xd1,
             &chain_first_beacon(&initial),
         );
         let tx_high = confirmed_signal_tx(
-            update1.hash(),
+            update1.json_document_hash(),
             200,
             1_700_000_100,
             0xd2,
@@ -7395,7 +7426,7 @@ mod tests {
         let wrong_source_hash = Sha256Hash::from([0xab; 32]);
         assert_ne!(
             wrong_source_hash,
-            initial.hash(),
+            initial.hash().unwrap(),
             "the deliberately wrong sourceHash must differ from the initial document hash"
         );
         let unsigned = UnsecuredUpdate::construct(&patch, wrong_source_hash, target_hash, v2);
@@ -7409,7 +7440,7 @@ mod tests {
         );
 
         let tx = confirmed_signal_tx(
-            update.hash(),
+            update.json_document_hash(),
             100,
             1_700_000_000,
             0xd1,
@@ -8319,7 +8350,13 @@ mod tests {
     fn a_deactivating_update_that_adds_a_beacon_scans_it_before_resolving() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(deactivate.hash(), 200, 1_700_000_000, 0x52, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            deactivate.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x52,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(
             &initial,
             vec![tx],
@@ -8351,7 +8388,13 @@ mod tests {
     fn an_unknown_signal_on_a_beacon_added_by_a_deactivating_update_is_missing_update_data() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(deactivate.hash(), 200, 1_700_000_000, 0x53, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            deactivate.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x53,
+            &addresses[0],
+        );
         let unknown = Sha256Hash::from([0x5b; 32]);
         let late = confirmed_signal_tx(unknown, 210, 1_700_000_600, 0x54, ROTATED_BEACON_ADDRESS);
         let fixture = genesis_capture_fixture(
@@ -8384,7 +8427,13 @@ mod tests {
     fn a_version_id_stop_scans_the_beacon_the_requested_update_added() {
         let (initial, rotation) = chained_beacon_rotation();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(rotation.hash(), 200, 1_700_000_000, 0x55, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            rotation.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x55,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(
             &initial,
             vec![tx],
@@ -8521,7 +8570,13 @@ mod tests {
     fn an_update_that_raises_the_beacon_count_past_the_cap_fails_at_the_next_round() {
         let (initial, update) = chained_update_adding_beacons(30, false);
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update.hash(), 200, 1_700_000_000, 0x71, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x71,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
@@ -8546,7 +8601,13 @@ mod tests {
     fn the_requested_version_that_raises_the_beacon_count_past_the_cap_fails() {
         let (initial, update) = chained_update_adding_beacons(30, false);
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update.hash(), 200, 1_700_000_000, 0x72, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x72,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
@@ -8573,7 +8634,13 @@ mod tests {
     fn a_deactivating_update_that_raises_the_beacon_count_past_the_cap_fails() {
         let (initial, update) = chained_update_adding_beacons(30, true);
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update.hash(), 200, 1_700_000_000, 0x73, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x73,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
@@ -8600,7 +8667,13 @@ mod tests {
     fn a_deactivated_genesis_document_stops_before_applying_any_update() {
         let (initial, v2, _v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(v2.hash(), 200, 1_700_000_000, 0x61, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x61,
+            &addresses[0],
+        );
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
@@ -8699,9 +8772,15 @@ mod tests {
         );
 
         let addresses = chain_beacon_addresses(&initial);
-        let announce_v2 = confirmed_signal_tx(v2.hash(), 200, 1_700_000_000, 0x62, &addresses[0]);
+        let announce_v2 = confirmed_signal_tx(
+            v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x62,
+            &addresses[0],
+        );
         let announce_v3 = confirmed_signal_tx_in_block(
-            v3.hash(),
+            v3.json_document_hash(),
             210,
             1_700_000_600,
             &"ab".repeat(32),
@@ -8813,8 +8892,20 @@ mod tests {
     fn capture_pump_merges_several_addresses_into_one_singleton_entry() {
         let (initial, update1, update2) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update1.hash(), 100, 1_700_000_000, 0xf1, &addresses[0]);
-        let tx_v3 = confirmed_signal_tx(update2.hash(), 200, 1_700_000_100, 0xf2, &addresses[2]);
+        let tx_v2 = confirmed_signal_tx(
+            update1.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xf1,
+            &addresses[0],
+        );
+        let tx_v3 = confirmed_signal_tx(
+            update2.json_document_hash(),
+            200,
+            1_700_000_100,
+            0xf2,
+            &addresses[2],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx_v2]),
             (addresses[1].as_str(), Vec::new()),
@@ -8844,7 +8935,13 @@ mod tests {
     fn capture_pump_serves_a_second_round_when_an_update_rotates_the_beacon_set() {
         let (initial, update) = chained_beacon_rotation();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update.hash(), 700, 1_700_000_000, 0xd1, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            700,
+            1_700_000_000,
+            0xd1,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx]),
             (addresses[1].as_str(), Vec::new()),
@@ -8928,15 +9025,27 @@ mod tests {
     fn interleaved_history_across_a_rotated_in_beacon_resolves() {
         let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xa2, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xa2,
+            &addresses[0],
+        );
         let tx_v3 = confirmed_signal_tx(
-            update_v3.hash(),
+            update_v3.json_document_hash(),
             300,
             1_700_000_100,
             0xa3,
             ROTATED_BEACON_ADDRESS,
         );
-        let tx_v4 = confirmed_signal_tx(update_v4.hash(), 400, 1_700_000_200, 0xa4, &addresses[0]);
+        let tx_v4 = confirmed_signal_tx(
+            update_v4.json_document_hash(),
+            400,
+            1_700_000_200,
+            0xa4,
+            &addresses[0],
+        );
         // A's history is deliberately out of order: the sort, not the
         // indexer's ordering, decides which tuple is taken first.
         let fixture = capture_fixture(vec![
@@ -8981,10 +9090,15 @@ mod tests {
     fn a_lower_duplicate_on_the_added_beacon_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2_high =
-            confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xb2, &addresses[0]);
+        let tx_v2_high = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xb2,
+            &addresses[0],
+        );
         let tx_v2_low = confirmed_signal_tx(
-            update_v2.hash(),
+            update_v2.json_document_hash(),
             150,
             1_699_999_900,
             0xb3,
@@ -9039,7 +9153,7 @@ mod tests {
     ) {
         let addresses = chain_beacon_addresses(&initial);
         let tx_v2 = confirmed_signal_tx(
-            update_v2.hash(),
+            update_v2.json_document_hash(),
             200,
             1_700_000_000,
             a_txid_seed,
@@ -9078,12 +9192,12 @@ mod tests {
             "both updates target version 2"
         );
         assert_ne!(
-            conflicting_v2.hash(),
-            update_v2.hash(),
+            conflicting_v2.json_document_hash(),
+            update_v2.json_document_hash(),
             "the two version-2 updates are different updates"
         );
         let tx_conflict = confirmed_signal_tx(
-            conflicting_v2.hash(),
+            conflicting_v2.json_document_hash(),
             150,
             1_699_999_900,
             0x71,
@@ -9123,7 +9237,7 @@ mod tests {
     fn a_version_gap_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, update_v4) = chained_rotation_then_two_more();
         let tx_v4 = confirmed_signal_tx(
-            update_v4.hash(),
+            update_v4.json_document_hash(),
             150,
             1_699_999_900,
             0x73,
@@ -9163,7 +9277,7 @@ mod tests {
     fn an_unknown_hash_below_the_current_height_is_not_missing_update_data() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
         let tx_v3 = confirmed_signal_tx(
-            update_v3.hash(),
+            update_v3.json_document_hash(),
             150,
             1_699_999_900,
             0x75,
@@ -9202,7 +9316,7 @@ mod tests {
     fn a_later_update_at_the_introducing_height_is_found_and_applied() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
         let tx_v3 = confirmed_signal_tx(
-            update_v3.hash(),
+            update_v3.json_document_hash(),
             200,
             1_700_000_000,
             0x77,
@@ -9247,12 +9361,12 @@ mod tests {
             "both updates target version 2"
         );
         assert_ne!(
-            conflicting_v2.hash(),
-            update_v2.hash(),
+            conflicting_v2.json_document_hash(),
+            update_v2.json_document_hash(),
             "the two version-2 updates are different updates"
         );
         let tx_conflict = confirmed_signal_tx(
-            conflicting_v2.hash(),
+            conflicting_v2.json_document_hash(),
             200,
             1_700_000_000,
             0x79,
@@ -9336,8 +9450,8 @@ mod tests {
         let (initial, update_v2, v3_adds_e) = chained_rotation_then_second_rotation();
         let (_initial, rotation_v2, conflicting_v3, _update_v4) = chained_rotation_then_two_more();
         assert_eq!(
-            rotation_v2.hash(),
-            update_v2.hash(),
+            rotation_v2.json_document_hash(),
+            update_v2.json_document_hash(),
             "both builders share v2"
         );
         assert_eq!(
@@ -9349,8 +9463,8 @@ mod tests {
             "both version-3 updates are built on the same post-v2 document"
         );
         assert_ne!(
-            conflicting_v3.hash(),
-            v3_adds_e.hash(),
+            conflicting_v3.json_document_hash(),
+            v3_adds_e.json_document_hash(),
             "the two version-3 updates are different updates"
         );
         let addresses = chain_beacon_addresses(&initial);
@@ -9359,16 +9473,22 @@ mod tests {
             "beacon E is not a genesis beacon"
         );
 
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0x7a, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x7a,
+            &addresses[0],
+        );
         let tx_v3 = confirmed_signal_tx(
-            v3_adds_e.hash(),
+            v3_adds_e.json_document_hash(),
             300,
             1_700_000_100,
             0x7b,
             ROTATED_BEACON_ADDRESS,
         );
         let tx_conflict = confirmed_signal_tx(
-            conflicting_v3.hash(),
+            conflicting_v3.json_document_hash(),
             250,
             1_700_000_050,
             0x7c,
@@ -9426,10 +9546,22 @@ mod tests {
     fn a_parked_update_below_the_introducing_height_still_applies() {
         let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0x7d, &addresses[0]);
-        let tx_v3 = confirmed_signal_tx(update_v3.hash(), 100, 1_700_000_100, 0x7e, &addresses[1]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x7d,
+            &addresses[0],
+        );
+        let tx_v3 = confirmed_signal_tx(
+            update_v3.json_document_hash(),
+            100,
+            1_700_000_100,
+            0x7e,
+            &addresses[1],
+        );
         let tx_v4 = confirmed_signal_tx(
-            update_v4.hash(),
+            update_v4.json_document_hash(),
             150,
             1_700_000_200,
             0x7f,
@@ -9484,8 +9616,20 @@ mod tests {
             HashMap::from([(
                 addresses[0].clone(),
                 vec![
-                    confirmed_signal_tx(update_v2.hash(), 199, 1_700_000_000, 0x60, &addresses[0]),
-                    confirmed_signal_tx(update_v3.hash(), 200, 1_700_000_100, 0x61, &addresses[0]),
+                    confirmed_signal_tx(
+                        update_v2.json_document_hash(),
+                        199,
+                        1_700_000_000,
+                        0x60,
+                        &addresses[0],
+                    ),
+                    confirmed_signal_tx(
+                        update_v3.json_document_hash(),
+                        200,
+                        1_700_000_100,
+                        0x61,
+                        &addresses[0],
+                    ),
                 ],
             )])
         };
@@ -9502,7 +9646,7 @@ mod tests {
             .expect("height 200: the transaction at 200 is found");
         assert_eq!(signals.len(), 1, "only the transaction at 200 is found");
         assert_eq!(signals[0].block_height, 200);
-        assert_eq!(signals[0].signal_bytes, update_v3.hash());
+        assert_eq!(signals[0].signal_bytes, update_v3.json_document_hash());
 
         resolver.current_block_height = Some(300);
         let signals = resolver
@@ -9515,7 +9659,7 @@ mod tests {
         let below = HashMap::from([(
             addresses[0].clone(),
             vec![confirmed_signal_tx(
-                update_v2.hash(),
+                update_v2.json_document_hash(),
                 199,
                 1_700_000_000,
                 0x62,
@@ -9530,7 +9674,7 @@ mod tests {
         let at = HashMap::from([(
             addresses[0].clone(),
             vec![confirmed_signal_tx(
-                update_v3.hash(),
+                update_v3.json_document_hash(),
                 200,
                 1_700_000_100,
                 0x63,
@@ -9560,7 +9704,11 @@ mod tests {
     fn a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data() {
         let (initial, update1, _update2) = chained_two_updates();
         let (_initial, other_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
-        assert_ne!(other_v2.hash(), update1.hash(), "different updates");
+        assert_ne!(
+            other_v2.json_document_hash(),
+            update1.json_document_hash(),
+            "different updates"
+        );
         assert_eq!(
             other_v2.source_hash, update1.source_hash,
             "both updates are built on the initial document"
@@ -9579,7 +9727,7 @@ mod tests {
             (
                 addresses[0].as_str(),
                 vec![confirmed_signal_tx(
-                    other_v2.hash(),
+                    other_v2.json_document_hash(),
                     200,
                     1_700_000_000,
                     0x64,
@@ -9596,7 +9744,7 @@ mod tests {
             Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash }) => {
                 assert_eq!(
                     update_hash,
-                    other_v2.hash(),
+                    other_v2.json_document_hash(),
                     "the error names the signal bytes"
                 );
             }
@@ -9607,7 +9755,7 @@ mod tests {
             (
                 addresses[0].as_str(),
                 vec![confirmed_signal_tx(
-                    update1.hash(),
+                    update1.json_document_hash(),
                     200,
                     1_700_000_000,
                     0x65,
@@ -9630,9 +9778,27 @@ mod tests {
     fn parked_signals_still_apply_when_the_rotated_in_beacon_has_no_history() {
         let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xb2, &addresses[0]);
-        let tx_v3 = confirmed_signal_tx(update_v3.hash(), 300, 1_700_000_100, 0xb3, &addresses[1]);
-        let tx_v4 = confirmed_signal_tx(update_v4.hash(), 400, 1_700_000_200, 0xb4, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xb2,
+            &addresses[0],
+        );
+        let tx_v3 = confirmed_signal_tx(
+            update_v3.json_document_hash(),
+            300,
+            1_700_000_100,
+            0xb3,
+            &addresses[1],
+        );
+        let tx_v4 = confirmed_signal_tx(
+            update_v4.json_document_hash(),
+            400,
+            1_700_000_200,
+            0xb4,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx_v2, tx_v4]),
             (addresses[1].as_str(), vec![tx_v3]),
@@ -9679,10 +9845,16 @@ mod tests {
         let block_aa = "aa".repeat(32);
         let block_bb = "bb".repeat(32);
         let block_cc = "cc".repeat(32);
-        let tx_v2 =
-            confirmed_signal_tx_in_block(update_v2.hash(), 200, t0, &block_aa, 0xc2, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx_in_block(
+            update_v2.json_document_hash(),
+            200,
+            t0,
+            &block_aa,
+            0xc2,
+            &addresses[0],
+        );
         let tx_v3 = confirmed_signal_tx_in_block(
-            update_v3.hash(),
+            update_v3.json_document_hash(),
             300,
             t0 + 100,
             &block_bb,
@@ -9690,7 +9862,7 @@ mod tests {
             ROTATED_BEACON_ADDRESS,
         );
         let tx_v4 = confirmed_signal_tx_in_block(
-            update_v4.hash(),
+            update_v4.json_document_hash(),
             400,
             t0 + 200,
             &block_cc,
@@ -9758,8 +9930,20 @@ mod tests {
     fn a_genuine_version_gap_still_raises_late_publishing_after_a_rotation() {
         let (initial, update_v2, _update_v3, update_v4) = chained_rotation_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xd5, &addresses[0]);
-        let tx_v4 = confirmed_signal_tx(update_v4.hash(), 400, 1_700_000_200, 0xd6, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xd5,
+            &addresses[0],
+        );
+        let tx_v4 = confirmed_signal_tx(
+            update_v4.json_document_hash(),
+            400,
+            1_700_000_200,
+            0xd6,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx_v2, tx_v4]),
             (addresses[1].as_str(), Vec::new()),
@@ -9904,8 +10088,8 @@ mod tests {
         let (initial, benign_v2, _benign_v3) = chained_two_updates();
         let (removal_initial, removal_v2, _removal_v3) = chained_removal_then_one_more();
         assert_eq!(
-            initial.hash(),
-            removal_initial.hash(),
+            initial.hash().unwrap(),
+            removal_initial.hash().unwrap(),
             "both updates are built on the same genesis document"
         );
         assert_eq!(benign_v2.target_version_id, removal_v2.target_version_id);
@@ -9914,10 +10098,20 @@ mod tests {
 
         let removal_txid = format!("{}02", "00".repeat(31));
         let benign_txid = format!("01{}", "00".repeat(31));
-        let removal_tx =
-            confirmed_signal_tx_with_txid(removal_v2.hash(), 200, 1_700_000_000, &removal_txid, b);
-        let benign_tx =
-            confirmed_signal_tx_with_txid(benign_v2.hash(), 200, 1_700_000_000, &benign_txid, a);
+        let removal_tx = confirmed_signal_tx_with_txid(
+            removal_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            &removal_txid,
+            b,
+        );
+        let benign_tx = confirmed_signal_tx_with_txid(
+            benign_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            &benign_txid,
+            a,
+        );
         assert!(
             txid_display_key(&removal_tx.txid) < txid_display_key(&benign_tx.txid),
             "display order puts the removal first"
@@ -10020,8 +10214,20 @@ mod tests {
     fn a_signal_from_a_removed_beacon_is_ignored() {
         let (initial, update_v2, update_v3, _update_v4) = chained_replacement_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xe2, &addresses[1]);
-        let tx_v3 = confirmed_signal_tx(update_v3.hash(), 300, 1_700_000_100, 0xe3, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xe2,
+            &addresses[1],
+        );
+        let tx_v3 = confirmed_signal_tx(
+            update_v3.json_document_hash(),
+            300,
+            1_700_000_100,
+            0xe3,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx_v3]),
             (addresses[1].as_str(), vec![tx_v2]),
@@ -10075,10 +10281,16 @@ mod tests {
         let t0: i64 = 1_700_000_000;
         let block_aa = "aa".repeat(32);
         let block_bb = "bb".repeat(32);
-        let tx_v2 =
-            confirmed_signal_tx_in_block(update_v2.hash(), 200, t0, &block_aa, 0xe4, &addresses[1]);
+        let tx_v2 = confirmed_signal_tx_in_block(
+            update_v2.json_document_hash(),
+            200,
+            t0,
+            &block_aa,
+            0xe4,
+            &addresses[1],
+        );
         let tx_v3 = confirmed_signal_tx_in_block(
-            update_v3.hash(),
+            update_v3.json_document_hash(),
             300,
             t0 + 100,
             &block_bb,
@@ -10147,8 +10359,20 @@ mod tests {
     fn a_removed_beacons_version_gap_is_ignored_not_late_publishing() {
         let (initial, update_v2, _update_v3, update_v4) = chained_replacement_then_two_more();
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xe6, &addresses[1]);
-        let tx_v4 = confirmed_signal_tx(update_v4.hash(), 400, 1_700_000_200, 0xe7, &addresses[0]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xe6,
+            &addresses[1],
+        );
+        let tx_v4 = confirmed_signal_tx(
+            update_v4.json_document_hash(),
+            400,
+            1_700_000_200,
+            0xe7,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx_v4]),
             (addresses[1].as_str(), vec![tx_v2]),
@@ -10204,14 +10428,20 @@ mod tests {
             "both updates target version 2"
         );
         assert_ne!(
-            conflicting_v2.hash(),
-            update_v2.hash(),
+            conflicting_v2.json_document_hash(),
+            update_v2.json_document_hash(),
             "the two version-2 updates are different updates"
         );
         let addresses = chain_beacon_addresses(&initial);
-        let tx_v2 = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xe8, &addresses[1]);
+        let tx_v2 = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xe8,
+            &addresses[1],
+        );
         let tx_conflict = confirmed_signal_tx(
-            conflicting_v2.hash(),
+            conflicting_v2.json_document_hash(),
             250,
             1_700_000_050,
             0xe9,
@@ -10309,7 +10539,13 @@ mod tests {
             !chain_beacon_addresses(&initial).contains(&THIRD_PARTY_ADDRESS.to_string()),
             "the payer is not a beacon of the document"
         );
-        let real = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf0, &beacon);
+        let real = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xf0,
+            &beacon,
+        );
         let payment = payment_to_beacon_tx(
             &beacon,
             [0x5a; 32],
@@ -10380,7 +10616,7 @@ mod tests {
         let beacon = chain_first_beacon(&initial);
         let payment = payment_to_beacon_tx(
             &beacon,
-            *update_v2.hash().as_bytes(),
+            *update_v2.json_document_hash().as_bytes(),
             200,
             1_700_000_000,
             0xf6,
@@ -10408,13 +10644,19 @@ mod tests {
         let beacon = chain_first_beacon(&initial);
         let copy = payment_to_beacon_tx(
             &beacon,
-            *update_v2.hash().as_bytes(),
+            *update_v2.json_document_hash().as_bytes(),
             150,
             1_699_999_950,
             0xf3,
             THIRD_PARTY_ADDRESS,
         );
-        let real = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf4, &beacon);
+        let real = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xf4,
+            &beacon,
+        );
 
         let sidecar = SidecarData::new(None, vec![update_v2], None, None);
         let options = ResolutionOptions {
@@ -10445,8 +10687,13 @@ mod tests {
     fn a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        let foreign =
-            confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf5, &addresses[1]);
+        let foreign = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xf5,
+            &addresses[1],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![foreign]),
             (addresses[1].as_str(), Vec::new()),
@@ -10524,7 +10771,7 @@ mod tests {
         let tx = synthetic_tx(
             &"f7".repeat(32),
             vec![coinbase_input()],
-            &[signal_script(update_v2.hash())],
+            &[signal_script(update_v2.json_document_hash())],
             confirmed_status(200, 1_700_000_000),
         );
         let result = resolve_first_beacon_history(initial, update_v2, vec![tx])
@@ -10565,7 +10812,7 @@ mod tests {
             let tx = synthetic_tx(
                 &txid,
                 vin,
-                &[signal_script(update_v2.hash())],
+                &[signal_script(update_v2.json_document_hash())],
                 confirmed_status(200, 1_700_000_000),
             );
             let err = resolve_first_beacon_history(initial, update_v2, vec![tx])
@@ -10599,7 +10846,7 @@ mod tests {
         let tx = synthetic_tx(
             &"f5".repeat(32),
             vec![stripped_beacon_input(&other), spend],
-            &[signal_script(update_v2.hash())],
+            &[signal_script(update_v2.json_document_hash())],
             confirmed_status(200, 1_700_000_000),
         );
         let result = resolve_first_beacon_history(initial, update_v2, vec![tx])
@@ -10619,7 +10866,7 @@ mod tests {
         let tx = synthetic_tx(
             &"f4".repeat(32),
             vec![beacon_input(&other)],
-            &[signal_script(update_v2.hash())],
+            &[signal_script(update_v2.json_document_hash())],
             confirmed_status(200, 1_700_000_000),
         );
         let result = resolve_first_beacon_history(initial, update_v2, vec![tx])
@@ -10643,7 +10890,13 @@ mod tests {
             &[script_hex(&beacon)],
             confirmed_status(150, 1_699_000_000),
         );
-        let signal = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xf2, &beacon);
+        let signal = confirmed_signal_tx(
+            update_v2.json_document_hash(),
+            200,
+            1_700_000_000,
+            0xf2,
+            &beacon,
+        );
         let result = resolve_first_beacon_history(initial, update_v2, vec![payment, signal])
             .expect("a non-signal entry is skipped whatever its prevouts");
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
@@ -10677,10 +10930,16 @@ mod tests {
             let unsettled = synthetic_tx(
                 &txid.repeat(32),
                 vec![stripped_beacon_input(&beacon)],
-                &[signal_script(update_v2.hash())],
+                &[signal_script(update_v2.json_document_hash())],
                 status,
             );
-            let signal = confirmed_signal_tx(update_v2.hash(), 200, 1_700_000_000, 0xe7, &beacon);
+            let signal = confirmed_signal_tx(
+                update_v2.json_document_hash(),
+                200,
+                1_700_000_000,
+                0xe7,
+                &beacon,
+            );
             let result = resolve_first_beacon_history(initial, update_v2, vec![signal, unsettled])
                 .unwrap_or_else(|err| {
                     panic!("{case}: an unsettled transaction is not judged, got {err:?}")
@@ -10710,7 +10969,7 @@ mod tests {
         let tx = synthetic_tx(
             &"f8".repeat(32),
             vec![beacon_input(a), second],
-            &[signal_script(update_v2.hash())],
+            &[signal_script(update_v2.json_document_hash())],
             confirmed_status(200, 1_700_000_000),
         );
         assert_spends_from(&tx, a);
@@ -10752,7 +11011,7 @@ mod tests {
     fn a_history_for_an_undeclared_address_is_a_driver_error() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
         let tx_v2 = confirmed_signal_tx(
-            update_v2.hash(),
+            update_v2.json_document_hash(),
             200,
             1_700_000_000,
             0xea,
@@ -10802,7 +11061,7 @@ mod tests {
         let (initial, update) = chained_beacon_rotation();
         let addresses = chain_beacon_addresses(&initial);
         let rotation_tx = confirmed_signal_tx(
-            update.hash(),
+            update.json_document_hash(),
             200,
             1_700_000_000,
             0xe1,
@@ -10898,7 +11157,13 @@ mod tests {
     fn capture_pump_panics_on_an_address_the_fixture_never_captured() {
         let (initial, update) = chained_beacon_rotation();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update.hash(), 700, 1_700_000_000, 0xd2, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            700,
+            1_700_000_000,
+            0xd2,
+            &addresses[0],
+        );
         // The rotated beacon is deliberately absent.
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx]),
@@ -10921,7 +11186,13 @@ mod tests {
     fn capture_pump_returns_an_fsm_error_instead_of_panicking() {
         let (initial, update1, _update2) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update1.hash(), 700, 1_700_000_000, 0xe1, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update1.json_document_hash(),
+            700,
+            1_700_000_000,
+            0xe1,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx]),
             (addresses[1].as_str(), Vec::new()),
@@ -10953,7 +11224,13 @@ mod tests {
     fn capture_pump_panics_when_the_resolve_does_not_converge() {
         let (initial, update) = chained_beacon_rotation();
         let addresses = chain_beacon_addresses(&initial);
-        let tx = confirmed_signal_tx(update.hash(), 700, 1_700_000_000, 0xd3, &addresses[0]);
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            700,
+            1_700_000_000,
+            0xd3,
+            &addresses[0],
+        );
         let fixture = capture_fixture(vec![
             (addresses[0].as_str(), vec![tx]),
             (addresses[1].as_str(), Vec::new()),
@@ -11020,7 +11297,7 @@ mod tests {
             .expect("construction does not check the target version");
         assert_eq!(update.target_version_id, NonZeroU64::MIN);
         let tx = confirmed_signal_tx(
-            update.hash(),
+            update.json_document_hash(),
             200,
             1_700_000_000,
             0xa5,
@@ -11076,7 +11353,7 @@ mod tests {
             vec![beacon_input(&beacon)],
             &[format!(
                 "6a4c20{}",
-                hex::encode(update_v2.hash().as_bytes())
+                hex::encode(update_v2.json_document_hash().as_bytes())
             )],
             confirmed_status(200, 1_700_000_000),
         );
@@ -11103,7 +11380,7 @@ mod tests {
     fn op_return_pushes_of_31_or_33_bytes_are_not_signals() {
         let (initial, update_v2, _v3) = chained_two_updates();
         let beacon = chain_first_beacon(&initial);
-        let hash = *update_v2.hash().as_bytes();
+        let hash = *update_v2.json_document_hash().as_bytes();
         let short = synthetic_tx(
             &"a8".repeat(32),
             vec![beacon_input(&beacon)],

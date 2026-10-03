@@ -50,10 +50,10 @@ impl CryptoSuite {
 
         // Create proof config
         let proof_config =
-            self.configure_proof(&serde_json::to_value(&inner).expect("JSON is always valid JCS"));
+            self.configure_proof(&serde_json::to_value(&inner).expect("JSON is always valid JCS"))?;
 
         // Transform document
-        let transformed_data = self.transform(unsecured_update.as_ref());
+        let transformed_data = self.transform(unsecured_update.as_ref())?;
 
         // Hash the data
         let hash_data = self.hash(&transformed_data, &proof_config);
@@ -139,7 +139,7 @@ impl CryptoSuite {
         let proof_bytes = multibase_decode(&update.proof.proof_value)?;
 
         // Transform document
-        let transformed_data = self.transform(unsecured_update.as_ref());
+        let transformed_data = self.transform(unsecured_update.as_ref())?;
 
         // Configure proof.
         //
@@ -168,7 +168,7 @@ impl CryptoSuite {
         // below, so it IS covered by the BIP340 signature (authenticated). Only
         // properties OUTSIDE `proof` (elsewhere in the update) ride along
         // unauthenticated; the crate never reads those.
-        let proof_config = self.configure_proof(&proof_options);
+        let proof_config = self.configure_proof(&proof_options)?;
 
         // Hash data
         let hash_data = self.hash(&transformed_data, &proof_config);
@@ -177,9 +177,13 @@ impl CryptoSuite {
         self.proof_verify(hash_data, proof_bytes, public_key)
     }
 
-    // bip340 cryptosuite spec Section 3.3.3
-    fn transform(&self, document: &Value) -> String {
-        crate::jcs::canonicalize(document)
+    // bip340 cryptosuite spec Section 3.3.3. A document with no RFC 8785
+    // canonical form is a failed transformation (Data Integrity's
+    // PROOF_TRANSFORMATION_ERROR); the resolve path reports every proof failure
+    // as INVALID_DID_UPDATE, and update construction refuses such an update
+    // before it gets here.
+    fn transform(&self, document: &Value) -> Result<String, Btcr2Error> {
+        canonical_form(document)
     }
 
     // bip340 cryptosuite spec Section 3.3.4
@@ -195,8 +199,8 @@ impl CryptoSuite {
     }
 
     // bip340 cryptosuite spec Section 3.3.5
-    fn configure_proof(&self, options: &Value) -> String {
-        crate::jcs::canonicalize(options)
+    fn configure_proof(&self, options: &Value) -> Result<String, Btcr2Error> {
+        canonical_form(options)
     }
 
     // bip340 cryptosuite spec Section 3.3.6
@@ -223,6 +227,12 @@ impl CryptoSuite {
         // Verify signature
         bip340_verify(hash_data, proof_bytes, &public_key.x_only_public_key().0)
     }
+}
+
+/// The RFC 8785 canonical form `transform` and `configure_proof` produce, its
+/// failure reported as a proof transformation error.
+fn canonical_form(value: &Value) -> Result<String, Btcr2Error> {
+    crate::jcs::canonicalize(value).map_err(|e| Btcr2Error::ProofTransformation(e.to_string()))
 }
 
 /// Sign data using BIP340 Schnorr signatures
@@ -710,7 +720,7 @@ mod tests {
             .as_object_mut()
             .expect("proof is a JSON object")
             .remove("proofValue");
-        let proof_config = suite.configure_proof(&proof_options);
+        let proof_config = suite.configure_proof(&proof_options).unwrap();
 
         // transformed = update minus proof.
         let mut unsecured_json = update_json.clone();
@@ -718,7 +728,7 @@ mod tests {
             .as_object_mut()
             .expect("update json is a JSON object")
             .remove("proof");
-        let transformed = suite.transform(&unsecured_json);
+        let transformed = suite.transform(&unsecured_json).unwrap();
 
         // hash = Sha256(Sha256(proof_config) || Sha256(transformed)).
         let hash = suite.hash(&transformed, &proof_config);
@@ -1001,15 +1011,20 @@ mod tests {
 
         // Transformation: the unsigned credential, and the signed one with its proof
         // removed, both canonicalize to the specification's canonical document.
-        let canon_doc = suite.transform(&spec_json(SPEC_UNSIGNED));
+        let canon_doc = suite.transform(&spec_json(SPEC_UNSIGNED)).unwrap();
         assert_eq!(canon_doc, SPEC_CANON_DOC);
-        assert_eq!(suite.transform(&document), SPEC_CANON_DOC);
+        assert_eq!(suite.transform(&document).unwrap(), SPEC_CANON_DOC);
 
         // Proof configuration: the published options, and the signed proof without
         // its proofValue, both canonicalize to the specification's canonical config.
-        let proof_canon = suite.configure_proof(&spec_json(SPEC_PROOF_CONFIG));
+        let proof_canon = suite
+            .configure_proof(&spec_json(SPEC_PROOF_CONFIG))
+            .unwrap();
         assert_eq!(proof_canon, SPEC_PROOF_CANON);
-        assert_eq!(suite.configure_proof(&proof_options), SPEC_PROOF_CANON);
+        assert_eq!(
+            suite.configure_proof(&proof_options).unwrap(),
+            SPEC_PROOF_CANON
+        );
 
         // Hashing: each part, their concatenation (proof config first), and the
         // final hash that is signed.
@@ -1044,8 +1059,8 @@ mod tests {
         // Every verification step on the specification's credential accepts its
         // signature.
         let hash = suite.hash(
-            &suite.transform(&document),
-            &suite.configure_proof(&proof_options),
+            &suite.transform(&document).unwrap(),
+            &suite.configure_proof(&proof_options).unwrap(),
         );
         suite
             .proof_verify(hash, sig, key)
@@ -1060,14 +1075,14 @@ mod tests {
             .expect("the specification's proofValue is a base58-btc 64-byte signature");
         let key = PublicKey::from_multikey(SPEC_PUBLIC_KEY_MULTIBASE)
             .expect("the specification's publicKeyMultibase is a secp256k1 Multikey");
-        let proof_config = suite.configure_proof(&proof_options);
+        let proof_config = suite.configure_proof(&proof_options).unwrap();
 
         // One flipped byte in the `s` half of the signature.
         let mut bytes: [u8; 64] = *sig.as_ref();
         bytes[32] ^= 0x01;
         let flipped = Signature::from_slice(&bytes)
             .expect("a length-preserving byte flip still parses as a Signature");
-        let hash = suite.hash(&suite.transform(&document), &proof_config);
+        let hash = suite.hash(&suite.transform(&document).unwrap(), &proof_config);
         let err = suite
             .proof_verify(hash, flipped, key)
             .expect_err("a flipped signature byte must fail verification");
@@ -1080,7 +1095,7 @@ mod tests {
         let mut changed = document;
         assert_eq!(changed["name"], "Alumni Credential");
         changed["name"] = Value::String("Alumni Credential!".into());
-        let hash = suite.hash(&suite.transform(&changed), &proof_config);
+        let hash = suite.hash(&suite.transform(&changed).unwrap(), &proof_config);
         let err = suite
             .proof_verify(hash, sig, key)
             .expect_err("a changed document must fail verification");
