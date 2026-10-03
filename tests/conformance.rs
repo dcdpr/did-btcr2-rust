@@ -1323,6 +1323,29 @@ fn render_matrix() -> String {
          500.\n\n",
     );
 
+    // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
+    // input rule is enforced at the parse boundaries, so the reader of the matrix
+    // learns which inputs are refused and why.
+    out.push_str("## Numbers RFC 8785 cannot canonicalize faithfully\n\n");
+    out.push_str(
+        "Hashes and proofs are computed over the RFC 8785 canonical form, which writes every number\n\
+         as an IEEE 754 double. RFC 8785 §3.1 requires its input to be I-JSON (RFC 7493), whose\n\
+         numbers are all expressible as doubles, and §5 requires an application that signs or\n\
+         verifies to check that before acting on received data. This crate refuses an integer that\n\
+         no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed\n\
+         update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does\n\
+         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`, a\n\
+         sidecar genesis document included, before its hash is compared), and when constructing an\n\
+         update (refused before signing). Without the check `9007199254740993` and\n\
+         `9007199254740992` share a canonical form, a hash and a signature, yet resolve to\n\
+         different documents.\n\n",
+    );
+    out.push_str(
+        "A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as\n\
+         in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1\n\
+         names, are not refused yet: the parser keeps the last one.\n\n",
+    );
+
     // What the matrix checks about itself.
     out.push_str("## Self-Check Scope\n\n");
     out.push_str(
