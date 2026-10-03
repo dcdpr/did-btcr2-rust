@@ -15,8 +15,16 @@
 - **Inputs are ours** (`inputs.json`): hand-written value cases (prefix-sharing keys,
   non-ASCII keys, keys from each escape class, numbers around and beyond 2^53) plus two
   signed updates minted by this crate's deterministic test signer:
-  `../spec-form/golden-signed-update.json` and `signed-update.json`, the latter written and
-  verified by `document::tests::golden_cross_implementation_signed_update_bytes`.
+  `../spec-form/golden-signed-update.json` and `signed-update.json`.
+- **`signed-update.json` is a negative fixture.** Its patch holds `n: 9007199254740993`
+  (2^53 + 1), which no IEEE 754 double holds. It is the signer's output for
+  `n: 9007199254740992` with that one integer edited: RFC 8785 writes both as
+  `9007199254740992`, so one signature covers both texts. The crate refuses it as not I-JSON
+  (RFC 8785 §3.1, §5) and so does its signer;
+  `document::tests::golden_cross_implementation_signed_update_bytes` checks all of that and
+  rewrites the file under `BLESS=1`. The JS side rounds the integer when it parses, so its
+  hash for this case is the hash of the update holding 2^53, which the Rust test compares
+  with `Update::json_document_hash`.
 - **The generator is ours** (`generate.mjs`, Node built-ins only). No JS code is copied;
   the JS repository is MPL-2.0.
 - **Read by** `update::tests::json_document_hashes_match_the_js_implementation`, which asserts

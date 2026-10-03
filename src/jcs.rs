@@ -6,14 +6,80 @@
 //! by the UTF-16 code units of their unescaped names (RFC 8785 §3.2.3) and
 //! every number, integers included, is written in its ECMAScript form
 //! (§3.2.2.3), so an integer above 2^53 is written as the nearest double.
+//! Two values that differ only in such an integer therefore share a canonical
+//! form; [`check_numbers`] refuses them, as RFC 8785 §3.1 requires, and every
+//! parse boundary that feeds a hash calls it.
 //!
 //! Input is a parsed `serde_json::Value`, never an arbitrary `Serialize`
 //! type: every hash is over parsed JSON, so one JSON text has one hash.
 #![warn(clippy::unwrap_used)]
 
 use crate::identifier::Sha256Hash;
-use serde_json::Value;
+use serde_json::{Number, Value};
 use sha2::{Digest as _, Sha256};
+
+/// Why a JSON value cannot be canonicalized faithfully.
+#[derive(Debug, onlyerror::Error)]
+pub enum Error {
+    /// An integer that no IEEE 754 double holds exactly.
+    #[error(
+        "the integer {0} is not exactly representable as an IEEE 754 double, as RFC 8785 \
+         requires of every number it canonicalizes"
+    )]
+    InexactInteger(Number),
+}
+
+/// Refuse a value RFC 8785 cannot canonicalize faithfully: one holding, at any
+/// depth, an integer that no IEEE 754 double holds exactly.
+///
+/// RFC 8785 §3.1 requires the data to be serialized to be adapted for I-JSON
+/// (RFC 7493): "JSON number data MUST be expressible as IEEE 754
+/// double-precision values". §5 requires an application that signs JCS data
+/// to verify that received data is I-JSON before acting on it, and to abort
+/// otherwise. The canonical form writes such an integer as the double nearest
+/// to it, so without this check `9007199254740993` and `9007199254740992`
+/// share a canonical form, a hash and a signature while the parsed values
+/// differ: whoever relays the JSON could swap one for the other unnoticed.
+///
+/// A decimal or exponent literal is not refused. serde_json already holds it
+/// as the double it rounds to, and RFC 8785's own example input (§3.2.2)
+/// carries such literals (`333333333.33333329`, `1E30`). Duplicate member
+/// names, the other I-JSON rule §3.1 names, are not detected here: serde_json
+/// keeps the last one.
+///
+/// The walk uses an explicit stack, like the size walker in [`crate::limits`],
+/// because the nesting depth is chosen by whoever wrote the value.
+pub(crate) fn check_numbers(value: &Value) -> Result<(), Error> {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Number(n) => check_number(n)?,
+            Value::Array(items) => pending.extend(items),
+            Value::Object(members) => pending.extend(members.values()),
+            Value::Null | Value::Bool(_) | Value::String(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// `Ok` unless `n` is an integer the nearest double differs from.
+fn check_number(n: &Number) -> Result<(), Error> {
+    let exact = if let Some(u) = n.as_u64() {
+        // u64::MAX rounds up to 2^64, which the cast to u128 keeps, so it
+        // compares unequal.
+        (u as f64) as u128 == u128::from(u)
+    } else if let Some(i) = n.as_i64() {
+        (i as f64) as i128 == i128::from(i)
+    } else {
+        // Not an integer serde_json holds as one: already a double.
+        true
+    };
+    if exact {
+        Ok(())
+    } else {
+        Err(Error::InexactInteger(n.clone()))
+    }
+}
 
 /// The RFC 8785 canonical form of `value`.
 pub(crate) fn canonicalize(value: &Value) -> String {
@@ -192,6 +258,61 @@ mod tests {
             canonicalize(&value),
             "[9007199254740992,-9007199254740992,10000000000000000000,18446744073709552000,-9223372036854776000]"
         );
+    }
+
+    /// RFC 8785 §3.1: an integer no double holds exactly is not I-JSON, at
+    /// any depth, whatever its sign. The error names the integer.
+    #[test]
+    fn check_numbers_refuses_an_integer_no_double_holds() {
+        for text in [
+            "9007199254740993",
+            "-9007199254740993",
+            "9999999999999999999",
+            "18446744073709551615",
+            "9223372036854775807",
+            "-9223372036854775807",
+            r#"{"a":[1,{"b":[true,9007199254740993]}]}"#,
+        ] {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let err = check_numbers(&value).expect_err(text);
+            let Error::InexactInteger(n) = &err;
+            let digits = n.to_string();
+            assert!(
+                text.contains(&digits),
+                "{text}: the refused number is {digits}"
+            );
+            assert!(err.to_string().contains(&digits), "{text}: {err}");
+        }
+    }
+
+    /// Every integer a double holds exactly passes, up to 2^64 - 2^11, the
+    /// largest such u64, and down to i64::MIN; so does every decimal or
+    /// exponent literal, which serde_json already holds as a double, the
+    /// literals of RFC 8785's own §3.2.2 example included.
+    #[test]
+    fn check_numbers_accepts_every_number_a_double_holds() {
+        for text in [
+            "0",
+            "-0",
+            "9007199254740991",
+            "9007199254740992",
+            "-9007199254740992",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "18446744073709549568",
+            "1.5",
+            "9007199254740993.0",
+            "333333333.33333329",
+            "1E30",
+            "123456789012345678901234567890",
+            "4.50",
+            "2e-3",
+            "0.000000000000000000000000001",
+            r#"{"a":[1,{"b":[true,null,"9007199254740993"]}],"c":{}}"#,
+        ] {
+            let value: Value = serde_json::from_str(text).unwrap();
+            assert!(check_numbers(&value).is_ok(), "{text}");
+        }
     }
 
     /// The extremes a Value can hold canonicalize without reaching the
