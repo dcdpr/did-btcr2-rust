@@ -566,8 +566,8 @@ mod tests {
 
     /// A minimal signed update the core crate accepts, targeting `version`.
     ///
-    /// The fields are written in no particular order: member order in the JSON
-    /// text does not reach the hash.
+    /// The fields are written in no particular order; `json!` builds a sorted
+    /// map, so the order here has no effect at all.
     fn update(version: u64, salt: &str) -> Value {
         json!({
             "@context": did_btcr2::UPDATE_CONTEXT,
@@ -736,33 +736,54 @@ mod tests {
             other => panic!("expected OP_RETURN <32 bytes>, got {other:?}"),
         };
         assert_eq!(push, core.as_slice());
+    }
 
-        // The same update written as JSON text with its members in another
-        // order hashes the same: member order in the text does not reach the
-        // hash, which is what makes the announced value reproducible.
-        let Value::Object(map) = &one else {
-            panic!("the helper builds a JSON object");
-        };
-        let reversed = format!(
-            "{{{}}}",
-            map.iter()
-                .rev()
-                .map(|(k, v)| format!(
-                    "{}:{}",
-                    serde_json::to_string(k).expect("a key serializes"),
-                    serde_json::to_string(v).expect("a value serializes")
-                ))
-                .collect::<Vec<_>>()
-                .join(",")
+    /// The sidecar hash is SHA-256 over the RFC 8785 form, written out here by
+    /// hand, so the announced value is what any conformant implementation
+    /// computes. The patch value carries U+E000 and U+1F600, which UTF-8 (and
+    /// so serde_json's map) orders one way and RFC 8785's UTF-16 order the
+    /// other: a hash over the map's own order, or over UTF-8 order, fails.
+    #[test]
+    fn update_hashes_follow_rfc8785_member_order() {
+        use sha2::{Digest as _, Sha256};
+
+        let mut keyed = update(2, "unused");
+        keyed["patch"][0]["value"] = json!({ "\u{e000}": 1, "\u{1f600}": 2 });
+        let context = concat!(
+            r#"["https://w3id.org/json-ld-patch/v1","https://w3id.org/zcap/v1","#,
+            r#""https://w3id.org/security/data-integrity/v2","https://btcr2.dev/context/v1"]"#
         );
-        assert_ne!(
-            reversed,
-            serde_json::to_string(&one).expect("the update serializes")
+        let canonical = format!(
+            concat!(
+                r#"{{"@context":{context},"#,
+                r#""patch":[{{"op":"replace","path":"/service/0/serviceEndpoint","#,
+                r#""value":{{"{grin}":2,"{private}":1}}}}],"#,
+                r#""proof":{{"@context":{context},"#,
+                r#""capability":"urn:zcap:root:did%3Abtcr2%3A{did}","#,
+                r#""capabilityAction":"Write","cryptosuite":"bip340-jcs-2025","#,
+                r#""proofPurpose":"capabilityInvocation","#,
+                r#""proofValue":"z4uLUfMjfUufPGgeXa9ZgJ1DR7bnH7FAkHVf83ebT1C4iwFtiJPPNgStUrT9cpV2h8PKdN6RH4TFJgrRd7APPBqWA","#,
+                r#""type":"DataIntegrityProof","verificationMethod":"{did}#initialKey"}},"#,
+                r#""sourceHash":"AHcGbJ3OGSIrjVTIHFbIc2OEA25EDtMOM1uXBlw2qDQ","#,
+                r#""targetHash":"hduKs2Pj2VpUueLkvWLSR5MeSjTYgKPO02H9zrqjUKw","#,
+                r#""targetVersionId":2}}"#
+            ),
+            context = context,
+            did = REGTEST_DID,
+            grin = '\u{1f600}',
+            private = '\u{e000}',
         );
-        let reordered: Value = serde_json::from_str(&reversed).expect("the reordered text parses");
-        let reordered_hashes = update_hashes("regtest/k1/qgph7nre", &sidecar(vec![reordered]))
-            .expect("the reordered sidecar hashes");
-        assert_eq!(reordered_hashes, hashes);
+
+        // serde_json's map holds the two keys in UTF-8 order, so writing the
+        // map out as it stands does not give the canonical form.
+        assert_eq!(
+            serde_json::to_string(&keyed["patch"][0]["value"]).expect("a value serializes"),
+            "{\"\u{e000}\":1,\"\u{1f600}\":2}"
+        );
+        let hashes = update_hashes("regtest/k1/qgph7nre", &sidecar(vec![keyed]))
+            .expect("a well-formed sidecar hashes");
+        let expected: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+        assert_eq!(hashes, [expected]);
     }
 
     #[test]

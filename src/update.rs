@@ -928,28 +928,59 @@ mod tests {
         assert_eq!(keys, [hash]);
     }
 
-    /// Member order in the update's JSON text does not reach the hash.
+    /// RFC 8785 member order, not the order of the JSON text or of the parsed
+    /// map, decides the hash. The update below is written with every member
+    /// in reverse order, and its patch value carries U+E000 and U+1F600,
+    /// which UTF-8 (and so serde_json's map) orders one way and UTF-16 the
+    /// other. Its JSON Document Hash must be the SHA-256 of the canonical form
+    /// written out by hand, so a canonicalizer that kept the map's order, or
+    /// sorted by UTF-8, fails here.
     #[test]
-    fn json_document_hash_ignores_key_order() {
-        let update = sample_signed_update();
-        let Value::Object(map) = update.as_ref() else {
-            panic!("the golden update is a JSON object");
-        };
-        let reversed = format!(
-            "{{{}}}",
-            map.iter()
-                .rev()
-                .map(|(k, v)| format!(
-                    "{}:{}",
-                    serde_json::to_string(k).expect("a key serializes"),
-                    serde_json::to_string(v).expect("a value serializes")
-                ))
-                .collect::<Vec<_>>()
-                .join(",")
+    fn json_document_hash_follows_rfc8785_member_order() {
+        use sha2::Digest as _;
+
+        let text = concat!(
+            r#"{"targetVersionId":2,"#,
+            r#""targetHash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","#,
+            r#""sourceHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","#,
+            r#""proof":{"verificationMethod":"did:btcr2:x#k","type":"DataIntegrityProof","#,
+            r#""proofValue":"z1","proofPurpose":"capabilityInvocation","#,
+            r#""cryptosuite":"bip340-jcs-2025","capabilityAction":"Write","#,
+            r#""capability":"urn:zcap:root:x","@context":["https://btcr2.dev/context/v1"]},"#,
+            r#""patch":[{"value":{""#,
+            "\u{e000}",
+            r#"":1,""#,
+            "\u{1f600}",
+            r#"":2},"path":"/x","op":"add"}],"#,
+            r#""@context":["https://btcr2.dev/context/v1"]}"#
         );
-        assert_ne!(reversed, crate::jcs::canonicalize(update.as_ref()).unwrap());
-        let reparsed = Update::from_json_string(&reversed).expect("reordered text parses");
-        assert_eq!(reparsed.json_document_hash(), update.json_document_hash());
+        let canonical = concat!(
+            r#"{"@context":["https://btcr2.dev/context/v1"],"#,
+            r#""patch":[{"op":"add","path":"/x","value":{""#,
+            "\u{1f600}",
+            r#"":2,""#,
+            "\u{e000}",
+            r#"":1}}],"#,
+            r#""proof":{"@context":["https://btcr2.dev/context/v1"],"#,
+            r#""capability":"urn:zcap:root:x","capabilityAction":"Write","#,
+            r#""cryptosuite":"bip340-jcs-2025","proofPurpose":"capabilityInvocation","#,
+            r#""proofValue":"z1","type":"DataIntegrityProof","#,
+            r#""verificationMethod":"did:btcr2:x#k"},"#,
+            r#""sourceHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","#,
+            r#""targetHash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","#,
+            r#""targetVersionId":2}"#
+        );
+        let update = Update::from_json_string(text).expect("the update parses");
+
+        // The parsed map holds the two keys in UTF-8 order, so writing the
+        // map out as it stands does not give the canonical form.
+        assert_eq!(
+            serde_json::to_string(&update.as_ref()["patch"][0]["value"])
+                .expect("a value serializes"),
+            concat!(r#"{""#, "\u{e000}", r#"":1,""#, "\u{1f600}", r#"":2}"#)
+        );
+        let expected: [u8; 32] = sha2::Sha256::digest(canonical.as_bytes()).into();
+        assert_eq!(update.json_document_hash(), Sha256Hash::from(expected));
     }
 
     /// The proof is inside the hashed bytes: one changed character of the
