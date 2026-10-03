@@ -254,6 +254,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
+  feature, a number with no finite double value (such as `1e400`) in a signed
+  update, sidecar data or a DID document is refused as not I-JSON
+  (`update::Error::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
+  instead of panicking when it is hashed.
 - `SecretKey`: the `Vec<u8>` a key is parsed from and the signing keypair are
   scrubbed after use; the type documents a best-effort scrub rather than a
   guarantee.

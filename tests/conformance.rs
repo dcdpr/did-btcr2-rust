@@ -991,7 +991,7 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "* the resolver must hash the update with the [json document hashing] algorithm.",
         // Sidecar arm, by construction: every `update_lookup_table` insertion
-        // keys by `Update::hash()`, the JSON Document Hash of the wire JSON
+        // keys by `Update::json_document_hash`, the JSON Document Hash of the wire JSON
         // (`SidecarData::new`, `rebuild_lookup_table`, `push_update`), so an
         // update that does not hash to the signal bytes is absent from the
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.

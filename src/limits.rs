@@ -153,7 +153,9 @@ fn number_len(n: &Number) -> usize {
     match n.as_f64() {
         // -0.0 is written "0", like 0.0 (ryu_js formats both as "0")
         Some(f) if f.is_finite() => ryu_js::Buffer::new().format_finite(f).len(),
-        // cannot occur for a serde_json::Number; fail closed
+        // No finite double: possible only with serde_json's arbitrary_precision
+        // feature (`1e400`), and refused by every parse boundary's I-JSON check
+        // (`jcs::check_numbers`) before a document gets here. Fail closed.
         _ => usize::MAX,
     }
 }
@@ -165,7 +167,7 @@ mod tests {
     use serde_json::json;
 
     fn jcs(value: &Value) -> usize {
-        crate::jcs::canonicalize(value).len()
+        crate::jcs::canonicalize(value).unwrap().len()
     }
 
     fn edge_values() -> Vec<Value> {
@@ -253,7 +255,11 @@ mod tests {
             (json!(i64::MIN), "-9223372036854776000"),
             (json!(u64::MAX), "18446744073709552000"),
         ] {
-            assert_eq!(crate::jcs::canonicalize(&value), written, "form of {value}");
+            assert_eq!(
+                crate::jcs::canonicalize(&value).unwrap(),
+                written,
+                "form of {value}"
+            );
             assert_eq!(jcs_len(&value), written.len(), "length of {value}");
         }
     }

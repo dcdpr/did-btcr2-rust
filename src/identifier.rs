@@ -1140,7 +1140,7 @@ mod sha256_hash_serde_tests {
 
         // The canonical form and serde_json's output must be identical bytes
         // for a Sha256Hash.
-        let jcs = crate::jcs::canonicalize(&serde_json::to_value(hash).unwrap());
+        let jcs = crate::jcs::canonicalize(&serde_json::to_value(hash).unwrap()).unwrap();
         assert_eq!(jcs, format!("\"{expected}\""));
 
         let parsed: Sha256Hash = serde_json::from_str(&json).unwrap();

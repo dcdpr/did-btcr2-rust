@@ -1064,7 +1064,7 @@ mod tests {
             }
         }
         /// The golden signed update is only used as a signal source (finalize /
-        /// build_unsigned consume its `hash()`), so any valid Update works.
+        /// build_unsigned consume its `json_document_hash()`), so any valid Update works.
         fn sample_update() -> Update {
             let raw = include_str!("../fixtures/spec-form/golden-signed-update.json");
             Update::from_json_string(raw).expect("golden signed update parses")

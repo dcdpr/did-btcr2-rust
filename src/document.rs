@@ -191,6 +191,16 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
     Ok(())
 }
 
+/// The JSON Document Hash of a genesis document, a failure to canonicalize it
+/// reported as `INVALID_DID_DOCUMENT`. The document was parsed through the
+/// I-JSON check, so the failure is not expected; it is reported, not assumed
+/// away.
+fn genesis_hash(doc: &impl CanonicalHash) -> Result<Sha256Hash, Btcr2Error> {
+    doc.hash().map_err(|e| {
+        Btcr2Error::InvalidDidDocument(format!("the genesis document is not I-JSON: {e}"))
+    })
+}
+
 /// Refuse an initial document past the document bounds
 /// ([`limits::check_document`]). Resolution and x1 creation both call this on
 /// the same post-substitution document, so creation never returns a DID that
@@ -795,8 +805,8 @@ pub struct SidecarData {
 
     /// Built eagerly at the parse boundary; NOT part of the wire form.
     /// O(1) lookup on the resolver hot path (`update_lookup_table.get(&hash)`);
-    /// built once per resolution. Keyed by `Update::hash()` (JCS + SHA-256 of
-    /// the full signed update — canonical_hash.rs / update.rs).
+    /// built once per resolution. Keyed by `Update::json_document_hash` (JCS +
+    /// SHA-256 of the full signed update, computed when the update is parsed).
     pub(crate) update_lookup_table: HashMap<Sha256Hash, Update>,
 
     /// Legacy in-memory initial document used by the `x`-HRP
@@ -897,7 +907,10 @@ impl SidecarData {
         cas_updates: Option<Vec<Value>>,
         smt_proofs: Option<Vec<Value>>,
     ) -> Self {
-        let update_lookup_table = updates.iter().map(|u| (u.hash(), u.clone())).collect();
+        let update_lookup_table = updates
+            .iter()
+            .map(|u| (u.json_document_hash(), u.clone()))
+            .collect();
         Self {
             genesis_document,
             updates,
@@ -923,19 +936,27 @@ impl SidecarData {
     /// Rebuild the lookup table from `self.updates`. Call after constructing via
     /// `serde_json::from_value::<SidecarData>` directly (which skips the table).
     pub fn rebuild_lookup_table(&mut self) {
-        self.update_lookup_table = self.updates.iter().map(|u| (u.hash(), u.clone())).collect();
+        self.update_lookup_table = self
+            .updates
+            .iter()
+            .map(|u| (u.json_document_hash(), u.clone()))
+            .collect();
     }
 
     /// Append a signed update to the sidecar and rebuild the lookup table.
     ///
     /// This method is dedup-on-hash by design: it skips the append if an update
-    /// with the same `Update::hash()` is already present (the resolver
-    /// collapses dupes, but a clean file is preferred). It preserves
+    /// with the same [`Update::json_document_hash`] is already present (the
+    /// resolver collapses dupes, but a clean file is preferred). It preserves
     /// `genesis_document` (and the other wire fields) untouched, so the CLI — a
     /// separate crate that cannot reach the `pub(crate)` wire fields — can
     /// accumulate the update chain without dropping an external DID's genesis.
     pub fn push_update(&mut self, update: Update) {
-        if self.updates.iter().any(|u| u.hash() == update.hash()) {
+        if self
+            .updates
+            .iter()
+            .any(|u| u.json_document_hash() == update.json_document_hash())
+        {
             return;
         }
         self.updates.push(update);
@@ -1100,7 +1121,9 @@ impl Document {
         patch: &Patch,
         target_version_id: NonZeroU64,
     ) -> Result<(UnsecuredUpdate, Sha256Hash, Sha256Hash), Btcr2Error> {
-        let source_hash = self.hash();
+        let source_hash = self.hash().map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!("the source document is not I-JSON: {e}"))
+        })?;
 
         // Apply the patch to a clone so `self` is left untouched. The resolver's
         // apply_update applies the identical call (the same bounded helper) to
@@ -1121,7 +1144,10 @@ impl Document {
                     conformance_cause(&e)
                 ))
             })?
-            .hash();
+            .hash()
+            .map_err(|e| {
+                Btcr2Error::InvalidDidUpdate(format!("the patched document is not I-JSON: {e}"))
+            })?;
 
         let unsigned =
             UnsecuredUpdate::construct(patch, source_hash, target_hash, target_version_id);
@@ -1405,7 +1431,7 @@ impl InitialDocument {
         version: Option<DidVersion>,
         network: Option<Network>,
     ) -> Result<(Did, Self), Error> {
-        let hash = doc.hash();
+        let hash = genesis_hash(&doc)?;
 
         let id_type = IdType::External(hash);
 
@@ -1514,7 +1540,7 @@ impl InitialDocument {
             // errors (no unwrap); the network is this DID's own.
             let intermediate =
                 IntermediateDocument::from_json_value(genesis.clone(), did.components().network())?;
-            if intermediate.hash() != hash {
+            if genesis_hash(&intermediate)? != hash {
                 return Err(Btcr2Error::InvalidDid(
                     "sidecar genesisDocument does not match the DID's genesis hash: the \
                      document's JCS SHA-256 differs from the hash committed in the identifier"
@@ -1552,7 +1578,7 @@ impl InitialDocument {
         let intermediate_doc = IntermediateDocument::from_initial(self)?;
 
         // Canonicalize the JSON doc to get a hash
-        let hash_bytes = intermediate_doc.hash();
+        let hash_bytes = genesis_hash(&intermediate_doc)?;
 
         if hash_bytes != hash {
             Err(Btcr2Error::InvalidDid(
@@ -1709,7 +1735,10 @@ impl InitialDocument {
             fields,
             json_data: patched,
         };
-        if candidate.hash() != update.target_hash {
+        let candidate_hash = candidate.hash().map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!("the updated document is not I-JSON: {e}"))
+        })?;
+        if candidate_hash != update.target_hash {
             return Err(Btcr2Error::InvalidDidUpdate(
                 "Hash of updated document does not match target hash".into(),
             ));
@@ -2072,7 +2101,7 @@ mod tests {
 
     // This helper reads the legacy fixture `resolutionOptions.json`, which keys
     // its `signalsMetadata` by txid. The spec-form resolver keys its
-    // sidecar lookup by the JSON Document Hash of each update (`Update::hash()`),
+    // sidecar lookup by the JSON Document Hash of each update (`Update::json_document_hash`),
     // which equals the OP_RETURN beacon-signal bytes — so the txid key is
     // discarded here and the update payloads are collected into a
     // `SidecarData` whose `update_lookup_table` is built by `SidecarData::new`.
@@ -2287,7 +2316,7 @@ mod tests {
         let genesis = genesis_with_placeholder_in_an_endpoint();
         let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
             .expect("the genesis document is structurally valid");
-        let shipped_hash = intermediate.hash();
+        let shipped_hash = intermediate.hash().unwrap();
         let (did, created) =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
                 .expect("the genesis document mints an x1 DID");
@@ -2322,7 +2351,7 @@ mod tests {
             "create and resolve build the same initial document from one genesis document"
         );
         assert_ne!(
-            resolved.hash(),
+            resolved.hash().unwrap(),
             shipped_hash,
             "the initial document is not the genesis document: its hash is what the first \
              update's sourceHash names"
@@ -2381,7 +2410,7 @@ mod tests {
         let mut relayed = genesis;
         relayed["n"] = json!(9_007_199_254_740_993u64);
         assert_eq!(
-            crate::jcs::hash(&relayed),
+            crate::jcs::hash(&relayed).unwrap(),
             did.hash_unchecked(),
             "2^53 + 1 canonicalizes as 2^53, so the relayed copy matches the genesis bytes"
         );
@@ -2456,6 +2485,7 @@ mod tests {
         let mut wrong_bytes = *IntermediateDocument::from_initial(&initial)
             .expect("the initial document reverses to its genesis document")
             .hash()
+            .unwrap()
             .as_bytes();
         wrong_bytes[0] ^= 0xff;
         let wrong = Sha256Hash::from(wrong_bytes);
@@ -2513,12 +2543,12 @@ mod tests {
                 IntermediateDocument::from_json_value(genesis, did.components().network())
                     .unwrap_or_else(|e| panic!("{id}: genesisDocument parses: {e}"));
             assert_eq!(
-                intermediate.hash(),
+                intermediate.hash().unwrap(),
                 did.hash_unchecked(),
                 "{id}: as-shipped genesis hashes to the DID's genesis bytes"
             );
             assert_ne!(
-                intermediate.hash(),
+                intermediate.hash().unwrap(),
                 first_update.source_hash,
                 "{id}: sourceHash is NOT the hash of the as-shipped genesis document"
             );
@@ -2527,7 +2557,7 @@ mod tests {
                 .into_initial(&did)
                 .unwrap_or_else(|e| panic!("{id}: into_initial succeeds: {e}"));
             assert_eq!(
-                initial.hash(),
+                initial.hash().unwrap(),
                 first_update.source_hash,
                 "{id}: sourceHash is the hash AFTER did:btcr2:_ -> DID substitution"
             );
@@ -2589,7 +2619,7 @@ mod tests {
         let did: Did = DidComponents::new(
             DidVersion::One,
             Network::Regtest,
-            IdType::External(intermediate.expect("parsed above").hash()),
+            IdType::External(intermediate.expect("parsed above").hash().unwrap()),
         )
         .expect("regtest is a valid network")
         .try_into()
@@ -2688,7 +2718,7 @@ mod tests {
         DidComponents::new(
             DidVersion::default(),
             Network::Regtest,
-            IdType::External(intermediate.hash()),
+            IdType::External(intermediate.hash().unwrap()),
         )
         .expect("regtest is a valid network")
         .try_into()
@@ -2995,7 +3025,7 @@ mod tests {
             "../test-suite/regtest/k1/qgph7nre/update/input.json"
         ))
         .unwrap();
-        assert_eq!(result.document.hash(), target_doc.hash());
+        assert_eq!(result.document.hash().unwrap(), target_doc.hash().unwrap());
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -3135,7 +3165,7 @@ mod tests {
         // External genesisBytes encoded in the DID — the identity round-trip.
         let rebuilt = IntermediateDocument::from_initial(&initial_doc)
             .expect("the initial document reverses to its genesis document");
-        assert_eq!(rebuilt.hash(), did.hash_unchecked());
+        assert_eq!(rebuilt.hash().unwrap(), did.hash_unchecked());
     }
 
     /// Smoke: the empty spec-form fixture deserializes into
@@ -3183,17 +3213,18 @@ mod tests {
             "lookup table must have one entry per update on the public serde path"
         );
 
-        // Keys are exactly { update.hash() } and a known-update lookup hits
+        // Keys are exactly { update.json_document_hash() } and a known-update lookup hits
         // (would NOT raise MISSING_UPDATE_DATA).
         for update in &data.updates {
             assert!(
-                data.update_lookup_table.contains_key(&update.hash()),
-                "table must be keyed by Update::hash()"
+                data.update_lookup_table
+                    .contains_key(&update.json_document_hash()),
+                "table must be keyed by Update::json_document_hash"
             );
         }
         assert!(
             data.update_lookup_table
-                .contains_key(&data.updates[0].hash()),
+                .contains_key(&data.updates[0].json_document_hash()),
             "a beacon-signal lookup on a supplied update must hit"
         );
     }
@@ -3230,7 +3261,7 @@ mod tests {
 
     /// The emit half of the round-trip (roadmap criterion #5, core half): a
     /// `SidecarData` built in memory serializes to spec wire JSON and re-parses
-    /// equal. Updates match by [`Update::hash()`] (they have no `PartialEq`).
+    /// equal. Updates match by [`Update::json_document_hash`] (they have no `PartialEq`).
     /// Also pins that `targetVersionId` stays an unquoted JSON *number* (D-7a) —
     /// so a future "clean up to typed serialize" refactor cannot silently quote
     /// it — and that no non-wire field ever leaks.
@@ -3273,14 +3304,20 @@ mod tests {
         // lookup table is rebuilt on the parse boundary.
         let back = SidecarData::from_json_value(v).expect("emitted wire re-parses");
         assert_eq!(back.updates.len(), 1);
-        assert_eq!(back.updates[0].hash(), update.hash());
-        assert!(back.update_lookup_table.contains_key(&update.hash()));
+        assert_eq!(
+            back.updates[0].json_document_hash(),
+            update.json_document_hash()
+        );
+        assert!(
+            back.update_lookup_table
+                .contains_key(&update.json_document_hash())
+        );
     }
 
     /// `push_update` preserves an existing `genesisDocument` while appending an
     /// update (the merge invariant), and the merged `SidecarData` emits the
     /// genesis + both updates and re-parses equal. Genesis is a plain `Value`
-    /// (compared by `==`); updates compare by [`Update::hash()`].
+    /// (compared by `==`); updates compare by [`Update::json_document_hash`].
     #[test]
     fn push_update_preserves_genesis() {
         let (u1, u2) = two_fixture_updates();
@@ -3295,15 +3332,15 @@ mod tests {
         // Append kept genesis and produced [u1, u2].
         assert_eq!(sc.updates.len(), 2);
         assert_eq!(sc.genesis_document, Some(genesis_value.clone()));
-        assert_eq!(sc.updates[0].hash(), u1.hash());
-        assert_eq!(sc.updates[1].hash(), u2.hash());
+        assert_eq!(sc.updates[0].json_document_hash(), u1.json_document_hash());
+        assert_eq!(sc.updates[1].json_document_hash(), u2.json_document_hash());
 
         // Dedup-on-hash: re-pushing an already-present update is a no-op.
         sc.push_update(u1.clone());
         assert_eq!(
             sc.updates.len(),
             2,
-            "push_update must dedup on Update::hash()"
+            "push_update must dedup on Update::json_document_hash"
         );
 
         // Emit carries the genesis and both updates.
@@ -3319,8 +3356,14 @@ mod tests {
         let back = SidecarData::from_json_value(v).expect("merged wire re-parses");
         assert_eq!(back.updates.len(), 2);
         assert_eq!(back.genesis_document, Some(genesis_value));
-        assert!(back.update_lookup_table.contains_key(&u1.hash()));
-        assert!(back.update_lookup_table.contains_key(&u2.hash()));
+        assert!(
+            back.update_lookup_table
+                .contains_key(&u1.json_document_hash())
+        );
+        assert!(
+            back.update_lookup_table
+                .contains_key(&u2.json_document_hash())
+        );
     }
 
     /// DocumentMetadata.version_id round-trips
@@ -3349,7 +3392,8 @@ mod tests {
         );
         let jcs = crate::jcs::canonicalize(
             &serde_json::to_value(&meta).expect("DocumentMetadata serializes"),
-        );
+        )
+        .expect("DocumentMetadata canonicalizes");
         assert!(
             jcs.contains(r#""versionId":"5""#),
             "expected ASCII string `\"5\"`, got: {jcs}"
@@ -3525,7 +3569,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("the produced update must apply cleanly to the prior document");
         assert_eq!(
-            applied.hash(),
+            applied.hash().unwrap(),
             update.target_hash,
             "the applied document hash must equal the constructed targetHash"
         );
@@ -3568,7 +3612,7 @@ mod tests {
             "applying the deactivate update must set deactivated == true"
         );
         assert_eq!(
-            applied.hash(),
+            applied.hash().unwrap(),
             update.target_hash,
             "the applied document hash must equal the constructed targetHash"
         );
@@ -3731,7 +3775,7 @@ mod tests {
     /// to the UPDATED document, not the genesis one).
     ///
     /// SELF-REFERENTIAL INTEROP CAVEAT: both the produced OP_RETURN push and the
-    /// sidecar `update_lookup_table` key derive from the SAME `Update::hash()`,
+    /// sidecar `update_lookup_table` key derive from the SAME `Update::json_document_hash`,
     /// so this proves INTERNAL consistency of the JSON-Document-Hash plumbing —
     /// it does NOT exercise any foreign/external test vector and therefore does
     /// NOT prove cross-implementation interop of the "JSON Document Hash"
@@ -3774,7 +3818,7 @@ mod tests {
             1_700_000_000,
         );
 
-        // Sidecar holds the update; its lookup table is keyed by update.hash().
+        // Sidecar holds the update; its lookup table is keyed by update.json_document_hash().
         let sidecar = SidecarData::new(None, vec![update.clone()], None, None);
         let resolution_options = ResolutionOptions {
             sidecar_data: Some(sidecar),
@@ -4242,7 +4286,8 @@ mod tests {
         target_hash: Sha256Hash,
     ) -> Update {
         let version = NonZeroU64::new(2).expect("2 is non-zero");
-        let unsigned = UnsecuredUpdate::construct(patch, initial.hash(), target_hash, version);
+        let unsigned =
+            UnsecuredUpdate::construct(patch, initial.hash().unwrap(), target_hash, version);
 
         let capability = derive_root_capability(initial.fields.id.clone());
         let inner = ProofInner {
@@ -4323,11 +4368,12 @@ mod tests {
             .expect("the id-change patch applies to the genesis json");
         let target_hash = Document::from_json_value(target_value)
             .expect("the re-identified document still parses as conformant")
-            .hash();
+            .hash()
+            .unwrap();
         let update = sign_update_by_hand(&initial, &vm_id, &id_change_patch, target_hash);
 
         let mut target = initial.clone();
-        let before = target.hash();
+        let before = target.hash().unwrap();
         let err = target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that changes the document id must be rejected on apply");
@@ -4336,7 +4382,11 @@ mod tests {
             detail.contains("may not change the DID document id"),
             "unexpected detail: {detail}"
         );
-        assert_eq!(target.hash(), before, "a rejected update must not mutate");
+        assert_eq!(
+            target.hash().unwrap(),
+            before,
+            "a rejected update must not mutate"
+        );
     }
 
     /// resolve.md:222 — an id rewritten to a DID-Core-valid but non-bech32
@@ -4352,10 +4402,11 @@ mod tests {
 
         // The re-identified document does not parse, so there is no real target
         // hash; the id check runs before the target-hash check, so any hash will do.
-        let update = sign_update_by_hand(&initial, &vm_id, &id_change_patch, initial.hash());
+        let update =
+            sign_update_by_hand(&initial, &vm_id, &id_change_patch, initial.hash().unwrap());
 
         let mut target = initial.clone();
-        let before = target.hash();
+        let before = target.hash().unwrap();
         let err = target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that changes the document id must be rejected on apply");
@@ -4369,7 +4420,11 @@ mod tests {
             !detail.contains("non-conformant"),
             "unexpected detail: {detail}"
         );
-        assert_eq!(target.hash(), before, "a rejected update must not mutate");
+        assert_eq!(
+            target.hash().unwrap(),
+            before,
+            "a rejected update must not mutate"
+        );
     }
 
     /// update.md:86 — a vm_id present in verificationMethod but absent from
@@ -4540,7 +4595,7 @@ mod tests {
         target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("an update identified by an embedded capabilityInvocation object applies");
-        assert_eq!(target.hash(), update.target_hash);
+        assert_eq!(target.hash().unwrap(), update.target_hash);
     }
 
     /// update.md "Construct BTCR2 Signed Update": an embedded
@@ -4645,7 +4700,7 @@ mod tests {
         target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("an absolute proof verificationMethod matches a relative document entry");
-        assert_eq!(target.hash(), update.target_hash);
+        assert_eq!(target.hash().unwrap(), update.target_hash);
     }
 
     /// update.md: the construction side applies the same relative-URL
@@ -4803,7 +4858,7 @@ mod tests {
         target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("an update applies over a document carrying foreign embedded methods");
-        assert_eq!(target.hash(), update.target_hash);
+        assert_eq!(target.hash().unwrap(), update.target_hash);
     }
 
     /// DID Core 1.1 §5.2: the top-level `verificationMethod` array may carry
@@ -4858,7 +4913,7 @@ mod tests {
         target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("an update applies over a document carrying foreign top-level methods");
-        assert_eq!(target.hash(), update.target_hash);
+        assert_eq!(target.hash().unwrap(), update.target_hash);
     }
 
     /// resolve.md "Check update.proof": when the `capabilityInvocation` entry
@@ -5161,7 +5216,8 @@ mod tests {
         target_hash: Sha256Hash,
         version: NonZeroU64,
     ) -> Update {
-        let unsigned = UnsecuredUpdate::construct(patch, initial.hash(), target_hash, version);
+        let unsigned =
+            UnsecuredUpdate::construct(patch, initial.hash().unwrap(), target_hash, version);
         let capability = derive_root_capability(initial.fields.id.clone());
         let inner = ProofInner {
             id: None,
@@ -5238,7 +5294,7 @@ mod tests {
         let mut target_value = initial.as_ref().clone();
         json_patch::patch(&mut target_value, &retype_patch)
             .expect("the retype patch applies to the genesis json");
-        let target_hash = RawDocument(target_value).hash();
+        let target_hash = RawDocument(target_value).hash().unwrap();
         let update = hand_signed_update(&initial, &vm_id, &retype_patch, target_hash, version);
 
         let mut target = initial.clone();
@@ -5250,8 +5306,8 @@ mod tests {
             "got: {err:?}"
         );
         assert_eq!(
-            target.hash(),
-            initial.hash(),
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
             "a rejected update leaves the document unchanged"
         );
     }
@@ -5281,7 +5337,13 @@ mod tests {
 
         // Apply path: the proof is valid and the patch fails before the
         // target hash is compared, so any target hash will do.
-        let update = hand_signed_update(&initial, &vm_id, &remove_patch, initial.hash(), version);
+        let update = hand_signed_update(
+            &initial,
+            &vm_id,
+            &remove_patch,
+            initial.hash().unwrap(),
+            version,
+        );
         let mut target = initial.clone();
         let err = target
             .apply_update(&update, &AnnouncingBlock::fixed())
@@ -5291,8 +5353,8 @@ mod tests {
             "got: {err:?}"
         );
         assert_eq!(
-            target.hash(),
-            initial.hash(),
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
             "a rejected update leaves the document unchanged"
         );
     }
@@ -5541,7 +5603,7 @@ mod tests {
     #[test]
     fn update_does_not_mutate_self() {
         let (_did, vm_id, _initial, document) = source_documents();
-        let before = document.hash();
+        let before = document.hash().unwrap();
         let patch = benign_patch(&vm_id);
         let version = NonZeroU64::new(2).expect("2 is non-zero");
 
@@ -5549,7 +5611,7 @@ mod tests {
             .construct_signed_update(patch, version, &vm_id, source_secret_key())
             .expect("construction must succeed");
         assert_eq!(
-            document.hash(),
+            document.hash().unwrap(),
             before,
             "construct_signed_update must not mutate the source document"
         );
@@ -5874,6 +5936,28 @@ mod tests {
             let mut json = valid_resolved_doc_json();
             json["service"][0]["extra"] = json!({ "nested": [n.clone()] });
             Document::from_json_value(json).unwrap_or_else(|e| panic!("{n} is I-JSON: {e}"));
+        }
+    }
+
+    /// `1e400` has no finite double: refused by serde_json under default
+    /// features, and by the document parse when serde_json's
+    /// `arbitrary_precision` feature lets the text through. An error either
+    /// way, never a panic.
+    #[test]
+    fn a_document_holding_a_number_with_no_finite_double_is_refused() {
+        let mut json = valid_resolved_doc_json();
+        json["service"][0]["extra"] = json!("@@VALUE@@");
+        let text = serde_json::to_string(&json)
+            .expect("a document serializes")
+            .replace("\"@@VALUE@@\"", "1e400");
+        match Document::from_json_string(&text) {
+            Err(Error::JsonParse(e)) => {
+                assert!(e.to_string().contains("number out of range"), "{e}");
+            }
+            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+                assert!(detail.contains("no finite IEEE 754 double"), "{detail}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
 
@@ -6363,7 +6447,7 @@ mod tests {
             let mut target = InitialDocument::from_did(&did, &ResolutionOptions::default())
                 .expect("key DID regenerates its initial document");
             target.apply_update(&update, &block).expect(what);
-            assert_eq!(target.hash(), update.target_hash, "{what}");
+            assert_eq!(target.hash().unwrap(), update.target_hash, "{what}");
         }
     }
 
@@ -6378,7 +6462,7 @@ mod tests {
 
         let unsigned = UnsecuredUpdate::construct(
             &benign_patch(&vm_id),
-            document.hash(),
+            document.hash().unwrap(),
             Sha256Hash::from([0xAB; 32]),
             version,
         );
@@ -6435,7 +6519,7 @@ mod tests {
         let version = NonZeroU64::new(2).expect("2 is non-zero");
         let unsigned = UnsecuredUpdate::construct(
             patch,
-            document.hash(),
+            document.hash().unwrap(),
             Sha256Hash::from([0xAB; 32]),
             version,
         );
@@ -6535,7 +6619,7 @@ mod tests {
         applied
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("a bounded patch applies");
-        assert_eq!(applied.hash(), update.target_hash);
+        assert_eq!(applied.hash().unwrap(), update.target_hash);
         let size = crate::limits::jcs_len(applied.as_ref());
         assert!(
             size > 100_000 && size < crate::limits::MAX_DOCUMENT_BYTES,

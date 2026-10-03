@@ -27,10 +27,24 @@ pub enum Error {
          requires of every number it canonicalizes"
     )]
     InexactInteger(Number),
+
+    /// A number with no finite double value, such as `1e400`. A
+    /// `serde_json::Value` holds one only when serde_json's
+    /// `arbitrary_precision` feature is on, which any crate in a dependency
+    /// graph can enable.
+    #[error("the number {0} has no finite IEEE 754 double value")]
+    NotFinite(Number),
+
+    /// The canonicalizer refused the value. It refuses only a non-finite
+    /// number or a non-string object key; a value that passed
+    /// [`check_numbers`] holds neither.
+    #[error("the value has no RFC 8785 canonical form: {0}")]
+    Canonicalize(serde_json::Error),
 }
 
 /// Refuse a value RFC 8785 cannot canonicalize faithfully: one holding, at any
-/// depth, an integer that no IEEE 754 double holds exactly.
+/// depth, an integer that no IEEE 754 double holds exactly, or a number with
+/// no finite double value at all.
 ///
 /// RFC 8785 §3.1 requires the data to be serialized to be adapted for I-JSON
 /// (RFC 7493): "JSON number data MUST be expressible as IEEE 754
@@ -47,6 +61,14 @@ pub enum Error {
 /// names, the other I-JSON rule §3.1 names, are not detected here: serde_json
 /// keeps the last one.
 ///
+/// serde_json's `arbitrary_precision` feature, which this crate does not
+/// enable but a dependent can, changes what a `Value` holds: a number keeps
+/// its text. A literal with no finite double, such as `1e400`, then parses,
+/// and is refused here. A decimal literal stays text too, so under that
+/// feature two decimal literals that round to the same double still share a
+/// canonical form while their parsed values differ; this check does not catch
+/// that case.
+///
 /// The walk uses an explicit stack, like the size walker in [`crate::limits`],
 /// because the nesting depth is chosen by whoever wrote the value.
 pub(crate) fn check_numbers(value: &Value) -> Result<(), Error> {
@@ -62,7 +84,8 @@ pub(crate) fn check_numbers(value: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-/// `Ok` unless `n` is an integer the nearest double differs from.
+/// `Ok` unless `n` is an integer the nearest double differs from, or has no
+/// finite double value.
 fn check_number(n: &Number) -> Result<(), Error> {
     let exact = if let Some(u) = n.as_u64() {
         // u64::MAX rounds up to 2^64, which the cast to u128 keeps, so it
@@ -71,8 +94,13 @@ fn check_number(n: &Number) -> Result<(), Error> {
     } else if let Some(i) = n.as_i64() {
         (i as f64) as i128 == i128::from(i)
     } else {
-        // Not an integer serde_json holds as one: already a double.
-        true
+        // Not an integer serde_json holds as one. With default features it is
+        // a finite double already; with `arbitrary_precision` it is text, and
+        // `as_f64` is `None` when that text overflows a double.
+        return match n.as_f64() {
+            Some(f) if f.is_finite() => Ok(()),
+            _ => Err(Error::NotFinite(n.clone())),
+        };
     };
     if exact {
         Ok(())
@@ -82,19 +110,19 @@ fn check_number(n: &Number) -> Result<(), Error> {
 }
 
 /// The RFC 8785 canonical form of `value`.
-pub(crate) fn canonicalize(value: &Value) -> String {
-    // serde_jcs fails only on a non-finite number or a non-string object key;
-    // a serde_json::Value can hold neither.
-    serde_jcs::to_string(value).expect(
-        "a serde_json::Value has only finite numbers and string keys, the only inputs serde_jcs rejects",
-    )
+///
+/// Fails only on a number with no finite double value, which needs serde_json's
+/// `arbitrary_precision` feature to be held in a `Value` at all, and which
+/// [`check_numbers`] refuses at every parse boundary first.
+pub(crate) fn canonicalize(value: &Value) -> Result<String, Error> {
+    serde_jcs::to_string(value).map_err(Error::Canonicalize)
 }
 
 /// SHA-256 over the UTF-8 bytes of [`canonicalize`]`(value)`: the JSON
-/// Document Hashing algorithm.
-pub(crate) fn hash(value: &Value) -> Sha256Hash {
-    let digest: [u8; 32] = Sha256::digest(canonicalize(value).as_bytes()).into();
-    Sha256Hash::from(digest)
+/// Document Hashing algorithm. Fails when [`canonicalize`] does.
+pub(crate) fn hash(value: &Value) -> Result<Sha256Hash, Error> {
+    let digest: [u8; 32] = Sha256::digest(canonicalize(value)?.as_bytes()).into();
+    Ok(Sha256Hash::from(digest))
 }
 
 #[cfg(test)]
@@ -105,10 +133,10 @@ mod tests {
     #[test]
     fn canonicalize_sorts_keys_and_hash_is_sha256_of_it() {
         let value = json!({"b": 1, "a": 2});
-        assert_eq!(canonicalize(&value), r#"{"a":2,"b":1}"#);
+        assert_eq!(canonicalize(&value).unwrap(), r#"{"a":2,"b":1}"#);
 
         let expected: [u8; 32] = Sha256::digest(br#"{"a":2,"b":1}"#).into();
-        assert_eq!(hash(&value), Sha256Hash::from(expected));
+        assert_eq!(hash(&value).unwrap(), Sha256Hash::from(expected));
     }
 
     /// The input/output pairs of the RFC 8785 reference implementation
@@ -149,7 +177,7 @@ mod tests {
         ];
         for (name, input, output) in VECTORS {
             let value: Value = serde_json::from_str(input).unwrap();
-            assert_eq!(canonicalize(&value), output, "{name}");
+            assert_eq!(canonicalize(&value).unwrap(), output, "{name}");
         }
     }
 
@@ -184,12 +212,37 @@ mod tests {
         ];
         for (bits, expected) in ROWS {
             let value = Value::from(f64::from_bits(bits));
-            assert_eq!(canonicalize(&value), expected, "bits {bits:#018x}");
+            assert_eq!(canonicalize(&value).unwrap(), expected, "bits {bits:#018x}");
         }
+        // The NaN and Infinity rows, for which RFC 8785 requires an error, are
+        // covered by `a_number_with_no_finite_double_is_refused_in_every_build`.
+    }
 
-        // The NaN and Infinity rows, for which RFC 8785 requires an error,
-        // cannot be built: a Value holds no non-finite number, which is why
-        // the `expect` in `canonicalize` is unreachable.
+    /// RFC 8785 requires an error for a number with no finite double. JSON
+    /// text cannot spell NaN or Infinity, but it can spell `1e400`. Under
+    /// default features serde_json refuses that literal itself. With its
+    /// `arbitrary_precision` feature, which any crate in a dependency graph
+    /// can enable, the literal parses: then [`check_numbers`] refuses it, and
+    /// [`canonicalize`] and [`hash`] report an error rather than panic. The
+    /// test asserts whichever applies to the build it runs in.
+    #[test]
+    fn a_number_with_no_finite_double_is_refused_in_every_build() {
+        for text in ["1e400", "-1e400", r#"{"a":[1,1e999]}"#] {
+            match serde_json::from_str::<Value>(text) {
+                Err(e) => assert!(e.to_string().contains("number out of range"), "{text}: {e}"),
+                Ok(value) => {
+                    assert!(
+                        matches!(check_numbers(&value), Err(Error::NotFinite(_))),
+                        "{text}"
+                    );
+                    assert!(
+                        matches!(canonicalize(&value), Err(Error::Canonicalize(_))),
+                        "{text}"
+                    );
+                    assert!(hash(&value).is_err(), "{text}");
+                }
+            }
+        }
         for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(serde_json::Number::from_f64(x).is_none(), "{x}");
         }
@@ -243,7 +296,7 @@ mod tests {
         ];
         for (input, expected) in rows {
             let value: Value = serde_json::from_str(input).unwrap();
-            assert_eq!(canonicalize(&value), expected, "{input}");
+            assert_eq!(canonicalize(&value).unwrap(), expected, "{input}");
         }
     }
 
@@ -255,7 +308,7 @@ mod tests {
         let input = "[9007199254740993,-9007199254740993,9999999999999999999,18446744073709551615,-9223372036854775808]";
         let value: Value = serde_json::from_str(input).unwrap();
         assert_eq!(
-            canonicalize(&value),
+            canonicalize(&value).unwrap(),
             "[9007199254740992,-9007199254740992,10000000000000000000,18446744073709552000,-9223372036854776000]"
         );
     }
@@ -275,7 +328,9 @@ mod tests {
         ] {
             let value: Value = serde_json::from_str(text).unwrap();
             let err = check_numbers(&value).expect_err(text);
-            let Error::InexactInteger(n) = &err;
+            let Error::InexactInteger(n) = &err else {
+                panic!("{text}: expected InexactInteger, got {err:?}");
+            };
             let digits = n.to_string();
             assert!(
                 text.contains(&digits),
@@ -315,20 +370,25 @@ mod tests {
         }
     }
 
-    /// The extremes a Value can hold canonicalize without reaching the
-    /// `expect`: the largest and smallest finite doubles and a name using
-    /// every escape class.
+    /// The extremes a default-feature Value can hold canonicalize: the largest
+    /// and smallest finite doubles and a name using every escape class.
     #[test]
     fn canonicalize_accepts_every_finite_extreme_and_escape_class() {
-        assert_eq!(canonicalize(&json!(f64::MAX)), "1.7976931348623157e+308");
-        assert_eq!(canonicalize(&json!(-f64::MAX)), "-1.7976931348623157e+308");
-        assert_eq!(canonicalize(&json!(5e-324)), "5e-324");
+        assert_eq!(
+            canonicalize(&json!(f64::MAX)).unwrap(),
+            "1.7976931348623157e+308"
+        );
+        assert_eq!(
+            canonicalize(&json!(-f64::MAX)).unwrap(),
+            "-1.7976931348623157e+308"
+        );
+        assert_eq!(canonicalize(&json!(5e-324)).unwrap(), "5e-324");
 
         let key = "\"\\\u{8}\u{c}\n\r\t\u{1}\u{1f}/\u{7f}";
         let mut object = serde_json::Map::new();
         object.insert(key.to_owned(), json!(1));
         let expected = concat!(r#"{"\"\\\b\f\n\r\t\u0001\u001f/"#, "\u{7f}", r#"":1}"#);
-        assert_eq!(canonicalize(&Value::Object(object)), expected);
+        assert_eq!(canonicalize(&Value::Object(object)).unwrap(), expected);
     }
 
     use std::path::{Path, PathBuf};
