@@ -29,12 +29,17 @@ pub enum Error {
         /// The limit, [`crate::limits::MAX_PATCH_OPERATIONS`].
         limit: usize,
     },
+
+    /// The update is not I-JSON, so RFC 8785 cannot canonicalize it
+    /// faithfully (RFC 8785 §3.1 and §5).
+    #[error("the update is not I-JSON: {0}")]
+    NotIJson(crate::jcs::Error),
 }
 
 /// Direct callers of the update parser (library users, chain-capture) get the
-/// spec error code for an update this crate refuses to parse on a limit.
-/// Inside a sidecar the sidecar deserializer reports any malformed update, an
-/// oversized one included, as a sidecar that does not parse.
+/// spec error code for an update this crate refuses to parse on a limit or
+/// because it is not I-JSON. Inside a sidecar the sidecar deserializer reports
+/// any malformed update, these included, as a sidecar that does not parse.
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
@@ -42,6 +47,7 @@ impl crate::error::ProblemDetails for Error {
                 format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
             )
             .details(),
+            Error::NotIJson(_) => Btcr2Error::InvalidDidUpdate(self.to_string()).details(),
             Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
                 None
             }
@@ -122,6 +128,13 @@ impl Update {
                 limit: crate::limits::MAX_PATCH_OPERATIONS,
             });
         }
+        // RFC 8785 §5: verify the update is I-JSON before acting on it. Its
+        // hash, its proof and the targetHash comparison all run on the
+        // canonical form, which writes an integer no double holds as the
+        // nearest double; the patch would still carry the exact integer into
+        // the resolved document, where no signature covers it. The walk covers
+        // every member: patch values, targetVersionId and the proof alike.
+        crate::jcs::check_numbers(&json).map_err(Error::NotIJson)?;
         // TODO: Check whether "proof" and "path" exists as a key.
         // TODO: Remove these clones
         let proof = serde_json::from_value(json["proof"].clone())?;
@@ -972,9 +985,15 @@ mod tests {
         }
     }
 
-    /// Both `update` cases of the cross-implementation inputs are signed
-    /// updates the core parses, and they are the two deterministic goldens the
-    /// document tests mint and verify.
+    /// The cross-implementation case whose signed update holds 2^53 + 1, an
+    /// integer no IEEE 754 double holds.
+    const NOT_I_JSON_CASE: &str = "signed-update-with-non-ascii-and-prefix-keys";
+
+    /// The `update` cases of the cross-implementation inputs are the two
+    /// deterministic goldens the document tests mint and verify. The spec-form
+    /// golden parses. The other holds 2^53 + 1 and is refused at the parse
+    /// boundary as not I-JSON (RFC 8785 §3.1, §5); with 2^53 in its place it
+    /// parses.
     #[test]
     fn js_crosscheck_inputs_parse_as_updates() {
         let inputs = js_crosscheck_inputs();
@@ -988,10 +1007,24 @@ mod tests {
             let name = case["name"].as_str().expect("every case has a name");
             update_files.push(case["file"].as_str().expect("an update case names a file"));
             let value = js_crosscheck_case_value(case);
-            assert!(
-                Update::from_json_value(value).is_ok(),
-                "case {name} parses as a signed update"
-            );
+            if name == NOT_I_JSON_CASE {
+                assert!(
+                    matches!(
+                        Update::from_json_value(value.clone()),
+                        Err(Error::NotIJson(_))
+                    ),
+                    "case {name} is refused as not I-JSON"
+                );
+                assert!(
+                    Update::from_json_value(with_nearest_double(value)).is_ok(),
+                    "case {name} parses with 2^53 in place of 2^53 + 1"
+                );
+            } else {
+                assert!(
+                    Update::from_json_value(value).is_ok(),
+                    "case {name} parses as a signed update"
+                );
+            }
         }
         assert_eq!(
             update_files,
@@ -1000,6 +1033,20 @@ mod tests {
                 "../spec-form/golden-signed-update.json"
             ]
         );
+    }
+
+    /// The [`NOT_I_JSON_CASE`] update with its `n: 9007199254740993` replaced
+    /// by `9007199254740992`, the double RFC 8785 writes for it: the same
+    /// canonical bytes, so the same hash and the same valid proof.
+    fn with_nearest_double(mut update: Value) -> Value {
+        let n = &mut update["patch"][1]["value"]["n"];
+        assert_eq!(
+            *n,
+            serde_json::json!(9_007_199_254_740_993u64),
+            "the case holds 2^53 + 1"
+        );
+        *n = serde_json::json!(9_007_199_254_740_992u64);
+        update
     }
 
     /// The JS implementation pinned by the cross-check outputs.
@@ -1018,8 +1065,13 @@ mod tests {
     ///
     /// The JS values were generated once by `fixtures/js-crosscheck/generate.mjs`
     /// and are committed as `outputs.json`; no Node runs at test time. Both
-    /// sides start from the same JSON text, so an integer above 2^53 is rounded
-    /// by each canonicalizer, not by the fixture.
+    /// sides start from the same JSON text. Rust rounds an integer above 2^53
+    /// in the canonicalizer; JS rounds it when it parses the text. The
+    /// canonical bytes agree, the parsed values do not, which is why the
+    /// update parser refuses such an integer: for the signed update holding
+    /// 2^53 + 1 ([`NOT_I_JSON_CASE`]) the raw value is compared through
+    /// `jcs::hash` with every other case, and [`Update::json_document_hash`]
+    /// is compared on the same update holding 2^53, the value JS parsed.
     #[test]
     fn json_document_hashes_match_the_js_implementation() {
         let inputs = js_crosscheck_inputs();
@@ -1056,6 +1108,7 @@ mod tests {
         );
 
         let mut updates_checked = 0;
+        let mut refused_checked = 0;
         for (input, output) in input_cases.iter().zip(output_cases) {
             let name = input["name"].as_str().expect("every input case has a name");
             let js_canonical = output["canonical"]
@@ -1084,8 +1137,16 @@ mod tests {
                 }
             }
             if input["kind"] == "update" {
-                let update = Update::from_json_value(value)
-                    .unwrap_or_else(|e| panic!("case {name}: parses as a signed update: {e}"));
+                let update = match Update::from_json_value(value.clone()) {
+                    Ok(update) => update,
+                    Err(Error::NotIJson(_)) if name == NOT_I_JSON_CASE => {
+                        refused_checked += 1;
+                        Update::from_json_value(with_nearest_double(value)).unwrap_or_else(|e| {
+                            panic!("case {name}: parses with 2^53 in place of 2^53 + 1: {e}")
+                        })
+                    }
+                    Err(e) => panic!("case {name}: parses as a signed update: {e}"),
+                };
                 assert_eq!(
                     hex::encode(update.json_document_hash().as_bytes()),
                     js_hash,
@@ -1095,6 +1156,10 @@ mod tests {
             }
         }
         assert_eq!(updates_checked, 2, "both signed updates were compared");
+        assert_eq!(
+            refused_checked, 1,
+            "the update holding 2^53 + 1 was refused and compared as 2^53"
+        );
     }
 
     fn p2pkh_address(sk: &BtcSecretKey) -> Address {
@@ -1817,5 +1882,61 @@ mod tests {
         assert!(Error::Json(json_err).details().is_none());
         let io_err = std::io::Error::other("unreadable");
         assert!(Error::Io(io_err).details().is_none());
+    }
+
+    /// RFC 8785 §3.1 and §5: an update holding an integer no IEEE 754 double
+    /// holds is refused before anything acts on it, wherever the integer
+    /// sits: in a patch value at depth, as `targetVersionId`, or inside the
+    /// proof.
+    #[test]
+    fn from_json_value_refuses_an_integer_no_double_holds() {
+        let inexact = serde_json::json!(9_007_199_254_740_993u64);
+        let mut in_patch = valid_update_value();
+        in_patch["patch"][0]["value"] = serde_json::json!({ "a": [1, { "b": inexact.clone() }] });
+        let mut as_version = valid_update_value();
+        as_version["targetVersionId"] = inexact.clone();
+        let mut in_proof = valid_update_value();
+        in_proof["proof"]["count"] = inexact;
+
+        for (label, json) in [
+            ("patch value", in_patch),
+            ("targetVersionId", as_version),
+            ("proof", in_proof),
+        ] {
+            match Update::from_json_value(json) {
+                Err(Error::NotIJson(e)) => {
+                    assert!(e.to_string().contains("9007199254740993"), "{label}: {e}");
+                }
+                other => panic!("{label}: expected NotIJson, got {other:?}"),
+            }
+        }
+    }
+
+    /// 2^53 is a double, so an update holding it, in a patch value and as
+    /// `targetVersionId`, parses.
+    #[test]
+    fn from_json_value_accepts_an_integer_a_double_holds() {
+        let mut json = valid_update_value();
+        json["patch"][0]["value"] = serde_json::json!(9_007_199_254_740_992u64);
+        json["targetVersionId"] = serde_json::json!(9_007_199_254_740_992u64);
+        let update = Update::from_json_value(json).expect("2^53 is I-JSON");
+        assert_eq!(u64::from(update.target_version_id), 9_007_199_254_740_992);
+    }
+
+    /// A direct caller of the update parser gets `INVALID_DID_UPDATE` for an
+    /// update that is not I-JSON, with the integer in the detail.
+    #[test]
+    fn not_i_json_reports_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        let mut json = valid_update_value();
+        json["patch"][0]["value"] = serde_json::json!(u64::MAX);
+        let err = Update::from_json_value(json).expect_err("u64::MAX is not I-JSON");
+        let details = err.details().expect("the I-JSON refusal has a spec code");
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
+        );
+        let detail = details["detail"].as_str().expect("detail is a string");
+        assert!(detail.contains("18446744073709551615"), "{detail}");
     }
 }

@@ -172,6 +172,24 @@ with 503 (w3c/did-resolution#358 leaves the status of a type absent from its tab
 the implementation). Every other method-specific `https://btcr2.dev/` error type answers
 500.
 
+## Numbers RFC 8785 cannot canonicalize faithfully
+
+Hashes and proofs are computed over the RFC 8785 canonical form, which writes every number
+as an IEEE 754 double. RFC 8785 §3.1 requires its input to be I-JSON (RFC 7493), whose
+numbers are all expressible as doubles, and §5 requires an application that signs or
+verifies to check that before acting on received data. This crate refuses an integer that
+no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed
+update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does
+not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`, a
+sidecar genesis document included, before its hash is compared), and when constructing an
+update (refused before signing). Without the check `9007199254740993` and
+`9007199254740992` share a canonical form, a hash and a signature, yet resolve to
+different documents.
+
+A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as
+in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1
+names, are not refused yet: the parser keeps the last one.
+
 ## Self-Check Scope
 
 This matrix detects NEW or drifted spec MUST/SHALL rows: the INDEX cross-check guard

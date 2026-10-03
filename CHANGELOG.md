@@ -87,9 +87,18 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written
-  in its ECMAScript form, so an integer above 2^53 is hashed as the double it
-  rounds to, as other implementations hash it. The document size limit
-  measures the same bytes.
+  in its ECMAScript form. The document size limit measures the same bytes.
+- `did-btcr2`: a signed update or DID document holding an integer that no
+  IEEE 754 double holds exactly (such as 2^53 + 1), at any depth, is refused
+  as not I-JSON (RFC 8785 §3.1, §5): `update::Error::NotIJson`
+  (`INVALID_DID_UPDATE`) from the update parser, which makes sidecar data
+  carrying such an update fail to parse; `INVALID_DID_DOCUMENT` for a
+  document, a sidecar genesis document included; and `INVALID_DID_UPDATE`
+  from `Document::construct_signed_update`, before signing. The canonical form
+  writes such an integer as the nearest double, so without the refusal two
+  texts that differ only in it share a hash and a proof yet resolve to
+  different documents. Decimal and exponent literals are still accepted and
+  hashed as the double they round to.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.
