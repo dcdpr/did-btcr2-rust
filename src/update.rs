@@ -82,6 +82,11 @@ pub struct Update {
     pub(crate) patch: Patch,
 
     pub(crate) json: Value,
+
+    /// The JSON Document Hash of `json`, computed once when the update is
+    /// parsed so that hashing cannot fail afterwards; `json` is never changed
+    /// after that.
+    json_document_hash: Sha256Hash,
 }
 
 impl Update {
@@ -139,6 +144,8 @@ impl Update {
         // TODO: Remove these clones
         let proof = serde_json::from_value(json["proof"].clone())?;
         let patch = serde_json::from_value(json["patch"].clone())?;
+        // Cannot fail once check_numbers has passed; reported, not assumed.
+        let json_document_hash = crate::jcs::hash(&json).map_err(Error::NotIJson)?;
 
         Ok(Self {
             source_hash,
@@ -147,15 +154,17 @@ impl Update {
             proof,
             patch,
             json,
+            json_document_hash,
         })
     }
 
     /// The JSON Document Hash of this signed update, proof included
     /// (did-btcr2/src/algorithms.md:136-139: RFC 8785 canonical form, then
     /// SHA-256). A Singleton Beacon Signal carries these 32 bytes, and the
-    /// resolver matches sidecar updates on them.
+    /// resolver matches sidecar updates on them. Computed when the update was
+    /// parsed; the crate keys its sidecar lookup on this same value.
     pub fn json_document_hash(&self) -> Sha256Hash {
-        crate::jcs::hash(self.as_ref())
+        self.json_document_hash
     }
 
     /// The update's `@context`, and its proof's, must be the pinned BTCR2
@@ -184,7 +193,9 @@ impl Update {
 
     // Spec section 7.2.2.4
     pub(crate) fn confirm_duplicate(&self, hash_history: &[Sha256Hash]) -> Result<(), Btcr2Error> {
-        let update_hash = UnsecuredUpdate::from(self).hash();
+        let update_hash = UnsecuredUpdate::from(self).hash().map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!("the unsigned update is not I-JSON: {e}"))
+        })?;
         // target_version_id is u64; on 32-bit hosts a sufficiently long update
         // history would overflow usize. Legitimately fallible -> Result.
         // Btcr2Error::InvalidDidUpdate is the closest existing variant; we do
@@ -425,8 +436,6 @@ impl AsRef<Value> for Update {
         &self.json
     }
 }
-
-impl CanonicalHash for Update {}
 
 #[derive(Clone, Debug)]
 pub(crate) struct UnsecuredUpdate {
@@ -903,16 +912,20 @@ mod tests {
         Update::from_json_string(raw).expect("golden signed update parses")
     }
 
-    /// The public hash is the canonicalizer's hash of the full signed update:
-    /// the same value the crate's internal hashing gives, and not the hash of
-    /// the unsigned update (the proof is part of the signal).
+    /// The public hash is the canonicalizer's hash of the full signed update,
+    /// not the hash of the unsigned update (the proof is part of the signal),
+    /// and it is the key the sidecar lookup table files the update under, so
+    /// the signal bytes and the lookup key are one value.
     #[test]
     fn json_document_hash_is_the_canonical_hash_of_the_signed_update() {
         let update = sample_signed_update();
         let hash = update.json_document_hash();
-        assert_eq!(hash, crate::jcs::hash(update.as_ref()));
-        assert_eq!(hash, update.hash());
-        assert_ne!(hash, UnsecuredUpdate::from(&update).hash());
+        assert_eq!(hash, crate::jcs::hash(update.as_ref()).unwrap());
+        assert_ne!(hash, UnsecuredUpdate::from(&update).hash().unwrap());
+
+        let sidecar = crate::document::SidecarData::new(None, vec![update], None, None);
+        let keys: Vec<_> = sidecar.update_lookup_table.keys().copied().collect();
+        assert_eq!(keys, [hash]);
     }
 
     /// Member order in the update's JSON text does not reach the hash.
@@ -934,7 +947,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        assert_ne!(reversed, crate::jcs::canonicalize(update.as_ref()));
+        assert_ne!(reversed, crate::jcs::canonicalize(update.as_ref()).unwrap());
         let reparsed = Update::from_json_string(&reversed).expect("reordered text parses");
         assert_eq!(reparsed.json_document_hash(), update.json_document_hash());
     }
@@ -1118,11 +1131,11 @@ mod tests {
                 .as_str()
                 .unwrap_or_else(|| panic!("case {name}: JS `sha256_hex` is a string"));
             let value = js_crosscheck_case_value(input);
-            let canonical = crate::jcs::canonicalize(&value);
+            let canonical = crate::jcs::canonicalize(&value).unwrap();
 
             assert_eq!(canonical, js_canonical, "case {name}: canonical string");
             assert_eq!(
-                hex::encode(crate::jcs::hash(&value).as_bytes()),
+                hex::encode(crate::jcs::hash(&value).unwrap().as_bytes()),
                 js_hash,
                 "case {name}: SHA-256 of the canonical string"
             );
@@ -1921,6 +1934,30 @@ mod tests {
         json["targetVersionId"] = serde_json::json!(9_007_199_254_740_992u64);
         let update = Update::from_json_value(json).expect("2^53 is I-JSON");
         assert_eq!(u64::from(update.target_version_id), 9_007_199_254_740_992);
+    }
+
+    /// `1e400` has no finite double. Under default features serde_json
+    /// refuses the text itself. With its `arbitrary_precision` feature, which
+    /// any crate in a dependency graph can enable, the text parses and the
+    /// update parser refuses the number before anything hashes it; hashing it
+    /// used to panic. Either way the result is an error, not a panic, also
+    /// when the update arrives in sidecar data.
+    #[test]
+    fn an_update_holding_a_number_with_no_finite_double_is_refused() {
+        let mut json = valid_update_value();
+        json["patch"][0]["value"] = Value::String("@@VALUE@@".into());
+        let text = serde_json::to_string(&json)
+            .expect("an update serializes")
+            .replace("\"@@VALUE@@\"", "1e400");
+        match Update::from_json_string(&text) {
+            Err(Error::Json(e)) => assert!(e.to_string().contains("number out of range"), "{e}"),
+            Err(Error::NotIJson(crate::jcs::Error::NotFinite(n))) => {
+                assert!(n.as_f64().is_none(), "{n}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let sidecar = format!(r#"{{"updates":[{text}]}}"#);
+        assert!(serde_json::from_str::<crate::document::SidecarData>(&sidecar).is_err());
     }
 
     /// A direct caller of the update parser gets `INVALID_DID_UPDATE` for an

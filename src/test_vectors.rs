@@ -689,15 +689,13 @@ impl ChainFixture {
     /// `signals`, so the pairing of "which update is last" with "which signal
     /// announced it" is derived from the update itself.
     fn applied_update_hash(&self) -> Option<String> {
-        use crate::canonical_hash::CanonicalHash as _;
-
         let updates = self.sidecar.as_ref()?.get("updates")?.as_array()?;
         let (_, last) = updates
             .iter()
             .enumerate()
             .max_by_key(|(index, update)| self.sidecar_target_version(*index, update))?;
         let parsed = crate::Update::from_json_value(last.clone()).ok()?;
-        Some(hex::encode(parsed.hash().as_bytes()))
+        Some(hex::encode(parsed.json_document_hash().as_bytes()))
     }
 
     /// `(announcement hash, targetVersionId)` for every sidecar update this
@@ -706,8 +704,6 @@ impl ChainFixture {
     /// `targetVersionId` is read strictly first; an update the core cannot
     /// parse is then left out, because no signal can announce it.
     fn sidecar_update_versions(&self) -> Vec<(String, u64)> {
-        use crate::canonical_hash::CanonicalHash as _;
-
         let Some(updates) = self
             .sidecar
             .as_ref()
@@ -722,7 +718,7 @@ impl ChainFixture {
             .filter_map(|(index, update)| {
                 let version = self.sidecar_target_version(index, update);
                 let parsed = crate::Update::from_json_value(update.clone()).ok()?;
-                Some((hex::encode(parsed.hash().as_bytes()), version))
+                Some((hex::encode(parsed.json_document_hash().as_bytes()), version))
             })
             .collect()
     }
