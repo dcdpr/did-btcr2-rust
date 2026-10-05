@@ -94,6 +94,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `genesisDocument`, `INVALID_OPTIONS` elsewhere) and text that is not sidecar
   data (`INVALID_OPTIONS`). The `Deserialize` impl and `from_json_value` take a
   parsed value, which keeps only the last of repeated names.
+- `did-btcr2`: `SidecarData::highest_announced_update`, the highest
+  `targetVersionId` in a sidecar and the hash of the update that carries it.
 
 ### Changed
 
@@ -133,6 +135,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   error with no code. Each is refused before anything is signed or broadcast.
 - `chain-capture`: a fixture that repeats a member name is a malformed
   fixture.
+- `did-btcr2-cli`: `update` and `deactivate` (dry runs included) refuse when
+  the `--sidecar` input holds an update announced for a later version than a
+  fresh resolution returns: its announcement is not processed yet, and a
+  second update would reuse its `targetVersionId` (did-btcr2 update.md,
+  #377). The error names that update's `targetVersionId` and hash and says to
+  wait until its beacon signal has `--min-conf` confirmations. Without
+  `--sidecar` the confirm summary states the resolved `versionId`.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.

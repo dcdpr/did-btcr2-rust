@@ -21,7 +21,7 @@ use onlyerror::Error;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write as _;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -203,6 +203,30 @@ enum CliRunError {
     /// so the code walk never reaches it.
     #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
     PatchRefused(did_btcr2::UpdateError),
+
+    /// The `--sidecar` input holds an update announced for a later version
+    /// than a fresh resolution returns: its announcement is not processed yet
+    /// (unconfirmed, or below `--min-conf`). A DID controller MUST NOT
+    /// announce now (did-btcr2/src/operations/update.md:63): a second update
+    /// would reuse that `targetVersionId` and, once both confirm, every
+    /// resolver raises LATE_PUBLISHING for the DID. Removing the update from
+    /// the sidecar is not a way out: if its signal confirms later, the same
+    /// failure follows.
+    #[error(
+        "the sidecar holds an update for targetVersionId {announced} (update hash {update_hash}), but a fresh resolution returns versionId {resolved}: that update's announcement is not processed yet. Wait until its beacon signal has {min_conf} confirmations, then run this command again (did-btcr2 update.md:63). A sidecar for another DID also trips this check."
+    )]
+    UnprocessedAnnouncement {
+        /// The `versionId` the fresh resolution returned.
+        resolved: u64,
+        /// The highest `targetVersionId` in the `--sidecar` input.
+        announced: u64,
+        /// Lowercase hex of that update's JSON Document Hash: the 32 bytes
+        /// its beacon signal's OP_RETURN carries.
+        update_hash: String,
+        /// The confirmations the resolution required: `--min-conf`, or
+        /// `ResolutionOptions::DEFAULT_MIN_CONF` when the flag is absent.
+        min_conf: u32,
+    },
 }
 
 impl OnlyArgs for Args {
@@ -983,10 +1007,11 @@ struct WriteParams {
 /// fake can assert that a `--dry-run` issues zero `POST /tx`, and over the
 /// broadcast confirm so a test never reads the process's real stdin.
 ///
-/// This is orchestration only: it resolves the current document for
-/// its `version_id`, constructs the signed update for the
-/// `--dry-run` preview/print, and otherwise hands everything to
-/// `client.update` / `client.deactivate`. No FSM pump, UTXO/fee math, or
+/// This is orchestration only: it resolves the current document for its
+/// `version_id`, refuses when the `--sidecar` input holds an update for a
+/// later version (an announcement not processed yet), constructs the signed
+/// update for the `--dry-run` preview/print, and otherwise hands everything
+/// to `client.update` / `client.deactivate`. No FSM pump, UTXO/fee math, or
 /// broadcast logic lives here — those are the facade's.
 fn execute_write<T: BtcTransport>(
     client: &Client<T>,
@@ -1011,6 +1036,12 @@ fn execute_write<T: BtcTransport>(
         Some(b) => Some(parse_sidecar(b)?),
         None => None,
     };
+    // Read before `resolve_sidecar` moves into the options: the refusal below
+    // needs only these two `Copy` values, so the sidecar is neither cloned
+    // nor parsed again.
+    let announced = resolve_sidecar
+        .as_ref()
+        .and_then(SidecarData::highest_announced_update);
     let opts = ResolutionOptions {
         sidecar_data: resolve_sidecar,
         min_conf: p.min_conf,
@@ -1018,6 +1049,24 @@ fn execute_write<T: BtcTransport>(
     };
     let current = client.resolve(&p.did, opts)?;
     let current_version_id = current.document_metadata.version_id;
+    // A fresh resolution skips signals that are unconfirmed or below
+    // `minConf`, so an update the sidecar records may not be counted yet.
+    // Building on it would reuse its targetVersionId: refuse before anything
+    // is signed, a dry run and a deactivation included
+    // (did-btcr2/src/operations/update.md:63).
+    if let Some((target_version_id, update_hash)) = announced
+        && target_version_id > current_version_id
+    {
+        return Err(CliRunError::UnprocessedAnnouncement {
+            resolved: current_version_id.get(),
+            announced: target_version_id.get(),
+            update_hash: hex::encode(update_hash.as_bytes()),
+            min_conf: p
+                .min_conf
+                .unwrap_or(ResolutionOptions::DEFAULT_MIN_CONF)
+                .get(),
+        });
+    }
     let doc = did_btcr2::Document::from_json_value(current.document.as_ref().clone())
         .map_err(did_btcr2_client::Error::from)?;
     let target = current_version_id
@@ -1088,6 +1137,12 @@ fn execute_write<T: BtcTransport>(
         p.beacon_sk,
     )?;
     print_tx_summary(&preview)?;
+    write_unprocessed_announcement_note(
+        &mut std::io::stdout().lock(),
+        p.sidecar.as_deref(),
+        current_version_id,
+    )
+    .map_err(CliRunError::StdoutClosed)?;
 
     if !p.yes && !confirm()? {
         writeln!(std::io::stdout().lock(), "aborted: not broadcast")
@@ -1192,6 +1247,28 @@ fn print_tx_summary(tx: &did_btcr2::SignedBeaconTx) -> Result<(), CliRunError> {
     writeln!(stdout, "  outputs: {}", bitcoin_tx.output.len())
         .map_err(CliRunError::StdoutClosed)?;
     writeln!(stdout, "  vsize:   {} vB", bitcoin_tx.vsize()).map_err(CliRunError::StdoutClosed)?;
+    Ok(())
+}
+
+/// The confirm-summary line for a write without `--sidecar`: the `versionId`
+/// the update builds on, and that an earlier announcement the resolution
+/// could not see yet would conflict with it.
+fn unprocessed_announcement_note(resolved: NonZeroU64) -> String {
+    format!(
+        "  resolved versionId {resolved}; an update announced earlier and not yet processed would conflict with this one (no --sidecar to check)"
+    )
+}
+
+/// Without `--sidecar` the CLI has no record of earlier announcements, so
+/// the confirm summary states the `versionId` this update builds on.
+fn write_unprocessed_announcement_note(
+    out: &mut impl std::io::Write,
+    sidecar: Option<&Path>,
+    resolved: NonZeroU64,
+) -> std::io::Result<()> {
+    if sidecar.is_none() {
+        writeln!(out, "{}", unprocessed_announcement_note(resolved))?;
+    }
     Ok(())
 }
 
@@ -1366,9 +1443,11 @@ fn escape_control(text: &str) -> String {
 /// code the HTTP binding answers for a malformed sidecar; a repeat inside its
 /// `genesisDocument`, or in an `--intermediate-document` file, prints
 /// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file, or an operation in
-/// it that is not a JSON object, prints no `Code:` line. Control characters
-/// and Unicode bidi controls in the messages are printed as escapes
-/// (`escape_control`).
+/// it that is not a JSON object, prints no `Code:` line. Neither does the
+/// refusal to announce while the `--sidecar` input holds an unprocessed
+/// update: that is a rule for the DID controller, not a resolution outcome.
+/// Control characters and Unicode bidi controls in the messages are printed
+/// as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
     let mut out = format!("Error: {}\n", escape_control(&error.to_string()));
     for source in error.sources().skip(1) {
@@ -1912,8 +1991,8 @@ mod tests {
     /// Shared, interior-mutable state for the growing-/txs transport. Held behind
     /// an `Rc` so the test keeps a handle after the transport is moved into the
     /// `Client`. Each test owns its own instance (single-threaded), so
-    /// `RefCell`/`Cell` are correct.
-    #[derive(Default)]
+    /// `RefCell`/`Cell` are correct. Built only by [`GrowingTransport::new`]:
+    /// a derived default would start the chain tip at 0, below every block.
     struct GrowingFakeState {
         /// Confirmed beacon announce txs served by `/txs`, as Esplora JSON-API
         /// values. Starts empty and grows by one on each `POST /tx`.
@@ -1926,6 +2005,13 @@ mod tests {
         funding_address: RefCell<Option<String>>,
         /// Count of `POST /tx` calls (broadcasts).
         post_tx_calls: Cell<usize>,
+        /// The chain-tip height `/blocks/tip/height` answers. A transaction
+        /// mined at height `h` has `tip - h + 1` confirmations. Starts at 200;
+        /// a test moves it to age (or not) the announcements already mined.
+        tip: Cell<u32>,
+        /// The `block_height` the next `POST /tx` is mined at. Starts at 100;
+        /// keep it at or below `tip`.
+        mine_height: Cell<u32>,
     }
 
     /// A stateful in-process transport whose `/txs` snapshot GROWS on each
@@ -1933,17 +2019,24 @@ mod tests {
     /// `versionId`.
     struct GrowingTransport {
         state: Rc<GrowingFakeState>,
-        /// Chain-tip height (>= each announce tx's `block_height`).
-        tip: u32,
     }
 
     impl GrowingTransport {
+        /// A fresh fake with the chain tip at 200 and broadcasts mined at
+        /// height 100 (101 confirmations, far above any `minConf` the tests
+        /// use), plus a handle on its shared state.
         fn new() -> (Self, Rc<GrowingFakeState>) {
-            let state = Rc::new(GrowingFakeState::default());
+            let state = Rc::new(GrowingFakeState {
+                served_txs: RefCell::new(Vec::new()),
+                utxo_seq: Cell::new(0),
+                funding_address: RefCell::new(None),
+                post_tx_calls: Cell::new(0),
+                tip: Cell::new(200),
+                mine_height: Cell::new(100),
+            });
             (
                 Self {
                     state: Rc::clone(&state),
-                    tip: 200,
                 },
                 state,
             )
@@ -1994,7 +2087,12 @@ mod tests {
                     .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
                     .expect("the queried beacon address parses")
                     .assume_checked();
-                let esplora = esplora_tx_from_bitcoin(&tx, &beacon, 100, 1_700_000_000);
+                let esplora = esplora_tx_from_bitcoin(
+                    &tx,
+                    &beacon,
+                    self.state.mine_height.get(),
+                    1_700_000_000,
+                );
                 self.state.served_txs.borrow_mut().push(esplora);
                 return Ok(http::Response::builder()
                     .status(200)
@@ -2003,7 +2101,7 @@ mod tests {
             }
 
             let body: Vec<u8> = if path.ends_with("/blocks/tip/height") {
-                self.tip.to_string().into_bytes()
+                self.state.tip.get().to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/txs") {
                 // The current snapshot of confirmed announce txs.
                 serde_json::Value::Array(self.state.served_txs.borrow().clone())
@@ -3579,5 +3677,273 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = result.expect_err("a truncated patch is refused");
         assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+    }
+
+    // ── an earlier announcement that is not processed yet ───────────────────
+
+    /// A DID whose first update (U1, a `/assertionMethod/-` patch) was
+    /// broadcast with the chain tip at 100 and mined at height 100, so it has
+    /// one confirmation. `sidecar` is the file `execute_write` emitted for U1,
+    /// and `u1_hash` is the lowercase hex of U1's JSON Document Hash, read
+    /// from that file without going through `SidecarData`.
+    struct AnnouncedOnce {
+        client: Client<GrowingTransport>,
+        state: Rc<GrowingFakeState>,
+        did: did_btcr2::identifier::Did,
+        vm_id: String,
+        sidecar: PathBuf,
+        u1_hash: String,
+    }
+
+    fn announce_once() -> AnnouncedOnce {
+        let (transport, state) = GrowingTransport::new();
+        state.tip.set(100);
+        state.mine_height.set(100);
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let patch = temp_file(
+            "u1-patch",
+            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+                .to_string()
+                .as_bytes(),
+        );
+        let sidecar = unique_temp_path("u1-sidecar");
+        let result = execute_write(
+            &client,
+            WriteParams {
+                sidecar_out: Some(sidecar.clone()),
+                ..update_params(&did, &vm_id, patch.clone(), None, false)
+            },
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        result.expect("U1 resolves version 1, broadcasts and emits its sidecar");
+        assert_eq!(state.post_tx_calls.get(), 1, "U1 is broadcast");
+
+        let emitted: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&sidecar).expect("U1's sidecar was written"),
+        )
+        .expect("U1's sidecar is JSON");
+        let u1 = did_btcr2::Update::from_json_value(emitted["updates"][0].clone())
+            .expect("U1's sidecar holds a signed update");
+        let u1_hash = hex::encode(u1.json_document_hash().as_bytes());
+        AnnouncedOnce {
+            client,
+            state,
+            did,
+            vm_id,
+            sidecar,
+            u1_hash,
+        }
+    }
+
+    /// The `WriteParams` of a second write of `a.did` with `--sidecar` set to
+    /// U1's emitted sidecar: an update with the patch file at `patch`, or a
+    /// deactivate when `patch` is `None`.
+    fn second_write(
+        a: &AnnouncedOnce,
+        patch: Option<PathBuf>,
+        dry_run: bool,
+        min_conf: Option<NonZeroU32>,
+        sidecar_out: Option<PathBuf>,
+    ) -> WriteParams {
+        WriteParams {
+            did: a.did.clone(),
+            patch,
+            vm_id: a.vm_id.clone(),
+            update_sk: test_update_sk(),
+            beacon_sk: test_secret_key(),
+            beacon_idx: 1,
+            fee: Fee::Absolute(1_000),
+            change: None,
+            dry_run,
+            yes: true,
+            sidecar: Some(a.sidecar.clone()),
+            sidecar_out,
+            min_conf,
+        }
+    }
+
+    /// A second update's patch file (`/authentication/-`), distinct from U1's.
+    fn second_patch(a: &AnnouncedOnce) -> PathBuf {
+        temp_file(
+            "u2-patch",
+            serde_json::json!([{"op": "add", "path": "/authentication/-", "value": a.vm_id}])
+                .to_string()
+                .as_bytes(),
+        )
+    }
+
+    /// Asserts `err` is the refusal for U1 (`targetVersionId` 2 over a fresh
+    /// resolution at version 1, at `min_conf` confirmations), that its text
+    /// names both versions, U1's hash, the confirmations to wait for and
+    /// update.md:63, gives no advice to remove the update, and prints no
+    /// `Code:` line.
+    fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
+        match err {
+            CliRunError::UnprocessedAnnouncement {
+                resolved: 1,
+                announced: 2,
+                update_hash,
+                min_conf: m,
+            } if *m == min_conf => assert_eq!(update_hash, u1_hash, "the refusal names U1"),
+            other => panic!("expected UnprocessedAnnouncement for U1, got {other:?}"),
+        }
+        let msg = err.to_string();
+        for needle in [
+            "targetVersionId 2",
+            u1_hash,
+            "versionId 1",
+            &format!("{min_conf} confirmations"),
+            "update.md:63",
+            "Wait until",
+        ] {
+            assert!(msg.contains(needle), "{needle:?} is missing from: {msg}");
+        }
+        assert!(
+            !msg.to_lowercase().contains("remov"),
+            "the refusal gives no advice to remove the update: {msg}"
+        );
+        let printed = render_error(err);
+        assert!(
+            !printed.contains("Code:"),
+            "a controller rule, not a resolution error: {printed}"
+        );
+    }
+
+    /// The reproduction of a DID broken by two updates for one version.
+    /// U1 was broadcast and mined at height 100. With the tip at 102 it has 3
+    /// confirmations, below the default `minConf` of 6, so a fresh resolution
+    /// skips its signal and returns version 1. U2, built over that resolution,
+    /// would also get `targetVersionId` 2; once both confirm, every resolver
+    /// raises LATE_PUBLISHING for the DID. U1 is in the `--sidecar` input, so
+    /// the CLI refuses before signing (did-btcr2/src/operations/update.md:63).
+    #[test]
+    fn update_refuses_while_an_earlier_announcement_is_unprocessed() {
+        let a = announce_once();
+        a.state.tip.set(102);
+        let patch = second_patch(&a);
+        let out = unique_temp_path("u2-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        // Checked before the result: without the refusal, U2 is a second
+        // broadcast for targetVersionId 2.
+        assert_eq!(a.state.post_tx_calls.get(), 1, "U2 is not broadcast");
+        assert!(!out.exists(), "a refused update emits no sidecar");
+        let err = result.expect_err("U2 is refused while U1 is unprocessed");
+        assert_refused_for_u1(&err, &a.u1_hash, 6);
+    }
+
+    /// A dry run is refused the same way, and the refusal names the
+    /// `--min-conf` the resolution used: 3 confirmations are below 4.
+    #[test]
+    fn dry_run_refuses_while_an_earlier_announcement_is_unprocessed() {
+        let a = announce_once();
+        a.state.tip.set(102);
+        let patch = second_patch(&a);
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), true, NonZeroU32::new(4), None),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        assert_eq!(a.state.post_tx_calls.get(), 1, "nothing more is broadcast");
+        let err = result.expect_err("the dry run is refused while U1 is unprocessed");
+        assert_refused_for_u1(&err, &a.u1_hash, 4);
+    }
+
+    /// A deactivation is an update too: refused the same way.
+    #[test]
+    fn deactivate_refuses_while_an_earlier_announcement_is_unprocessed() {
+        let a = announce_once();
+        a.state.tip.set(102);
+        let out = unique_temp_path("deactivate-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, None, false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&a.sidecar);
+        assert_eq!(
+            a.state.post_tx_calls.get(),
+            1,
+            "the deactivation is not broadcast"
+        );
+        assert!(!out.exists(), "a refused deactivation emits no sidecar");
+        let err = result.expect_err("the deactivation is refused while U1 is unprocessed");
+        assert_refused_for_u1(&err, &a.u1_hash, 6);
+    }
+
+    /// Once U1 has the default 6 confirmations (11, with the tip at 110), the
+    /// fresh resolution returns version 2, which is U1's `targetVersionId`:
+    /// U2 is built for version 3 and broadcast, and the merged sidecar
+    /// resolves to version 3.
+    #[test]
+    fn update_proceeds_once_the_earlier_announcement_is_processed() {
+        let a = announce_once();
+        a.state.tip.set(110);
+        a.state.mine_height.set(110);
+        let patch = second_patch(&a);
+        let out = unique_temp_path("u2-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        assert_eq!(a.state.post_tx_calls.get(), 2, "U2 is broadcast");
+        result.expect("U2 proceeds once U1 is processed");
+
+        // U2, mined at 110, has 6 confirmations with the tip at 115.
+        a.state.tip.set(115);
+        let resolved = a
+            .client
+            .resolve(
+                &a.did,
+                load_sidecar(Some(out.clone()), None).expect("the merged sidecar loads"),
+            )
+            .expect("the merged sidecar resolves, with no LATE_PUBLISHING");
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(resolved.document_metadata.version_id.get(), 3);
+    }
+
+    #[test]
+    fn unprocessed_announcement_note_names_the_resolved_version() {
+        let note = unprocessed_announcement_note(NonZeroU64::new(1).expect("1 is non-zero"));
+        assert!(note.contains("versionId 1"), "{note}");
+        assert!(note.contains("conflict"), "{note}");
+        let note = unprocessed_announcement_note(NonZeroU64::new(7).expect("7 is non-zero"));
+        assert!(note.contains("versionId 7"), "{note}");
+    }
+
+    /// The confirm summary carries the note only when no `--sidecar` was
+    /// given: with one, the refusal above already checked the announcements
+    /// it records.
+    #[test]
+    fn unprocessed_announcement_note_is_written_only_without_a_sidecar() {
+        let v1 = NonZeroU64::new(1).expect("1 is non-zero");
+
+        let mut buf = Vec::new();
+        write_unprocessed_announcement_note(&mut buf, None, v1).expect("a Vec takes the note");
+        let written = String::from_utf8(buf).expect("the note is UTF-8");
+        assert_eq!(written, format!("{}\n", unprocessed_announcement_note(v1)));
+        assert!(written.contains("versionId 1"), "{written}");
+        assert!(written.contains("conflict"), "{written}");
+
+        let mut buf = Vec::new();
+        write_unprocessed_announcement_note(&mut buf, Some(Path::new("sidecar.json")), v1)
+            .expect("nothing to write");
+        assert!(
+            buf.is_empty(),
+            "with --sidecar no note is written: {:?}",
+            String::from_utf8_lossy(&buf)
+        );
     }
 }
