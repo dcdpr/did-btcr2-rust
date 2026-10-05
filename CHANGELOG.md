@@ -142,6 +142,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   #377). The error names that update's `targetVersionId` and hash and says to
   wait until its beacon signal has `--min-conf` confirmations. Without
   `--sidecar` the confirm summary states the resolved `versionId`.
+- `chain-capture`: the announcement-block capture recognizes a signal with the
+  resolver's own parse (`beacon::signal_bytes`), so the non-minimal
+  `OP_PUSHDATA1` form of the 32-byte push is captured as the resolver accepts
+  it.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.

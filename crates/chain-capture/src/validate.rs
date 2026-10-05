@@ -10,9 +10,7 @@ use crate::fixture::CapturedSignal;
 use crate::targets::VectorTarget;
 use did_btcr2::Update;
 use did_btcr2::beacon::BeaconSpend;
-use esploda::bitcoin::{
-    Address, address::NetworkUnchecked, opcodes::all::OP_RETURN, script::Instruction,
-};
+use esploda::bitcoin::{Address, address::NetworkUnchecked};
 use esploda::esplora::{Status, Transaction};
 use onlyerror::Error;
 use serde_json::Value;
@@ -200,9 +198,11 @@ struct ScannedSignal {
 /// at that address, because the resolver reads a signal only from a
 /// transaction that spends from the beacon.
 ///
-/// LAST output only, and parsed with the same script instruction reader the
-/// resolver uses: as a scriptpubkey the accepted shape is `6a20` followed by the
-/// 32 pushed bytes and nothing else. A validator that scanned every output — or
+/// LAST output only, and parsed by the resolver's own definition
+/// ([`did_btcr2::beacon::signal_bytes`]): as a scriptpubkey the accepted shape
+/// is `OP_RETURN` and one push of exactly 32 bytes and nothing else, `6a20` and
+/// the 32 bytes, or the non-minimal `6a4c20` form the resolver also accepts. A
+/// validator that scanned every output — or
 /// that loosely matched a longer script — would bless a capture the resolver then
 /// rejects, which is precisely the confusion this gate exists to prevent.
 ///
@@ -277,19 +277,11 @@ fn scan_all(addresses: &BTreeMap<String, Vec<Value>>, wanted: &[[u8; 32]]) -> Ve
 /// The 32 bytes a transaction announces, or `None` if its LAST output is not an
 /// `OP_RETURN <32 bytes>` push.
 ///
-/// Mirrors the resolver: last output only, the whole script must parse cleanly,
-/// and it must be exactly two instructions pushing exactly 32 bytes.
+/// The resolver's own definition, [`did_btcr2::beacon::signal_bytes`]: last
+/// output only, the whole script must parse cleanly, and it must be exactly two
+/// instructions pushing exactly 32 bytes.
 fn announced_hash(tx: &Transaction) -> Option<[u8; 32]> {
-    let txout = tx.outputs.last()?;
-    let ops = txout
-        .script_pubkey
-        .instructions()
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let [Instruction::Op(OP_RETURN), Instruction::PushBytes(bytes)] = ops[..] else {
-        return None;
-    };
-    <[u8; 32]>::try_from(bytes.as_bytes()).ok()
+    did_btcr2::beacon::signal_bytes(tx).map(|hash| *hash.as_bytes())
 }
 
 /// Parse a captured address key, or `None` if it is not a Bitcoin address.
@@ -556,6 +548,7 @@ mod tests {
         BEACON, BEACON_REGTEST, CHANGE, CHANGE_REGTEST, OTHER, input_from,
     };
     use did_btcr2::identifier::{Did, Network};
+    use esploda::bitcoin::{opcodes::all::OP_RETURN, script::Instruction};
     use serde_json::json;
     use std::str::FromStr as _;
 
@@ -906,7 +899,7 @@ mod tests {
 
         assert!(
             scan_signals(&addresses, &hashes).is_empty(),
-            "only an exact `6a20` + 32-byte push is an announcement"
+            "only `OP_RETURN` and one 32-byte push, in the last output, is an announcement"
         );
     }
 
@@ -1507,6 +1500,21 @@ mod tests {
             proved[0].address, BEACON,
             "the address the record names is kept"
         );
+
+        // The scan the minted emission reads finds it once too, at the beacon
+        // it spends from. The gate above keys on the txid, so a CHANGE
+        // listing counted as a second carrier would still prove one entry
+        // that names BEACON; the scan keeps one row per carrying address, so
+        // without the spend-from check it would hold a CHANGE row as well.
+        let scanned = scan_all(&addresses, &[U1]);
+        assert_eq!(
+            scanned
+                .iter()
+                .map(|signal| signal.address.as_str())
+                .collect::<Vec<_>>(),
+            vec![BEACON],
+            "one announcement, at the address it spends from"
+        );
     }
 
     #[test]
@@ -1568,14 +1576,29 @@ mod tests {
 
     #[test]
     fn signals_gate_address_refusal_lists_every_carrying_address() {
-        // One transaction spending from two addresses, neither the recorded one.
+        // One transaction spending from two addresses, neither the recorded
+        // one. It also pays the recorded address BEACON, so BEACON's history
+        // lists it too; it does not spend from BEACON, so BEACON does not
+        // carry it, and the refusal lists only the two it spends from.
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let mut both = announce(0xa1, 300, U1, OTHER);
         both["vin"]
             .as_array_mut()
             .expect("the builder writes a vin array")
             .push(input_from(CHANGE));
-        let addresses = bodies(&[(OTHER, vec![both.clone()]), (CHANGE, vec![both])]);
+        let beacon_script = parse_address(BEACON)
+            .expect("a test address parses")
+            .script_pubkey()
+            .to_hex_string();
+        both["vout"]
+            .as_array_mut()
+            .expect("the builder writes a vout array")
+            .insert(0, json!({ "scriptpubkey": beacon_script, "value": 1000 }));
+        let addresses = bodies(&[
+            (BEACON, vec![both.clone()]),
+            (OTHER, vec![both.clone()]),
+            (CHANGE, vec![both]),
+        ]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("neither carrying address is the recorded one");
