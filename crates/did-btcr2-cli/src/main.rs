@@ -196,6 +196,13 @@ enum CliRunError {
         "use either --generate or a key source (--key-file/--key-stdin/DIDBTCR2_KEY), not both"
     )]
     CreateKeySourceConflict,
+
+    /// The `--patch` file is not an RFC 6902 JSON Patch: an operation in it is
+    /// not a JSON object (RFC 6902 §3). An input-file failure, so it carries
+    /// no specification code: the `UpdateError` is deliberately not a source,
+    /// so the code walk never reaches it.
+    #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
+    PatchRefused(did_btcr2::UpdateError),
 }
 
 impl OnlyArgs for Args {
@@ -1029,6 +1036,14 @@ fn execute_write<T: BtcTransport>(
             if let Some(pointer) = repeated_member(patch_json.as_bytes()) {
                 return Err(CliRunError::PatchRepeatsMember { pointer });
             }
+            // The JSON Patch parser also reads an operation written as an
+            // array (`["add", "/x", 1]`), and the update is signed over the
+            // typed operations in object form, so the file's own shape is
+            // checked with the core's rule before the typed parse. The text is
+            // parsed again below so a patch that is not an array, or names an
+            // unknown `op`, keeps its message with line and column.
+            let value: serde_json::Value = serde_json::from_str(&patch_json)?;
+            did_btcr2::Update::check_patch_operations(&value).map_err(CliRunError::PatchRefused)?;
             Some(serde_json::from_str::<did_btcr2_client::Patch>(
                 &patch_json,
             )?)
@@ -1350,9 +1365,10 @@ fn escape_control(text: &str) -> String {
 /// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
 /// code the HTTP binding answers for a malformed sidecar; a repeat inside its
 /// `genesisDocument`, or in an `--intermediate-document` file, prints
-/// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file prints no `Code:`
-/// line. Control characters and Unicode bidi controls in the messages are
-/// printed as escapes (`escape_control`).
+/// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file, or an operation in
+/// it that is not a JSON object, prints no `Code:` line. Control characters
+/// and Unicode bidi controls in the messages are printed as escapes
+/// (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
     let mut out = format!("Error: {}\n", escape_control(&error.to_string()));
     for source in error.sources().skip(1) {
@@ -3478,5 +3494,75 @@ mod tests {
         assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
         assert!(!render_error(&err).contains("Code:"));
         assert_eq!(state.post_tx_calls.get(), 0);
+    }
+
+    /// The JSON Patch parser reads an operation written as an array
+    /// (`["add", "/x", 1]`, the `op` first) as an add, and the CLI signs the
+    /// typed operations in object form, so the core's check on a parsed update
+    /// never sees what the file said. The CLI applies the core's operation
+    /// shape rule to the file's value first: the update is refused before
+    /// anything is signed, with no code (an input-file failure, RFC 6902 §3),
+    /// and nothing is broadcast, dry run or not.
+    #[test]
+    fn patch_with_an_array_form_operation_is_refused() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for (patch, index) in [
+                (serde_json::json!([["add", "/x", 1]]), 0),
+                (
+                    serde_json::json!([
+                        {"op": "add", "path": "/assertionMethod/-", "value": vm_id},
+                        ["remove", "/x"]
+                    ]),
+                    1,
+                ),
+            ] {
+                let path = temp_file("patch-array-form", patch.to_string().as_bytes());
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, path.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&path);
+                let err = result.expect_err("an array-form operation is refused");
+                assert!(
+                    matches!(
+                        err,
+                        CliRunError::PatchRefused(
+                            did_btcr2::UpdateError::PatchOperationNotObject { index: i }
+                        ) if i == index
+                    ),
+                    "{patch}: got {err:?}"
+                );
+                let printed = render_error(&err);
+                assert!(
+                    printed.starts_with("Error: --patch is not an RFC 6902 JSON Patch: "),
+                    "{printed}"
+                );
+                assert!(printed.contains(&format!("index {index}")), "{printed}");
+                assert!(!printed.contains("Code:"), "{printed}");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "dry run {dry_run}: nothing is broadcast"
+                );
+            }
+        }
+
+        // A `--patch` that is not JSON keeps its JSON error.
+        let (transport, _state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let path = temp_file("patch-not-json", b"[[\"add\", \"/x\", 1]");
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, path.clone(), None, true),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&path);
+        let err = result.expect_err("a truncated patch is refused");
+        assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
     }
 }

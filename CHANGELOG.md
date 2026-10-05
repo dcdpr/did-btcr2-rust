@@ -326,6 +326,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (`INVALID_DID_UPDATE`), naming its index. The JSON Patch parser also read
   `["add", "/x", 1]` as an add, which RFC 6902 §3-§4 do not allow, so this
   resolver applied a signed update that a resolver following the RFC refuses.
+- `did-btcr2-cli`: a `--patch` file whose operation is not a JSON object (such
+  as `["add", "/x", 1]`, which the JSON Patch parser read as an add and the
+  CLI then signed in object form) is refused before anything is signed, with
+  no code.
 - `did-btcr2`: sidecar data is read from a JSON object only. The deserializer
   also read its members positionally from an array, so `[]` was an empty
   sidecar; an array is now refused on every path (`INVALID_OPTIONS` from
