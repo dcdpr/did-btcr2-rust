@@ -450,7 +450,7 @@ pub enum AnnounceError {
 
     /// No prevout is locked to the beacon address, so the transaction would not
     /// spend from it and resolvers would not count it as a Beacon Signal
-    /// (did-btcr2/src/operations/update.md:151, resolve.md:132).
+    /// (did-btcr2/src/operations/update.md:156, resolve.md:135).
     NoBeaconInput,
 
     /// `sum(prevout.value)` is less than the requested fee (would underflow
@@ -552,7 +552,7 @@ pub fn check_prevout_ownership(
 /// prevouts the data source supplied can tell.
 ///
 /// A Beacon Signal is a transaction that spends from the Beacon Address
-/// (did-btcr2/src/operations/resolve.md:132, did-btcr2/src/terminology.md:50).
+/// (did-btcr2/src/operations/resolve.md:135, did-btcr2/src/terminology.md:50).
 /// Deciding that needs the script of every output the transaction spends, which
 /// an Esplora transaction carries as each input's `prevout`. Only a coinbase
 /// input has no prevout by nature; any other input without one is data the
@@ -623,7 +623,7 @@ pub fn spends_from(tx: &esploda::esplora::Transaction, address: &Address) -> boo
 /// The Signal Bytes of `tx`: its last output, when that output is exactly
 /// `OP_RETURN <32-byte push>` and the whole script parses. `None` for any
 /// other shape. The specification puts the Signal Bytes in the last output
-/// (did-btcr2/src/operations/resolve.md:133, did-btcr2/src/terminology.md:221);
+/// (did-btcr2/src/operations/resolve.md:136, did-btcr2/src/terminology.md:221);
 /// other outputs are not scanned. This is the one definition of a
 /// signal-shaped transaction: the resolver skips every transaction for which
 /// it is `None` before judging spends, so a driver may drop such transactions
@@ -1546,7 +1546,7 @@ mod tests {
             assert_eq!(signal_bytes(&after_change), Some(Sha256Hash::from(signal)));
         }
 
-        /// did-btcr2/src/operations/resolve.md:133 puts the Signal Bytes in the
+        /// did-btcr2/src/operations/resolve.md:136 puts the Signal Bytes in the
         /// last output; an `OP_RETURN` earlier in the transaction is not read.
         #[test]
         fn signal_bytes_ignores_an_op_return_that_is_not_the_last_output() {

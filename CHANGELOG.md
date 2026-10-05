@@ -51,11 +51,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script
-  (resolve.md:132). A coinbase input (the null outpoint) has no prevout by
+  (resolve.md:135). A coinbase input (the null outpoint) has no prevout by
   nature; any other input without one makes an otherwise unmatched
   transaction `Undecidable`. `spends_from` is true only for `Spends`.
 - `AnnounceError::NoBeaconInput`: `Update::build_unsigned` was given no
-  prevout locked to the beacon address (update.md:151).
+  prevout locked to the beacon address (update.md:156).
 - `resolver::Error::UnrequestedBeaconHistory`: a history keyed by an address
   the resolver did not request in that round.
 - `resolver::Error::MissingPrevout`: a transaction whose last output is
@@ -103,7 +103,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.
 - A beacon signal is read only from a transaction that spends from the Beacon
-  Address (resolve.md:132). A payment to a beacon address, whatever its last
+  Address (resolve.md:135). A payment to a beacon address, whatever its last
   output holds, no longer raises `MISSING_UPDATE_DATA`, demands a chain tip or
   moves `confirmations`.
 - A driver must pass each history transaction with `prevout` on every input.
@@ -122,7 +122,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   round's histories are read in document order, not map order.
 - Announcements of the same `targetVersionId` in the same block are processed
   in txid order (the hex display byte order Esplora shows), then by beacon
-  address. resolve.md:180 sorts by `targetVersionId` and block height only, so
+  address. resolve.md:183 sorts by `targetVersionId` and block height only, so
   the result no longer depends on the order the histories arrive in.
 - A block above the caller's chain tip counts zero confirmations (was one), in
   the `minConf` check and in `didDocumentMetadata.confirmations`.

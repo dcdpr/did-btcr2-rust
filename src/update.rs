@@ -114,10 +114,10 @@ impl Update {
         // `targetVersionId` is a JSON *number*, intentionally NOT the string form
         // used by the sibling `versionId` field in DocumentMetadata
         // (`version_id_serde`). The spec carries it unquoted
-        // (did-btcr2/src/data-structures.md:116-118,
+        // (did-btcr2/src/data-structures.md:147-149,
         // did-btcr2/src/example-data/btcr2-signed-update.json:29) and does integer
         // arithmetic/comparison on it during resolve
-        // (did-btcr2/src/operations/resolve.md:193-211: `targetVersionId - 2`,
+        // (did-btcr2/src/operations/resolve.md:196-214: `targetVersionId - 2`,
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
@@ -276,8 +276,8 @@ impl Update {
     /// [`AnnounceError::NoBeaconInput`](crate::AnnounceError::NoBeaconInput)
     /// when no prevout is locked to `beacon_address`'s script: a transaction
     /// that does not spend from the beacon address is not a Beacon Signal
-    /// (did-btcr2/src/operations/update.md:151,
-    /// did-btcr2/src/operations/resolve.md:132). The rule here is "at least
+    /// (did-btcr2/src/operations/update.md:156,
+    /// did-btcr2/src/operations/resolve.md:135). The rule here is "at least
     /// one": other prevouts may be locked elsewhere. A wallet that wants to
     /// fund only from the beacon enforces that itself, and the signer still
     /// rejects any prevout its key does not own
@@ -310,7 +310,7 @@ impl Update {
         }
 
         // At least one input must spend from the beacon address, or the
-        // announcement is not a Beacon Signal (update.md:151, resolve.md:132).
+        // announcement is not a Beacon Signal (update.md:156, resolve.md:135).
         let beacon_script = beacon_address.script_pubkey();
         if !prevouts.iter().any(|p| p.script_pubkey == beacon_script) {
             return Err(AnnounceError::NoBeaconInput);
@@ -526,7 +526,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:211 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
+    /// resolve.md:214 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
     /// duplicate-check index is
     /// IN RANGE but the historical update hash at that index differs from this
     /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
@@ -1818,7 +1818,7 @@ mod tests {
 
     // -- beacon-input rule: at least one prevout must be locked to the beacon
     //    address, or the transaction would not spend from it and resolvers
-    //    would not count it as a Beacon Signal (update.md:151, resolve.md:132).
+    //    would not count it as a Beacon Signal (update.md:156, resolve.md:135).
 
     #[test]
     fn announce_rejects_prevouts_that_all_spend_from_elsewhere() {
