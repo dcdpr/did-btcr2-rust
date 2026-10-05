@@ -36,7 +36,7 @@ use std::{
 };
 
 const DID_CORE_V1_1_CONTEXT: &str = "https://www.w3.org/ns/did/v1.1";
-const DID_BTC1_CONTEXT: &str = "https://btcr2.dev/context/v1";
+const BTCR2_V1_CONTEXT: &str = "https://btcr2.dev/context/v1";
 
 // The genesis-document placeholder DID. Externally-prepared intermediate
 // documents are authored with this placeholder in every `id` position; binding
@@ -1584,7 +1584,7 @@ impl InitialDocument {
 
         Self::from_json_value(json!({
             "id": did.encode(),
-            "@context": [DID_CORE_V1_1_CONTEXT, DID_BTC1_CONTEXT],
+            "@context": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],
             "verificationMethod": [{
                 "id": verification_method_id,
                 "type": "Multikey",
@@ -6594,7 +6594,7 @@ mod tests {
         let did_str = did.encode();
         serde_json::json!({
             "id": did_str,
-            "@context": [DID_CORE_V1_1_CONTEXT, DID_BTC1_CONTEXT],
+            "@context": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],
             "controller": [did_str],
             "verificationMethod": [{
                 "id": vm_id,

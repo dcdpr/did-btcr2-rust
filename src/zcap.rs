@@ -49,7 +49,7 @@ pub(crate) enum RootCapabilityError {
 ///
 /// # Arguments
 ///
-/// * `capability_id` - The capability identifier (e.g., "urn:zcap:root:did%3Abtc1%3A...")
+/// * `capability_id` - The capability identifier (e.g., "urn:zcap:root:did%3Abtcr2%3A...")
 ///
 /// # Returns
 ///
