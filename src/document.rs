@@ -2147,12 +2147,8 @@ fn generate_beacons(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zcap::dereference_root_capability;
-    // ResolverState is only used by test_document_from_did_components, which is
-    // feature-gated under `old-spec-fixtures`. Gate the import to match.
-    #[cfg(feature = "old-spec-fixtures")]
-    use crate::resolver::ResolverState;
     use crate::test_vectors::read_vendor_copy;
+    use crate::zcap::dereference_root_capability;
 
     impl Did {
         fn hash_unchecked(&self) -> Sha256Hash {
@@ -2307,40 +2303,6 @@ mod tests {
         assert_eq!(remove_dot_segments("mid/content=5/../6"), "mid/6");
         assert_eq!(remove_dot_segments("/../key-1"), "/key-1");
         assert_eq!(remove_dot_segments("/a/b/.."), "/a/");
-    }
-
-    // This helper reads the legacy fixture `resolutionOptions.json`, which keys
-    // its `signalsMetadata` by txid. The spec-form resolver keys its
-    // sidecar lookup by the JSON Document Hash of each update (`Update::json_document_hash`),
-    // which equals the OP_RETURN beacon-signal bytes — so the txid key is
-    // discarded here and the update payloads are collected into a
-    // `SidecarData` whose `update_lookup_table` is built by `SidecarData::new`.
-    //
-    // Feature-gated to match its only remaining caller — the
-    // `old-spec-fixtures`-gated legacy test `test_document_from_did_components`.
-    // The default-build re-homed tests
-    // build their `ResolutionOptions` directly from the regtest operation
-    // vectors via the operation-vector adapter, so this legacy
-    // signalsMetadata-by-txid reader is no longer on the default path.
-    #[cfg(feature = "old-spec-fixtures")]
-    impl ResolutionOptions {
-        pub(crate) fn from_json_string(json: &str) -> Self {
-            let json = serde_json::from_str::<Value>(json).unwrap();
-
-            let updates: Vec<Update> = json["sidecarData"]["signalsMetadata"]
-                .as_object()
-                .unwrap()
-                .values()
-                .filter_map(|metadata| {
-                    Update::from_json_value(metadata["updatePayload"].clone()).ok()
-                })
-                .collect();
-
-            ResolutionOptions {
-                sidecar_data: Some(SidecarData::new(None, updates, None, None)),
-                ..Default::default()
-            }
-        }
     }
 
     #[test]
@@ -3311,84 +3273,6 @@ mod tests {
             InitialDocument::from_file(path),
             Err(Error::JsonValue(json_tools::JsonError::JsonMissingKey(key))) if key == "id"
         ));
-    }
-
-    // this legacy test drives a full multi-block FSM traversal
-    // over the OLD flat signet fixture layout (txid-keyed signalsMetadata with
-    // Base58 `sourceHash`/`targetHash`, plus a hardcoded `targetDocument.json` and
-    // testnet beacon-address URLs). That flat layout was DELETED upstream; its
-    // behavioural coverage (descriptor→DID, beacon-request generation, FSM
-    // resolution, target-doc hash match) is now provided against REAL spec
-    // vectors by the operation-vector adapter (`op_vectors_resolve_matches_output`
-    // + `op_vectors_update_signs_to_expected_hashes`). It additionally decodes
-    // under the OLD nibble layout (version=high/network=low), which is
-    // spec-owned.
-    //
-    // It is RETAINED, gated + `#[ignore]`'d, only as legacy scaffolding: the
-    // `include_str!` reads are re-pointed to a SURVIVING regtest vector file so
-    // `--all-features` still COMPILES (a gated read of a vanished path would
-    // not). It is never executed (its hardcoded testnet URLs/hashes do not match
-    // the regtest file), so the path mismatch cannot assert. Un-gate / delete
-    // once the nibble-layout change is resolved upstream.
-    #[cfg(feature = "old-spec-fixtures")]
-    #[ignore = "2026-06-22 nibble-layout-pending (spec-owned): legacy flat-layout \
-                FSM traversal superseded by the operation-vector adapter; reads re-pointed to a \
-                surviving regtest fixture so --all-features compiles. Un-gate when the layout lands."]
-    #[test]
-    fn test_document_from_did_components() {
-        let id_type = IdType::from(
-            PublicKey::from_slice(
-                &hex::decode("03da2c07d2443fbf228aa773e5f685562158d39ee675b586b3ebdb897e7f1e56f5")
-                    .unwrap(),
-            )
-            .unwrap(),
-        );
-        let did_components = DidComponents::new(DidVersion::One, Network::Signet, id_type).unwrap();
-
-        // Re-pointed to a surviving regtest vector so the gated build compiles
-        // (test is #[ignore]'d; this read is never asserted against).
-        let resolution_options = ResolutionOptions::from_json_string(include_str!(
-            "../test-suite/regtest/k1/qgph7nre/resolve/input.json"
-        ));
-
-        let (did, fsm) = Document::from_did_components(did_components, resolution_options).unwrap();
-        let ResolverState::Requests(next_state, requests) = fsm.resolve().unwrap() else {
-            unreachable!()
-        };
-
-        let request_urls = requests[&BeaconType::Singleton]
-            .iter()
-            .map(|req| req.uri().to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            request_urls,
-            [
-                "https://blockstream.info/testnet/api/address/mtA1SshFsJtD2Di1KBSTmyuD23eBqUekQ3/txs",
-                "https://blockstream.info/testnet/api/address/tb1q323c0l0fapjeg4ux9ayumnpqh8xzqgk3wg82dy/txs",
-                "https://blockstream.info/testnet/api/address/tb1pecc8w64wdvn6x2np8yr8qvsz2pclydkd9t5jde2gf0hy0musfxxsn23q20/txs",
-            ],
-        );
-
-        let json: serde_json::Value = serde_json::from_str(include_str!(
-            "../fixtures/k1qypa5tq86fzrl0ez32nh8e0ks4tzzkxnnmn8tdvxk04ahzt70u09dagl0mgs4-transactions.json"
-        ))
-        .unwrap();
-        let txs: Vec<esploda::esplora::Transaction> =
-            serde_json::from_value(json["SingletonBeacon"].clone()).unwrap();
-        let transactions = crate::resolver::history_under_first_request(&requests, txs);
-        let fsm = next_state.process_responses(transactions);
-
-        let ResolverState::Resolved(result) = fsm.resolve().unwrap() else {
-            unreachable!()
-        };
-        assert_eq!(result.document.fields.id.encode(), did.encode());
-
-        // Re-pointed to a surviving regtest vector so the gated build compiles.
-        let target_doc = Document::from_json_string(include_str!(
-            "../test-suite/regtest/k1/qgph7nre/update/input.json"
-        ))
-        .unwrap();
-        assert_eq!(result.document.hash().unwrap(), target_doc.hash().unwrap());
     }
 
     // ──────────────────────────────────────────────────────────────────────
