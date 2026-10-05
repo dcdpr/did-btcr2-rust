@@ -240,6 +240,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   can now fail with `RESOURCE_LIMIT_EXCEEDED` where it used to succeed slowly.
 - `did-btcr2-resolver-http` answers `RESOURCE_LIMIT_EXCEEDED` with 503 (no
   `Retry-After`) and logs the diagnostic chain for a 503 as it does for a 500.
+- Toolchain pinned to Rust 1.99.0 (`rust-toolchain.toml`); the minimum
+  supported version stays 1.88. The three binaries build their version string
+  with `concat!` instead of `onlyargs::impl_version!()`, whose trailing
+  semicolon Rust 1.99 reports; `--version` output is unchanged.
 
 ### Deprecated
 
