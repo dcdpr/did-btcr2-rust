@@ -24,7 +24,9 @@
 //!   JSON-API type (that type is the Esplora HTTP shape, not consensus wire).
 //! - `/txs` returns a growing snapshot of confirmed announce txs: `[]` before any
 //!   broadcast (version 1), `[update1]` after the update broadcast (version 2),
-//!   `[update1, deactivate]` after the deactivate broadcast (version 3).
+//!   `[update1, deactivate]` after the deactivate broadcast (version 3). As on
+//!   Esplora, an address lists only the announcements that touch it (spend from
+//!   it or pay it), so each one is found through the beacon it spends from.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
@@ -132,6 +134,43 @@ fn esplora_tx_from_bitcoin(
     json
 }
 
+/// Whether the Esplora JSON transaction `tx` touches `address`, which is what
+/// puts a transaction in an address's history on Esplora: an input spends a
+/// prevout locked to the address's script, or an output pays it. An address
+/// that does not parse touches nothing.
+fn touches(tx: &serde_json::Value, address: &str) -> bool {
+    let Ok(address) = address.parse::<Address<NetworkUnchecked>>() else {
+        return false;
+    };
+    let script = address.assume_checked().script_pubkey().to_hex_string();
+    let locked_here = |spk: &serde_json::Value| spk.as_str() == Some(script.as_str());
+    let spends = tx["vin"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|input| locked_here(&input["prevout"]["scriptpubkey"]));
+    let pays = tx["vout"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|output| locked_here(&output["scriptpubkey"]));
+    spends || pays
+}
+
+/// Whether `tx` is a signal-shaped transaction by the resolver's own
+/// definition, `did_btcr2::beacon::signal_bytes`. The fake lists such a
+/// transaction only under the addresses it [`touches`], so an announcement
+/// reaches the resolver only through the beacon it spends from (and pays its
+/// change to), never as a copy in another beacon's history. Every
+/// transaction this fake serves is an announcement; the check keeps any
+/// other entry under every address, as the client's unit-test fake does.
+fn is_signal_shaped(tx: &serde_json::Value) -> bool {
+    serde_json::from_value::<esploda::esplora::Transaction>(tx.clone())
+        .ok()
+        .and_then(|tx| did_btcr2::beacon::signal_bytes(&tx))
+        .is_some()
+}
+
 /// Shared, interior-mutable transport state. Held behind an `Rc` so the test
 /// retains a handle (to inspect counters) after the transport is moved into the
 /// `Client`. Each test owns its own instance, so `RefCell`/`Cell` are correct
@@ -230,10 +269,21 @@ impl BtcTransport for FakeTransport {
         let body: Vec<u8> = if path.ends_with("/blocks/tip/height") {
             self.tip.to_string().into_bytes()
         } else if path.contains("/address/") && path.ends_with("/txs") {
-            // The current snapshot of confirmed announce txs (Phase A/B/C).
-            serde_json::Value::Array(self.state.served_txs.borrow().clone())
-                .to_string()
-                .into_bytes()
+            // The current snapshot of confirmed announce txs (Phase A/B/C), as
+            // Esplora lists it under this address.
+            let address = path
+                .rsplit('/')
+                .nth(1)
+                .expect("an /address/{address}/txs path names the address");
+            let listed: Vec<serde_json::Value> = self
+                .state
+                .served_txs
+                .borrow()
+                .iter()
+                .filter(|tx| !is_signal_shaped(tx) || touches(tx, address))
+                .cloned()
+                .collect();
+            serde_json::Value::Array(listed).to_string().into_bytes()
         } else if path.contains("/address/") && path.ends_with("/utxo") {
             let address = path
                 .rsplit('/')

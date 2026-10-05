@@ -1988,6 +1988,46 @@ mod tests {
         json
     }
 
+    /// Whether the Esplora JSON transaction `tx` touches `address`, which is
+    /// what puts a transaction in an address's history on Esplora: an input
+    /// spends a prevout locked to the address's script, or an output pays it.
+    /// An address that does not parse touches nothing.
+    fn touches(tx: &serde_json::Value, address: &str) -> bool {
+        let Ok(address) = address
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+        else {
+            return false;
+        };
+        let script = address.assume_checked().script_pubkey().to_hex_string();
+        let locked_here = |spk: &serde_json::Value| spk.as_str() == Some(script.as_str());
+        let spends = tx["vin"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|input| locked_here(&input["prevout"]["scriptpubkey"]));
+        let pays = tx["vout"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|output| locked_here(&output["scriptpubkey"]));
+        spends || pays
+    }
+
+    /// Whether `tx` is a signal-shaped transaction by the resolver's own
+    /// definition, [`did_btcr2::beacon::signal_bytes`]. [`GrowingTransport`]
+    /// lists such a transaction only under the addresses it [`touches`], so
+    /// an announcement reaches the resolver only through the beacon it spends
+    /// from (and pays its change to), never as a copy in another beacon's
+    /// history. Every transaction the fake serves is an announcement; the
+    /// check keeps any other entry under every address, as the client's
+    /// unit-test fake does.
+    fn is_signal_shaped(tx: &serde_json::Value) -> bool {
+        serde_json::from_value::<esploda::esplora::Transaction>(tx.clone())
+            .ok()
+            .and_then(|tx| did_btcr2::beacon::signal_bytes(&tx))
+            .is_some()
+    }
+
     /// Shared, interior-mutable state for the growing-/txs transport. Held behind
     /// an `Rc` so the test keeps a handle after the transport is moved into the
     /// `Client`. Each test owns its own instance (single-threaded), so
@@ -2103,10 +2143,21 @@ mod tests {
             let body: Vec<u8> = if path.ends_with("/blocks/tip/height") {
                 self.state.tip.get().to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/txs") {
-                // The current snapshot of confirmed announce txs.
-                serde_json::Value::Array(self.state.served_txs.borrow().clone())
-                    .to_string()
-                    .into_bytes()
+                // The current snapshot of confirmed announce txs, as Esplora
+                // lists it under this address.
+                let address = path
+                    .rsplit('/')
+                    .nth(1)
+                    .expect("an /address/{address}/txs path names the address");
+                let listed: Vec<serde_json::Value> = self
+                    .state
+                    .served_txs
+                    .borrow()
+                    .iter()
+                    .filter(|tx| !is_signal_shaped(tx) || touches(tx, address))
+                    .cloned()
+                    .collect();
+                serde_json::Value::Array(listed).to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/utxo") {
                 let address = path
                     .rsplit('/')
