@@ -103,19 +103,17 @@ fn failing(make: impl Fn() -> did_btcr2_client::Error + Send + Sync + 'static) -
     Scripted(Arc::new(move |_, _| Err(make())))
 }
 
-/// What a recording resolver saw: `opts.accept`, `opts.version_id`, `opts.min_conf`.
-type Recorded = Arc<Mutex<Vec<(Option<String>, Option<NonZeroU64>, Option<NonZeroU32>)>>>;
+/// What a recording resolver saw: `opts.version_id`, `opts.min_conf`.
+type Recorded = Arc<Mutex<Vec<(Option<NonZeroU64>, Option<NonZeroU32>)>>>;
 
 /// A resolver that records the options it was handed, then answers `ok`.
 fn recording() -> (Scripted, Recorded) {
     let seen: Recorded = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let resolver = Scripted(Arc::new(move |did, opts| {
-        sink.lock().expect("recorder lock").push((
-            opts.accept.clone(),
-            opts.version_id,
-            opts.min_conf,
-        ));
+        sink.lock()
+            .expect("recorder lock")
+            .push((opts.version_id, opts.min_conf));
         Ok(ok_result(did, false))
     }));
     (resolver, seen)
@@ -355,29 +353,45 @@ fn full_result_body_contains_the_did_document() {
 
 /// 10-bindings.js:146 "If Accept is set to a DID representation media type,
 /// response body MUST contain only the didDocument (not the full resolution
-/// result)" — both types the suite tries, plus `application/did`.
+/// result)" — `application/did`, the one bare type. The DID Core 1.0 types
+/// the suite tries answer 406 (`did_core_1_0_media_types_are_406`).
 #[test]
 fn did_representation_accept_returns_only_the_document() {
-    for media_type in [
-        "application/did+json",
-        "application/did+ld+json",
-        "application/did",
-    ] {
+    let resp = handle(
+        &get(&resolve_path(VALID_DID), &[("Accept", "application/did")]),
+        &ok(),
+    );
+    assert_eq!(resp.status, 200);
+    assert_eq!(content_type(&resp), "application/did");
+    assert_eq!(vary(&resp), Some("Accept"));
+    let b = body(&resp);
+    assert!(b.get("id").is_some(), "{b}");
+    assert_eq!(b["id"], VALID_DID);
+    assert!(b.get("didResolutionMetadata").is_none(), "{b}");
+    assert!(b.get("didDocument").is_none(), "{b}");
+}
+
+/// `application/did+json` and `application/did+ld+json`, the DID Core 1.0
+/// types that DID Core 1.1 replaced with `application/did`, are unsupported
+/// like any other type: 406 `REPRESENTATION_NOT_SUPPORTED` offering the two
+/// types this binding serves, `Vary: Accept`, and the resolver is never
+/// consulted.
+#[test]
+fn did_core_1_0_media_types_are_406() {
+    for media_type in ["application/did+json", "application/did+ld+json"] {
         let resp = handle(
             &get(&resolve_path(VALID_DID), &[("Accept", media_type)]),
-            &ok(),
+            &Untouchable,
         );
-        assert_eq!(resp.status, 200, "{media_type}");
-        assert_eq!(content_type(&resp), media_type);
+        assert_eq!(resp.status, 406, "{media_type}");
+        assert_error_result(&resp, REPRESENTATION_NOT_SUPPORTED);
         assert_eq!(vary(&resp), Some("Accept"), "{media_type}");
-        let b = body(&resp);
-        assert!(b.get("id").is_some(), "{media_type}: {b}");
-        assert_eq!(b["id"], VALID_DID);
+        let detail = error_detail(&resp);
         assert!(
-            b.get("didResolutionMetadata").is_none(),
-            "{media_type}: {b}"
+            detail.ends_with("offered: application/did-resolution, application/did"),
+            "{media_type}: {detail}"
         );
-        assert!(b.get("didDocument").is_none(), "{media_type}: {b}");
+        assert!(resp.diagnostic.is_none(), "{media_type}");
     }
 }
 
@@ -449,64 +463,30 @@ fn absent_and_wildcard_accept_return_the_full_result() {
     }
 }
 
-/// The full result asks the core for an `application/did` document; a bare
-/// representation asks for exactly the negotiated type.
-#[test]
-fn full_mode_sets_opts_accept_application_did_and_bare_mode_echoes_type() {
-    let (resolver, seen) = recording();
-    handle(&full(&resolve_path(VALID_DID)), &resolver);
-    handle(&get(&resolve_path(VALID_DID), &[]), &resolver);
-    handle(
-        &get(
-            &resolve_path(VALID_DID),
-            &[("Accept", "application/did+ld+json")],
-        ),
-        &resolver,
-    );
-    handle(
-        &get(
-            &resolve_path(VALID_DID),
-            &[("Accept", "application/did+json")],
-        ),
-        &resolver,
-    );
-    let seen = seen.lock().expect("recorder lock");
-    let accepts: Vec<Option<&str>> = seen.iter().map(|(a, _, _)| a.as_deref()).collect();
-    assert_eq!(
-        accepts,
-        [
-            Some("application/did"),
-            Some("application/did"),
-            Some("application/did+ld+json"),
-            Some("application/did+json"),
-        ]
-    );
-}
-
 /// Header names are case-insensitive, and several `Accept` fields combine as
 /// one comma-separated list (RFC 9110 §5.3).
 #[test]
 fn accept_header_name_is_case_insensitive_and_multiple_values_join() {
     for name in ["accept", "ACCEPT", "Accept"] {
         let resp = handle(
-            &get(&resolve_path(VALID_DID), &[(name, "application/did+json")]),
+            &get(&resolve_path(VALID_DID), &[(name, "application/did")]),
             &ok(),
         );
         assert_eq!(resp.status, 200, "{name}");
-        assert_eq!(content_type(&resp), "application/did+json", "{name}");
+        assert_eq!(content_type(&resp), "application/did", "{name}");
     }
     let resp = handle(
         &get(
             &resolve_path(VALID_DID),
             &[
                 ("Accept", "application/x-nope"),
-                ("Accept", "application/did+json"),
+                ("Accept", "application/did"),
             ],
         ),
         &ok(),
     );
     assert_eq!(resp.status, 200);
-    assert_eq!(content_type(&resp), "application/did+json");
+    assert_eq!(content_type(&resp), "application/did");
 }
 
 /// `versionId` and `minConf` reach the resolver as typed options.
@@ -523,13 +503,13 @@ fn options_reach_the_resolver_typed() {
     assert_eq!(resp.status, 200);
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].1, NonZeroU64::new(2));
-    assert_eq!(seen[0].2, NonZeroU32::new(1));
+    assert_eq!(seen[0].0, NonZeroU64::new(2));
+    assert_eq!(seen[0].1, NonZeroU32::new(1));
 }
 
 /// 10-bindings.js:246 "REPRESENTATION_NOT_SUPPORTED error MUST map to HTTP
 /// status 406" — the resolver is never consulted, and the detail lists the
-/// four media types on offer.
+/// two media types on offer.
 #[test]
 fn unsupported_representation_maps_to_406() {
     let resp = handle(
@@ -550,14 +530,10 @@ fn unsupported_representation_maps_to_406() {
         "the 406 is a function of Accept"
     );
     let detail = error_detail(&resp);
-    for offered in [
-        "application/did-resolution",
-        "application/did",
-        "application/did+json",
-        "application/did+ld+json",
-    ] {
-        assert!(detail.contains(offered), "{detail} lacks {offered}");
-    }
+    assert!(
+        detail.ends_with("offered: application/did-resolution, application/did"),
+        "{detail}"
+    );
     assert!(resp.diagnostic.is_none());
 }
 
@@ -727,18 +703,14 @@ fn deactivated_document_maps_to_410() {
 /// its deactivated document, so the 410 body is the full triple with
 /// `didDocument` present as an object, not null — under a bare `Accept` too,
 /// since a deactivated result is a resolution result whatever was negotiated.
-/// `contentType` names the representation each request negotiated: the
-/// binding stamps it from the negotiated mode, exactly as the core stamps it
-/// from `resolutionOptions.accept`.
+/// `contentType` is the core's, `application/did` (the media type of the
+/// document inside), under every `Accept`.
 #[test]
 fn deactivated_body_carries_the_document_not_null() {
-    for (headers, negotiated) in [
-        (vec![("Accept", FULL)], "application/did"),
-        (
-            vec![("Accept", "application/did+json")],
-            "application/did+json",
-        ),
-        (vec![], "application/did"),
+    for headers in [
+        vec![("Accept", FULL)],
+        vec![("Accept", "application/did")],
+        vec![],
     ] {
         let resp = handle(&get(&resolve_path(VALID_DID), &headers), &deactivated());
         assert_eq!(resp.status, 410, "{headers:?}");
@@ -749,7 +721,7 @@ fn deactivated_body_carries_the_document_not_null() {
         assert_eq!(b["didDocumentMetadata"]["deactivated"], true, "{headers:?}");
         assert_eq!(
             b["didResolutionMetadata"],
-            json!({ "contentType": negotiated }),
+            json!({ "contentType": "application/did" }),
             "{headers:?}"
         );
         assert!(b["didResolutionMetadata"].get("error").is_none());
@@ -936,7 +908,7 @@ fn no_cache_false_is_the_default_and_resolves() {
     assert_eq!(body(&resp)["didDocument"]["id"], VALID_DID);
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 1, "the resolver was reached once");
-    assert_eq!(seen[0], (Some("application/did".to_string()), None, None));
+    assert_eq!(seen[0], (None, None));
 }
 
 /// `versionId` and `versionTime` together are a 400 `INVALID_OPTIONS` decided
@@ -1156,7 +1128,7 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
 /// bytes for every `Accept` and carry exactly the one header.
 #[test]
 fn error_and_410_responses_carry_did_resolution_content_type() {
-    let bare = [("Accept", "application/did+json")];
+    let bare = [("Accept", "application/did")];
     let rows: Vec<(&str, Response)> = vec![
         (
             "400 empty",

@@ -110,17 +110,11 @@ fn failing(make: impl Fn() -> did_btcr2_client::Error + Send + Sync + 'static) -
     Scripted(Arc::new(move |_, _| Err(make())))
 }
 
-/// What a recording resolver saw: `opts.accept`, `opts.version_id`,
-/// `opts.min_conf`, and the sidecar in its wire form (`None` when the body
-/// carried none). The sidecar is compared through its serialisation — the
+/// What a recording resolver saw: `opts.version_id`, `opts.min_conf`, and
+/// the sidecar in its wire form (`None` when the body carried none). The sidecar is compared through its serialisation — the
 /// core keeps its fields private — so the assertion reads "the resolver
 /// received the same `updates` the client sent".
-type Seen = (
-    Option<String>,
-    Option<NonZeroU64>,
-    Option<NonZeroU32>,
-    Option<Value>,
-);
+type Seen = (Option<NonZeroU64>, Option<NonZeroU32>, Option<Value>);
 type Recorded = Arc<Mutex<Vec<Seen>>>;
 
 /// A resolver that records the options it was handed, then answers `ok`.
@@ -129,7 +123,6 @@ fn recording() -> (Scripted, Recorded) {
     let sink = Arc::clone(&seen);
     let resolver = Scripted(Arc::new(move |did, opts| {
         sink.lock().expect("recorder lock").push((
-            opts.accept.clone(),
             opts.version_id,
             opts.min_conf,
             opts.sidecar_data
@@ -267,10 +260,10 @@ fn assert_success_result(resp: &Response) {
 
 /// The body's options reach the resolver typed: `versionId` and `minConf` as
 /// their integer types whether the client sent a JSON number or a string of
-/// digits (the shape a client that mirrors the query string sends), the
-/// sidecar as `SidecarData` whose wire form is the `updates` the client sent,
-/// and `accept` from the negotiated representation as for a GET. A sidecar
-/// with no members is still a sidecar: its wire form always writes `updates`.
+/// digits (the shape a client that mirrors the query string sends), and the
+/// sidecar as `SidecarData` whose wire form is the `updates` the client sent.
+/// A sidecar with no members is still a sidecar: its wire form always writes
+/// `updates`.
 #[test]
 fn sidecar_body_reaches_the_resolver_typed() {
     let (resolver, seen) = recording();
@@ -302,19 +295,18 @@ fn sidecar_body_reaches_the_resolver_typed() {
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 3, "the resolver was reached three times");
 
-    let (accept, version_id, min_conf, wire) = &seen[0];
-    assert_eq!(accept.as_deref(), Some("application/did"));
+    let (version_id, min_conf, wire) = &seen[0];
     assert_eq!(*version_id, NonZeroU64::new(2));
     assert_eq!(*min_conf, NonZeroU32::new(3));
     let wire = wire.as_ref().expect("the sidecar reached the resolver");
     assert_eq!(wire["updates"], sidecar["updates"]);
 
-    let (_, version_id, min_conf, wire) = &seen[1];
+    let (version_id, min_conf, wire) = &seen[1];
     assert_eq!(*version_id, None);
     assert_eq!(*min_conf, None);
     assert_eq!(*wire, Some(json!({ "updates": [] })));
 
-    let (_, version_id, min_conf, wire) = &seen[2];
+    let (version_id, min_conf, wire) = &seen[2];
     assert_eq!(*version_id, NonZeroU64::new(1));
     assert_eq!(*min_conf, NonZeroU32::new(6));
     assert_eq!(*wire, None);
@@ -601,8 +593,7 @@ fn post_empty_body_resolves_like_get() {
 
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 3, "the GET and both POSTs reached the resolver");
-    for (accept, version_id, min_conf, wire) in seen.iter() {
-        assert_eq!(accept.as_deref(), Some("application/did"));
+    for (version_id, min_conf, wire) in seen.iter() {
         assert_eq!(*version_id, None);
         assert_eq!(*min_conf, None);
         assert_eq!(*wire, None);
