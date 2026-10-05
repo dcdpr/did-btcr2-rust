@@ -445,6 +445,8 @@ const POST_TESTS: &[&str] = &[
     "post_accept_negotiation_applies",
     "clean_fixture_sidecar_resolves_through_the_binding",
     "post_error_from_the_resolver_keeps_the_get_mapping",
+    "post_non_conformant_genesis_is_500_invalid_did_document",
+    "post_genesis_is_judged_by_its_hash_before_its_structure",
     "post_beacon_cap_is_503_before_any_history_request",
     "post_request_budget_exhaustion_is_503",
     "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",

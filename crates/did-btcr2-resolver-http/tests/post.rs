@@ -32,6 +32,7 @@ const FULL: &str = "application/did-resolution";
 
 const INVALID_DID: &str = "https://www.w3.org/ns/did#INVALID_DID";
 const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
+const INVALID_DID_DOCUMENT: &str = "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT";
 const FEATURE_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED";
 const REPRESENTATION_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED";
 
@@ -377,7 +378,10 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             "versionId",
         ),
         ("{\"versionId\": 0}", 400, INVALID_OPTIONS, "versionId"),
+        ("{\"versionId\": -1}", 400, INVALID_OPTIONS, "versionId"),
+        ("{\"versionId\": \"-1\"}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"minConf\": \"-1\"}", 400, INVALID_OPTIONS, "minConf"),
+        ("{\"minConf\": \"six\"}", 400, INVALID_OPTIONS, "minConf"),
         (
             "{\"versionId\": 1, \"versionTime\": \"2026-01-02T03:04:05Z\"}",
             400,
@@ -400,6 +404,12 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         ("{\"sidecar\": 1}", 400, INVALID_OPTIONS, "sidecar"),
         (
             "{\"sidecar\": {\"updates\": [{}]}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar",
+        ),
+        (
+            "{\"sidecar\": {\"updates\": [1]}}",
             400,
             INVALID_OPTIONS,
             "sidecar",
@@ -957,6 +967,124 @@ fn post_beacon_cap_is_503_before_any_history_request() {
     assert!(
         paths.iter().all(|p| !p.contains("/address/")),
         "no history request was made: {paths:?}"
+    );
+}
+
+/// A genesis document whose one fault is its `controller`: `alice` is not
+/// DID syntax (DID Core 1.1 §5.1.2).
+fn non_conformant_genesis() -> Value {
+    json!({
+        "id": "did:btcr2:_",
+        "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"],
+        "controller": "alice",
+        "verificationMethod": [{
+            "id": "did:btcr2:_#key-0",
+            "type": "Multikey",
+            "controller": "did:btcr2:_",
+            "publicKeyMultibase": "zQ3shTHn9hZ1BHtoZayz4VmPAZT97p2v8swmuPEUwBKHCanTL"
+        }],
+        "authentication": ["did:btcr2:_#key-0"],
+        "assertionMethod": ["did:btcr2:_#key-0"],
+        "capabilityInvocation": ["did:btcr2:_#key-0"],
+        "capabilityDelegation": ["did:btcr2:_#key-0"],
+        "service": [{
+            "id": "did:btcr2:_#service-0",
+            "type": "SingletonBeacon",
+            "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF"
+        }],
+    })
+}
+
+/// `non_conformant_genesis()` with its `controller` removed: a conformant
+/// genesis document.
+fn conformant_genesis() -> Value {
+    let mut genesis = non_conformant_genesis();
+    genesis
+        .as_object_mut()
+        .expect("the genesis document is an object")
+        .remove("controller");
+    genesis
+}
+
+/// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
+/// `non_conformant_genesis()`, computed once with the core: `create_external`
+/// refuses the document, and this crate has no hash function. A wrong value
+/// answers 400 `INVALID_DID`, so the test catches it.
+const NON_CONFORMANT_GENESIS_DID: &str =
+    "did:btcr2:x1qgpydulny7k00y5d3vtduf2vjqw0a8h8002laapujmy7dqc6qj9kq3792w3";
+
+/// A committed genesis document that is not a conformant DID document:
+/// resolve.md:95 names no error for it, and this resolver raises
+/// `INVALID_DID_DOCUMENT` (500) once the document's hash matches the DID.
+/// Driven through the real client and resolver; the `controller` is the
+/// document's only fault.
+#[test]
+fn post_non_conformant_genesis_is_500_invalid_did_document() {
+    use did_btcr2::document::IntermediateDocument;
+    use did_btcr2::identifier::Network;
+
+    IntermediateDocument::from_json_value(conformant_genesis(), Network::Regtest)
+        .expect("the controller is the only fault");
+
+    let transport = CountingTransport::default();
+    let payload = json!({ "sidecar": { "genesisDocument": non_conformant_genesis() } });
+    let resp = handle(
+        &post_full(
+            &resolve_path(NON_CONFORMANT_GENESIS_DID),
+            payload.to_string().as_bytes(),
+        ),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, 500, "{}", error_detail(&resp));
+    assert_error_result(&resp, INVALID_DID_DOCUMENT);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("controller `alice` does not conform to DID syntax"),
+        "the detail names the fault: {detail}"
+    );
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
+    let paths = transport.paths();
+    assert!(
+        paths.iter().all(|p| !p.contains("/address/")),
+        "refused before any history request: {paths:?}"
+    );
+}
+
+/// A genesis document the DID did not commit to is judged by its hash first
+/// (resolve.md:81): `INVALID_DID`, 400, although this document also fails
+/// the DID Core structure checks. Driven through the real client and
+/// resolver.
+#[test]
+fn post_genesis_is_judged_by_its_hash_before_its_structure() {
+    use did_btcr2::document::IntermediateDocument;
+    use did_btcr2::identifier::Network;
+
+    let transport = CountingTransport::default();
+    let (did, _) = did_btcr2_client::Client::new("http://fake".to_string(), transport.clone())
+        .create_external(
+            IntermediateDocument::from_json_value(conformant_genesis(), Network::Regtest)
+                .expect("the intact genesis parses"),
+            Network::Regtest,
+        )
+        .expect("the intact genesis mints");
+
+    let payload = json!({ "sidecar": { "genesisDocument": non_conformant_genesis() } });
+    let resp = handle(
+        &post_full(&resolve_path(did.encode()), payload.to_string().as_bytes()),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
+    assert_error_result(&resp, INVALID_DID);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("does not match the DID's genesis hash"),
+        "{detail}"
+    );
+    assert!(resp.diagnostic.is_none(), "a 400 carries no chain");
+    let paths = transport.paths();
+    assert!(
+        paths.iter().all(|p| !p.contains("/address/")),
+        "refused before any history request: {paths:?}"
     );
 }
 
