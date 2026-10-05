@@ -3441,34 +3441,49 @@ mod tests {
             let (transport, state) = GrowingTransport::new();
             let client = Client::new("http://fake".to_string(), transport);
             let (did, vm_id) = genesis_did(&client);
-            // Without the check the typed parse reads one `add`, which signs
-            // and broadcasts.
-            let text = format!(
-                r#"[{{"op": "add", "op": "add", "path": "/assertionMethod/-", "value": "{vm_id}"}}]"#
-            );
-            let patch = temp_file("patch-repeat", text.as_bytes());
-            let result = execute_write(
-                &client,
-                update_params(&did, &vm_id, patch.clone(), None, dry_run),
-                || unreachable!("--yes skips the broadcast confirm"),
-            );
-            let _ = std::fs::remove_file(&patch);
-            let err = result.expect_err("a patch with a repeated member is refused");
-            assert!(
-                matches!(&err, CliRunError::PatchRepeatsMember { pointer } if pointer == "/0/op"),
-                "got {err:?}"
-            );
-            let printed = render_error(&err);
-            assert!(
-                printed.starts_with("Error: --patch repeats the member name at `/0/op`"),
-                "{printed}"
-            );
-            assert!(!printed.contains("Code:"), "{printed}");
-            assert_eq!(
-                state.post_tx_calls.get(),
-                0,
-                "dry run {dry_run}: nothing is broadcast"
-            );
+            for (text, expected) in [
+                // A repeat inside an operation's `value`: the typed parse keeps
+                // `{"a": 2}` without a word, so without the check this update
+                // is signed and broadcast.
+                (
+                    r#"[{"op": "add", "path": "/x", "value": {"a": 1, "a": 2}}]"#.to_string(),
+                    "/0/value/a",
+                ),
+                // A repeated `op`: the typed parse refuses it too, as a JSON
+                // error; the check reports it as a repeat, naming the pointer.
+                (
+                    format!(
+                        r#"[{{"op": "add", "op": "add", "path": "/assertionMethod/-", "value": "{vm_id}"}}]"#
+                    ),
+                    "/0/op",
+                ),
+            ] {
+                let patch = temp_file("patch-repeat", text.as_bytes());
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, patch.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&patch);
+                let err = result.expect_err("a patch with a repeated member is refused");
+                assert!(
+                    matches!(&err, CliRunError::PatchRepeatsMember { pointer } if pointer == expected),
+                    "{text}: got {err:?}"
+                );
+                let printed = render_error(&err);
+                assert!(
+                    printed.starts_with(&format!(
+                        "Error: --patch repeats the member name at `{expected}`"
+                    )),
+                    "{printed}"
+                );
+                assert!(!printed.contains("Code:"), "{printed}");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "dry run {dry_run}: nothing is broadcast"
+                );
+            }
         }
 
         // A missing or non-JSON `--patch` keeps its I/O or JSON error.
