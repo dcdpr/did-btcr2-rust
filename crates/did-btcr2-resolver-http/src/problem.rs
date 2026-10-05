@@ -66,14 +66,19 @@ impl ProblemDetails for Problem {
 /// error, and the 410. A bare document carries its own negotiated type instead.
 pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 
-/// HTTP status for an error `type` URI, following the status table of DID
-/// Resolution §HTTP(S) Binding. A type the table does not list gets a status
-/// the implementation chooses (w3c/did-resolution#358). This binding answers
-/// 503 for `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` — a limit of
-/// this service (the beacon cap or the per-resolution request budget), not a
-/// fault of the DID — and 500 for every other unlisted type, including the
-/// rest of the method-specific `https://btcr2.dev/…` types. The URI is kept
-/// verbatim in the body either way.
+/// HTTP status for an error `type` URI. A DID Resolution error type gets the
+/// status of the table in DID Resolution §HTTP(S) Binding. A did:btcr2 error
+/// type gets the status of the DID Resolution error it refines, as
+/// did-btcr2#381 declares: `MISSING_UPDATE_DATA` refines `NOT_FOUND` (404) and
+/// `INVALID_SIGNAL_DATA` refines `INVALID_OPTIONS` (400); `INVALID_DID_UPDATE`
+/// and `LATE_PUBLISHING` refine `INVALID_DID_DOCUMENT`, which the table does
+/// not list, so they answer 500. A type that neither the table nor a
+/// refinement covers gets a status the implementation chooses
+/// (w3c/did-resolution#358): this binding answers 503 for
+/// `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` — a limit of this
+/// service (the beacon cap or the per-resolution request budget), not a fault
+/// of the DID — and 500 for every other one. The URI is kept verbatim in the
+/// body either way.
 pub fn status_for(type_uri: &str) -> u16 {
     match type_uri {
         "https://www.w3.org/ns/did#INVALID_DID"
@@ -84,6 +89,10 @@ pub fn status_for(type_uri: &str) -> u16 {
         "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED"
         | "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED" => 501,
         "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED" => 503,
+        // did-btcr2#381: each did:btcr2 error declares the DID Resolution
+        // error it refines, and the binding sends that error's status.
+        "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA" => 404, // refines NOT_FOUND
+        "https://btcr2.dev/context/v1#INVALID_SIGNAL_DATA" => 400, // refines INVALID_OPTIONS
         _ => 500,
     }
 }
@@ -188,7 +197,11 @@ mod tests {
             ("https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED", 501),
             ("https://www.w3.org/ns/did#INVALID_DID_DOCUMENT", 500),
             ("https://www.w3.org/ns/did#INTERNAL_ERROR", 500),
-            ("https://btcr2.dev/context/v1#LATE_PUBLISHING_ERROR", 500),
+            ("https://btcr2.dev/context/v1#MISSING_UPDATE_DATA", 404),
+            ("https://btcr2.dev/context/v1#INVALID_SIGNAL_DATA", 400),
+            ("https://btcr2.dev/context/v1#INVALID_DID_UPDATE", 500),
+            ("https://btcr2.dev/context/v1#LATE_PUBLISHING", 500),
+            ("https://www.w3.org/ns/did#MISSING_UPDATE_DATA", 500),
             ("https://btcr2.dev/context/v1#INVALID_UPDATE_PROOF", 500),
             ("https://btcr2.dev/context/v1#INVALID_DID", 500),
             ("https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED", 503),

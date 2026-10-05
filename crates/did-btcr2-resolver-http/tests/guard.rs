@@ -448,6 +448,7 @@ const POST_TESTS: &[&str] = &[
     "post_beacon_cap_is_503_before_any_history_request",
     "post_request_budget_exhaustion_is_503",
     "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",
+    "resolve_without_the_sidecar_is_404_missing_update_data",
 ];
 
 /// The POST row the resource-limit binding note points at.
@@ -515,7 +516,9 @@ fn render() -> String {
          document declaring more beacons than the resolver scans, or a resolution needing more \
          upstream requests than `--request-budget`, default 1000) answers 503 with no \
          `Retry-After`; DID Resolution leaves the status of a type absent from its table to the \
-         implementation (w3c/did-resolution#358). Every other did:btcr2 error type answers 500. \
+         implementation (w3c/did-resolution#358). `MISSING_UPDATE_DATA` answers 404 and \
+         `INVALID_SIGNAL_DATA` 400, the statuses of `NOT_FOUND` and `INVALID_OPTIONS`, which \
+         did-btcr2#381 says they refine. Every other did:btcr2 error type answers 500. \
          Test `{RESOURCE_LIMIT_TEST}`.\n"
     ));
     out.push_str(&post_binding_note());
