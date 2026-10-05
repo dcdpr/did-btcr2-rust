@@ -558,8 +558,7 @@ fn parse_write(
 ///
 /// `ResolutionResult` does NOT implement `Serialize`, so this uses
 /// `serde_json::json!` at the build site. `didResolutionMetadata.contentType`
-/// is the media type the core reports (`application/did` unless `accept` was
-/// supplied).
+/// is the media type the core reports, always `application/did`.
 fn build_resolution_json(result: &ResolutionResult) -> serde_json::Value {
     serde_json::json!({
         "didResolutionMetadata": {
