@@ -250,6 +250,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: `MISSING_UPDATE_DATA` answers 404 and
   `INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they
   refine (did-btcr2#381); both were 500. A 404 carries no operator diagnostic.
+- `did-btcr2-resolver-http`: `Request::method` is a `Method` (`Get`, `Head`,
+  `Post`, `Other`), parsed once from the listener's method; routing matches
+  on it.
 
 ### Deprecated
 

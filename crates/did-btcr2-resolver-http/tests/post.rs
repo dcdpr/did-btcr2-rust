@@ -148,7 +148,7 @@ fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {
         .map(|(p, q)| (p.to_string(), Some(q.to_string())))
         .unwrap_or((path.to_string(), None));
     Request {
-        method: method.to_string(),
+        method: method.into(),
         path,
         query,
         headers: headers
