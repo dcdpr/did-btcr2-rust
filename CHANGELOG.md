@@ -247,6 +247,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   supported version stays 1.88. The three binaries build their version string
   with `concat!` instead of `onlyargs::impl_version!()`, whose trailing
   semicolon Rust 1.99 reports; `--version` output is unchanged.
+- `did-btcr2-resolver-http`: `MISSING_UPDATE_DATA` answers 404 and
+  `INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they
+  refine (did-btcr2#381); both were 500. A 404 carries no operator diagnostic.
 
 ### Deprecated
 

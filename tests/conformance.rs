@@ -1373,8 +1373,9 @@ fn render_matrix() -> String {
          policy: past them the DID is not invalid, and the resolution fails with\n\
          `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers\n\
          with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to\n\
-         the implementation). Every other method-specific `https://btcr2.dev/` error type answers\n\
-         500.\n\n",
+         the implementation). `MISSING_UPDATE_DATA` answers 404 and `INVALID_SIGNAL_DATA` 400,\n\
+         the statuses of the DID Resolution errors they refine (did-btcr2#381). Every other\n\
+         method-specific `https://btcr2.dev/` error type answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
