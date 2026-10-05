@@ -11,6 +11,13 @@
   1. `npx --yes pnpm@11.4.0 -C ~/src/did-btcr2-js install --frozen-lockfile`
   2. `npx --yes pnpm@11.4.0 -C ~/src/did-btcr2-js --filter @did-btcr2/common build`
   3. `node did-btcr2-rust/fixtures/js-crosscheck/generate.mjs ~/src/did-btcr2-js`
+
+  Before it imports the build, `generate.mjs` refuses a `packages/common/dist` that is
+  missing, holds no file, or holds a file older than the pinned commit's committer time
+  (`git log -1 --format=%ct`). That is a timestamp heuristic, not proof: a build made later
+  from another commit passes it. The walk names each nested file through
+  `Dirent.parentPath`, so the script needs Node 20.12 or later; an older Node is refused by
+  name.
 - **Run once; the outputs are committed. Nothing in CI runs Node.**
 - **Inputs are ours** (`inputs.json`): hand-written value cases (prefix-sharing keys,
   non-ASCII keys, keys from each escape class, numbers around and beyond 2^53) plus two

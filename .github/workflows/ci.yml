@@ -48,6 +48,9 @@ jobs:
         with:
           shared-key: build-test
       - run: cargo build --workspace --all-targets --locked
+      # Fails when the include allowlist in Cargo.toml leaves a tracked source, test or
+      # fixture file out of the packaged crate.
+      - run: bash .github/scripts/package-include-check.sh
 
   test:
     runs-on: ubuntu-latest
@@ -160,3 +163,4 @@ jobs:
           persist-credentials: false
       - run: shellcheck .github/scripts/*.sh
       - run: bash .github/scripts/test-advisory-issue.sh
+      - run: bash .github/scripts/test-package-include-check.sh

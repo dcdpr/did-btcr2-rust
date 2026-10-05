@@ -316,6 +316,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `contentType` or passes the negotiated media type to the resolver as
   `accept`; the core reports `application/did` itself and does not read
   `accept`, so no response changes. `Mode::opts_accept` is removed.
+- `did-btcr2`: `serde_json`'s `float_roundtrip` feature is declared directly
+  (it came only through `serde_jcs`); hashes depend on correctly rounded float
+  parsing.
+- CI fails when a tracked source, test or fixture file is left out of the
+  packaged crate, and when either file list it compares is empty; the check
+  has its own test in the scripts job.
 
 ### Deprecated
 

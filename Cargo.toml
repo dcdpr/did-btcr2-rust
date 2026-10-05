@@ -21,7 +21,9 @@ documentation = "https://docs.rs/did-btcr2"
 #
 # Patterns match gitignore-style, so a bare name matches at every depth: keep
 # the leading slash on the single files or `README.md` also drags in
-# `test-suite/README.md`. Verify a change here with `cargo package --list`.
+# `test-suite/README.md`. Verify a change here with `cargo package --list`; CI
+# fails when a tracked file under src, tests, fixtures or specs-snapshot is left
+# out (.github/scripts/package-include-check.sh).
 include = [
     "src/**/*.rs",
     "tests/**/*.rs",
@@ -55,7 +57,10 @@ json-patch = "4"
 serde = { version = "1", features = ["derive"] }
 # RFC 8785 canonicalization; the only caller is src/jcs.rs.
 serde_jcs = "0.2"
-serde_json = "1"
+# float_roundtrip: parse every float to the correctly rounded double. Hashes must match other
+# implementations, and RFC 8785 writes the parsed double, so a float one ULP off changes the hash.
+# serde_jcs enables it today; declaring it keeps it if the canonicalizer changes.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # Stack formatting of numbers for the document size bound; the same crate serde_jcs writes every number with.
 ryu-js = { version = "0.2", default-features = false }
 base64 = "0.22"
