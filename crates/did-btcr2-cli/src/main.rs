@@ -2937,6 +2937,36 @@ mod tests {
         );
     }
 
+    /// Every bidi control `escape_control` lists (ALM, LRM, RLM, the
+    /// embeddings and overrides U+202A to U+202E, the isolates U+2066 to
+    /// U+2069) is written as its escape, and the code points beside each
+    /// listed one are printed as is.
+    #[test]
+    fn escape_control_escapes_every_listed_bidi_control() {
+        let backslash = char::from(0x5c_u8);
+        for cp in [
+            0x061C_u32, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067,
+            0x2068, 0x2069,
+        ] {
+            let c = char::from_u32(cp).expect("a Unicode scalar value");
+            assert_eq!(
+                escape_control(&format!("a{c}b")),
+                format!("a{backslash}u{{{cp:x}}}b"),
+                "U+{cp:04X} is escaped"
+            );
+        }
+        for cp in [
+            0x061B_u32, 0x061D, 0x200D, 0x2010, 0x2029, 0x202F, 0x2065, 0x206A,
+        ] {
+            let c = char::from_u32(cp).expect("a Unicode scalar value");
+            assert_eq!(
+                escape_control(&format!("a{c}b")),
+                format!("a{c}b"),
+                "U+{cp:04X} is printed as is"
+            );
+        }
+    }
+
     /// A DID controller chooses the JSON Patch paths its updates carry, and an
     /// update rejection quotes the path that failed. An ESC/CSI sequence in
     /// that path reaches the printed error as an escape, not as a terminal
@@ -3529,6 +3559,60 @@ mod tests {
         }
     }
 
+    /// A `--sidecar` file that is not UTF-8, or that is JSON but not sidecar
+    /// data (an empty array, a positional array), stops update and deactivate
+    /// before anything is signed. Nothing is broadcast, dry run or not, and the
+    /// printed error ends with `INVALID_OPTIONS`
+    /// (did-btcr2/src/operations/resolve.md:75).
+    #[test]
+    fn update_and_deactivate_with_a_sidecar_that_is_not_sidecar_data_broadcast_nothing() {
+        for (text, names) in [
+            (&[b'{', 0xff, b'}'][..], "not UTF-8"),
+            (&b"[]"[..], "sidecar data"),
+            (&b"[null, []]"[..], "sidecar data"),
+        ] {
+            for deactivate in [false, true] {
+                for dry_run in [false, true] {
+                    let (transport, state) = GrowingTransport::new();
+                    let client = Client::new("http://fake".to_string(), transport);
+                    let (did, vm_id) = genesis_did(&client);
+                    let patch = temp_file(
+                        "patch",
+                        serde_json::json!([
+                            {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+                        ])
+                        .to_string()
+                        .as_bytes(),
+                    );
+                    let sidecar = temp_file("sidecar-not-data", text);
+                    let mut params =
+                        update_params(&did, &vm_id, patch.clone(), Some(sidecar.clone()), dry_run);
+                    if deactivate {
+                        params.patch = None;
+                    }
+                    let result = execute_write(&client, params, || {
+                        unreachable!("--yes skips the broadcast confirm")
+                    });
+                    let _ = std::fs::remove_file(&patch);
+                    let _ = std::fs::remove_file(&sidecar);
+                    assert_eq!(
+                        state.post_tx_calls.get(),
+                        0,
+                        "{names} ({text:?}), deactivate {deactivate}, dry run {dry_run}: nothing is broadcast"
+                    );
+                    let err = result.expect_err("a sidecar that is not sidecar data is refused");
+                    let printed = render_error(&err);
+                    assert!(printed.contains(names), "{printed}");
+                    assert_eq!(
+                        printed.lines().last(),
+                        Some("  Code: INVALID_OPTIONS"),
+                        "{printed}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A repeated member name in the CLI's other input files: in an
     /// `--intermediate-document` (a whole DID document) it is
     /// `INVALID_DID_DOCUMENT`; in a `--patch` it is an input-file error with no
@@ -3827,8 +3911,9 @@ mod tests {
 
     /// Asserts `err` is the refusal for U1 (`targetVersionId` 2 over a fresh
     /// resolution at version 1, at `min_conf` confirmations), that its text
-    /// names both versions, U1's hash, the confirmations to wait for and
-    /// update.md:63, gives no advice to remove the update, and prints no
+    /// names both versions, U1's hash, the confirmations to wait for,
+    /// update.md:63 and the other cause of the same refusal (a sidecar for
+    /// another DID), gives no advice to remove the update, and prints no
     /// `Code:` line.
     fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
         match err {
@@ -3848,6 +3933,7 @@ mod tests {
             &format!("{min_conf} confirmations"),
             "update.md:63",
             "Wait until",
+            "A sidecar for another DID also trips this check.",
         ] {
             assert!(msg.contains(needle), "{needle:?} is missing from: {msg}");
         }
