@@ -117,6 +117,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   occurrence: `UpdateError::DuplicateMember` (`INVALID_DID_UPDATE`) from the
   update parser; `INVALID_DID_DOCUMENT` from the document parsers and after
   placeholder substitution.
+- `did-btcr2-resolver-http`: a POST body that repeats a member name anywhere
+  is refused: under `sidecar.genesisDocument` as `INVALID_DID_DOCUMENT` (500),
+  elsewhere as `INVALID_OPTIONS` (400). A repeat inside `sidecar` used to take
+  the last occurrence. A long pointer in the detail keeps its end, the
+  repeated name. `OptionsError` gains the variant `InvalidGenesisDocument` for
+  the first case.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.

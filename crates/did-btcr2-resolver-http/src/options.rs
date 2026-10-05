@@ -41,14 +41,18 @@
 //! A member given more than once is rejected as in the query form. The body
 //! is read member by member through a `Deserialize` over serde's `MapAccess`,
 //! which streams every key as written, because `serde_json::Value` collapses
-//! a repeat to its last occurrence before the binding could see it. The check
-//! stops at the top level: `sidecar` is taken as a `Value`, so a member
-//! repeated inside it takes the last occurrence. That is deliberate. The
-//! sidecar is evidence the resolver verifies against the chain — update
-//! hashes against beacon signals, the genesis document against the
-//! identifier, CAS and SMT entries against their hashes and roots — so a
-//! collapsed duplicate there fails verification or changes nothing, while a
-//! repeated option is an instruction with two readings and no backstop.
+//! a repeat to its last occurrence before the binding could see it. A member
+//! repeated anywhere deeper in the body is rejected as well, through the
+//! core's `did_btcr2::json::check_member_names` over the body text: a parsed
+//! value keeps only the last occurrence, so two sidecar texts that differ in
+//! an earlier one would hash and verify alike (RFC 8785 §3.1 and §5 require
+//! I-JSON, which has no repeated names, wherever JCS backs a signature). The
+//! error follows where the repeat sits. Under `sidecar.genesisDocument` it is
+//! committed document content, `INVALID_DID_DOCUMENT`. In an option's value,
+//! in the sidecar envelope or under one of its `updates` it makes the options
+//! or the sidecar not parse, `INVALID_OPTIONS`, as any malformed update in a
+//! sidecar does. The detail names the JSON Pointer of the repeat, cut from
+//! the front to 64 characters so the repeated name survives.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -72,16 +76,20 @@ pub enum OptionsError {
     /// `FEATURE_NOT_SUPPORTED` — a registered option this resolver does not
     /// implement.
     Unsupported(Problem),
+    /// `INVALID_DID_DOCUMENT` — the sidecar's genesis document repeats a
+    /// member name (RFC 8785 §3.1): committed document content, not a
+    /// malformed request.
+    InvalidGenesisDocument(Btcr2Error),
 }
 
 impl OptionsError {
     /// The RFC 9457 object for this failure.
     pub fn details(&self) -> Value {
         match self {
-            Self::Invalid(e) => e.details(),
+            Self::Invalid(e) | Self::InvalidGenesisDocument(e) => e.details(),
             Self::Unsupported(p) => p.details(),
         }
-        .expect("both variants carry problem details")
+        .expect("every variant carries problem details")
     }
 }
 
@@ -103,6 +111,19 @@ fn shown(name: &str) -> String {
         shown.push('…');
     }
     shown
+}
+
+/// A JSON Pointer as a detail shows it: at most [`SHOWN_NAME_CHARS`]
+/// characters, cut from the front with `…` before what is kept, so the last
+/// segment, the repeated member name, survives. [`shown`] keeps the front of a
+/// name instead.
+fn shown_pointer(pointer: &str) -> String {
+    let count = pointer.chars().count();
+    if count <= SHOWN_NAME_CHARS {
+        return pointer.to_string();
+    }
+    let tail: String = pointer.chars().skip(count - SHOWN_NAME_CHARS).collect();
+    format!("…{tail}")
 }
 
 /// The members of spec-form sidecar data, by their wire names — the exact set
@@ -311,9 +332,10 @@ pub struct BodyOptions {
 /// An empty or all-whitespace body is `{}`: every option unset. A member
 /// given more than once is rejected, as in the query form; the members are
 /// read in document order and checked before any is interpreted, so the
-/// detail names the duplicate whatever else the body carries. Inside
-/// `sidecar` a repeated member takes the last occurrence (see the module
-/// doc).
+/// detail names the duplicate whatever else the body carries. A member
+/// repeated deeper in the body is rejected too, before any member is
+/// interpreted: under `sidecar.genesisDocument` as `INVALID_DID_DOCUMENT`,
+/// anywhere else as `INVALID_OPTIONS` (see the module doc).
 pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     let mut opts = ResolutionOptions::default();
     let mut sidecar_updates = None;
@@ -341,6 +363,32 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
             "member `{}` is given more than once",
             shown(key)
         )));
+    }
+    // Below the top level, `Value` has already collapsed a repeat, so the
+    // body text is walked again. The classification reads the full pointer;
+    // only the detail is shortened.
+    match did_btcr2::json::check_member_names(body) {
+        Ok(()) => {}
+        Err(did_btcr2::json::MemberNameError::Duplicate { pointer })
+            if pointer.starts_with("/sidecar/genesisDocument/") =>
+        {
+            return Err(OptionsError::InvalidGenesisDocument(
+                Btcr2Error::InvalidDidDocument(format!(
+                    "the sidecar genesis document is not I-JSON: the member name at `{}` is given more than once",
+                    shown_pointer(&pointer)
+                )),
+            ));
+        }
+        Err(did_btcr2::json::MemberNameError::Duplicate { pointer }) => {
+            return Err(invalid(format!(
+                "member `{}` is given more than once",
+                shown_pointer(&pointer)
+            )));
+        }
+        // The `Body` parse above accepted the text, so a syntax error cannot
+        // occur; the arm also covers variants a later core adds (the enum is
+        // non-exhaustive). The error is not interpolated.
+        Err(_) => return Err(invalid("the request body is not valid JSON".to_string())),
     }
     for (key, value) in members {
         match key.as_str() {
@@ -673,6 +721,33 @@ mod tests {
         assert_eq!(shown(&"é".repeat(65)), format!("{accented}…"));
     }
 
+    #[test]
+    fn shown_pointer_keeps_the_end() {
+        assert_eq!(shown_pointer(""), "");
+        assert_eq!(shown_pointer("/a"), "/a");
+        let exact = format!("/{}", "a".repeat(63));
+        assert_eq!(shown_pointer(&exact), exact);
+        // The pointer of the long-pointer body row: 100 characters.
+        let long = format!(
+            "/sidecar/updates/0/proof/{}/{}/rep",
+            "a".repeat(40),
+            "b".repeat(30)
+        );
+        assert_eq!(long.chars().count(), 100);
+        let cut = shown_pointer(&long);
+        assert_eq!(cut.chars().count(), 65);
+        assert!(cut.starts_with('…'), "{cut}");
+        assert!(cut.ends_with("/rep"), "{cut}");
+        assert_eq!(cut, format!("…{}", &long[36..]));
+        // Characters, not bytes: a two-byte character counts once and is never
+        // split.
+        assert_eq!(
+            shown_pointer(&"é".repeat(65)),
+            format!("…{}", "é".repeat(64))
+        );
+        assert_eq!(shown_pointer(&"é".repeat(64)), "é".repeat(64));
+    }
+
     /// `noCache` has three answers: `false` (the spec default) is accepted
     /// and sets nothing, `true` is the unsupported bypass, anything else is a
     /// malformed value — `INVALID_OPTIONS`, as for `versionId=abc`.
@@ -802,12 +877,77 @@ mod tests {
             assert!(parsed.opts.sidecar_data.is_some(), "{empty_sidecar}");
             assert_eq!(parsed.sidecar_updates, Some(0), "{empty_sidecar}");
         }
-        // The duplicate check stops at the top level: a member repeated
-        // inside `sidecar` takes the last occurrence (see the module doc).
-        let nested = r#"{"sidecar": {"updates": [], "updates": []}}"#;
-        let parsed = body(nested);
-        assert!(parsed.opts.sidecar_data.is_some(), "{nested}");
-        assert_eq!(parsed.sidecar_updates, Some(0), "{nested}");
+        // A member repeated inside `sidecar` is refused, as at the top level:
+        // the parsed value would keep only the last occurrence, so the
+        // sidecar text would mean something other than what the resolver
+        // verified (RFC 8785 §3.1). The detail names the pointer.
+        assert_body_rejected(
+            r#"{"sidecar": {"updates": [], "updates": []}}"#,
+            INVALID_OPTIONS,
+            "member `/sidecar/updates` is given more than once",
+        );
+        // Under an update, too: a malformed update makes the sidecar not
+        // parse, `INVALID_OPTIONS`.
+        assert_body_rejected(
+            r#"{"sidecar": {"updates": [{"patch": [], "patch": []}]}}"#,
+            INVALID_OPTIONS,
+            "member `/sidecar/updates/0/patch` is given more than once",
+        );
+        // Inside an option's value.
+        assert_body_rejected(
+            r#"{"versionId": {"a": 1, "a": 2}}"#,
+            INVALID_OPTIONS,
+            "member `/versionId/a` is given more than once",
+        );
+        // An array is not sidecar data, so it does not parse.
+        assert_body_rejected(
+            r#"{"sidecar": []}"#,
+            INVALID_OPTIONS,
+            "sidecar does not parse",
+        );
+        // Under the genesis document the repeat is committed document
+        // content, so it is `INVALID_DID_DOCUMENT`, not a malformed request.
+        let genesis = r#"{"sidecar": {"genesisDocument": {"id": "a", "id": "b"}}}"#;
+        let err = parse_body_options(genesis.as_bytes()).expect_err("rejected");
+        assert!(
+            matches!(
+                err,
+                OptionsError::InvalidGenesisDocument(Btcr2Error::InvalidDidDocument(_))
+            ),
+            "{err:?}"
+        );
+        let details = err.details();
+        assert_eq!(
+            details["type"],
+            "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT"
+        );
+        let detail = details["detail"].as_str().expect("detail is a string");
+        assert!(detail.contains("`/sidecar/genesisDocument/id`"), "{detail}");
+        // The detail names where the repeat sits, never its value.
+        for payload in [
+            r#"{"sidecar": {"genesisDocument": {"id": "secret-value", "id": "b"}}}"#,
+            r#"{"sidecar": {"updates": [{"proof": "secret-value", "proof": 1}]}}"#,
+            r#"{"minConf": {"a": "secret-value", "a": 2}}"#,
+        ] {
+            let err = parse_body_options(payload.as_bytes()).expect_err("rejected");
+            let text = serde_json::to_string(&err.details()).expect("serialises");
+            assert!(!text.contains("secret-value"), "{payload}: {text}");
+            assert!(text.contains("more than once"), "{payload}: {text}");
+        }
+        // A long pointer is cut from the front, so the repeated name, its last
+        // segment, survives.
+        let long_pointer = format!(
+            r#"{{"sidecar": {{"updates": [{{"proof": {{"{}": {{"{}": {{"rep": 1, "rep": 2}}}}}}}}]}}}}"#,
+            "a".repeat(40),
+            "b".repeat(30)
+        );
+        let err = parse_body_options(long_pointer.as_bytes()).expect_err("rejected");
+        let details = err.details();
+        assert_eq!(details["type"], INVALID_OPTIONS);
+        let detail = details["detail"].as_str().expect("detail is a string");
+        assert!(detail.contains('…'), "{detail}");
+        assert!(detail.contains("/rep` is given more than once"), "{detail}");
+        assert!(!detail.contains("/sidecar/updates"), "{detail}");
 
         // A real sidecar: the update count is read from the fixture, never
         // hardcoded, so a re-capture of the file does not break the test.

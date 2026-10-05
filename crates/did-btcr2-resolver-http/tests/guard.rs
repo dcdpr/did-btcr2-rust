@@ -446,6 +446,7 @@ const POST_TESTS: &[&str] = &[
     "sidecar_body_reaches_the_resolver_typed",
     "post_percent_encoded_did_matches_raw",
     "post_rejections_are_400_or_501_before_the_resolver",
+    "post_repeated_member_names_are_refused_where_they_sit",
     "sidecar_in_a_get_query_is_400_invalid_options",
     "post_content_type_gate_is_bodiless_415",
     "post_with_query_string_is_400_invalid_options",
