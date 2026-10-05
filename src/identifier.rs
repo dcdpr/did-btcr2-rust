@@ -1127,7 +1127,7 @@ mod sha256_hash_serde_tests {
 
     #[test]
     fn sha256_hash_round_trips_as_base64url_no_pad() {
-        // Spec: did-btcr2/src/data-structures.md lines 14-15 — base64url-no-pad
+        // Spec: did-btcr2/src/data-structures.md:14-15 — base64url-no-pad
         // encoding for all hashes.
         let bytes = [0x42u8; 32];
         let hash = Sha256Hash(bytes);
@@ -1220,8 +1220,8 @@ mod sha256_hash_newtype_tests {
 mod pinned_mutinynet_vector_tests {
     use super::*;
 
-    // The spec's mutinynet decoding example (did-btcr2/src/algorithms.md
-    // lines 99-110), pinned in BOTH directions with externally-sourced bytes.
+    // The spec's mutinynet decoding example (did-btcr2/src/algorithms.md:116-124),
+    // pinned in BOTH directions with externally-sourced bytes.
     //
     // This is the sole NON-self-inverse identifier vector: the genesis bytes are
     // hard-coded from the spec, not derived from the codec under test. A
