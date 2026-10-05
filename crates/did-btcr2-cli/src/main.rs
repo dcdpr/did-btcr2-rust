@@ -157,8 +157,16 @@ enum CliRunError {
     /// Secret-key loading error (file/stdin/env, hex decode, key validity).
     Key(#[from] keyload::KeyError),
 
-    /// JSON (de)serialization error (sidecar/patch parse or output build).
+    /// JSON (de)serialization error (patch or intermediate document parse, or output build).
     Json(#[from] serde_json::Error),
+
+    /// The `--patch` file repeats a member name inside an object, so its text
+    /// could mean something other than what it parses to (RFC 8785 §3.1).
+    #[error("--patch repeats the member name at `{pointer}`")]
+    PatchRepeatsMember {
+        /// RFC 6901 JSON Pointer to the repeated member.
+        pointer: String,
+    },
 
     /// I/O error (opening the sidecar/patch file, prompting on stdin).
     #[error("I/O error: {0}")]
@@ -590,10 +598,7 @@ fn load_sidecar(
     min_conf: Option<NonZeroU32>,
 ) -> Result<ResolutionOptions, CliRunError> {
     let sidecar_data = match sidecar {
-        Some(path) => {
-            let file = File::open(path)?;
-            Some(serde_json::from_reader::<_, SidecarData>(file)?)
-        }
+        Some(path) => Some(parse_sidecar(&std::fs::read(path)?)?),
         None => None,
     };
     Ok(ResolutionOptions {
@@ -601,6 +606,31 @@ fn load_sidecar(
         min_conf,
         ..Default::default()
     })
+}
+
+/// Read a `--sidecar` file through the core's checked text entry point,
+/// [`SidecarData::from_json_str`]: a repeated member name, text that is not
+/// JSON and JSON that is not sidecar data are refused with the core's code,
+/// `INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument` and
+/// `INVALID_OPTIONS` otherwise. Bytes that are not UTF-8 are not JSON text
+/// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
+fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::InvalidOptions(format!(
+            "the sidecar is not JSON: it is not UTF-8 text ({e})"
+        )))
+    })?;
+    Ok(SidecarData::from_json_str(text).map_err(did_btcr2_client::Error::Btcr2)?)
+}
+
+/// The RFC 6901 pointer of the first member name `bytes` repeats inside an
+/// object, if any. Text that is not JSON is left to the parse that follows,
+/// which reports it as before.
+fn repeated_member(bytes: &[u8]) -> Option<String> {
+    match did_btcr2::json::check_member_names(bytes) {
+        Err(did_btcr2::json::MemberNameError::Duplicate { pointer }) => Some(pointer),
+        _ => None,
+    }
 }
 
 /// Run the `resolve` subcommand: dispatch into the facade and print the spec
@@ -730,7 +760,19 @@ fn run_create(
         // Load the raw intermediate JSON (typed Io/Json errors, no panic). The
         // facade re-parses/validates it into an IntermediateDocument; the raw
         // value is also what a --sidecar-out genesisDocument carries verbatim.
-        let intermediate_json: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
+        // A parsed value keeps only the last of repeated member names, so the
+        // text is checked first: a whole DID document that repeats one is not
+        // I-JSON (RFC 8785 §3.1), `INVALID_DID_DOCUMENT`.
+        let bytes = std::fs::read(path)?;
+        if let Some(pointer) = repeated_member(&bytes) {
+            return Err(did_btcr2_client::Error::Btcr2(
+                did_btcr2::error::Btcr2Error::InvalidDidDocument(format!(
+                    "--intermediate-document is not I-JSON: the member name at `{pointer}` is given more than once"
+                )),
+            )
+            .into());
+        }
+        let intermediate_json: serde_json::Value = serde_json::from_slice(&bytes)?;
         // The external facade never touches the transport, and `create` does no
         // endpoint selection: build the client with a placeholder base URL so
         // offline creation works for every recognized network — including
@@ -954,11 +996,6 @@ fn execute_write<T: BtcTransport>(
         Some(path) => Some(std::fs::read(path)?),
         None => None,
     };
-    fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
-        Ok(SidecarData::from_json_value(serde_json::from_slice(
-            bytes,
-        )?)?)
-    }
 
     // Resolve the current document for its version_id. Any
     // --sidecar data is threaded in so a DID with prior sidecar-only updates
@@ -986,6 +1023,12 @@ fn execute_write<T: BtcTransport>(
     let patch = match &p.patch {
         Some(path) => {
             let patch_json = std::fs::read_to_string(path)?;
+            // The typed parse keeps only the last of repeated member names, and
+            // the update is signed over what it parsed, so the text is checked
+            // first.
+            if let Some(pointer) = repeated_member(patch_json.as_bytes()) {
+                return Err(CliRunError::PatchRepeatsMember { pointer });
+            }
             Some(serde_json::from_str::<did_btcr2_client::Patch>(
                 &patch_json,
             )?)
@@ -1298,11 +1341,18 @@ fn escape_control(text: &str) -> String {
 /// error in the chain carries one. Every subcommand's failure passes through
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
 /// whichever subcommand parsed it, while argument (an unparseable
-/// `--min-conf` included), I/O, key, JSON and transport failures (an
-/// unreachable Esplora) print no `Code:` line; the HTTP binding reports an
+/// `--min-conf` included), I/O, key, JSON (a `--patch` or
+/// `--intermediate-document` file that is not JSON) and transport failures
+/// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports an
 /// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
-/// `INTERNAL_ERROR`. Control characters and Unicode bidi controls in the
-/// messages are printed as escapes (`escape_control`).
+/// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
+/// `SidecarData::from_json_str`, so one that is not UTF-8, not JSON or not
+/// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
+/// code the HTTP binding answers for a malformed sidecar; a repeat inside its
+/// `genesisDocument`, or in an `--intermediate-document` file, prints
+/// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file prints no `Code:`
+/// line. Control characters and Unicode bidi controls in the messages are
+/// printed as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
     let mut out = format!("Error: {}\n", escape_control(&error.to_string()));
     for source in error.sources().skip(1) {
@@ -3130,5 +3180,303 @@ mod tests {
             network_from_str(Some("regtest")).unwrap(),
             Network::Regtest
         ));
+    }
+
+    // ── input files: repeated member names, sidecar data, patch shape ────────
+
+    /// Write `bytes` to a fresh temp file and return its path.
+    fn temp_file(tag: &str, bytes: &[u8]) -> PathBuf {
+        let path = unique_temp_path(tag);
+        std::fs::write(&path, bytes).expect("write temp file");
+        path
+    }
+
+    /// `load_sidecar` on a file holding `bytes`; the file is removed after.
+    fn load_sidecar_bytes(bytes: &[u8]) -> Result<ResolutionOptions, CliRunError> {
+        let path = temp_file("sidecar-in", bytes);
+        let loaded = load_sidecar(Some(path.clone()), None);
+        let _ = std::fs::remove_file(&path);
+        loaded
+    }
+
+    /// The `WriteParams` of an update of `did` that patches with the file at
+    /// `patch` and reads the optional `--sidecar` file.
+    fn update_params(
+        did: &did_btcr2::identifier::Did,
+        vm_id: &str,
+        patch: PathBuf,
+        sidecar: Option<PathBuf>,
+        dry_run: bool,
+    ) -> WriteParams {
+        WriteParams {
+            did: did.clone(),
+            patch: Some(patch),
+            vm_id: vm_id.to_string(),
+            update_sk: test_update_sk(),
+            beacon_sk: test_secret_key(),
+            beacon_idx: 1,
+            fee: Fee::Absolute(1_000),
+            change: None,
+            dry_run,
+            yes: true,
+            sidecar,
+            sidecar_out: None,
+            min_conf: None,
+        }
+    }
+
+    /// Whether `err` is the core's `Btcr2Error` carried by the client error, as
+    /// the matcher says.
+    fn is_core_error(
+        err: &CliRunError,
+        matcher: fn(&did_btcr2::error::Btcr2Error) -> bool,
+    ) -> bool {
+        matches!(err, CliRunError::Client(did_btcr2_client::Error::Btcr2(e)) if matcher(e))
+    }
+
+    /// A `--sidecar` file is read through the core's `SidecarData::from_json_str`
+    /// (RFC 8785 §3.1: a parsed value keeps only the last of repeated names). A
+    /// repeat inside `genesisDocument` is committed document content,
+    /// `INVALID_DID_DOCUMENT`; anywhere else the sidecar is a malformed
+    /// resolution option, `INVALID_OPTIONS`. The printed error names the pointer
+    /// and ends with the code.
+    #[test]
+    fn sidecar_file_reports_the_core_code_for_a_repeated_member() {
+        let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)
+            .expect_err("a repeat inside genesisDocument is refused");
+        assert!(
+            is_core_error(&err, |e| matches!(
+                e,
+                did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
+            )),
+            "got {err:?}"
+        );
+        let printed = render_error(&err);
+        assert!(printed.contains("`/genesisDocument/id`"), "{printed}");
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID_DOCUMENT"),
+            "{printed}"
+        );
+
+        for (text, pointer) in [
+            (&br#"{"updates": [], "updates": []}"#[..], "`/updates`"),
+            (
+                &br#"{"updates": [{"patch": [], "patch": []}]}"#[..],
+                "`/updates/0/patch`",
+            ),
+        ] {
+            let err = load_sidecar_bytes(text).expect_err("a repeated member is refused");
+            assert!(
+                is_core_error(&err, |e| matches!(
+                    e,
+                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
+                )),
+                "got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.contains(pointer), "{printed}");
+            assert!(printed.contains("is given more than once"), "{printed}");
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_OPTIONS"),
+                "{printed}"
+            );
+        }
+    }
+
+    /// A `--sidecar` file that is not UTF-8, not JSON, or not sidecar data (an
+    /// array included) prints `INVALID_OPTIONS`, the code the HTTP binding
+    /// answers for a malformed sidecar (did-btcr2/src/operations/resolve.md:75).
+    /// A missing file is an I/O failure and prints no code.
+    #[test]
+    fn sidecar_file_that_is_not_sidecar_data_reports_invalid_options() {
+        for (text, names) in [
+            (&b"{ this is not json"[..], "not JSON"),
+            (&[b'{', 0xff, b'}'][..], "not UTF-8"),
+            (&br#"{"updates": [1]}"#[..], "sidecar data"),
+            (&b"[]"[..], "sidecar data"),
+        ] {
+            let err = load_sidecar_bytes(text).expect_err("not sidecar data");
+            assert!(
+                is_core_error(&err, |e| matches!(
+                    e,
+                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
+                )),
+                "{text:?}: got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.contains(names), "{printed}");
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_OPTIONS"),
+                "{printed}"
+            );
+        }
+        // The control: sidecar data loads.
+        let opts = load_sidecar_bytes(br#"{"updates": []}"#).expect("sidecar data loads");
+        assert!(opts.sidecar_data.is_some());
+
+        let err = load_sidecar(Some(unique_temp_path("missing-sidecar")), None)
+            .expect_err("a missing file is refused");
+        assert!(matches!(err, CliRunError::Io(_)), "got {err:?}");
+        let printed = render_error(&err);
+        assert!(!printed.contains("Code:"), "{printed}");
+    }
+
+    /// `update --sidecar` read its file as a `Value`, which kept the last of a
+    /// repeated top-level member. Read through the core's checked entry point,
+    /// the file is refused with `INVALID_OPTIONS` before anything is signed,
+    /// and nothing is broadcast, dry run or not.
+    #[test]
+    fn update_with_a_repeated_member_in_its_sidecar_broadcasts_nothing() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            let patch = temp_file(
+                "patch",
+                serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+                    .to_string()
+                    .as_bytes(),
+            );
+            let sidecar = temp_file("sidecar-repeat", br#"{"updates": [], "updates": []}"#);
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, patch.clone(), Some(sidecar.clone()), dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let _ = std::fs::remove_file(&sidecar);
+            let err = result.expect_err("a sidecar with a repeated member is refused");
+            let printed = render_error(&err);
+            assert!(printed.contains("`/updates`"), "{printed}");
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_OPTIONS"),
+                "{printed}"
+            );
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "dry run {dry_run}: nothing is broadcast"
+            );
+        }
+    }
+
+    /// A repeated member name in the CLI's other input files: in an
+    /// `--intermediate-document` (a whole DID document) it is
+    /// `INVALID_DID_DOCUMENT`; in a `--patch` it is an input-file error with no
+    /// code, refused before anything is signed or broadcast. A missing or
+    /// non-JSON file keeps its I/O or JSON error.
+    #[test]
+    fn intermediate_document_and_patch_with_a_repeated_member_are_refused() {
+        // The intermediate document with `id` written twice: parsed as a value
+        // it is the valid document (the control below mints it), so only the
+        // text check can refuse it.
+        let valid = serde_json::to_string(&x1_intermediate_json()).expect("serialises");
+        let repeated = format!(r#"{{"id": "did:btcr2:_", {}"#, &valid[1..]);
+        for text in [
+            repeated.as_str(),
+            r#"{"id": "did:btcr2:_", "id": "did:btcr2:_"}"#,
+        ] {
+            let path = temp_file("intermediate-repeat", text.as_bytes());
+            let err = run_create(
+                Some("regtest"),
+                None,
+                false,
+                false,
+                Some(path.clone()),
+                None,
+            )
+            .expect_err("a repeated member is refused");
+            let _ = std::fs::remove_file(&path);
+            assert!(
+                is_core_error(&err, |e| matches!(
+                    e,
+                    did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
+                )),
+                "got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(
+                printed.contains("`/id` is given more than once"),
+                "{printed}"
+            );
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_DID_DOCUMENT"),
+                "{printed}"
+            );
+        }
+        let path = temp_file("intermediate-valid", valid.as_bytes());
+        let minted = run_create(
+            Some("regtest"),
+            None,
+            false,
+            false,
+            Some(path.clone()),
+            None,
+        );
+        let _ = std::fs::remove_file(&path);
+        minted.expect("the same document without the repeat mints");
+
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            // Without the check the typed parse reads one `add`, which signs
+            // and broadcasts.
+            let text = format!(
+                r#"[{{"op": "add", "op": "add", "path": "/assertionMethod/-", "value": "{vm_id}"}}]"#
+            );
+            let patch = temp_file("patch-repeat", text.as_bytes());
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, patch.clone(), None, dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let err = result.expect_err("a patch with a repeated member is refused");
+            assert!(
+                matches!(&err, CliRunError::PatchRepeatsMember { pointer } if pointer == "/0/op"),
+                "got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(
+                printed.starts_with("Error: --patch repeats the member name at `/0/op`"),
+                "{printed}"
+            );
+            assert!(!printed.contains("Code:"), "{printed}");
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "dry run {dry_run}: nothing is broadcast"
+            );
+        }
+
+        // A missing or non-JSON `--patch` keeps its I/O or JSON error.
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let missing = unique_temp_path("missing-patch");
+        let err = execute_write(
+            &client,
+            update_params(&did, &vm_id, missing, None, false),
+            || unreachable!("--yes skips the broadcast confirm"),
+        )
+        .expect_err("a missing patch file is refused");
+        assert!(matches!(err, CliRunError::Io(_)), "got {err:?}");
+        let patch = temp_file("patch-not-json", b"{ this is not json");
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, patch.clone(), None, false),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let err = result.expect_err("a patch that is not JSON is refused");
+        assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+        assert!(!render_error(&err).contains("Code:"));
+        assert_eq!(state.post_tx_calls.get(), 0);
     }
 }

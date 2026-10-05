@@ -123,6 +123,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   the last occurrence. A long pointer in the detail keeps its end, the
   repeated name. `OptionsError` gains the variant `InvalidGenesisDocument` for
   the first case.
+- `did-btcr2-cli`: `--sidecar` files are read through
+  `SidecarData::from_json_str`: a repeated member name, and a file that is not
+  UTF-8, not JSON or not sidecar data, print `Code: INVALID_OPTIONS`
+  (`INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument`), where a
+  malformed file printed no code and `update --sidecar` kept the last of a
+  repeated top-level member. An `--intermediate-document` that repeats a
+  member name is `INVALID_DID_DOCUMENT`; a `--patch` that does is an input
+  error with no code. Each is refused before anything is signed or broadcast.
+- `chain-capture`: a fixture that repeats a member name is a malformed
+  fixture.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.
