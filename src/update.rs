@@ -48,15 +48,23 @@ pub enum Error {
         /// RFC 6901 JSON Pointer to the repeated member.
         pointer: String,
     },
+
+    /// An operation in the update's JSON Patch is not a JSON object
+    /// (RFC 6902 §3: a JSON Patch is an array of operation objects).
+    #[error("the update's JSON Patch operation at index {index} is not a JSON object")]
+    PatchOperationNotObject {
+        /// Zero-based index of the first operation that is not an object.
+        index: usize,
+    },
 }
 
 /// Direct callers of the update parser (library users, and the
 /// `did-btcr2-client` error-code lookup the CLI prints) get the spec error
 /// code for an update this crate refuses to parse on a limit or because it is
 /// not I-JSON: a number no IEEE 754 double holds, or, in update text, a member
-/// name repeated inside one object. Inside a sidecar the sidecar deserializer
-/// reports any malformed update, these included, as a sidecar that does not
-/// parse.
+/// name repeated inside one object; and for a JSON Patch operation that is not
+/// a JSON object. Inside a sidecar the sidecar deserializer reports any
+/// malformed update, these included, as a sidecar that does not parse.
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
@@ -64,7 +72,9 @@ impl crate::error::ProblemDetails for Error {
                 format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
             )
             .details(),
-            Error::NotIJson(_) | Error::DuplicateMember { .. } => {
+            Error::NotIJson(_)
+            | Error::DuplicateMember { .. }
+            | Error::PatchOperationNotObject { .. } => {
                 Btcr2Error::InvalidDidUpdate(self.to_string()).details()
             }
             Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
@@ -163,6 +173,9 @@ impl Update {
                 limit: crate::limits::MAX_PATCH_OPERATIONS,
             });
         }
+        // RFC 6902 §3: each operation is an object; the patch deserializer
+        // would also read one written as an array.
+        Self::check_patch_operations(&json["patch"])?;
         // RFC 8785 §5: verify the update is I-JSON before acting on it. Its
         // hash, its proof and the targetHash comparison all run on the
         // canonical form, which writes an integer no double holds as the
@@ -186,6 +199,24 @@ impl Update {
             json,
             json_document_hash,
         })
+    }
+
+    /// Refuse a JSON Patch whose operations are not all JSON objects.
+    ///
+    /// RFC 6902 §3 makes a JSON Patch an array of objects, one per operation.
+    /// The JSON Patch deserializer also reads an operation written as an array
+    /// (`["add", "/x", 1]`: the `op` first, then the other members in order),
+    /// so the shape is checked on the value before it is deserialized. A
+    /// `patch` that is not an array is left to the deserializer, which refuses
+    /// it as [`Error::Json`].
+    pub fn check_patch_operations(patch: &Value) -> Result<(), Error> {
+        match patch
+            .as_array()
+            .and_then(|ops| ops.iter().position(|op| !op.is_object()))
+        {
+            Some(index) => Err(Error::PatchOperationNotObject { index }),
+            None => Ok(()),
+        }
     }
 
     /// The JSON Document Hash of this signed update, proof included
@@ -2088,5 +2119,58 @@ mod tests {
             Err(Error::Json(_)) => {}
             other => panic!("expected Json, got {other:?}"),
         }
+    }
+
+    /// RFC 6902 §3-§4: a JSON Patch is an array of operation objects. The
+    /// patch deserializer also reads an operation written as an array, which
+    /// a resolver following the RFC refuses, so the update parser refuses it
+    /// as `INVALID_DID_UPDATE`, naming the first such operation. A patch that
+    /// is not an array keeps its uncoded parse error, and an object-form patch
+    /// still parses and applies.
+    #[test]
+    fn patch_operations_that_are_not_objects_report_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        use serde_json::json;
+        let first_operation = valid_update_value()["patch"][0].clone();
+        for (patch, index) in [
+            (json!([["add", "/x", 1]]), 0),
+            (json!([["remove", "/x"]]), 0),
+            (json!([first_operation, ["remove", "/x"]]), 1),
+        ] {
+            let mut update = valid_update_value();
+            update["patch"] = patch.clone();
+            let err = Update::from_json_value(update).expect_err("an array operation");
+            match &err {
+                Error::PatchOperationNotObject { index: found } => {
+                    assert_eq!(*found, index, "{patch}");
+                }
+                other => panic!("{patch}: expected PatchOperationNotObject, got {other:?}"),
+            }
+            assert!(
+                err.to_string().contains(&format!("index {index}")),
+                "{patch}: {err}"
+            );
+            let details = err.details().expect("problem details");
+            assert_eq!(
+                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "{patch}"
+            );
+        }
+
+        let mut not_an_array = valid_update_value();
+        not_an_array["patch"] = json!({});
+        match Update::from_json_value(not_an_array) {
+            Err(Error::Json(_)) => {}
+            other => panic!("expected Json, got {other:?}"),
+        }
+
+        let v = json!([{"op": "add", "path": "/x", "value": 1}]);
+        Update::check_patch_operations(&v).expect("an object-form patch passes");
+        let ops: json_patch::Patch =
+            serde_json::from_value(v).expect("an object-form patch parses");
+        let mut doc = json!({"x": 0});
+        json_patch::patch(&mut doc, &ops).expect("it applies");
+        assert_eq!(doc, json!({"x": 1}));
+        Update::from_json_value(valid_update_value()).expect("the golden update parses");
     }
 }
