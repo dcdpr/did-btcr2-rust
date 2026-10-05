@@ -999,42 +999,42 @@ impl SidecarData {
     /// Read sidecar data from JSON text.
     ///
     /// A parsed JSON value keeps only the last of repeated member names, so the
-    /// text is first checked with [`crate::json::check_member_names`] (RFC 8785
-    /// §3.1, §5). The error follows where a repeat sits: inside `genesisDocument`
-    /// it is committed document content, [`Btcr2Error::InvalidDidDocument`];
-    /// anywhere else (the envelope, an update, `casUpdates`, `smtProofs`) the
-    /// sidecar is a malformed resolution option, [`Btcr2Error::InvalidOptions`].
-    /// Text that is not JSON, or JSON that is not sidecar data (an array
-    /// included), is [`Btcr2Error::InvalidOptions`] too
+    /// text is first checked for them with [`crate::json::first_repeats`]
+    /// (RFC 8785 §3.1, §5). The error follows where a repeat sits: anywhere
+    /// outside `genesisDocument` (the envelope, an update, `casUpdates`,
+    /// `smtProofs`) the sidecar is a malformed resolution option,
+    /// [`Btcr2Error::InvalidOptions`]; inside `genesisDocument` it is committed
+    /// document content, [`Btcr2Error::InvalidDidDocument`]. Text that is not
+    /// JSON, or JSON that is not sidecar data (an array included), is
+    /// [`Btcr2Error::InvalidOptions`] too
     /// (did-btcr2/src/operations/resolve.md:75).
+    ///
+    /// When the text has more than one fault, a fault of the sidecar itself
+    /// wins over a repeat inside `genesisDocument`, whatever the order of the
+    /// members: text that is not JSON, then a repeat outside the genesis
+    /// document, then JSON that is not sidecar data, and only then a repeat
+    /// inside it.
     ///
     /// The detail can quote serde_json's message about the text. A server that
     /// must not echo client text in an error should classify the text itself,
     /// as `did-btcr2-resolver-http` does for a POST body.
     pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
-        match crate::json::check_member_names(text.as_bytes()) {
-            Ok(()) => {}
-            Err(crate::json::MemberNameError::Duplicate { pointer })
-                if pointer.starts_with("/genesisDocument/") =>
-            {
-                return Err(Btcr2Error::InvalidDidDocument(format!(
-                    "the sidecar genesis document is not I-JSON: the member name at `{pointer}` is given more than once"
-                )));
-            }
-            Err(crate::json::MemberNameError::Duplicate { pointer }) => {
-                return Err(Btcr2Error::InvalidOptions(format!(
-                    "the sidecar is not I-JSON: the member name at `{pointer}` is given more than once"
-                )));
-            }
-            Err(crate::json::MemberNameError::Syntax(e)) => {
-                return Err(Btcr2Error::InvalidOptions(format!(
-                    "the sidecar is not JSON: {e}"
-                )));
-            }
+        let repeats = crate::json::first_repeats(text.as_bytes(), &["genesisDocument"])
+            .map_err(|e| Btcr2Error::InvalidOptions(format!("the sidecar is not JSON: {e}")))?;
+        if let Some(pointer) = repeats.outside {
+            return Err(Btcr2Error::InvalidOptions(format!(
+                "the sidecar is not I-JSON: the member name at `{pointer}` is given more than once"
+            )));
         }
-        serde_json::from_str::<Self>(text).map_err(|e| {
+        let data = serde_json::from_str::<Self>(text).map_err(|e| {
             Btcr2Error::InvalidOptions(format!("the sidecar does not parse as sidecar data: {e}"))
-        })
+        })?;
+        if let Some(pointer) = repeats.inside {
+            return Err(Btcr2Error::InvalidDidDocument(format!(
+                "the sidecar genesis document is not I-JSON: the member name at `{pointer}` is given more than once"
+            )));
+        }
+        Ok(data)
     }
 
     /// Rebuild the lookup table from `self.updates`. Call after constructing via
@@ -3731,6 +3731,67 @@ mod tests {
             );
             assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
             assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
+        }
+    }
+
+    /// A fault of the sidecar itself wins over a repeat inside
+    /// `genesisDocument`, whatever the order of the members: JSON object
+    /// members are unordered (RFC 8259 §4), so moving `genesisDocument` first
+    /// must not turn `INVALID_OPTIONS` into `INVALID_DID_DOCUMENT`. Each case
+    /// is checked with the members in both orders.
+    #[test]
+    fn sidecar_text_reports_a_sidecar_fault_before_a_genesis_repeat() {
+        const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
+        for (other_member, start) in [
+            (
+                r#""updates": [{"a": 1, "a": 2}]"#,
+                "the sidecar is not I-JSON: the member name at `/updates/0/a`",
+            ),
+            (
+                r#""updates": 5"#,
+                "the sidecar does not parse as sidecar data",
+            ),
+            (
+                r#""updates": [1]"#,
+                "the sidecar does not parse as sidecar data",
+            ),
+        ] {
+            for text in [
+                format!("{{{other_member}, {GENESIS_REPEAT}}}"),
+                format!("{{{GENESIS_REPEAT}, {other_member}}}"),
+            ] {
+                let (err, uri, detail) = sidecar_refusal(&text);
+                assert!(
+                    matches!(err, Btcr2Error::InvalidOptions(_)),
+                    "{text}: {err:?}"
+                );
+                assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
+                assert!(detail.starts_with(start), "{text}: {detail}");
+            }
+        }
+
+        // Text that is not JSON is that, also after a genesis repeat.
+        let truncated = format!("{{{GENESIS_REPEAT}, ");
+        let (err, _, detail) = sidecar_refusal(&truncated);
+        assert!(matches!(err, Btcr2Error::InvalidOptions(_)), "{err:?}");
+        assert!(detail.starts_with("the sidecar is not JSON"), "{detail}");
+
+        // With nothing else wrong, the genesis repeat is reported, in either
+        // order with a valid member.
+        for text in [
+            format!(r#"{{"updates": [], {GENESIS_REPEAT}}}"#),
+            format!(r#"{{{GENESIS_REPEAT}, "updates": []}}"#),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(&text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidDidDocument(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(
+                uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                "{text}"
+            );
+            assert!(detail.contains("`/genesisDocument/id`"), "{text}: {detail}");
         }
     }
 

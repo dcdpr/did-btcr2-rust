@@ -90,11 +90,17 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   pointer), and its error `json::MemberNameError` (non-exhaustive).
 - `did-btcr2`: `Update::check_patch_operations`, which refuses a JSON Patch
   whose operations are not all JSON objects.
+- `did-btcr2`: `json::first_repeats` and its result `json::FirstRepeats`
+  (non-exhaustive): the first repeated member name inside one subtree of a
+  JSON text and the first outside it, so a caller that judges a repeat by
+  where it sits gets the same answer whatever the order of the members.
 - `did-btcr2`: `SidecarData::from_json_str`, which reads sidecar text and
   refuses a repeated member name (`INVALID_DID_DOCUMENT` inside
   `genesisDocument`, `INVALID_OPTIONS` elsewhere) and text that is not sidecar
-  data (`INVALID_OPTIONS`). The `Deserialize` impl and `from_json_value` take a
-  parsed value, which keeps only the last of repeated names.
+  data (`INVALID_OPTIONS`). Any other fault of the sidecar wins over a repeat
+  inside `genesisDocument`, whatever the member order. The `Deserialize` impl
+  and `from_json_value` take a parsed value, which keeps only the last of
+  repeated names.
 - `did-btcr2`: `SidecarData::highest_announced_update`, the highest
   `targetVersionId` in a sidecar and the hash of the update that carries it.
 
@@ -123,9 +129,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: a POST body that repeats a member name anywhere
   is refused: under `sidecar.genesisDocument` as `INVALID_DID_DOCUMENT` (500),
   elsewhere as `INVALID_OPTIONS` (400). A repeat inside `sidecar` used to take
-  the last occurrence. A long pointer in the detail keeps its end, the
-  repeated name. `OptionsError` gains the variant `InvalidGenesisDocument` for
-  the first case.
+  the last occurrence. Any other fault of the request (a repeat elsewhere, a
+  bad or unknown option, an unknown sidecar member, a sidecar that does not
+  parse) wins over a repeat under the genesis document, whatever the member
+  order. A long pointer in the detail keeps its end, the repeated name.
+  `OptionsError` gains the variant `InvalidGenesisDocument` for the first
+  case.
 - `did-btcr2-cli`: `--sidecar` files are read through
   `SidecarData::from_json_str`: a repeated member name, and a file that is not
   UTF-8, not JSON or not sidecar data, print `Code: INVALID_OPTIONS`
