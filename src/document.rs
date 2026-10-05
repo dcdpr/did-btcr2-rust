@@ -1322,10 +1322,10 @@ impl Document {
         Self::from_json_string(&content)
     }
 
-    /// Create a document from a JSON string
+    /// Create a document from a JSON string. Text that repeats a member name
+    /// inside an object is refused as `INVALID_DID_DOCUMENT` (RFC 8785 §3.1).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
-        let value: Value = serde_json::from_str(json)?;
-        Self::from_json_value(value)
+        Self::from_json_value(document_value(json)?)
     }
 
     /// Create a document from a JSON Value
@@ -1414,10 +1414,11 @@ impl InitialDocument {
         Self::from_json_string(&content)
     }
 
-    /// Create an initial document from a JSON string
+    /// Create an initial document from a JSON string. Text that repeats a
+    /// member name inside an object is refused as `INVALID_DID_DOCUMENT`
+    /// (RFC 8785 §3.1).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
-        let value: Value = serde_json::from_str(json)?;
-        Self::from_json_value(value)
+        Self::from_json_value(document_value(json)?)
     }
 
     /// Create an initial document from a JSON Value
@@ -1808,10 +1809,11 @@ impl IntermediateDocument {
         Self::from_json_string(&content, network)
     }
 
-    /// Create an intermediate document from a JSON string
+    /// Create an intermediate document from a JSON string. Text that repeats
+    /// a member name inside an object is refused as `INVALID_DID_DOCUMENT`
+    /// (RFC 8785 §3.1).
     pub fn from_json_string(json: &str, network: Network) -> Result<Self, Error> {
-        let value: Value = serde_json::from_str(json)?;
-        Self::from_json_value(value, network)
+        Self::from_json_value(document_value(json)?, network)
     }
 
     /// Create an intermediate document from a JSON Value
@@ -1894,14 +1896,48 @@ impl IntermediateDocument {
 /// the text form is the document itself and the result re-parses; a failure
 /// to would mean the replacement produced a document that is not JSON, which
 /// is reported rather than assumed away.
+///
+/// The replacement can make two member names of one object equal (a key
+/// holding the placeholder beside one holding the DID), which a parsed value
+/// would collapse to the last; the substituted text is therefore checked for
+/// repeated names before it is parsed (RFC 8785 §3.1).
 fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error> {
     let text = serde_json::to_string(value)
         .map_err(|e| Btcr2Error::InvalidDidDocument(format!("document does not serialize: {e}")))?;
-    serde_json::from_str(&text.replace(from, to)).map_err(|e| {
+    let replaced = text.replace(from, to);
+    let not_json = |e: serde_json::Error| {
         Btcr2Error::InvalidDidDocument(format!(
             "document is not JSON after replacing `{from}` with `{to}`: {e}"
         ))
-    })
+    };
+    match crate::json::check_member_names(replaced.as_bytes()) {
+        Ok(()) => {}
+        Err(crate::json::MemberNameError::Duplicate { pointer }) => {
+            return Err(Btcr2Error::InvalidDidDocument(format!(
+                "the document repeats the member name at `{pointer}` after replacing `{from}` with `{to}`"
+            )));
+        }
+        Err(crate::json::MemberNameError::Syntax(e)) => return Err(not_json(e)),
+    }
+    serde_json::from_str(&replaced).map_err(not_json)
+}
+
+/// Parse document text, refusing it as `INVALID_DID_DOCUMENT` when an object
+/// in it repeats a member name: a parsed value keeps only the last occurrence,
+/// so the document hashed and the document read would differ (RFC 8785 §3.1,
+/// §5). Text that is not JSON keeps its parse error.
+fn document_value(json: &str) -> Result<Value, Error> {
+    match crate::json::check_member_names(json.as_bytes()) {
+        Ok(()) => {}
+        Err(crate::json::MemberNameError::Duplicate { pointer }) => {
+            return Err(Btcr2Error::InvalidDidDocument(format!(
+                "the document is not I-JSON: the member name at `{pointer}` is given more than once"
+            ))
+            .into());
+        }
+        Err(crate::json::MemberNameError::Syntax(e)) => return Err(Error::JsonParse(e)),
+    }
+    Ok(serde_json::from_str(json)?)
 }
 
 /// Resolve a DID URL reference against the document's DID.
@@ -2080,6 +2116,71 @@ mod tests {
         // And the reverse replacement is the exact inverse on this document.
         let back = replace_text(&out, "did:btcr2:x1abc", "did:btcr2:_").expect("replaces");
         assert_eq!(back, v);
+    }
+
+    /// A replacement that makes two member names of one object equal would
+    /// collapse them in a parsed value, so the substituted text is refused as
+    /// `INVALID_DID_DOCUMENT`, naming the repeated member (RFC 8785 §3.1). A
+    /// replacement that makes no names equal still succeeds.
+    #[test]
+    fn placeholder_substitution_that_repeats_a_member_is_invalid_did_document() {
+        let v = json!({"a": {"did:btcr2:_": 1, "did:btcr2:k1x": 2}});
+        match replace_text(&v, "did:btcr2:_", "did:btcr2:k1x") {
+            Err(Btcr2Error::InvalidDidDocument(detail)) => {
+                assert!(detail.contains("`/a/did:btcr2:k1x`"), "{detail}");
+            }
+            other => panic!("expected InvalidDidDocument, got {other:?}"),
+        }
+        let out = replace_text(&v, "did:btcr2:_", "did:btcr2:k1y").expect("no names collide");
+        assert_eq!(out, json!({"a": {"did:btcr2:k1y": 1, "did:btcr2:k1x": 2}}));
+    }
+
+    /// RFC 8785 §3.1 and §5: document text that repeats a member name is
+    /// refused by each text parser as `INVALID_DID_DOCUMENT`, naming the
+    /// repeated member; the same text without the repeat parses, and text that
+    /// is not JSON keeps its parse error.
+    #[test]
+    fn document_text_with_a_repeated_member_is_invalid_did_document() {
+        let resolved = valid_resolved_doc_json().to_string();
+        let genesis = genesis_with_placeholder_in_an_endpoint().to_string();
+        let repeat_id = |text: &str| {
+            let out = text.replacen('{', r#"{"id":"did:btcr2:_","#, 1);
+            assert_ne!(out, text, "the repeat was inserted");
+            out
+        };
+        let (resolved_repeat, genesis_repeat) = (repeat_id(&resolved), repeat_id(&genesis));
+
+        type Parse<'a> = &'a dyn Fn(&str) -> Result<(), Error>;
+        let parsers: [(&str, &str, &str, Parse); 3] = [
+            ("Document", &resolved, &resolved_repeat, &|t| {
+                Document::from_json_string(t).map(drop)
+            }),
+            ("InitialDocument", &resolved, &resolved_repeat, &|t| {
+                InitialDocument::from_json_string(t).map(drop)
+            }),
+            ("IntermediateDocument", &genesis, &genesis_repeat, &|t| {
+                IntermediateDocument::from_json_string(t, Network::Regtest).map(drop)
+            }),
+        ];
+        for (label, valid, repeated, parse) in parsers {
+            parse(valid).unwrap_or_else(|e| panic!("{label}: the control parses: {e}"));
+            let err = parse(repeated).expect_err(label);
+            let details = err.details().expect("problem details");
+            assert_eq!(
+                details["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                "{label}"
+            );
+            match &err {
+                Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail)) => {
+                    assert!(detail.contains("`/id`"), "{label}: {detail}");
+                }
+                other => panic!("{label}: expected InvalidDidDocument, got {other:?}"),
+            }
+            match parse("{") {
+                Err(Error::JsonParse(_)) => {}
+                other => panic!("{label}: expected JsonParse, got {other:?}"),
+            }
+        }
     }
 
     /// DID Core 1.1 §3.2.1 / RFC 3986 §5.2 with the DID as the base: fragment

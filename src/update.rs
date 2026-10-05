@@ -40,13 +40,23 @@ pub enum Error {
     /// faithfully (RFC 8785 §3.1 and §5).
     #[error("the update is not I-JSON: {0}")]
     NotIJson(crate::jcs::Error),
+
+    /// The update repeats a member name inside one object, so it is not
+    /// I-JSON and RFC 8785 cannot canonicalize what was signed (RFC 8785 §3.1, §5).
+    #[error("the update is not I-JSON: the member name at `{pointer}` is given more than once")]
+    DuplicateMember {
+        /// RFC 6901 JSON Pointer to the repeated member.
+        pointer: String,
+    },
 }
 
 /// Direct callers of the update parser (library users, and the
 /// `did-btcr2-client` error-code lookup the CLI prints) get the spec error
 /// code for an update this crate refuses to parse on a limit or because it is
-/// not I-JSON. Inside a sidecar the sidecar deserializer reports any malformed
-/// update, these included, as a sidecar that does not parse.
+/// not I-JSON: a number no IEEE 754 double holds, or, in update text, a member
+/// name repeated inside one object. Inside a sidecar the sidecar deserializer
+/// reports any malformed update, these included, as a sidecar that does not
+/// parse.
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
@@ -54,7 +64,9 @@ impl crate::error::ProblemDetails for Error {
                 format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
             )
             .details(),
-            Error::NotIJson(_) => Btcr2Error::InvalidDidUpdate(self.to_string()).details(),
+            Error::NotIJson(_) | Error::DuplicateMember { .. } => {
+                Btcr2Error::InvalidDidUpdate(self.to_string()).details()
+            }
             Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
                 None
             }
@@ -105,7 +117,18 @@ impl Update {
     }
 
     /// Parse a signed update from a JSON string.
+    ///
+    /// The text is refused if any object in it repeats a member name
+    /// ([`Error::DuplicateMember`]): a parsed value keeps only the last
+    /// occurrence, so two texts differing in an earlier one would hash and
+    /// verify alike (RFC 8785 §3.1, §5).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
+        crate::json::check_member_names(json.as_bytes()).map_err(|e| match e {
+            crate::json::MemberNameError::Duplicate { pointer } => {
+                Error::DuplicateMember { pointer }
+            }
+            crate::json::MemberNameError::Syntax(e) => Error::Json(e),
+        })?;
         let json = serde_json::from_str(json)?;
 
         Self::from_json_value(json)
@@ -2013,5 +2036,57 @@ mod tests {
         );
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(detail.contains("18446744073709551615"), "{detail}");
+    }
+
+    /// RFC 8785 §3.1 and §5: update text that repeats a member name inside
+    /// one object is refused before it is parsed, wherever the repeat sits
+    /// (top level, a patch value, the proof), as `INVALID_DID_UPDATE` naming
+    /// the repeated member. The same text without the repeat parses, and text
+    /// that is not JSON keeps its uncoded parse error.
+    #[test]
+    fn duplicate_member_names_report_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        let compact = valid_update_value().to_string();
+        let top_level = compact.replacen('{', r#"{"targetVersionId":2,"#, 1);
+        let mut with_object_value = valid_update_value();
+        with_object_value["patch"][0]["value"] = serde_json::json!({"dup": 1});
+        let object_value = with_object_value.to_string();
+        let in_patch_value = object_value.replacen(r#"{"dup":1}"#, r#"{"dup":1,"dup":2}"#, 1);
+        let in_proof = compact.replacen(r#""proof":{"#, r#""proof":{"dup":1,"dup":2,"#, 1);
+
+        for (label, base, text, pointer) in [
+            ("top level", &compact, &top_level, "/targetVersionId"),
+            (
+                "patch value",
+                &object_value,
+                &in_patch_value,
+                "/patch/0/value/dup",
+            ),
+            ("proof", &compact, &in_proof, "/proof/dup"),
+        ] {
+            assert_ne!(base, text, "{label}: the repeat was inserted");
+            let err = Update::from_json_string(text).expect_err(label);
+            match &err {
+                Error::DuplicateMember { pointer: found } => assert_eq!(found, pointer, "{label}"),
+                other => panic!("{label}: expected DuplicateMember, got {other:?}"),
+            }
+            let details = err.details().expect("problem details");
+            assert_eq!(
+                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "{label}"
+            );
+            let detail = details["detail"].as_str().expect("detail is a string");
+            assert!(
+                detail.contains(&format!("`{pointer}`")),
+                "{label}: {detail}"
+            );
+        }
+
+        Update::from_json_string(&compact).expect("the update without a repeat parses");
+        Update::from_json_string(&object_value).expect("the object patch value parses");
+        match Update::from_json_string("{") {
+            Err(Error::Json(_)) => {}
+            other => panic!("expected Json, got {other:?}"),
+        }
     }
 }

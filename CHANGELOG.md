@@ -84,6 +84,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: `UpdateError`, a public re-export of the update parser's error
   type, so callers can match it and read its problem details. It is
   non-exhaustive, so a match needs a wildcard arm.
+- `did-btcr2`: `json::check_member_names`, which refuses JSON text that
+  repeats a member name inside an object and names where (an RFC 6901
+  pointer), and its error `json::MemberNameError` (non-exhaustive).
 
 ### Changed
 
@@ -102,6 +105,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   texts that differ only in it share a hash and a proof yet resolve to
   different documents. Decimal and exponent literals are still accepted and
   hashed as the double they round to.
+- `did-btcr2`: text that repeats a member name inside an object is refused as
+  not I-JSON (RFC 8785 §3.1, §5), since a parsed value keeps only the last
+  occurrence: `UpdateError::DuplicateMember` (`INVALID_DID_UPDATE`) from the
+  update parser; `INVALID_DID_DOCUMENT` from the document parsers and after
+  placeholder substitution.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.
