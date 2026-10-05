@@ -32,7 +32,7 @@ pub const MAX_BEACONS: usize = 32;
 
 /// The media type of the DID document a resolution returns: did:btcr2
 /// resolvers return a bare document as `application/did`
-/// (did-btcr2/src/data-structures.md:366; DID Core 1.1 registers only this
+/// (did-btcr2/src/data-structures.md:373; DID Core 1.1 registers only this
 /// type). It is the one representation, so `resolutionOptions.accept`, a
 /// preference the resolver SHOULD honor only "if such a representation is
 /// supported", does not change it.
@@ -5457,7 +5457,7 @@ mod tests {
     /// types, and `application/did` itself. The caller's text never becomes
     /// the reported media type.
     ///
-    /// Spec: did-btcr2/src/data-structures.md:366 (a resolver returning a
+    /// Spec: did-btcr2/src/data-structures.md:373 (a resolver returning a
     /// bare DID document MUST use the media type `application/did`;
     /// `contentType` records the media type of the DID document itself).
     #[test]
@@ -5483,7 +5483,7 @@ mod tests {
             assert_eq!(
                 result.resolution_metadata.content_type.as_deref(),
                 Some("application/did"),
-                "accept {accept:?}: data-structures.md:366 makes a bare document application/did"
+                "accept {accept:?}: data-structures.md:373 makes a bare document application/did"
             );
         }
     }
@@ -5585,7 +5585,7 @@ mod tests {
     /// This resolver-level test asserts the version_id that the
     /// FSM actually produces serializes to the string form.
     ///
-    /// Spec: did-btcr2/src/data-structures.md:395 (versionId is ASCII string).
+    /// Spec: did-btcr2/src/data-structures.md:402 (versionId is ASCII string).
     #[test]
     fn metadata_version_id_is_an_ascii_string() {
         let resolver = resolver_with(SidecarData::default(), None);
@@ -8030,7 +8030,7 @@ mod tests {
     /// `update_lookup_table` raises `Btcr2Error::MissingUpdateData { update_hash }`
     /// directly — not a sidecar-not-found sentinel and not a panic.
     ///
-    /// Spec: did-btcr2/src/errors.md:25-27 (MISSING_UPDATE_DATA: data needed to
+    /// Spec: did-btcr2/src/errors.md:33-35 (MISSING_UPDATE_DATA: data needed to
     /// find what a Beacon Signal announces is in neither the Sidecar Data nor CAS).
     #[test]
     fn unknown_signal_hash_raises_missing_update_data() {

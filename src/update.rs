@@ -154,7 +154,7 @@ impl Update {
         // `targetVersionId` is a JSON *number*, intentionally NOT the string form
         // used by the sibling `versionId` field in DocumentMetadata
         // (`version_id_serde`). The spec carries it unquoted
-        // (did-btcr2/src/data-structures.md:147-149,
+        // (did-btcr2/src/data-structures.md:154-156,
         // did-btcr2/src/example-data/btcr2-signed-update.json:29) and does integer
         // arithmetic/comparison on it during resolve
         // (did-btcr2/src/operations/resolve.md:196-214: `targetVersionId - 2`,
