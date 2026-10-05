@@ -1498,10 +1498,7 @@ impl serde_json::ser::Formatter for TerminalSafeFormatter {
         self.0.end_object_key(w)
     }
 
-    fn begin_object_value<W: ?Sized + std::io::Write>(
-        &mut self,
-        w: &mut W,
-    ) -> std::io::Result<()> {
+    fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
         self.0.begin_object_value(w)
     }
 
@@ -1528,9 +1525,8 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
     value.serialize(&mut ser)?;
     // Every byte written came from a `&str` or is ASCII, so this cannot fail;
     // it is reported, not assumed away.
-    String::from_utf8(out).map_err(|e| {
-        serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    })
+    String::from_utf8(out)
+        .map_err(|e| serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
 /// What `main` prints for a failed command: the error, one `Caused by:` line
