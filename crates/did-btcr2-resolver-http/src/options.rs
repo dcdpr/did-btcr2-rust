@@ -1247,11 +1247,7 @@ mod tests {
                     ),
                     "{body}: {err:?}"
                 );
-                assert_body_rejected(
-                    &body,
-                    INVALID_DID_DOCUMENT,
-                    "`/sidecar/genesisDocument/id`",
-                );
+                assert_body_rejected(&body, INVALID_DID_DOCUMENT, "`/sidecar/genesisDocument/id`");
             }
         }
     }
