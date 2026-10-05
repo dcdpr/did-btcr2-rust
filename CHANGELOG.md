@@ -327,6 +327,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The conformance harness's stale-update-context and unanchored
   (`pending.json`) skip reasons, its `scenario.json` delivery cross-check, and
   its number-tolerant `versionId` read; the corpus they served is gone.
+- The `old-spec-fixtures` Cargo feature and the legacy test it gated: the
+  test could not run (its asserts did not match the file it read), and the
+  operation-vector tests cover what it covered.
 
 ### Fixed
 
