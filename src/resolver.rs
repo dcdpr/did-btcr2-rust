@@ -8507,6 +8507,10 @@ mod tests {
     /// key, none of them a genesis beacon), and also sets `deactivated` when
     /// `deactivate` is set. Every declared beacon service counts toward the
     /// resolver's beacon limit.
+    ///
+    /// The update is built and signed without `construct_signed_update`,
+    /// which refuses an update past the beacon limit: it stands in for
+    /// another implementation's tool, which the method allows to announce one.
     fn chained_update_adding_beacons(count: usize, deactivate: bool) -> (InitialDocument, Update) {
         use esploda::bitcoin::secp256k1::{Secp256k1, SecretKey};
         use esploda::bitcoin::{Address, Network as BtcNetwork, PublicKey};
@@ -8533,14 +8537,27 @@ mod tests {
         }
         let patch: json_patch::Patch = serde_json::from_value(serde_json::Value::Array(ops))
             .expect("the beacon-adding patch is a valid RFC 6902 op array");
-        let update = Document::from(initial.clone())
-            .construct_signed_update(
-                patch,
-                NonZeroU64::new(2).expect("2 is non-zero"),
-                &vm_id,
-                chain_secret_key(),
-            )
-            .expect("the beacon-adding update constructs against the initial document");
+        let mut target_json = initial.as_ref().clone();
+        json_patch::patch(&mut target_json, &patch).expect("the beacon-adding patch applies");
+        let target = Document::from_json_value(target_json).expect("the patched document parses");
+        let source_hash = Document::from(initial.clone())
+            .hash()
+            .expect("the initial document hashes");
+        let target_hash = target.hash().expect("the patched document hashes");
+        let unsigned = crate::update::UnsecuredUpdate::construct(
+            &patch,
+            source_hash,
+            target_hash,
+            NonZeroU64::new(2).expect("2 is non-zero"),
+        );
+        let update = crate::test_signing::sign_unsigned_update_for_test(
+            &unsigned,
+            &did,
+            &vm_id,
+            &chain_secret_key(),
+            None,
+            None,
+        );
         (initial, update)
     }
 

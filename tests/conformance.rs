@@ -1347,7 +1347,9 @@ fn render_matrix() -> String {
          including the round that follows an update which is the requested `versionId` or \
          deactivates the DID (that round precedes those stops, \
          did-btcr2/src/operations/resolve.md:42-48), so such an update past the limit fails \
-         resolution | `RESOURCE_LIMIT_EXCEEDED` |\n\
+         resolution. Also when creating an x1 DID and when constructing an update, which are \
+         refused before the DID is returned or the update is signed, so this implementation never \
+         produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |\n\
          | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, \
          configurable (`Client::with_request_budget`, `--request-budget`) | Before each \
          transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |\n\n",

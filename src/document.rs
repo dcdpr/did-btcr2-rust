@@ -17,7 +17,7 @@ use crate::zcap::{derive_root_capability, proof::ProofPurpose};
 use crate::{
     identifier::TryNetworkExt,
     json_tools, limits,
-    resolver::Resolver,
+    resolver::{MAX_BEACONS, Resolver},
     update::{UnsecuredUpdate, Update},
 };
 use chrono::{DateTime, Utc};
@@ -1232,6 +1232,10 @@ impl Document {
     /// An update that is not I-JSON (RFC 8785 §3.1), such as one carrying an
     /// integer above 2^53, is refused as the resolver would refuse it.
     ///
+    /// An update whose patched document declares more than [`MAX_BEACONS`]
+    /// beacons is refused as `RESOURCE_LIMIT_EXCEEDED`: the method allows it,
+    /// but this implementation's resolver would not resolve the DID past it.
+    ///
     /// Spec: did-btcr2/src/operations/update.md — "Construct BTCR2 Unsigned
     /// Update" and the identifier-immutability requirement.
     pub(crate) fn construct_unsigned_update(
@@ -1253,19 +1257,31 @@ impl Document {
 
         check_id_unchanged(&self.json_data, &target_value)?;
 
-        // Re-validate conformance (mirrors apply_update's DocumentFields check)
-        // and hash the patched document for the targetHash.
-        let target_hash = Document::from_json_value(target_value)
-            .map_err(|e| {
-                Btcr2Error::InvalidDidUpdate(format!(
-                    "patched document is non-conformant: {}",
-                    conformance_cause(&e)
-                ))
-            })?
-            .hash()
-            .map_err(|e| {
-                Btcr2Error::InvalidDidUpdate(format!("the patched document is not I-JSON: {e}"))
-            })?;
+        // Re-validate conformance (mirrors apply_update's DocumentFields check).
+        let target = Document::from_json_value(target_value).map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!(
+                "patched document is non-conformant: {}",
+                conformance_cause(&e)
+            ))
+        })?;
+
+        // The method allows any number of beacons, but this implementation's
+        // resolver processes at most MAX_BEACONS. Once announced, an update
+        // past that would leave the DID unresolvable by this resolver for
+        // good, deactivation included, so it is not built. The count is the
+        // same field the resolver counts, so the two cannot disagree.
+        let declared = target.fields.service.len();
+        if declared > MAX_BEACONS {
+            return Err(Btcr2Error::ResourceLimitExceeded(format!(
+                "the updated DID document would declare {declared} beacons; this implementation \
+                 resolves at most {MAX_BEACONS}, so it does not construct the update"
+            )));
+        }
+
+        // Hash the patched document for the targetHash.
+        let target_hash = target.hash().map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!("the patched document is not I-JSON: {e}"))
+        })?;
 
         let unsigned =
             UnsecuredUpdate::construct(patch, source_hash, target_hash, target_version_id);
@@ -1310,6 +1326,12 @@ impl Document {
     /// signing as `INVALID_DID_UPDATE`, because the resolver would refuse it:
     /// for example one carrying an integer no IEEE 754 double holds exactly,
     /// such as 2^53 + 1, in a patch value or as `target_version_id`.
+    ///
+    /// An update whose patched document declares more than [`MAX_BEACONS`]
+    /// beacons is refused before signing as `RESOURCE_LIMIT_EXCEEDED`. The
+    /// method allows any number of beacons, but this implementation's
+    /// resolver processes at most that many, so once announced the update
+    /// would leave the DID unresolvable here.
     ///
     /// Spec: did-btcr2/src/operations/update.md — the capabilityInvocation
     /// lookup and the Data Integrity Config shape.
@@ -1544,7 +1566,11 @@ impl InitialDocument {
     ///
     /// Returns a typed error, and no DID, when the genesis is nonconforming as
     /// an initial document or past the size or nesting bound in
-    /// [`crate::limits`] (`INVALID_DID_DOCUMENT`, as resolution would report it).
+    /// [`crate::limits`] (`INVALID_DID_DOCUMENT`, as resolution would report it),
+    /// or when it declares more than [`MAX_BEACONS`] beacons
+    /// (`RESOURCE_LIMIT_EXCEEDED`). The method allows any number of beacons,
+    /// but this implementation's resolver would refuse such a DID, so it is
+    /// not created.
     pub fn from_external_intermediate(
         doc: IntermediateDocument,
         version: Option<DidVersion>,
@@ -1575,6 +1601,18 @@ impl InitialDocument {
         // Resolution refuses a genesis past the document bounds as
         // INVALID_DID_DOCUMENT; refuse it here too, before the DID is returned.
         check_genesis_bounds(&initial_document)?;
+        // Resolution reports a genesis past the beacon limit as a limit of the
+        // resolver, not as an invalid document, so this check stays out of
+        // check_genesis_bounds; creation refuses it so that this
+        // implementation never returns a DID its own resolver refuses.
+        let declared = initial_document.fields.service.len();
+        if declared > MAX_BEACONS {
+            return Err(Btcr2Error::ResourceLimitExceeded(format!(
+                "the genesis document declares {declared} beacons; this implementation resolves \
+                 at most {MAX_BEACONS}, so it does not create the DID"
+            ))
+            .into());
+        }
 
         // Step 9 is unimplemented (this is the caller's responsibility)
         // Optionally store canonicalBytes on a Content Addressable Storage (CAS) system like the
@@ -7325,6 +7363,145 @@ mod tests {
             matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("1001") && msg.contains("1000")),
             "got {err:?}"
         );
+    }
+
+    /// `count` Singleton beacon services under `did`, each at the P2WPKH
+    /// address of its own fixed test key on `network`, none of them the
+    /// address of a key the construction tests use.
+    fn singleton_beacon_services(
+        did: &str,
+        count: usize,
+        network: esploda::bitcoin::Network,
+    ) -> Vec<Value> {
+        let secp = Secp256k1::new();
+        (0..count)
+            .map(|i| {
+                let seed = 100 + u8::try_from(i).expect("a small beacon count");
+                let sk = secp256k1::SecretKey::from_slice(&[seed; 32]).expect("a valid key");
+                let address = Address::p2wpkh(
+                    &esploda::bitcoin::PublicKey::new(sk.public_key(&secp)),
+                    network,
+                )
+                .expect("a compressed key yields P2WPKH");
+                json!({
+                    "id": format!("{did}#extraBeacon{i}"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": format!("bitcoin:{address}"),
+                })
+            })
+            .collect()
+    }
+
+    /// A patch appending `count` Singleton beacons to the source document,
+    /// which declares three (one per address type its key derives).
+    fn beacon_adding_patch(did: &Did, count: usize) -> Patch {
+        let ops: Vec<Value> =
+            singleton_beacon_services(did.encode(), count, esploda::bitcoin::Network::Signet)
+                .into_iter()
+                .map(|beacon| json!({"op": "add", "path": "/service/-", "value": beacon}))
+                .collect();
+        serde_json::from_value(Value::Array(ops)).expect("a valid RFC 6902 op array")
+    }
+
+    /// Assert a beacon-limit refusal naming the declared count and the limit.
+    fn assert_beacon_limit_refusal(err: &Btcr2Error, declared: usize) {
+        let Btcr2Error::ResourceLimitExceeded(detail) = err else {
+            panic!("expected ResourceLimitExceeded, got {err:?}");
+        };
+        assert!(
+            detail.contains(&declared.to_string())
+                && detail.contains(&crate::resolver::MAX_BEACONS.to_string()),
+            "the detail names the count and the limit: {detail}"
+        );
+        let details = err.details().expect("ResourceLimitExceeded has a body");
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+        );
+    }
+
+    /// An update whose patched document declares more beacons than this
+    /// implementation's resolver processes would leave the DID unresolvable
+    /// here once announced, so it is refused while the unsigned update is
+    /// built — before any proof exists — and by the signing entry point.
+    #[test]
+    fn an_update_past_the_beacon_limit_is_refused_before_signing() {
+        let (did, vm_id, _initial, document) = source_documents();
+        assert_eq!(document.fields.service.len(), 3);
+        let patch = beacon_adding_patch(&did, 30);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let err = document
+            .construct_unsigned_update(&patch, version)
+            .expect_err("33 beacons must be refused before signing");
+        assert_beacon_limit_refusal(&err, 33);
+
+        let err = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect_err("33 beacons must be refused");
+        assert_beacon_limit_refusal(&err, 33);
+    }
+
+    /// An update reaching exactly the limit is constructed, signed and
+    /// applies as any other update.
+    #[test]
+    fn an_update_reaching_the_beacon_limit_constructs() {
+        let (did, vm_id, initial, document) = source_documents();
+        let patch = beacon_adding_patch(&did, 29);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let update = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect("an update reaching 32 beacons constructs");
+        let mut applied = initial.clone();
+        applied
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("the update applies to the prior document");
+        assert_eq!(applied.fields.service.len(), crate::resolver::MAX_BEACONS);
+        assert_eq!(applied.hash().unwrap(), update.target_hash);
+    }
+
+    /// An x1 genesis declaring `count` Singleton beacons on regtest.
+    fn x1_genesis_with_beacons(count: usize) -> IntermediateDocument {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        genesis["service"] = Value::Array(singleton_beacon_services(
+            DID_PLACEHOLDER,
+            count,
+            esploda::bitcoin::Network::Regtest,
+        ));
+        IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis parses as an intermediate document")
+    }
+
+    /// The method allows any number of beacons, but a DID whose genesis
+    /// declares more than this implementation's resolver processes would not
+    /// resolve here, so creation refuses it and returns no DID.
+    #[test]
+    fn an_x1_genesis_past_the_beacon_limit_is_refused() {
+        let result = InitialDocument::from_external_intermediate(
+            x1_genesis_with_beacons(33),
+            None,
+            Some(Network::Regtest),
+        );
+        let Err(Error::Btcr2Error(err)) = result else {
+            panic!(
+                "expected a beacon-limit refusal and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert_beacon_limit_refusal(&err, 33);
+    }
+
+    #[test]
+    fn an_x1_genesis_at_the_beacon_limit_creates() {
+        let (did, initial) = InitialDocument::from_external_intermediate(
+            x1_genesis_with_beacons(32),
+            None,
+            Some(Network::Regtest),
+        )
+        .expect("a genesis declaring 32 beacons creates");
+        assert!(did.encode().starts_with("did:btcr2:x1"), "{}", did.encode());
+        assert_eq!(initial.fields.service.len(), crate::resolver::MAX_BEACONS);
     }
 
     #[test]

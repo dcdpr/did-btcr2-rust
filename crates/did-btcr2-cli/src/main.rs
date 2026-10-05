@@ -3793,6 +3793,125 @@ mod tests {
         }
     }
 
+    /// `count` Singleton beacon services under `did` on `network`, at distinct
+    /// addresses: three from each key-based document of a run of fixed keys,
+    /// none of them `test_secret_key`.
+    fn beacon_services<T: BtcTransport>(
+        client: &Client<T>,
+        did: &str,
+        count: usize,
+        network: did_btcr2::identifier::Network,
+    ) -> Vec<serde_json::Value> {
+        let secp = secp256k1::Secp256k1::new();
+        let mut endpoints = Vec::new();
+        for seed in 100u8.. {
+            if endpoints.len() >= count {
+                break;
+            }
+            let sk = secp256k1::SecretKey::from_slice(&[seed; 32]).expect("a valid key");
+            let doc = client
+                .create(&sk.public_key(&secp), network)
+                .expect("create succeeds");
+            let services = doc.as_ref()["service"].as_array().expect("services");
+            endpoints.extend(services.iter().map(|s| s["serviceEndpoint"].clone()));
+        }
+        endpoints
+            .into_iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, endpoint)| {
+                serde_json::json!({
+                    "id": format!("{did}#extraBeacon{i}"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": endpoint,
+                })
+            })
+            .collect()
+    }
+
+    /// `create --intermediate-document` on a genesis declaring more beacons
+    /// than this implementation's resolver processes mints no DID, and the
+    /// printed error ends with the resource-limit code.
+    #[test]
+    fn create_external_past_the_beacon_limit_is_refused() {
+        use did_btcr2::identifier::Network;
+
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+        let mut genesis = x1_intermediate_json();
+        genesis["service"] = serde_json::Value::Array(beacon_services(
+            &client,
+            "did:btcr2:_",
+            33,
+            Network::Regtest,
+        ));
+
+        let err = create_external_and_print(&client, genesis, Network::Regtest, None)
+            .expect_err("a genesis past the beacon limit is refused");
+        let printed = render_error(&err);
+        assert!(
+            printed.contains("33") && printed.contains("32"),
+            "{printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+            "{printed}"
+        );
+        assert_eq!(post_count.get(), 0);
+        assert_eq!(utxo_count.get(), 0);
+    }
+
+    /// An update whose patched document would declare more beacons than this
+    /// implementation's resolver processes is refused before it is signed,
+    /// and nothing is broadcast, dry run or not.
+    #[test]
+    fn update_past_the_beacon_limit_broadcasts_nothing() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            let ops: Vec<serde_json::Value> = beacon_services(
+                &client,
+                did.encode(),
+                30,
+                did_btcr2::identifier::Network::Mutinynet,
+            )
+            .into_iter()
+            .map(|beacon| serde_json::json!({"op": "add", "path": "/service/-", "value": beacon}))
+            .collect();
+            let patch = temp_file(
+                "patch-beacons",
+                serde_json::Value::Array(ops).to_string().as_bytes(),
+            );
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, patch.clone(), None, dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let err = result.expect_err("an update past the beacon limit is refused");
+            let printed = render_error(&err);
+            assert!(
+                printed.contains("33") && printed.contains("32"),
+                "{printed}"
+            );
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+                "{printed}"
+            );
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "dry run {dry_run}: nothing is broadcast"
+            );
+        }
+    }
+
     /// A `--sidecar` file that is not UTF-8, or that is JSON but not sidecar
     /// data (an empty array, a positional array), stops update and deactivate
     /// before anything is signed. Nothing is broadcast, dry run or not, and the
