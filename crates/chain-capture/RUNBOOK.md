@@ -602,8 +602,10 @@ proves the fork, exactly as scenario A does, and the proof runs under the
 resolver's default `minConf`: what is proved is what the fixture's replay sees.
 
 The two announcements must land in **different blocks**: the resolver orders
-signals by `(targetVersionId, block height)`, and two version 2 announcements in
-one block have no defined order. On this chain the tool guarantees the
+signals by `targetVersionId`, block height, then txid (display byte order) and
+beacon address, so two version 2 announcements in one block get a fixed order
+that is not necessarily the order the session published them, and the fork
+scenario needs them in published order. On this chain the tool guarantees the
 separation by mining between them. If it ever reports `SameBlock` anyway, the
 recovery is to **delete the state file, generate a fresh key and restart the
 scenario from genesis** — not to re-run branch B, which is already confirmed by
