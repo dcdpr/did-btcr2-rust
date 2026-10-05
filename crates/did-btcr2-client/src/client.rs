@@ -767,13 +767,13 @@ mod tests {
             let body: Vec<u8> = if path.ends_with("/blocks/tip/height") {
                 self.tip.to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/txs") {
-                self.txs_body.clone()
+                listing_for(&self.txs_body, path)
             } else if let Some((_, last_seen)) = path
                 .split_once("/txs/chain/")
                 .filter(|(head, _)| head.contains("/address/"))
             {
                 match self.chain_pages.get(last_seen) {
-                    Some(body) => body.clone(),
+                    Some(body) => listing_for(body, path),
                     None if self.synthesize_full_pages => {
                         // Seed from the request ordinal so every synthesized
                         // page carries txids distinct from every other page's.
@@ -802,6 +802,136 @@ mod tests {
                 .body(body)
                 .expect("static status is valid"))
         }
+    }
+
+    /// The address an `/address/{a}/txs` or `/address/{a}/txs/chain/{key}`
+    /// request path names: the segment after `address`.
+    fn history_address(path: &str) -> Option<&str> {
+        let mut segments = path.split('/');
+        segments.find(|segment| *segment == "address")?;
+        segments.next()
+    }
+
+    /// Whether the Esplora JSON transaction `tx` touches `address`, which is
+    /// what puts a transaction in an address's history on Esplora: an input
+    /// spends a prevout locked to the address's script, or an output pays it.
+    /// An address that does not parse touches nothing.
+    fn touches(tx: &serde_json::Value, address: &str) -> bool {
+        let Ok(address) = address.parse::<Address<NetworkUnchecked>>() else {
+            return false;
+        };
+        let script = address.assume_checked().script_pubkey().to_hex_string();
+        let locked_here = |spk: &serde_json::Value| spk.as_str() == Some(script.as_str());
+        let spends = tx["vin"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|input| locked_here(&input["prevout"]["scriptpubkey"]));
+        let pays = tx["vout"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|output| locked_here(&output["scriptpubkey"]));
+        spends || pays
+    }
+
+    /// Whether `tx` is a signal-shaped transaction by the resolver's own
+    /// definition, [`did_btcr2::beacon::signal_bytes`]. An entry that does
+    /// not parse as a transaction is not.
+    fn is_signal_shaped(tx: &serde_json::Value) -> bool {
+        serde_json::from_value::<Transaction>(tx.clone())
+            .ok()
+            .and_then(|tx| did_btcr2::beacon::signal_bytes(&tx))
+            .is_some()
+    }
+
+    /// `body` as the history of the address `path` names. A signal-shaped
+    /// entry is listed only under the addresses it touches, as Esplora lists
+    /// it, so a resolve cannot pick up a copy of a beacon's signal from
+    /// another beacon's history: every signal a test resolves reaches the
+    /// resolver through the address it spends from, and the spend-from check
+    /// decides it. Entries that are not signal-shaped (the fillers) stay
+    /// under every address: the paging tests rely on full pages at each
+    /// beacon, and the resolver skips such entries before it looks at their
+    /// addresses. A body that is not a JSON array is served unchanged, since
+    /// some tests serve malformed bodies on purpose, and so is a body that
+    /// loses nothing to the filter.
+    fn listing_for(body: &[u8], path: &str) -> Vec<u8> {
+        let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(body) else {
+            return body.to_vec();
+        };
+        let address = history_address(path).unwrap_or_default();
+        let listed: Vec<serde_json::Value> = entries
+            .iter()
+            .filter(|tx| !is_signal_shaped(tx) || touches(tx, address))
+            .cloned()
+            .collect();
+        if listed.len() == entries.len() {
+            body.to_vec()
+        } else {
+            serde_json::Value::Array(listed).to_string().into_bytes()
+        }
+    }
+
+    /// The fake lists a signal only under the addresses it touches: the
+    /// announcement spends from (and pays its change back to) beacon 1, so
+    /// beacons 0 and 2 do not list it, while a filler that announces nothing
+    /// stays under every address. A body that is not a JSON array is served
+    /// as is.
+    #[test]
+    fn fake_lists_a_signal_only_under_the_addresses_it_touches() {
+        let (_did, _update, txs, beacon) = announced_expiring_update_with_beacon();
+        let mut entries: Vec<serde_json::Value> =
+            serde_json::from_str(&txs).expect("the served body is JSON");
+        let signal_txid = entries[0]["txid"].as_str().expect("txid").to_string();
+        entries.push(filler_tx_json(0xc000, 150));
+        let filler_txid = entries[1]["txid"].as_str().expect("txid").to_string();
+        let transport = FakeTransport::new(&serde_json::Value::Array(entries).to_string());
+
+        let (doc, _did, _vm_id) = created_doc(&Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new("[]"),
+        ));
+        let beacons: Vec<Address> = doc.beacons().map(|b| b.address().clone()).collect();
+        assert_eq!(beacons.len(), 3, "the k1 genesis declares three beacons");
+        assert_eq!(beacons[1], beacon, "the announcement spends from beacon 1");
+
+        let listed = |address: &str| -> Vec<String> {
+            let resp = transport
+                .execute(
+                    http::Request::get(format!("http://fake/address/{address}/txs"))
+                        .body(Vec::new())
+                        .expect("an address URI builds"),
+                )
+                .expect("the fake answers");
+            serde_json::from_slice::<Vec<serde_json::Value>>(resp.body())
+                .expect("a JSON array")
+                .iter()
+                .map(|tx| tx["txid"].as_str().expect("txid").to_string())
+                .collect()
+        };
+        assert_eq!(
+            listed(&beacons[1].to_string()),
+            vec![signal_txid.clone(), filler_txid.clone()]
+        );
+        for other in [&beacons[0], &beacons[2]] {
+            assert_eq!(
+                listed(&other.to_string()),
+                vec![filler_txid.clone()],
+                "{other} neither spends nor receives the announcement"
+            );
+        }
+        assert_eq!(listed("not-an-address"), vec![filler_txid]);
+
+        let malformed = FakeTransport::new("{\"not\": \"an array\"}");
+        let resp = malformed
+            .execute(
+                http::Request::get(format!("http://fake/address/{beacon}/txs"))
+                    .body(Vec::new())
+                    .expect("an address URI builds"),
+            )
+            .expect("the fake answers");
+        assert_eq!(resp.body(), b"{\"not\": \"an array\"}");
     }
 
     fn test_public_key() -> PublicKey {
