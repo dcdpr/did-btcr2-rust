@@ -979,6 +979,15 @@ fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scrip
     }))
 }
 
+/// The `x1` DID that commits to the 33-beacon genesis built below, as another
+/// implementation's tool mints it (the method allows any number of beacons;
+/// this implementation's creation API refuses to). The 503 the test expects
+/// proves the constant matches that genesis: a genesis the DID did not commit
+/// to is answered `INVALID_DID` 400 before its beacons are counted (see
+/// `post_genesis_is_judged_by_its_hash_before_its_structure`).
+const OVER_CAP_X1_DID: &str =
+    "did:btcr2:x1q2klqvuyn9htjtfl2uwwlp6wdqsz89jvq8j2x9yshtp2rph4tpvwcytwjhj";
+
 /// The attack: a genesis document computed offline that declares 33 beacons,
 /// sent as the POST sidecar of the `x1` DID it hashes to. Each beacon would
 /// cost the resolver an address-history walk upstream; the resolver refuses
@@ -992,11 +1001,13 @@ fn post_beacon_cap_is_503_before_any_history_request() {
     let transport = CountingTransport::default();
     let client = did_btcr2_client::Client::new("http://fake".to_string(), transport.clone());
 
-    // 33 distinct regtest beacon addresses: three from each of eleven fresh
-    // key-based documents.
+    // 33 distinct regtest beacon addresses: three from each of eleven
+    // key-based documents, from fixed keys so the genesis, and so the DID it
+    // hashes to, is the same every run.
     let mut endpoints: Vec<Value> = Vec::new();
-    for _ in 0..11 {
-        let key = did_btcr2::KeyPair::generate().public_key;
+    for seed in 1..=11u8 {
+        let secret = did_btcr2::SecretKey::try_from([seed; 32]).expect("a valid secret key");
+        let key = did_btcr2::KeyPair::from_secret_key(secret).public_key;
         let document = client
             .create(&key, Network::Regtest)
             .expect("a key-based document is created offline");
@@ -1039,12 +1050,23 @@ fn post_beacon_cap_is_503_before_any_history_request() {
     });
     let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
         .expect("the 33-beacon genesis is a valid intermediate document");
-    let (did, _) = client
+    // This implementation does not mint a DID its own resolver refuses.
+    let refused = client
         .create_external(intermediate, Network::Regtest)
-        .expect("the beacon count is not a validity rule, so the DID mints");
-    let did = did.encode();
-    assert!(did.starts_with("did:btcr2:x1"), "{did}");
+        .map(|(did, _)| did.encode().to_owned())
+        .expect_err("creation refuses a genesis past the beacon limit");
+    assert_eq!(
+        refused.spec_code().as_deref(),
+        Some("RESOURCE_LIMIT_EXCEEDED")
+    );
+    let details = did_btcr2::error::ProblemDetails::details(&refused).expect("a problem body");
+    let message = details["detail"].as_str().expect("detail is a string");
+    assert!(
+        message.contains("33") && message.contains("32"),
+        "the refusal names the count and the limit: {message}"
+    );
     assert!(transport.paths().is_empty(), "minting makes no request");
+    let did = OVER_CAP_X1_DID;
 
     let payload = json!({ "sidecar": { "genesisDocument": genesis } }).to_string();
     let resp = handle(

@@ -154,6 +154,10 @@ impl<T: BtcTransport> Client<T> {
     /// invariants — or past the size or nesting bound in `did_btcr2::limits`,
     /// which resolution would reject as `INVALID_DID_DOCUMENT`.
     ///
+    /// Also refuses, as `RESOURCE_LIMIT_EXCEEDED`, a genesis declaring more
+    /// than `did_btcr2::resolver::MAX_BEACONS` beacons: the method allows any
+    /// number, but this implementation's resolver would not resolve the DID.
+    ///
     /// The resulting `x1` DID is NOT deterministically resolvable: resolving it
     /// requires the genesis (intermediate) document to be supplied as sidecar
     /// data (`resolve --sidecar <file>`).

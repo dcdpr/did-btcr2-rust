@@ -71,7 +71,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   containers with the root at 1.
 - `Btcr2Error::ResourceLimitExceeded`
   (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`): a resolution past
-  a limit of this resolver, not a fault of the DID.
+  a limit of this resolver, or a create or update this implementation refuses
+  because its resolver would not resolve the result; never a fault of the DID.
 - `resolver::MAX_BEACONS` (32), `beacon::signal_bytes`, and problem details for
   update parse errors (`UpdateError::TooManyPatchOperations` is
   `INVALID_DID_UPDATE`). `ryu-js` becomes a direct dependency; it was already
@@ -287,6 +288,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   scanned. The cap is checked before every Find Beacon Signals round, so this
   holds also when the update that added the beacons is the requested
   `versionId` or deactivates the DID.
+- Update construction (`Document::construct_signed_update`,
+  `Client::update`/`deactivate`, CLI `update`/`deactivate`) refuses an update
+  whose patched document declares more than `resolver::MAX_BEACONS` (32)
+  beacons, and x1 creation (`InitialDocument::from_external_intermediate`,
+  `Client::create_external`, CLI `create --intermediate-document`) refuses
+  such a genesis, both with `Btcr2Error::ResourceLimitExceeded` before signing
+  or minting. A DID another implementation creates past the limit still
+  resolves to `RESOURCE_LIMIT_EXCEEDED`.
 - `did-btcr2-client` keeps only signal-shaped transactions that spend from the
   beacon (or whose spend it cannot judge) from each address-history page;
   payments to the address and ordinary spends from it are dropped as the page

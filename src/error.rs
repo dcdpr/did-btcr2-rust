@@ -108,9 +108,12 @@ pub enum Btcr2Error {
     #[error("Not yet implemented: {0}")]
     Unsupported(String),
 
-    /// A resolver resource limit was reached: the beacon cap or the per-resolve
-    /// request budget. Resolver policy, not one of the specification's method
-    /// errors; the DID is not judged invalid.
+    /// A limit of this implementation was reached: a resolution past a
+    /// resolver limit (the beacon cap or the per-resolve request budget), or a
+    /// create or update this implementation refuses so that it never produces
+    /// a DID or an update its own resolver will not resolve (the beacon cap).
+    /// Implementation policy, not one of the specification's method errors;
+    /// never a statement that the DID is invalid.
     #[error("Resource limit exceeded: {0}")]
     ResourceLimitExceeded(String),
 }
@@ -193,8 +196,8 @@ impl ProblemDetails for Btcr2Error {
             // btcr2-namespaced code is subject to the deferred error-vocabulary
             // audit, which may rename it.
             Self::Unsupported(_) => "UNSUPPORTED_BEACON",
-            // Resolver policy (beacon cap, request budget), not a code in
-            // the specification's error registry.
+            // Implementation policy (beacon cap, request budget), not a code
+            // in the specification's error registry.
             Self::ResourceLimitExceeded(_) => "RESOURCE_LIMIT_EXCEEDED",
         };
 
