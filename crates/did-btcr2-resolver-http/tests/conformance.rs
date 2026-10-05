@@ -886,14 +886,20 @@ fn double_encoded_did_decodes_once_and_fails_as_invalid_did() {
 // Binding-originated rules: query options
 // ---------------------------------------------------------------------------
 
-/// A malformed, zero, unknown or header-only option is a 400
+/// A malformed, zero, negative, unknown or header-only option is a 400
 /// `INVALID_OPTIONS` naming the parameter; the resolver is never consulted.
+/// resolve.md:29 makes a `versionId` that does not parse `INVALID_OPTIONS`;
+/// :142 names no error for a `minConf` that does not parse, and the binding
+/// answers it the same way.
 #[test]
 fn invalid_options_rows_are_400() {
     for (query, name) in [
         ("versionId=abc", "versionId"),
         ("versionId=0", "versionId"),
+        ("versionId=-1", "versionId"),
         ("minConf=0", "minConf"),
+        ("minConf=six", "minConf"),
+        ("minConf=-1", "minConf"),
         ("versionTime=yesterday", "versionTime"),
         ("foo=1", "foo"),
         ("accept=application/did", "accept"),
@@ -1006,13 +1012,23 @@ fn network_without_endpoint_is_501_feature_not_supported() {
     assert!(resp.diagnostic.is_none());
 }
 
-/// A transport failure is a 500 `INTERNAL_ERROR` whose detail is a category
-/// only: what the backend said stays out of the body and goes to the
-/// operator-only diagnostic.
+/// A transport failure, an unreachable Esplora included, is a 500
+/// `INTERNAL_ERROR` whose detail is a category only: what the backend said
+/// stays out of the body and goes to the operator-only diagnostic.
 #[test]
 fn transport_failures_are_500_with_category_only_detail() {
     use did_btcr2_client::{Error, TransportError};
-    let rows: [(&str, &str, &str, Scripted); 3] = [
+    let rows: [(&str, &str, &str, Scripted); 4] = [
+        (
+            "Transport(Io)",
+            "connection refused secret",
+            "the Bitcoin backend could not be reached",
+            failing(|| {
+                Error::Transport(TransportError::Io(std::io::Error::other(
+                    "connection refused secret",
+                )))
+            }),
+        ),
         (
             "Transport(Malformed)",
             "secret body",
@@ -1056,6 +1072,28 @@ fn transport_failures_are_500_with_category_only_detail() {
             "{name}: the diagnostic lacks `{secret}`: {diagnostic}"
         );
     }
+}
+
+/// resolve.md:95 and :130 name no error for committed document content that
+/// is not a conformant DID document; this resolver raises
+/// `INVALID_DID_DOCUMENT`, which the binding answers with 500.
+/// A status pin over a scripted error: the real resolver path is
+/// `post_non_conformant_genesis_is_500_invalid_did_document` in tests/post.rs.
+#[test]
+fn committed_document_faults_are_500_invalid_did_document() {
+    use did_btcr2::error::Btcr2Error;
+    let resp = handle(
+        &full(&resolve_path(VALID_DID)),
+        &failing(|| {
+            did_btcr2_client::Error::Core(did_btcr2::document::Error::Btcr2Error(
+                Btcr2Error::InvalidDidDocument("genesis service is not an array".into()),
+            ))
+        }),
+    );
+    assert_eq!(resp.status, 500);
+    assert_error_result(&resp, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT");
+    assert_eq!(error_detail(&resp), "genesis service is not an array");
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
 }
 
 /// A facade error that is not a resolution outcome (here: an unknown network

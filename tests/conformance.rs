@@ -935,13 +935,13 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "when provided, `resolutionoptions.versionid` must be parsed as an integer and `r",
-        status: Status::Gap(
-            "the parse half is not exercised: the core takes typed `version_id: \
-             Option<NonZeroU64>` / `version_time: Option<DateTime>` values and the CLI accepts \
-             neither, so no shipped front end parses a string `versionId` and raises \
-             `INVALID_OPTIONS` on an unparseable value; that lands with the HTTP binding. The \
-             companion rule — `versionId` and `versionTime` together are `INVALID_OPTIONS` — is \
-             modelled (`Btcr2Error::InvalidOptions`) and covered by \
+        status: Status::NotApplicable(
+            "the core takes typed options (`version_id: Option<NonZeroU64>`, \
+             `version_time: Option<DateTime>`), so it parses no text; the HTTP binding parses \
+             `versionId` and `versionTime` and answers `INVALID_OPTIONS` for a value that does \
+             not parse, 0 or a negative number (did-btcr2-resolver-http tests \
+             `invalid_options_rows_are_400`, `post_rejections_are_400_or_501_before_the_resolver`). \
+             The companion rule, both options together, is covered by \
              `resolver::tests::version_id_and_version_time_together_are_invalid_options`",
         ),
     },
