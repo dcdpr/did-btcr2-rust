@@ -201,10 +201,7 @@ fn handle_traced(req: &Request, resolver: &impl Resolve) -> Handled {
             let (details, diagnostic) = map_client_error(e);
             problem_response(details, diagnostic)
         }
-        Ok(mut result) => {
-            // The binding negotiated the representation, so it stamps it: a
-            // resolver may hand back a result it produced for another request.
-            result.resolution_metadata.content_type = Some(mode.opts_accept().to_string());
+        Ok(result) => {
             if result.document_metadata.deactivated {
                 // A deactivated result is a resolution result whatever representation
                 // was negotiated: the 410 carries the full triple, document included.
@@ -275,7 +272,7 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         }
         Err(e) => return Err(problem_response(details_of(&Btcr2Error::from(e)), None)),
     };
-    let (mut opts, sidecar_updates) = match req.method {
+    let (opts, sidecar_updates) = match req.method {
         Method::Post => {
             // A POST carries its options in the body and nothing in the
             // query string — a bare trailing `?` included. The
@@ -318,7 +315,6 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         response.headers.push(vary_accept());
         response
     })?;
-    opts.accept = Some(mode.opts_accept().to_string());
     Ok((did, opts, mode, sidecar_updates))
 }
 
@@ -619,8 +615,8 @@ fn did_for_log(path: &str) -> Option<Did> {
     }
 }
 
-/// The full resolution result: the core's triple, `contentType` as [`handle`]
-/// stamped it from the negotiated mode.
+/// The full resolution result: the core's triple, its `contentType` included
+/// (`application/did`, the media type of the document inside).
 fn full_body(result: &ResolutionResult) -> Value {
     json!({
         "didResolutionMetadata": { "contentType": result.resolution_metadata.content_type },

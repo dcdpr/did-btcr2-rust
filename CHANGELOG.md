@@ -263,6 +263,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `application/did`. It used to echo `ResolutionOptions::accept` verbatim, so
   `image/png` or a raw `Accept` header came back as the document's media type.
   `accept` is no longer read.
+- `did-btcr2-resolver-http`: the bare document is served as `application/did`
+  only. `Accept: application/did+json` and `application/did+ld+json` (DID Core
+  1.0 types, withdrawn in 1.1) answer 406 like any unsupported type.
+  `accept::BARE` holds one type.
+- `did-btcr2-resolver-http`: the handler no longer overwrites a result's
+  `contentType` or passes the negotiated media type to the resolver as
+  `accept`; the core reports `application/did` itself and does not read
+  `accept`, so no response changes. `Mode::opts_accept` is removed.
 
 ### Deprecated
 

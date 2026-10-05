@@ -3,24 +3,24 @@
 //! The header is read as an RFC 9110 §12.5.1 list of media ranges with `q`
 //! weights; every other parameter is ignored. Supported: the full resolution
 //! result (`application/did-resolution`) and the bare document in
-//! `application/did`, `application/did+json` or `application/did+ld+json`.
-//! `*/*` and `application/*` both select the full result, as does an absent
-//! or empty header.
+//! `application/did`. `*/*` and `application/*` both select the full result,
+//! as does an absent or empty header. The DID Core 1.0 types
+//! `application/did+json` and `application/did+ld+json` are not supported:
+//! like any other type they are not acceptable, and a header naming nothing
+//! else is a 406.
 //!
 //! Each supported type is weighted by the most specific range that matches
 //! it (RFC 9110 §12.5.1: an exact name over `application/*` over `*/*`), so
 //! `application/did-resolution;q=0, */*` excludes the full result and still
-//! admits every bare type through the wildcard. A type whose weight is 0, or
+//! admits the bare document through the wildcard. A type whose weight is 0, or
 //! that no range matches, is not acceptable. Among the acceptable types the
 //! highest weight wins; at equal weight the one matched by a more specific
 //! range wins, and after that the supported preference order (the full
-//! result first, then the bare types in the order above).
+//! result first, then the bare document).
 //!
-//! The chosen [`Mode`] maps to two strings: `opts_accept`, the media type
-//! handed to the core as `resolutionOptions.accept` (the document's own type,
-//! `application/did` inside a full result), and `content_type`, the response
-//! header (`application/did-resolution` for a full result, the negotiated type
-//! for a bare document).
+//! The chosen [`Mode`] gives the response `Content-Type`:
+//! `application/did-resolution` for a full result, `application/did` for a
+//! bare document.
 
 /// What the negotiated response body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,12 +35,10 @@ pub enum Mode {
 /// Media type of the full resolution result.
 pub const FULL: &str = "application/did-resolution";
 
-/// Bare-document representations, in preference order for q-value ties.
-pub const BARE: [&str; 3] = [
-    "application/did",
-    "application/did+json",
-    "application/did+ld+json",
-];
+/// The bare-document representation: DID Core 1.1 registers `application/did`
+/// only (the 1.0 types `application/did+json` and `application/did+ld+json`
+/// were withdrawn), and did-btcr2 data-structures.md:366 requires it.
+pub const BARE: [&str; 1] = ["application/did"];
 
 /// How specifically a media range names a supported type: an exact name over
 /// `application/*` over `*/*` (RFC 9110 §12.5.1). Higher is more specific.
@@ -49,16 +47,6 @@ const SPECIFICITY_APPLICATION_STAR: u8 = 1;
 const SPECIFICITY_EXACT: u8 = 2;
 
 impl Mode {
-    /// The `resolutionOptions.accept` value handed to the core — the media type
-    /// of the document it produces. A full result wraps an `application/did`
-    /// document.
-    pub fn opts_accept(self) -> &'static str {
-        match self {
-            Mode::Full => BARE[0],
-            Mode::Bare(t) => t,
-        }
-    }
-
     /// The response `Content-Type` for a successful (non-410) response.
     pub fn content_type(self) -> &'static str {
         match self {
@@ -73,9 +61,9 @@ impl Mode {
 /// Each supported type takes the weight of the most specific range that
 /// matches it; a type with no match or weight 0 is out. Highest weight wins,
 /// then the more specific match, then the preference order
-/// `application/did-resolution`, `application/did`, `application/did+json`,
-/// `application/did+ld+json`. `Err` carries the supported media types for
-/// the 406 body.
+/// `application/did-resolution`, `application/did`. The DID Core 1.0 types
+/// `application/did+json` and `application/did+ld+json` are unsupported like
+/// any other type. `Err` carries the supported media types for the 406 body.
 pub fn negotiate(accept: Option<&str>) -> Result<Mode, Vec<&'static str>> {
     let Some(header) = accept.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(Mode::Full);
@@ -141,15 +129,14 @@ fn weight_of(media_type: &str, ranges: &[(String, f32)]) -> Option<(u8, f32)> {
 mod tests {
     use super::*;
 
-    const OFFERED: [&str; 4] = [
-        "application/did-resolution",
-        "application/did",
-        "application/did+json",
-        "application/did+ld+json",
-    ];
+    const OFFERED: [&str; 2] = ["application/did-resolution", "application/did"];
 
     type Row = (Option<&'static str>, Result<Mode, Vec<&'static str>>);
 
+    /// Each row is one ranking rule. A row that names a DID Core 1.0 type
+    /// shows that type matching nothing, in that position of the header; the
+    /// row after it, where there is one, applies the same rule to
+    /// `application/did`.
     #[test]
     fn negotiate_rows() {
         let rows: &[Row] = &[
@@ -159,19 +146,11 @@ mod tests {
             (Some("*/*"), Ok(Mode::Full)),
             (Some("application/*"), Ok(Mode::Full)),
             (Some("application/did-resolution"), Ok(Mode::Full)),
-            (
-                Some("application/did+json"),
-                Ok(Mode::Bare("application/did+json")),
-            ),
-            (
-                Some("application/did+ld+json"),
-                Ok(Mode::Bare("application/did+ld+json")),
-            ),
+            (Some("application/did+json"), Err(OFFERED.to_vec())),
+            (Some("application/did+ld+json"), Err(OFFERED.to_vec())),
             (Some("application/did"), Ok(Mode::Bare("application/did"))),
-            (
-                Some("Application/DID+JSON"),
-                Ok(Mode::Bare("application/did+json")),
-            ),
+            (Some("Application/DID+JSON"), Err(OFFERED.to_vec())),
+            (Some("Application/DID"), Ok(Mode::Bare("application/did"))),
             (
                 Some("application/x-unsupported-did-representation-99999"),
                 Err(OFFERED.to_vec()),
@@ -179,25 +158,36 @@ mod tests {
             (Some("text/html"), Err(OFFERED.to_vec())),
             (
                 Some("application/did-resolution;q=0.5, application/did+json"),
-                Ok(Mode::Bare("application/did+json")),
+                Ok(Mode::Full),
+            ),
+            (
+                Some("application/did-resolution;q=0.5, application/did"),
+                Ok(Mode::Bare("application/did")),
             ),
             (Some("application/did+json;q=0"), Err(OFFERED.to_vec())),
+            (Some("application/did;q=0"), Err(OFFERED.to_vec())),
             (Some("text/html, */*;q=0.1"), Ok(Mode::Full)),
             (
                 Some("application/did+json;q=0.8, application/did+ld+json;q=0.8"),
-                Ok(Mode::Bare("application/did+json")),
+                Err(OFFERED.to_vec()),
+            ),
+            (
+                Some("application/did;q=0.8, application/did-resolution;q=0.8"),
+                Ok(Mode::Full),
             ),
             (
                 Some("application/did-resolution, application/did+json"),
                 Ok(Mode::Full),
             ),
+            (Some("application/*, application/did+json"), Ok(Mode::Full)),
             (
-                Some("application/*, application/did+json"),
-                Ok(Mode::Bare("application/did+json")),
+                Some("application/*, application/did"),
+                Ok(Mode::Bare("application/did")),
             ),
+            (Some("*/*, application/did+ld+json"), Ok(Mode::Full)),
             (
-                Some("*/*, application/did+ld+json"),
-                Ok(Mode::Bare("application/did+ld+json")),
+                Some("*/*, application/did"),
+                Ok(Mode::Bare("application/did")),
             ),
             (Some("*/*, application/*"), Ok(Mode::Full)),
             (
@@ -206,7 +196,11 @@ mod tests {
             ),
             (
                 Some("application/did+json;charset=utf-8"),
-                Ok(Mode::Bare("application/did+json")),
+                Err(OFFERED.to_vec()),
+            ),
+            (
+                Some("application/did;charset=utf-8"),
+                Ok(Mode::Bare("application/did")),
             ),
             (
                 Some("application/did+json;q=nan, application/did"),
@@ -214,11 +208,19 @@ mod tests {
             ),
             (
                 Some("application/did+json;q=garbage"),
-                Ok(Mode::Bare("application/did+json")),
+                Err(OFFERED.to_vec()),
+            ),
+            (
+                Some("application/did;q=garbage, application/did-resolution;q=0.9"),
+                Ok(Mode::Bare("application/did")),
             ),
             (
                 Some(" application/did+ld+json ; q=0.9 , */* ; q=0.1 "),
-                Ok(Mode::Bare("application/did+ld+json")),
+                Ok(Mode::Full),
+            ),
+            (
+                Some(" application/did ; q=0.9 , */* ; q=0.1 "),
+                Ok(Mode::Bare("application/did")),
             ),
             // An explicit `q=0` on a named type excludes it even when a
             // wildcard would otherwise cover it: the most specific range wins.
@@ -236,7 +238,11 @@ mod tests {
             ),
             (
                 Some("application/*;q=0, application/did+json"),
-                Ok(Mode::Bare("application/did+json")),
+                Err(OFFERED.to_vec()),
+            ),
+            (
+                Some("application/*;q=0, application/did"),
+                Ok(Mode::Bare("application/did")),
             ),
             (Some("application/*;q=0, */*"), Err(OFFERED.to_vec())),
             (
@@ -250,12 +256,11 @@ mod tests {
     }
 
     #[test]
-    fn mode_maps_to_opts_accept_and_content_type() {
-        assert_eq!(Mode::Full.opts_accept(), "application/did");
+    fn mode_maps_to_content_type() {
         assert_eq!(Mode::Full.content_type(), "application/did-resolution");
-        for bare in BARE {
-            assert_eq!(Mode::Bare(bare).opts_accept(), bare);
-            assert_eq!(Mode::Bare(bare).content_type(), bare);
-        }
+        assert_eq!(
+            Mode::Bare("application/did").content_type(),
+            "application/did"
+        );
     }
 }
