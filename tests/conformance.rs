@@ -1400,9 +1400,10 @@ fn render_matrix() -> String {
          signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text\n\
          and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read\n\
          through `SidecarData::from_json_str` (`INVALID_DID_DOCUMENT` inside its\n\
-         `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding runs the same check on a\n\
-         POST body; inside its sidecar, a repeat under `genesisDocument` is `INVALID_DID_DOCUMENT`\n\
-         and any other is `INVALID_OPTIONS`.\n\n",
+         `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and\n\
+         chain-capture run the same check on the text they read; inside an HTTP sidecar, a repeat\n\
+         under `genesisDocument` is `INVALID_DID_DOCUMENT` and any other is `INVALID_OPTIONS`, and\n\
+         the CLI reads `--sidecar` through `SidecarData::from_json_str`.\n\n",
     );
 
     // What the matrix checks about itself.

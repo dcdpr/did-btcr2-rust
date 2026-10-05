@@ -211,9 +211,10 @@ names, are refused before the text is parsed (a `Value` keeps only the last one)
 signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text
 and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read
 through `SidecarData::from_json_str` (`INVALID_DID_DOCUMENT` inside its
-`genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding runs the same check on a
-POST body; inside its sidecar, a repeat under `genesisDocument` is `INVALID_DID_DOCUMENT`
-and any other is `INVALID_OPTIONS`.
+`genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and
+chain-capture run the same check on the text they read; inside an HTTP sidecar, a repeat
+under `genesisDocument` is `INVALID_DID_DOCUMENT` and any other is `INVALID_OPTIONS`, and
+the CLI reads `--sidecar` through `SidecarData::from_json_str`.
 
 ## Self-Check Scope
 

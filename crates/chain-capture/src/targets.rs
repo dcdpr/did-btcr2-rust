@@ -1161,12 +1161,27 @@ pub fn load_all(network_dir: &str) -> Result<Vec<VectorTarget>, TargetError> {
 
 /// Read a vector fixture as JSON, distinguishing "not there" from "there and
 /// unusable".
+///
+/// A parsed value keeps only the last of repeated member names, and the
+/// update and sidecar parsers this tool calls see only the parsed value, so
+/// the text is checked here: a repeat is a malformed fixture naming its
+/// RFC 6901 pointer (RFC 8785 §3.1 refuses repeated names). Text that is not
+/// JSON falls through to the parse, which reports it as unparseable.
 fn read_json(vector: &str, path: &Path) -> Result<Value, TargetError> {
     let raw = std::fs::read_to_string(path).map_err(|source| TargetError::MissingFixture {
         vector: vector.to_string(),
         path: path.display().to_string(),
         source,
     })?;
+    if let Err(did_btcr2::json::MemberNameError::Duplicate { pointer }) =
+        did_btcr2::json::check_member_names(raw.as_bytes())
+    {
+        return Err(malformed(
+            vector,
+            path,
+            &format!("repeats the member name at `{pointer}`; RFC 8785 refuses repeated names"),
+        ));
+    }
     serde_json::from_str(&raw).map_err(|source| TargetError::UnparseableFixture {
         vector: vector.to_string(),
         path: path.display().to_string(),
@@ -1912,6 +1927,49 @@ mod tests {
                 "`{bad}` must be rejected by the allow-list, got: {error}"
             );
         }
+    }
+
+    /// A fixture whose text repeats a member name is a malformed fixture naming
+    /// the pointer: a parsed value would keep only the last occurrence, and the
+    /// update and sidecar parsers downstream only ever see the parsed value. A
+    /// fixture that is not JSON stays unparseable; a valid one still reads.
+    #[test]
+    fn read_json_refuses_a_repeated_member_name() {
+        let root = scratch_suite("repeated-member");
+        let id = "regtest/k1/qgph7nre";
+        let path = root.join("input.json");
+
+        std::fs::write(
+            &path,
+            r#"{"sidecar": {"updates": [{"proof": 1, "proof": 2}]}}"#,
+        )
+        .expect("the fixture is writable");
+        match read_json(id, &path) {
+            Err(TargetError::MalformedFixture { vector, detail, .. }) => {
+                assert_eq!(vector, id);
+                assert!(
+                    detail.contains("`/sidecar/updates/0/proof`"),
+                    "the detail names the pointer: {detail}"
+                );
+            }
+            other => panic!("expected MalformedFixture, got {other:?}"),
+        }
+
+        std::fs::write(&path, r#"{"a": 1, "a": 2"#).expect("the fixture is writable");
+        assert!(
+            matches!(
+                read_json(id, &path),
+                Err(TargetError::UnparseableFixture { .. })
+            ),
+            "text that is not JSON stays unparseable"
+        );
+
+        std::fs::write(&path, r#"{"sidecar": {"updates": [{"proof": 1}]}}"#)
+            .expect("the fixture is writable");
+        let value = read_json(id, &path).expect("a fixture without a repeat reads");
+        assert_eq!(value["sidecar"]["updates"][0]["proof"], 1);
+
+        std::fs::remove_dir_all(&root).expect("the scratch suite is removable");
     }
 
     #[test]
