@@ -63,7 +63,7 @@ impl ProblemDetails for Problem {
 }
 
 /// The `Content-Type` of every resolution-result body: full results, every
-/// error, and the 410. A bare document carries its own negotiated type instead.
+/// error, and the 410. A bare document is served as `application/did` instead.
 pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 
 /// HTTP status for an error `type` URI. A DID Resolution error type gets the
