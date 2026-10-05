@@ -608,6 +608,12 @@ fn build_resolution_json(result: &ResolutionResult) -> serde_json::Value {
     })
 }
 
+/// What `resolve` prints: the resolution triple as pretty JSON, terminal
+/// controls in its strings escaped ([`stdout_json`]).
+fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Error> {
+    stdout_json(&build_resolution_json(result))
+}
+
 /// Map a `--beacon` type name to its index in the document's default beacon
 /// ordering (0 = P2PKH, 1 = P2WPKH, 2 = P2TR). The default is P2WPKH (index 1),
 /// which the default singleton DID key can spend.
@@ -678,13 +684,8 @@ fn run_resolve(
     let opts = load_sidecar(sidecar, min_conf)?;
     let client = Client::for_did(&did, network, esplora_url, UreqTransport::new())?;
     let result = client.resolve(&did, opts)?;
-    let out = build_resolution_json(&result);
-    writeln!(
-        std::io::stdout().lock(),
-        "{}",
-        serde_json::to_string_pretty(&out)?
-    )
-    .map_err(CliRunError::StdoutClosed)?;
+    writeln!(std::io::stdout().lock(), "{}", resolution_output(&result)?)
+        .map_err(CliRunError::StdoutClosed)?;
     Ok(())
 }
 
@@ -710,8 +711,7 @@ fn create_and_print<T: BtcTransport>(
     let did: did_btcr2::identifier::Did = id.parse()?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{id}").map_err(CliRunError::StdoutClosed)?;
-    writeln!(stdout, "{}", serde_json::to_string_pretty(doc.as_ref())?)
-        .map_err(CliRunError::StdoutClosed)?;
+    writeln!(stdout, "{}", stdout_json(doc.as_ref())?).map_err(CliRunError::StdoutClosed)?;
     Ok(did)
 }
 
@@ -742,8 +742,7 @@ fn create_external_and_print<T: BtcTransport>(
     {
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{}", did.encode()).map_err(CliRunError::StdoutClosed)?;
-        writeln!(stdout, "{}", serde_json::to_string_pretty(doc.as_ref())?)
-            .map_err(CliRunError::StdoutClosed)?;
+        writeln!(stdout, "{}", stdout_json(doc.as_ref())?).map_err(CliRunError::StdoutClosed)?;
     }
     eprintln!(
         "this x1 DID is not deterministically resolvable; resolve it with: \
@@ -1400,33 +1399,138 @@ fn run() -> Result<(), CliRunError> {
     Ok(())
 }
 
+/// A character that can drive a terminal or reorder the line it is printed
+/// on: a control character (`char::is_control`: the C0 controls, DEL and the
+/// C1 controls) or a Unicode bidi control. The bidi controls (ALM, LRM, RLM,
+/// the embeddings and overrides, the isolates) are format characters, which
+/// `is_control` does not cover. Error output ([`escape_control`]) and JSON
+/// output ([`stdout_json`]) escape this one set.
+fn is_terminal_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// Signer-controlled text (a JSON Patch path, a verification method id) reaches
-/// error messages, so every control character and every Unicode bidi control
-/// is written as its Rust escape (`\u{1b}`, `\n`, `\u{202e}`, …): a message
-/// cannot move the cursor, clear the screen, reorder the line it is printed
-/// on or start a forged `Code:` line. Other characters, non-ASCII included,
-/// are kept.
+/// error messages, so every [`is_terminal_control`] character is written as
+/// its Rust escape (`\u{1b}`, `\n`, `\u{202e}`, …): a message cannot move the
+/// cursor, clear the screen, reorder the line it is printed on or start a
+/// forged `Code:` line. Other characters, non-ASCII included, are kept.
 fn escape_control(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        // The bidi controls (ALM, LRM, RLM, the embeddings and overrides, the
-        // isolates) are format characters, which `is_control` does not cover.
-        if c.is_control()
-            || matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-            )
-        {
+        if is_terminal_control(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// serde_json's pretty formatter, except that an [`is_terminal_control`]
+/// character inside a JSON string is written as a `\uXXXX` escape. serde_json
+/// escapes U+0000 to U+001F itself; this adds DEL, the C1 controls and the
+/// bidi controls, which it writes raw.
+struct TerminalSafeFormatter(serde_json::ser::PrettyFormatter<'static>);
+
+impl serde_json::ser::Formatter for TerminalSafeFormatter {
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        let mut start = 0;
+        for (i, c) in fragment.char_indices() {
+            if is_terminal_control(c) {
+                self.0.write_string_fragment(writer, &fragment[start..i])?;
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    write!(writer, "\\u{unit:04x}")?;
+                }
+                start = i + c.len_utf8();
+            }
+        }
+        self.0.write_string_fragment(writer, &fragment[start..])
+    }
+
+    // The layout is the pretty formatter's: every method it defines is passed
+    // through.
+    fn begin_array<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.begin_array(w)
+    }
+
+    fn end_array<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_array(w)
+    }
+
+    fn begin_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.0.begin_array_value(w, first)
+    }
+
+    fn end_array_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_array_value(w)
+    }
+
+    fn begin_object<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.begin_object(w)
+    }
+
+    fn end_object<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_object(w)
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.0.begin_object_key(w, first)
+    }
+
+    fn end_object_key<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_object_key(w)
+    }
+
+    fn begin_object_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+    ) -> std::io::Result<()> {
+        self.0.begin_object_value(w)
+    }
+
+    fn end_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_object_value(w)
+    }
+}
+
+/// `value` as the pretty JSON the CLI prints on stdout, with every
+/// [`is_terminal_control`] character inside a string written as a `\uXXXX`
+/// escape. A DID document is controller-authored, and serde_json writes DEL,
+/// the C1 controls and the bidi controls raw, so a document could otherwise
+/// drive the terminal or reorder the lines it is printed on. The escape is
+/// applied whether or not stdout is a terminal, so the output is the same
+/// everywhere; it parses to the same value, and other non-ASCII text is
+/// printed as is.
+fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
+    use serde::Serialize as _;
+    let mut out = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(
+        &mut out,
+        TerminalSafeFormatter(serde_json::ser::PrettyFormatter::new()),
+    );
+    value.serialize(&mut ser)?;
+    // Every byte written came from a `&str` or is ASCII, so this cannot fail;
+    // it is reported, not assumed away.
+    String::from_utf8(out).map_err(|e| {
+        serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    })
 }
 
 /// What `main` prints for a failed command: the error, one `Caused by:` line
@@ -2966,6 +3070,139 @@ mod tests {
                 "U+{cp:04X} is printed as is"
             );
         }
+    }
+
+    /// ESC, DEL, the C1 control NEL (U+0085) and the bidi override U+202E.
+    fn hostile_text() -> String {
+        [0x1b_u32, 0x7f, 0x85, 0x202e]
+            .iter()
+            .map(|&cp| char::from_u32(cp).expect("a Unicode scalar value"))
+            .collect()
+    }
+
+    /// The JSON the CLI prints writes each terminal control in a string as a
+    /// `\uXXXX` escape, in a value and in a member name: ESC, which serde_json
+    /// escapes itself, and DEL, NEL and U+202E, which it would print raw. None
+    /// reaches the output raw, the output parses back to the same value, and
+    /// other non-ASCII text is printed as is.
+    #[test]
+    fn stdout_json_escapes_terminal_controls_and_round_trips() {
+        let backslash = char::from(0x5c_u8);
+        let hostile = hostile_text();
+        let mut value = serde_json::json!({
+            "id": "did:btcr2:k1q",
+            "note": format!("a{hostile}b é 日本"),
+        });
+        value[format!("key{hostile}").as_str()] =
+            serde_json::json!([hostile.clone(), 1, {"x": hostile.clone()}]);
+
+        let printed = stdout_json(&value).expect("serialises");
+        for c in hostile.chars() {
+            let cp = u32::from(c);
+            assert!(!printed.contains(c), "U+{cp:04X} printed raw: {printed:?}");
+            assert!(
+                printed.contains(&format!("{backslash}u{cp:04x}")),
+                "U+{cp:04X} is escaped: {printed}"
+            );
+        }
+        assert!(printed.contains("b é 日本"), "{printed}");
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&printed).expect("the output is JSON");
+        assert_eq!(reparsed, value);
+    }
+
+    /// Error output and JSON output escape one set: for every Unicode scalar
+    /// value up to U+3000, the JSON output holds the character raw exactly
+    /// when `escape_control` keeps it, and both follow `is_terminal_control`.
+    /// U+0000 to U+001F, which serde_json escapes itself, are in the set; `"`
+    /// and the backslash, which JSON escapes as syntax, appear raw in both.
+    #[test]
+    fn stdout_json_and_escape_control_escape_one_set() {
+        for c in (0..=0x3000_u32).filter_map(char::from_u32) {
+            let text = c.to_string();
+            let escaped_in_errors = escape_control(&text) != text;
+            let printed = stdout_json(&serde_json::Value::String(text)).expect("serialises");
+            let escaped_in_json = !printed.contains(c);
+            let cp = u32::from(c);
+            assert_eq!(escaped_in_json, escaped_in_errors, "U+{cp:04X}");
+            if c != '"' && c != char::from(0x5c_u8) {
+                assert_eq!(escaped_in_errors, is_terminal_control(c), "U+{cp:04X}");
+            }
+        }
+    }
+
+    /// Without terminal controls the output is serde_json's pretty form byte
+    /// for byte: the formatter changes the escapes and nothing else.
+    #[test]
+    fn stdout_json_lays_out_like_serde_json_pretty() {
+        let value = serde_json::json!({
+            "a": [],
+            "b": {},
+            "c": [1, 2.5, -3, true, null, {"d": "é 日本"}],
+            "e": {"f": ["g", [[]]]},
+        });
+        assert_eq!(
+            stdout_json(&value).expect("serialises"),
+            serde_json::to_string_pretty(&value).expect("serialises")
+        );
+    }
+
+    /// What `resolve` prints escapes the terminal controls a controller put
+    /// in its DID document (a member it added and a service endpoint), and
+    /// parses back to the resolution triple.
+    #[test]
+    fn resolution_output_escapes_terminal_controls_in_the_document() {
+        use did_btcr2::document::{DocumentMetadata, InitialDocument, ResolutionMetadata};
+        use std::num::NonZeroU64;
+        use std::str::FromStr as _;
+
+        let hostile = hostile_text();
+        let did = did_btcr2::identifier::Did::from_str(
+            "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6",
+        )
+        .expect("well-formed k1 DID");
+        let initial = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("k1 DID generates its initial document");
+        let mut json = initial.as_ref().clone();
+        json["note"] = serde_json::json!(format!("{hostile} é 日本"));
+        json["service"]
+            .as_array_mut()
+            .expect("service is an array")
+            .push(serde_json::json!({
+                "id": format!("{}#hub", did.encode()),
+                "type": "LinkedDomains",
+                "serviceEndpoint": format!("https://hub.example/{hostile}"),
+            }));
+        let document = did_btcr2::Document::from_json_value(json).expect("the document parses");
+        let mut resolution_metadata = ResolutionMetadata::default();
+        resolution_metadata.content_type = Some("application/did".to_string());
+        let result = ResolutionResult {
+            resolution_metadata,
+            document,
+            document_metadata: DocumentMetadata {
+                version_id: NonZeroU64::MIN,
+                confirmations: Some(0),
+                deactivated: false,
+                updated: None,
+            },
+        };
+
+        let printed = resolution_output(&result).expect("serialises");
+        for c in hostile.chars() {
+            assert!(
+                !printed.contains(c),
+                "U+{:04X} printed raw: {printed:?}",
+                u32::from(c)
+            );
+        }
+        assert!(printed.contains(" é 日本"), "{printed}");
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&printed).expect("the output is JSON");
+        assert_eq!(reparsed, build_resolution_json(&result));
+        assert_eq!(
+            reparsed["didDocument"]["note"],
+            serde_json::json!(format!("{hostile} é 日本"))
+        );
     }
 
     /// A DID controller chooses the JSON Patch paths its updates carry, and an

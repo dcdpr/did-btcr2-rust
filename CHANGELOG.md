@@ -415,6 +415,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   messages (which can carry text from a resolved DID's updates) are printed as
   escapes, so they cannot drive the terminal, reorder the line or forge a
   `Code:` line.
+- `did-btcr2-cli`: the JSON `resolve` and `create` print writes DEL, the C1
+  controls (U+0080 to U+009F) and the Unicode bidi controls inside a string as
+  `\uXXXX` escapes, the same set the error output escapes; serde_json wrote
+  them raw, so a resolved DID document could drive the terminal. The output
+  parses to the same value, and other non-ASCII text is printed as is.
 - `did-btcr2`: an x1 genesis document whose `id` is not the DID after
   placeholder substitution is refused as `INVALID_DID_DOCUMENT`, on resolve
   and by `InitialDocument::from_external_intermediate` (so
