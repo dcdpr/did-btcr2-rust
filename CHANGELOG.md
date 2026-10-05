@@ -306,3 +306,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - Payments to a beacon address and ordinary spends from it no longer
   accumulate in memory, including when an x1 genesis names a busy third-party
   address as a beacon.
+- `did-btcr2-cli`: control characters and Unicode bidi controls in error
+  messages (which can carry text from a resolved DID's updates) are printed as
+  escapes, so they cannot drive the terminal, reorder the line or forge a
+  `Code:` line.

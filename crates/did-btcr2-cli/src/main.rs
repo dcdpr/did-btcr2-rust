@@ -1265,16 +1265,49 @@ fn run() -> Result<(), CliRunError> {
     Ok(())
 }
 
+/// Signer-controlled text (a JSON Patch path, a verification method id) reaches
+/// error messages, so every control character and every Unicode bidi control
+/// is written as its Rust escape (`\u{1b}`, `\n`, `\u{202e}`, …): a message
+/// cannot move the cursor, clear the screen, reorder the line it is printed
+/// on or start a forged `Code:` line. Other characters, non-ASCII included,
+/// are kept.
+fn escape_control(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        // The bidi controls (ALM, LRM, RLM, the embeddings and overrides, the
+        // isolates) are format characters, which `is_control` does not cover.
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// What `main` prints for a failed command: the error, one `Caused by:` line
 /// per source, and a `Code:` line with the specification error code when an
 /// error in the chain carries one. Every subcommand's failure passes through
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
 /// whichever subcommand parsed it, while argument, I/O, key and JSON failures
-/// print no `Code:` line.
+/// print no `Code:` line. Control characters and Unicode bidi controls in the
+/// messages are printed as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
-    let mut out = format!("Error: {error}\n");
+    let mut out = format!("Error: {}\n", escape_control(&error.to_string()));
     for source in error.sources().skip(1) {
-        out.push_str(&format!("  Caused by: {source}\n"));
+        out.push_str(&format!(
+            "  Caused by: {}\n",
+            escape_control(&source.to_string())
+        ));
     }
     if let Some(code) = did_btcr2_client::spec_code_in_chain(error) {
         out.push_str(&format!("  Code: {code}\n"));
@@ -2652,6 +2685,82 @@ mod tests {
             );
             assert!(!printed.contains("Code:"), "{err:?} printed: {printed}");
         }
+    }
+
+    /// Control characters and the Unicode bidi controls are escaped; every
+    /// other character, non-ASCII included, is printed as is.
+    #[test]
+    fn escape_control_escapes_control_characters_only() {
+        assert_eq!(escape_control("a\x1b[2Jb"), "a\\u{1b}[2Jb");
+        assert_eq!(
+            escape_control("x\n  Code: INVALID_DID"),
+            "x\\n  Code: INVALID_DID"
+        );
+        assert_eq!(escape_control("café \u{7}"), "café \\u{7}");
+        assert_eq!(escape_control("plain"), "plain");
+        // Bidi controls are format characters, not `is_control`.
+        assert_eq!(
+            escape_control("a\u{202E}b\u{2066}c"),
+            "a\\u{202e}b\\u{2066}c"
+        );
+    }
+
+    /// A DID controller chooses the JSON Patch paths its updates carry, and an
+    /// update rejection quotes the path that failed. An ESC/CSI sequence in
+    /// that path reaches the printed error as an escape, not as a terminal
+    /// control, and the code line still closes the output.
+    #[test]
+    fn render_error_escapes_terminal_sequences_in_an_update_rejection() {
+        let (transport, _state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let current = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect("the genesis document resolves");
+        let doc = did_btcr2::Document::from_json_value(current.document.as_ref().clone())
+            .expect("the resolved document parses");
+        let target = current
+            .document_metadata
+            .version_id
+            .checked_add(1)
+            .expect("the next version fits");
+        let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([
+            {"op": "remove", "path": "/\u{1b}[2J"}
+        ]))
+        .expect("a well-formed patch");
+
+        let err = doc
+            .construct_signed_update(patch, target, &vm_id, test_update_sk())
+            .expect_err("removing a member the document lacks is refused");
+        let err = CliRunError::Client(did_btcr2_client::Error::from(err));
+        let printed = render_error(&err);
+        assert!(!printed.contains('\x1b'), "{printed:?}");
+        assert!(printed.contains("\\u{1b}[2J"), "{printed}");
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID_UPDATE"),
+            "{printed}"
+        );
+    }
+
+    /// A newline in a message cannot start a line of its own, so the only
+    /// `Code:` line is the one `render_error` writes.
+    #[test]
+    fn render_error_cannot_forge_a_code_line() {
+        let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
+            did_btcr2::error::Btcr2Error::InvalidDidUpdate("bad\n  Code: INVALID_DID".into()),
+        ));
+        let printed = render_error(&err);
+        let codes: Vec<&str> = printed
+            .lines()
+            .filter(|l| l.starts_with("  Code:"))
+            .collect();
+        assert_eq!(codes, ["  Code: INVALID_DID_UPDATE"], "{printed}");
+        assert_eq!(
+            caused_by_lines(&printed),
+            err.sources().skip(1).count(),
+            "{printed}"
+        );
     }
 
     #[test]
