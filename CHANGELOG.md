@@ -404,3 +404,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   messages (which can carry text from a resolved DID's updates) are printed as
   escapes, so they cannot drive the terminal, reorder the line or forge a
   `Code:` line.
+- `did-btcr2`: an x1 genesis document whose `id` is not the DID after
+  placeholder substitution is refused as `INVALID_DID_DOCUMENT`, on resolve
+  and by `InitialDocument::from_external_intermediate` (so
+  `Client::create_external` mints no DID for it). A genesis document naming
+  another DID still hashes to an x1 DID of its own, which resolved to a
+  document claiming to be the other DID.
