@@ -25,7 +25,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// DID is not reported invalid. Every declared beacon service counts,
 /// including two that name the same address. The limit is checked before
 /// every Find Beacon Signals round, and that round precedes the versionId
-/// and deactivation stops (did-btcr2/src/operations/resolve.md:41-47), so an
+/// and deactivation stops (did-btcr2/src/operations/resolve.md:42-48), so an
 /// update that raises the count past the limit fails resolution even when it
 /// is the requested version or deactivates the DID.
 pub const MAX_BEACONS: usize = 32;
@@ -88,7 +88,7 @@ pub enum Error {
     /// by an address the resolver did not request in that round: an address
     /// the document declares no beacon at, or a beacon an earlier round
     /// already scanned. Every tuple must carry the Beacon Address whose
-    /// history announced it (resolve.md:152), and each beacon's history is
+    /// history announced it (resolve.md:155), and each beacon's history is
     /// read once, in the round that requested it. A driver precondition, not
     /// a spec error: the history is not judged, it is refused.
     #[error(
@@ -105,7 +105,7 @@ pub enum Error {
     /// the current block height with at least `minConf` confirmations, none of its supplied
     /// prevouts is locked to the beacon address, and at least one input that
     /// is not a coinbase input came without its prevout. Whether it spends
-    /// from the beacon (resolve.md:132) cannot be decided, and treating it as
+    /// from the beacon (resolve.md:135) cannot be decided, and treating it as
     /// no signal could silently resolve to an older document. A driver
     /// precondition, not a spec error: every history transaction must carry
     /// each input's `prevout`.
@@ -175,10 +175,10 @@ pub struct Resolver<T = ()> {
     /// (data-structures.md "DID Resolution Metadata"):
     /// `resolutionOptions.accept`, or `application/did` when unset.
     content_type: String,
-    /// The spec's `current_block_height` (resolve.md:39): the block height of
+    /// The spec's `current_block_height` (resolve.md:40): the block height of
     /// the most recently applied update, set in "Apply `update`"
-    /// (resolve.md:228). It is the basis for both `confirmations` and the
-    /// Find Beacon Signals height condition (resolve.md:134). `None` until an
+    /// (resolve.md:231). It is the basis for both `confirmations` and the
+    /// Find Beacon Signals height condition (resolve.md:137). `None` until an
     /// update applies, which the filter reads as the spec's initial `0` and
     /// `terminal_state` reports as `confirmations = 0` — height 0 is a real
     /// block height, hence the `Option`.
@@ -195,7 +195,7 @@ pub struct Resolver<T = ()> {
     block_mediantimes: HashMap<BlockHash, DateTime<Utc>>,
     /// Signals already matched to sidecar updates but not yet processed,
     /// parked when an applied update introduced a beacon: Find Beacon Signals
-    /// precedes every Process Next Update (resolve.md:41-47), so the new
+    /// precedes every Process Next Update (resolve.md:42-48), so the new
     /// beacon is scanned first. The next round's tuples are merged into these
     /// and the merged pool re-sorted before processing resumes.
     pending_signals: Vec<AppliedSignal>,
@@ -274,7 +274,7 @@ impl Resolver {
     /// feed back), a [`ResolverState::BlockRequests`], or a
     /// [`ResolverState::Resolved`] result (did:btcr2 spec section 7.2.2.1).
     ///
-    /// The loop is the spec's (resolve.md:41-47): scan every beacon not yet
+    /// The loop is the spec's (resolve.md:42-48): scan every beacon not yet
     /// scanned, then take ONE tuple, apply it, and scan again. Each round's
     /// tuples are merged with any parked from an earlier round, sorted, and
     /// applied in order; after every applied update the beacon set is
@@ -291,9 +291,9 @@ impl Resolver {
         match fsm {
             ResolverFsm::Init => {
                 // Find Beacon Signals runs before the first Process Next
-                // Update (resolve.md:44-47), and the versionId and
+                // Update (resolve.md:45-48), and the versionId and
                 // deactivation stops are that step's steps 1 and 2
-                // (resolve.md:176-179). So even `versionId=1`, or a genesis
+                // (resolve.md:179-182). So even `versionId=1`, or a genesis
                 // document that is itself deactivated, scans the genesis
                 // beacons first: an announcement there whose update cannot
                 // be found invalidates the DID at every version
@@ -315,12 +315,12 @@ impl Resolver {
                     return self.history_exhausted();
                 }
 
-                // Find Beacon Signals (resolve.md:125-157): build the tuples
+                // Find Beacon Signals (resolve.md:128-160): build the tuples
                 // (raises MISSING_UPDATE_DATA here, before the version_time bound —
-                // resolve.md:153-155).
+                // resolve.md:156-158).
                 signals.extend(self.process_beacon_signals(next_signals)?);
 
-                // Process Next Update step 3 (resolve.md:180): sort the union
+                // Process Next Update step 3 (resolve.md:183): sort the union
                 // of parked and new tuples by targetVersionId (ascending), then
                 // block height; the spec removes the FIRST tuple, and that is
                 // what the version_time bound is evaluated against. The spec
@@ -356,7 +356,7 @@ impl Resolver {
     /// every applied update. A tuple whose Beacon Address the document no
     /// longer declares when it is taken — removed by an update applied
     /// earlier in the pool — is skipped without being judged at all (step 4,
-    /// resolve.md:181). An update that introduced a beacon yields a
+    /// resolve.md:184). An update that introduced a beacon yields a
     /// [`ResolverState::Requests`] for it, with the tuples not yet processed
     /// parked in `pending_signals` for the next
     /// [`ResolverFsm::FindNextSignals`] to merge. Once the pool is drained
@@ -453,7 +453,7 @@ impl Resolver {
             txid: _,
         }) = signals.next()
         {
-            // Process Next Update step 4 (resolve.md:181): the tuple's Beacon
+            // Process Next Update step 4 (resolve.md:184): the tuple's Beacon
             // Address must still be a beacon of the document AT THIS MOMENT —
             // an update applied earlier in this pool may have removed it.
             // Ignored outright: no versionTime gate (step 5), no
@@ -488,7 +488,7 @@ impl Resolver {
                 update.confirm_duplicate(&self.update_hash_history)?;
             }
 
-            // Process Next Update step 5 (resolve.md:182-190): the
+            // Process Next Update step 5 (resolve.md:185-193): the
             // versionTime bound applies to ANY tuple whose targetVersionId is
             // more than current_version_id (first bullet), evaluated against
             // THIS tuple's block. The duplicate branch above (`<= current`)
@@ -575,7 +575,7 @@ impl Resolver {
                 contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
 
                 // Find Beacon Signals runs before every Process Next Update
-                // (resolve.md:41-47): a beacon this update introduced is
+                // (resolve.md:42-48): a beacon this update introduced is
                 // scanned now, and its tuples are merged with the ones still
                 // waiting, before the next tuple is taken. `request_cache`
                 // makes this a no-op unless the beacon set actually grew.
@@ -633,7 +633,7 @@ impl Resolver {
         }
     }
 
-    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:176-179),
+    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:179-182),
     /// evaluated before the next tuple is taken and only once every beacon
     /// declared so far has been scanned. Step 1 precedes step 2: a versionId
     /// equal to the version a deactivating update produced resolves that
@@ -767,7 +767,7 @@ impl Resolver {
                     continue;
                 }
 
-                // resolve.md:132: a Beacon Signal is a transaction that spends from the
+                // resolve.md:135: a Beacon Signal is a transaction that spends from the
                 // Beacon Address. Anything else in the address history (a payment to the
                 // beacon, a change output from another address) is not a signal, whatever
                 // its last output holds, and never reaches the chain-tip check. Only a
@@ -1070,7 +1070,7 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
 }
 
 /// Which of Process Next Update's two early exits applies
-/// (resolve.md:176-179).
+/// (resolve.md:179-182).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     /// Step 1: the requested versionId is the current version.
@@ -1079,11 +1079,11 @@ enum Stop {
     Exhausted,
 }
 
-/// The spec's `updates` tuple (resolve.md:33,150-157): a beacon signal paired
+/// The spec's `updates` tuple (resolve.md:33,153-160): a beacon signal paired
 /// with the sidecar [`Update`] it resolves to, the confirming block's
 /// metadata (height for the confirmations computation, time and hash for the
 /// mediantime checks), and the Beacon Address whose history announced it
-/// (resolve.md:152). Produced by [`Resolver::process_beacon_signals`].
+/// (resolve.md:155). Produced by [`Resolver::process_beacon_signals`].
 #[derive(Debug)]
 struct AppliedSignal {
     update: Update,
@@ -1094,7 +1094,7 @@ struct AppliedSignal {
     block_hash: BlockHash,
     /// The Beacon Address whose history this signal was found in — the
     /// address the round's request named, not anything read off the
-    /// transaction. Process Next Update step 4 (resolve.md:181) checks it
+    /// transaction. Process Next Update step 4 (resolve.md:184) checks it
     /// against the document's beacons when the tuple is taken.
     beacon_address: Address,
     /// The announcing transaction: the tiebreak, after block height, between
@@ -1185,7 +1185,7 @@ pub enum ResolverState {
     /// by the address exactly as it appears in each request's path
     /// (`/address/{address}/txs` → `address`) — every tuple the resolver
     /// builds carries the Beacon Address whose history announced it
-    /// (resolve.md:152), and the driver is the only party that knows which
+    /// (resolve.md:155), and the driver is the only party that knows which
     /// history came from which request. A requested address left out of the
     /// map is an empty history; an address no request of this round named
     /// is a driver error ([`Error::UnrequestedBeaconHistory`]). Under each key, the
@@ -1193,7 +1193,7 @@ pub enum ResolverState {
     /// returns it, oldest included, with `prevout` on every input — not only
     /// the first page an indexer serves. The driver need not filter it: the
     /// resolver keeps only the transactions that spend from the beacon
-    /// (resolve.md:132), so a payment to the beacon or a change output from
+    /// (resolve.md:135), so a payment to the beacon or a change output from
     /// another address is ignored. Telling the two apart needs each input's
     /// `prevout`: a transaction whose last output has the shape of a signal,
     /// none of whose supplied prevouts is locked to the beacon, and which has
@@ -1243,7 +1243,7 @@ pub enum ResolverState {
 struct NextSignal {
     beacon_type: BeaconType,
     /// The Beacon Address whose history this signal was found in, carried
-    /// into [`AppliedSignal`] (resolve.md:152).
+    /// into [`AppliedSignal`] (resolve.md:155).
     beacon_address: Address,
     signal_bytes: Sha256Hash,
     block_time: DateTime<Utc>,
@@ -5554,7 +5554,7 @@ mod tests {
     /// `ResolverState::Resolved(ResolutionResult { resolution_metadata, document,
     /// document_metadata })` — the spec resolution triple.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md lines 48-57 (return signature).
+    /// Spec: did-btcr2/src/operations/resolve.md lines 49-58 (return signature).
     #[test]
     fn resolve_returns_the_resolution_triple() {
         let resolver = resolver_with(SidecarData::default(), None);
@@ -5598,7 +5598,7 @@ mod tests {
     /// This resolver-level test asserts the version_id that the
     /// FSM actually produces serializes to the string form.
     ///
-    /// Spec: did-btcr2/src/data-structures.md:341 (versionId is ASCII string).
+    /// Spec: did-btcr2/src/data-structures.md:395 (versionId is ASCII string).
     #[test]
     fn metadata_version_id_is_an_ascii_string() {
         let resolver = resolver_with(SidecarData::default(), None);
@@ -5615,7 +5615,7 @@ mod tests {
     /// `confirmations(tip, height)` in its three regimes: below the tip,
     /// at the tip, above the tip.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:139.
+    /// Spec: did-btcr2/src/operations/resolve.md:142.
     #[test]
     fn confirmations_count_from_the_tip_and_zero_above_it() {
         assert_eq!(confirmations(100, 90), 11);
@@ -5629,7 +5629,7 @@ mod tests {
     /// skipped as not yet part of the settled history: the walk resolves the
     /// genesis document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:139.
+    /// Spec: did-btcr2/src/operations/resolve.md:142.
     #[test]
     fn a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -5671,7 +5671,7 @@ mod tests {
     /// `confirmations_use_the_most_recently_applied_update` and
     /// `later_duplicate_does_not_raise_confirmations`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:38,58.
+    /// Spec: did-btcr2/src/operations/resolve.md:38,59.
     #[test]
     fn metadata_confirmations_count_zero_for_a_block_above_the_tip() {
         // terminal_state computes confirmations from chain_tip_height +
@@ -7305,7 +7305,7 @@ mod tests {
     /// 300, confirmations = 300 - 200 + 1 = 101 (from v3's height), NOT
     /// 300 - 100 + 1 = 201 (the old running-min bug).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:38,58.
+    /// Spec: did-btcr2/src/operations/resolve.md:38,59.
     #[test]
     fn confirmations_use_the_most_recently_applied_update() {
         let (initial, update1, update2) = chained_two_updates();
@@ -7359,7 +7359,7 @@ mod tests {
     /// This asserts the SORT-guaranteed lowest-height-first outcome, not a
     /// synthetic lower-than-applied duplicate (which cannot arise under the sort).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:58 footnote 2.
+    /// Spec: did-btcr2/src/operations/resolve.md:59 footnote 2.
     #[test]
     fn later_duplicate_does_not_raise_confirmations() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -7497,7 +7497,7 @@ mod tests {
     /// `test-suite/` submodule, so there is nothing to skip on.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md — "Process Next Update"
-    /// steps 1, 2, 3 and 5 (resolve.md:176-185).
+    /// steps 1, 2, 3 and 5 (resolve.md:179-188).
     #[test]
     fn minted_chain_sequences_updates_across_rotating_beacons() {
         use crate::identifier::Did;
@@ -7824,7 +7824,7 @@ mod tests {
     /// The chain is read from the fixture, so this test covers whichever chain
     /// the scenario was last minted on.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:211 (Confirm Duplicate Update,
+    /// Spec: did-btcr2/src/operations/resolve.md:214 (Confirm Duplicate Update,
     /// `LATE_PUBLISHING` when the hashes differ).
     #[test]
     fn minted_fork_raises_late_publishing() {
@@ -7952,7 +7952,7 @@ mod tests {
     /// `contemporary_doc.fields.deactivated`. An initial document carries
     /// `false`; flipping the field surfaces `true` in the metadata.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:56 (deactivated REQUIRED in metadata).
+    /// Spec: did-btcr2/src/operations/resolve.md:57 (deactivated REQUIRED in metadata).
     #[test]
     fn metadata_deactivated_follows_the_document() {
         // Un-deactivated initial document → metadata.deactivated == false.
@@ -7970,7 +7970,7 @@ mod tests {
     /// short-circuits — no further beacon signals mutate the document. The
     /// terminal state reflects `deactivated: true`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" step 2 (resolve.md:177-179)
+    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" step 2 (resolve.md:180-182)
     /// (if current_document.deactivated, resolve current_document as didDocument).
     #[test]
     fn deactivated_document_short_circuits_the_walk() {
@@ -8268,7 +8268,7 @@ mod tests {
     /// MISSING_UPDATE_DATA (beacons.md:12: an unprocessable signal invalidates
     /// the DID at every version).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    /// Spec: did-btcr2/src/operations/resolve.md:45.
     #[test]
     fn version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data() {
         let (_did, initial) = chain_initial_document();
@@ -8299,7 +8299,7 @@ mod tests {
     /// `versionId=1` over an empty history resolves the genesis document after
     /// exactly one round, the genesis beacon set.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    /// Spec: did-btcr2/src/operations/resolve.md:179.
     #[test]
     fn version_id_one_resolves_after_scanning_the_genesis_beacons() {
         let (_did, initial) = chain_initial_document();
@@ -8322,7 +8322,7 @@ mod tests {
     /// `expires`: the versionId stop is taken before the mediantime prefetch,
     /// so no block is requested (the fixture holds none; a request panics).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    /// Spec: did-btcr2/src/operations/resolve.md:179.
     #[test]
     fn a_version_id_stop_issues_no_block_request_for_a_later_update() {
         let (initial, update, tx) = update_with_expires();
@@ -8345,7 +8345,7 @@ mod tests {
     /// (Find Beacon Signals) before Process Next Update step 2 resolves the
     /// deactivated document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:177.
+    /// Spec: did-btcr2/src/operations/resolve.md:180.
     #[test]
     fn a_deactivating_update_that_adds_a_beacon_scans_it_before_resolving() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
@@ -8383,7 +8383,7 @@ mod tests {
     /// update is in no sidecar: scanning it raises MISSING_UPDATE_DATA before
     /// the deactivation stop is reached.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    /// Spec: did-btcr2/src/operations/resolve.md:45.
     #[test]
     fn an_unknown_signal_on_a_beacon_added_by_a_deactivating_update_is_missing_update_data() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
@@ -8422,7 +8422,7 @@ mod tests {
     /// `versionId=2` where v2 adds a beacon: the added beacon is scanned before
     /// Process Next Update step 1 returns version 2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    /// Spec: did-btcr2/src/operations/resolve.md:179.
     #[test]
     fn a_version_id_stop_scans_the_beacon_the_requested_update_added() {
         let (initial, rotation) = chained_beacon_rotation();
@@ -8594,7 +8594,7 @@ mod tests {
     }
 
     /// The beacon limit is checked in the Find Beacon Signals round that
-    /// precedes the versionId stop (did-btcr2/src/operations/resolve.md:41-47),
+    /// precedes the versionId stop (did-btcr2/src/operations/resolve.md:42-48),
     /// so the requested version fails when it raises the beacon count past the
     /// limit instead of being returned with its added beacons unscanned.
     #[test]
@@ -8626,7 +8626,7 @@ mod tests {
     }
 
     /// The beacon limit is checked in the Find Beacon Signals round that
-    /// precedes the deactivation stop (did-btcr2/src/operations/resolve.md:41-47),
+    /// precedes the deactivation stop (did-btcr2/src/operations/resolve.md:42-48),
     /// so a deactivating update that raises the beacon count past the limit
     /// fails instead of resolving the deactivated document with its added
     /// beacons unscanned.
@@ -8662,7 +8662,7 @@ mod tests {
     /// scanned, then Process Next Update step 2 runs before the first tuple is
     /// taken, so the known v2 waiting in the pool is never applied.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:177.
+    /// Spec: did-btcr2/src/operations/resolve.md:180.
     #[test]
     fn a_deactivated_genesis_document_stops_before_applying_any_update() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -8701,7 +8701,7 @@ mod tests {
     /// scan cannot be shown to be empty, so even the genesis version cannot be
     /// returned.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    /// Spec: did-btcr2/src/operations/resolve.md:45.
     #[test]
     fn version_id_one_with_a_cas_genesis_beacon_is_unsupported() {
         let (_did, initial) = chain_initial_document();
@@ -8724,7 +8724,7 @@ mod tests {
     /// `versionId=1` with an SMT genesis beacon: as for CAS, the beacon cannot
     /// be scanned, so the genesis version cannot be returned.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:44.
+    /// Spec: did-btcr2/src/operations/resolve.md:45.
     #[test]
     fn version_id_one_with_an_smt_genesis_beacon_is_unsupported() {
         let (_did, initial) = chain_initial_document();
@@ -8749,7 +8749,7 @@ mod tests {
     /// the versionId stop at its entry, before the mediantime prefetch, so no
     /// block is requested (the fixture holds no block body; a request panics).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:176.
+    /// Spec: did-btcr2/src/operations/resolve.md:179.
     #[test]
     fn after_the_version_stop_a_known_expiring_update_on_an_added_beacon_needs_no_block_request() {
         let (did, initial) = chain_initial_document();
@@ -9017,7 +9017,7 @@ mod tests {
     }
 
     /// Genesis beacons A, B, C; v2 (from A) adds D; v3 from D; v4 from A.
-    /// resolve.md:41-47 runs Find Beacon Signals before EVERY Process Next
+    /// resolve.md:42-48 runs Find Beacon Signals before EVERY Process Next
     /// Update, so D is scanned right after v2 applies and v3 is found before
     /// v4 is judged. A resolver that only re-checks the beacon set at the end
     /// of a batch meets v4 with version 2 in force and raises LATE_PUBLISHING.
@@ -9085,7 +9085,7 @@ mod tests {
     /// `confirmations` derive from the applied v2's block.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134) and "Apply `update`" (resolve.md:228).
+    /// (resolve.md:137) and "Apply `update`" (resolve.md:231).
     #[test]
     fn a_lower_duplicate_on_the_added_beacon_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9182,7 +9182,7 @@ mod tests {
     /// cannot rewrite the history before H.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134).
+    /// (resolve.md:137).
     #[test]
     fn a_conflicting_announcement_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9232,7 +9232,7 @@ mod tests {
     /// the version gap raises no LATE_PUBLISHING.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134).
+    /// (resolve.md:137).
     #[test]
     fn a_version_gap_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, update_v4) = chained_rotation_then_two_more();
@@ -9272,7 +9272,7 @@ mod tests {
     /// the absent update raises no MISSING_UPDATE_DATA.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134, :155).
+    /// (resolve.md:137, :158).
     #[test]
     fn an_unknown_hash_below_the_current_height_is_not_missing_update_data() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9311,7 +9311,7 @@ mod tests {
     /// `current_block_height` keeps it, so v3 applies.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134).
+    /// (resolve.md:137).
     #[test]
     fn a_later_update_at_the_introducing_height_is_found_and_applied() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9351,7 +9351,7 @@ mod tests {
     /// Confirm Duplicate Update, and raises LATE_PUBLISHING.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134) and Confirm Duplicate Update (resolve.md:211).
+    /// (resolve.md:137) and Confirm Duplicate Update (resolve.md:214).
     #[test]
     fn a_conflicting_announcement_at_the_introducing_height_is_late_publishing() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9444,7 +9444,7 @@ mod tests {
     /// block, not v2's.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134) and "Apply `update`" (resolve.md:228).
+    /// (resolve.md:137) and "Apply `update`" (resolve.md:231).
     #[test]
     fn a_signal_below_a_later_introducing_height_is_not_found() {
         let (initial, update_v2, v3_adds_e) = chained_rotation_then_second_rotation();
@@ -9540,8 +9540,8 @@ mod tests {
     /// it is not scanned again at the lower height.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md state (resolve.md:34), "Find
-    /// Beacon Signals" (resolve.md:129, :134) and "Apply `update`"
-    /// (resolve.md:228).
+    /// Beacon Signals" (resolve.md:132, :137) and "Apply `update`"
+    /// (resolve.md:231).
     #[test]
     fn a_parked_update_below_the_introducing_height_still_applies() {
         let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
@@ -9603,7 +9603,7 @@ mod tests {
     /// missing tip is reported only for a transaction that is found.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:134, :139).
+    /// (resolve.md:137, :142).
     #[test]
     fn find_next_signals_skips_transactions_below_the_current_block_height() {
         let (_initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9699,7 +9699,7 @@ mod tests {
     /// wrong update. The matching update resolves as usual.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:153-156), sidecar arm.
+    /// (resolve.md:156-159), sidecar arm.
     #[test]
     fn a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -10082,7 +10082,7 @@ mod tests {
     /// choice of txids: under the old two-field key the tie fell to
     /// collection order (A before B, so the benign update first).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:180.
+    /// Spec: did-btcr2/src/operations/resolve.md:183.
     #[test]
     fn a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order() {
         let (initial, benign_v2, _benign_v3) = chained_two_updates();
@@ -10209,7 +10209,7 @@ mod tests {
     /// have advanced a document that rotated away from it.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:181).
+    /// (resolve.md:184).
     #[test]
     fn a_signal_from_a_removed_beacon_is_ignored() {
         let (initial, update_v2, update_v3, _update_v4) = chained_replacement_then_two_more();
@@ -10273,7 +10273,7 @@ mod tests {
     /// filter on beacon presence), and no beacon round follows.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:181) before step 5 (resolve.md:182-185).
+    /// (resolve.md:184) before step 5 (resolve.md:185-188).
     #[test]
     fn an_ignored_tuple_does_not_stop_a_version_time_walk() {
         let (initial, update_v2, update_v3) = chained_removal_then_one_more();
@@ -10354,7 +10354,7 @@ mod tests {
     /// `pending_signals`.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:181) before step 6 (resolve.md:186).
+    /// (resolve.md:184) before step 6 (resolve.md:189).
     #[test]
     fn a_removed_beacons_version_gap_is_ignored_not_late_publishing() {
         let (initial, update_v2, _update_v3, update_v4) = chained_replacement_then_two_more();
@@ -10417,8 +10417,8 @@ mod tests {
     /// Parked path: v2' is parked behind D's empty round.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:181) before step 6 and Confirm Duplicate Update
-    /// (resolve.md:205).
+    /// (resolve.md:184) before step 6 and Confirm Duplicate Update
+    /// (resolve.md:208).
     #[test]
     fn a_removed_beacons_conflicting_announcement_never_reaches_confirm_duplicate() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_replacement_then_two_more();
@@ -10530,7 +10530,7 @@ mod tests {
     /// Signal: its unknown bytes do not raise MISSING_UPDATE_DATA, and the
     /// real announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10579,7 +10579,7 @@ mod tests {
     /// holding only a third-party payment reports no missing tip: there is no
     /// Beacon Signal whose confirmations would need it.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_third_party_payment_is_ignored_without_consulting_the_chain_tip() {
         let (initial, _update_v2, _update_v3) = chained_two_updates();
@@ -10637,7 +10637,7 @@ mod tests {
     /// Beacon Signal, so it is not the announcement the update is applied
     /// from, and confirmations count from the real announcement's block.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_third_party_copy_of_a_known_announcement_does_not_set_confirmations() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10682,7 +10682,7 @@ mod tests {
     /// signal of the beacon it spends from, not of this one. Served only
     /// under the first beacon, it announces nothing.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10764,7 +10764,7 @@ mod tests {
     /// signal-shaped transaction whose only input is a coinbase input is not
     /// a Beacon Signal, and its missing prevout is not a driver error.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_coinbase_input_does_not_make_a_beacon_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10789,7 +10789,7 @@ mod tests {
     /// holds an update, so the resolver refuses the history and names the
     /// transaction.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error() {
         let (initial, _update_v2, _update_v3) = chained_two_updates();
@@ -10835,7 +10835,7 @@ mod tests {
     /// A missing prevout does not matter once another supplied prevout shows
     /// the transaction spends from the beacon: it is a signal and applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10858,7 +10858,7 @@ mod tests {
     /// locked to the beacon is a payment to it, not a signal: skipped, not an
     /// error.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn a_signal_shaped_payment_with_every_prevout_supplied_is_skipped() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10879,7 +10879,7 @@ mod tests {
     /// driver that strips them from such an entry does not fail the
     /// resolution, and the real announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132-133.
+    /// Spec: did-btcr2/src/operations/resolve.md:135-136.
     #[test]
     fn a_non_signal_history_entry_without_prevouts_is_not_an_error() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -10908,7 +10908,7 @@ mod tests {
     /// with its beacon prevout left out is skipped too, and the settled
     /// announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132 (spends from the beacon)
+    /// Spec: did-btcr2/src/operations/resolve.md:135 (spends from the beacon)
     /// and "Find Beacon Signals" (unconfirmed transactions and those below
     /// `minConf` are not processed).
     #[test]
@@ -10958,7 +10958,7 @@ mod tests {
     /// first applies, the second reaches the duplicate check with the same
     /// hash and passes. One update, confirmations from that transaction.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:132.
+    /// Spec: did-btcr2/src/operations/resolve.md:135.
     #[test]
     fn one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11055,7 +11055,7 @@ mod tests {
     /// the resolver did not make, and the resolver refuses it as a driver
     /// error rather than reading the history a second time.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:41-47.
+    /// Spec: did-btcr2/src/operations/resolve.md:42-48.
     #[test]
     fn a_resupplied_genesis_history_in_a_later_round_is_a_driver_error() {
         let (initial, update) = chained_beacon_rotation();
@@ -11120,7 +11120,7 @@ mod tests {
     /// one is reported does not depend on the map's iteration order. Each
     /// repetition builds a fresh map, whose iteration order is randomized.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:41-47.
+    /// Spec: did-btcr2/src/operations/resolve.md:42-48.
     #[test]
     fn unrequested_history_errors_name_the_smallest_address() {
         assert!(
@@ -11282,7 +11282,7 @@ mod tests {
     /// raises INVALID_DID_UPDATE for a `targetVersionId` below 2, before any
     /// proof is verified.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:197-198, 209.
+    /// Spec: did-btcr2/src/operations/resolve.md:200-201, 212.
     #[test]
     fn an_announced_update_targeting_version_one_is_an_invalid_update() {
         let (did, initial) = chain_initial_document();
@@ -11319,7 +11319,7 @@ mod tests {
     /// skipped, never indexed into, and the walk resolves the genesis
     /// document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:133.
+    /// Spec: did-btcr2/src/operations/resolve.md:136.
     #[test]
     fn a_beacon_transaction_with_no_outputs_is_not_a_signal() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -11343,7 +11343,7 @@ mod tests {
     /// Beacon Signal. The script is parsed with `instructions()`, which does
     /// not enforce minimal pushes. The specification does not decide whether
     /// a non-minimal push is Signal Bytes (terminology.md "Signal Bytes",
-    /// resolve.md:133), so a spec answer may flip this test.
+    /// resolve.md:136), so a spec answer may flip this test.
     #[test]
     fn a_non_minimal_32_byte_push_is_accepted_as_a_signal() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -11375,7 +11375,7 @@ mod tests {
     /// known update; both are skipped and the walk resolves the genesis
     /// document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:133.
+    /// Spec: did-btcr2/src/operations/resolve.md:136.
     #[test]
     fn op_return_pushes_of_31_or_33_bytes_are_not_signals() {
         let (initial, update_v2, _v3) = chained_two_updates();
