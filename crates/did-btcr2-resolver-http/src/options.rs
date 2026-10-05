@@ -876,6 +876,9 @@ mod tests {
             ("{\"VersionId\": 1}", "VersionId"),
             ("{\"sidecar\": 7}", "sidecar"),
             ("{\"sidecar\": \"x\"}", "sidecar"),
+            // Sidecar data is an object; an array is not read positionally.
+            ("{\"sidecar\": []}", "sidecar"),
+            ("{\"sidecar\": [null, []]}", "sidecar"),
             (
                 "{\"sidecar\": {\"updates\": [{\"not\": \"an update\"}]}}",
                 "sidecar",

@@ -1398,7 +1398,9 @@ fn render_matrix() -> String {
          in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1\n\
          names, are refused before the text is parsed (a `Value` keeps only the last one): in a\n\
          signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text\n\
-         and after placeholder substitution (`INVALID_DID_DOCUMENT`).\n\n",
+         and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read\n\
+         through `SidecarData::from_json_str` (`INVALID_DID_DOCUMENT` inside its\n\
+         `genesisDocument`, `INVALID_OPTIONS` elsewhere).\n\n",
     );
 
     // What the matrix checks about itself.
