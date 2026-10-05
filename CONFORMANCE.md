@@ -188,8 +188,9 @@ crate never disagree about a DID. The beacon cap and the request budget are reso
 policy: past them the DID is not invalid, and the resolution fails with
 `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers
 with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to
-the implementation). Every other method-specific `https://btcr2.dev/` error type answers
-500.
+the implementation). `MISSING_UPDATE_DATA` answers 404 and `INVALID_SIGNAL_DATA` 400,
+the statuses of the DID Resolution errors they refine (did-btcr2#381). Every other
+method-specific `https://btcr2.dev/` error type answers 500.
 
 ## Numbers RFC 8785 cannot canonicalize faithfully
 

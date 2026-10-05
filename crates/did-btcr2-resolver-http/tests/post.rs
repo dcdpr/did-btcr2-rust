@@ -710,10 +710,10 @@ fn clean_fixture_sidecar_resolves_through_the_binding() {
 }
 
 /// A well-formed sidecar that does not verify keeps the GET mapping: an
-/// update the resolver could not locate is `MISSING_UPDATE_DATA`, a
-/// method-specific error, so a 500 with the type URI verbatim and the hash
-/// in the detail; a genesis document that does not match the identifier is
-/// `INVALID_DID`, 400.
+/// update the resolver could not locate is `MISSING_UPDATE_DATA`, which
+/// refines `NOT_FOUND` (did-btcr2#381), so a 404 with the type URI verbatim
+/// and the hash in the detail; a genesis document that does not match the
+/// identifier is `INVALID_DID`, 400.
 #[test]
 fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
@@ -724,7 +724,7 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
             })
         }),
     );
-    assert_eq!(resp.status, 500);
+    assert_eq!(resp.status, 404);
     let kind = error_type(&resp);
     assert!(kind.starts_with("https://btcr2.dev/"), "{kind}");
     assert!(kind.ends_with("#MISSING_UPDATE_DATA"), "{kind}");
@@ -733,7 +733,7 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
         error_detail(&resp),
         format!("update_hash={}", "0".repeat(64))
     );
-    assert!(resp.diagnostic.is_some());
+    assert!(resp.diagnostic.is_none(), "a 404 carries no chain");
 
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
@@ -760,17 +760,28 @@ const RESOURCE_LIMIT_EXCEEDED: &str = "https://btcr2.dev/context/v1#RESOURCE_LIM
 /// An in-memory Esplora that records every request path. The chain tip is
 /// height 200; an address history is empty, or, when `endless`, every page is
 /// a fresh full page of 25 distinct confirmed transactions that announce
-/// nothing, so the walk never reaches its end.
+/// nothing, so the walk never reaches its end. With a `signal`, the history of
+/// that one address lists that one transaction, as Esplora lists a
+/// transaction only under the addresses it touches.
 #[derive(Clone, Default)]
 struct CountingTransport {
     paths: Arc<Mutex<Vec<String>>>,
     endless: bool,
+    signal: Option<(String, Value)>,
 }
 
 impl CountingTransport {
     fn endless() -> Self {
         Self {
             endless: true,
+            ..Self::default()
+        }
+    }
+
+    /// The history of `address` lists `tx`; every other history is empty.
+    fn signalling(address: String, tx: Value) -> Self {
+        Self {
+            signal: Some((address, tx)),
             ..Self::default()
         }
     }
@@ -821,7 +832,12 @@ impl did_btcr2_client::BtcTransport for CountingTransport {
                 let page: Vec<Value> = (0..25).map(|i| filler_tx(ordinal * 100 + i)).collect();
                 serde_json::to_vec(&page).expect("a page serialises")
             } else {
-                b"[]".to_vec()
+                match &self.signal {
+                    Some((address, tx)) if path == format!("/address/{address}/txs") => {
+                        serde_json::to_vec(&[tx]).expect("a page serialises")
+                    }
+                    _ => b"[]".to_vec(),
+                }
             }
         } else {
             return Ok(http::Response::builder()
@@ -1019,4 +1035,88 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
         &ok(),
     );
     assert_eq!(resp.status, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Missing update data, through the real client
+// ---------------------------------------------------------------------------
+
+const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA";
+
+/// A DID whose beacon carries a signal, resolved with no sidecar, so the
+/// update the signal announces is nowhere to be found. `MISSING_UPDATE_DATA`
+/// refines `NOT_FOUND` (did-btcr2#381), so a GET and a POST with an empty
+/// options object both answer 404 with the type URI verbatim, the announced
+/// hash in the detail and no operator diagnostic.
+#[test]
+fn resolve_without_the_sidecar_is_404_missing_update_data() {
+    use did_btcr2::identifier::Network;
+
+    let client =
+        did_btcr2_client::Client::new("http://fake".to_string(), CountingTransport::default());
+    let document = client
+        .create(&did_btcr2::KeyPair::generate().public_key, Network::Regtest)
+        .expect("a key-based document is created offline");
+    let did = document.as_ref()["id"]
+        .as_str()
+        .expect("the document names its DID")
+        .to_string();
+    let beacon = document
+        .beacons()
+        .next()
+        .expect("a key-based document declares beacons");
+    let announced = "11".repeat(32);
+    // A confirmed transaction that spends from the beacon address and ends in
+    // a 32-byte OP_RETURN: a signal announcing the update hash `announced`.
+    let signal = json!({
+        "txid": "22".repeat(32),
+        "version": 2,
+        "locktime": 0,
+        "vin": [{
+            "txid": "33".repeat(32),
+            "vout": 0,
+            "is_coinbase": false,
+            "scriptsig": "",
+            "sequence": 4_294_967_295u32,
+            "prevout": {
+                "scriptpubkey": beacon.address().script_pubkey().to_hex_string(),
+                "value": 0,
+            },
+        }],
+        "vout": [{ "scriptpubkey": format!("6a20{announced}"), "value": 0 }],
+        "size": 0,
+        "weight": 0,
+        "fee": 0,
+        "status": {
+            "confirmed": true,
+            "block_height": 100,
+            "block_hash": "00".repeat(32),
+            "block_time": 1_700_000_100,
+        },
+    });
+    let transport = CountingTransport::signalling(beacon.address().to_string(), signal);
+
+    for (form, request) in [
+        ("GET", get(&resolve_path(&did), &[])),
+        ("POST", post_full(&resolve_path(&did), b"{}")),
+    ] {
+        let resp = handle(&request, &client_resolver(transport.clone(), None));
+        assert_eq!(
+            resp.status,
+            404,
+            "{form}: {}",
+            String::from_utf8_lossy(&resp.body)
+        );
+        assert_error_result(&resp, MISSING_UPDATE_DATA);
+        let detail = error_detail(&resp);
+        assert!(detail.contains(&announced), "{form}: {detail}");
+        assert!(resp.diagnostic.is_none(), "{form}: a 404 carries no chain");
+    }
+    let paths = transport.paths();
+    assert!(
+        paths
+            .iter()
+            .any(|p| *p == format!("/address/{}/txs", beacon.address())),
+        "the beacon's history was read: {paths:?}"
+    );
 }
