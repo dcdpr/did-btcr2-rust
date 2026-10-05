@@ -253,6 +253,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: `Request::method` is a `Method` (`Get`, `Head`,
   `Post`, `Other`), parsed once from the listener's method; routing matches
   on it.
+- `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's
+  genesis hash before its structure (resolve.md:81 then :95), so any document
+  the DID did not commit to is `INVALID_DID`. A committed genesis document
+  that is not a conformant DID document, or whose beacon `serviceEndpoint` is
+  not a Beacon Address (:130), is `INVALID_DID_DOCUMENT` with the reason in
+  the detail; it was an uncoded parse error (HTTP 500 `INTERNAL_ERROR`).
 
 ### Deprecated
 
