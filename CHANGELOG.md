@@ -72,7 +72,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`): a resolution past
   a limit of this resolver, not a fault of the DID.
 - `resolver::MAX_BEACONS` (32), `beacon::signal_bytes`, and problem details for
-  update parse errors (`update::Error::TooManyPatchOperations` is
+  update parse errors (`UpdateError::TooManyPatchOperations` is
   `INVALID_DID_UPDATE`). `ryu-js` becomes a direct dependency; it was already
   in the dependency graph through `serde_jcs`.
 - `did-btcr2-client`: `DEFAULT_REQUEST_BUDGET` (1 000),
@@ -81,6 +81,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   refused).
 - `CONFORMANCE.md` gains an "Implementation limits" section rendered from the
   constants.
+- `did-btcr2`: `UpdateError`, a public re-export of the update parser's error
+  type, so callers can match it and read its problem details. It is
+  non-exhaustive, so a match needs a wildcard arm.
 
 ### Changed
 
@@ -90,7 +93,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   in its ECMAScript form. The document size limit measures the same bytes.
 - `did-btcr2`: a signed update or DID document holding an integer that no
   IEEE 754 double holds exactly (such as 2^53 + 1), at any depth, is refused
-  as not I-JSON (RFC 8785 §3.1, §5): `update::Error::NotIJson`
+  as not I-JSON (RFC 8785 §3.1, §5): `UpdateError::NotIJson`
   (`INVALID_DID_UPDATE`) from the update parser, which makes sidecar data
   carrying such an update fail to parse; `INVALID_DID_DOCUMENT` for a
   document, a sidecar genesis document included; and `INVALID_DID_UPDATE`
@@ -261,7 +264,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
-  (`update::Error::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
+  (`UpdateError::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
   instead of panicking when it is hashed.
 - `did-btcr2` package: ships every fixture its tests read (the bip340-jcs-2025
   text vectors and a discovery-layout fixture were missing, so the packaged
@@ -288,6 +291,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   as `TransportError::Malformed`, instead of looping on a server that
   re-serves pages; a history that never ends exhausts the request budget
   (`RESOURCE_LIMIT_EXCEEDED`).
+- `did-btcr2-client`: `spec_code_in_chain` stops at the first error it
+  recognizes, as the HTTP binding does, so a recognized error without a code
+  no longer reports the code of its source; it now also recognizes
+  `UpdateError` (`INVALID_DID_UPDATE` for an update over the operation limit
+  or not I-JSON).
 
 ### Security
 
