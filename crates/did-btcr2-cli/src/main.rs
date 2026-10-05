@@ -1298,8 +1298,11 @@ fn escape_control(text: &str) -> String {
 /// per source, and a `Code:` line with the specification error code when an
 /// error in the chain carries one. Every subcommand's failure passes through
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
-/// whichever subcommand parsed it, while argument, I/O, key and JSON failures
-/// print no `Code:` line. Control characters and Unicode bidi controls in the
+/// whichever subcommand parsed it, while argument (an unparseable
+/// `--min-conf` included), I/O, key, JSON and transport failures (an
+/// unreachable Esplora) print no `Code:` line; the HTTP binding reports an
+/// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
+/// `INTERNAL_ERROR`. Control characters and Unicode bidi controls in the
 /// messages are printed as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
     let mut out = format!("Error: {}\n", escape_control(&error.to_string()));
@@ -2658,8 +2661,9 @@ mod tests {
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
-    /// Failures that are not resolution outcomes (argument conflicts, I/O,
-    /// JSON, network selection) print their chain and no `Code:` line.
+    /// Failures that are not resolution outcomes (argument conflicts, an
+    /// unparseable `--min-conf`, I/O, JSON, network selection, an unreachable
+    /// Esplora) print their chain and no `Code:` line.
     #[test]
     fn render_error_prints_no_code_for_errors_outside_the_spec() {
         let json = serde_json::from_str::<serde_json::Value>("{").expect_err("truncated JSON");
@@ -2668,12 +2672,26 @@ mod tests {
             flag: "signet".to_string(),
             did_network: "mainnet".to_string(),
         });
+        let min_conf = CliRunError::Cli(
+            Args::parse(args_from_strings(&[
+                "resolve",
+                "--min-conf",
+                "six",
+                SAMPLE_DID,
+            ]))
+            .expect_err("`six` is not a minConf"),
+        );
+        let unreachable = CliRunError::Client(did_btcr2_client::Error::Transport(
+            did_btcr2_client::TransportError::Io(std::io::Error::other("connection refused")),
+        ));
         let cases = [
             CliRunError::StdinConflict,
             CliRunError::Io(std::io::Error::other("x")),
             CliRunError::Json(json),
             bogus,
             mismatch,
+            min_conf,
+            unreachable,
         ];
         for err in cases {
             let printed = render_error(&err);

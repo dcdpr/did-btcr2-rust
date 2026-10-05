@@ -14,7 +14,7 @@ coverage status:
 - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is
   missing.
 
-**Totals:** 91 requirements — 65 Covered, 16 DeferredAggregation, 8 NotApplicable, 2 Gap.
+**Totals:** 91 requirements — 65 Covered, 16 DeferredAggregation, 9 NotApplicable, 1 Gap.
 
 ## Spec pin and known gaps
 
@@ -100,7 +100,7 @@ them:
 | `create.md:genesis-document-hashed` | MUST | Covered | `document::tests::test_from_external_intermediate` |
 | `deactivate.md:add-deactivated-true` | MUST | Covered | `resolver::tests::metadata_deactivated_follows_the_document` |
 | `resolve.md:input-through-decode-and-sidecar` | MUST | Covered | `resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash` |
-| `resolve.md:version-id-parsed-as-integer-invalid-options` | MUST | Gap | the parse half is not exercised: the core takes typed `version_id: Option<NonZeroU64>` / `version_time: Option<DateTime>` values and the CLI accepts neither, so no shipped front end parses a string `versionId` and raises `INVALID_OPTIONS` on an unparseable value; that lands with the HTTP binding. The companion rule — `versionId` and `versionTime` together are `INVALID_OPTIONS` — is modelled (`Btcr2Error::InvalidOptions`) and covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options` |
+| `resolve.md:version-id-parsed-as-integer-invalid-options` | MUST | NotApplicable | the core takes typed options (`version_id: Option<NonZeroU64>`, `version_time: Option<DateTime>`), so it parses no text; the HTTP binding parses `versionId` and `versionTime` and answers `INVALID_OPTIONS` for a value that does not parse, 0 or a negative number (did-btcr2-resolver-http tests `invalid_options_rows_are_400`, `post_rejections_are_400_or_501_before_the_resolver`). The companion rule, both options together, is covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options` |
 | `resolve.md:parse-did-with-decoding-algorithm` | MUST | Covered | `identifier::tests::test_encode_decode_key_based` |
 | `resolve.md:invalid-did-on-decode-error` | MUST | Covered | `identifier::tests::test_invalid_prefix` |
 | `resolve.md:process-genesis-document-placeholder` | MUST | Covered | `document::tests::test_from_external_intermediate` |
@@ -127,11 +127,10 @@ them:
 
 ## Gap List
 
-2 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
+1 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
 this matrix does not overstate conformance:
 
 - `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:245). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
-- `resolve.md:version-id-parsed-as-integer-invalid-options` (MUST) — Gap: the parse half is not exercised: the core takes typed `version_id: Option<NonZeroU64>` / `version_time: Option<DateTime>` values and the CLI accepts neither, so no shipped front end parses a string `versionId` and raises `INVALID_OPTIONS` on an unparseable value; that lands with the HTTP binding. The companion rule — `versionId` and `versionTime` together are `INVALID_OPTIONS` — is modelled (`Btcr2Error::InvalidOptions`) and covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options`
 
 The justified non-gaps are:
 
@@ -154,6 +153,7 @@ The justified non-gaps are:
 - `data-structures.md:smt-proof-collapsed-bitmap` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-hashes-sibling-nodes` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:resolver-media-types` (MUST) — NotApplicable: media types are a property of the HTTP DID Resolution binding; this crate returns typed Rust values, not media-typed bytes, so there is no surface to test until the binding exists
+- `resolve.md:version-id-parsed-as-integer-invalid-options` (MUST) — NotApplicable: the core takes typed options (`version_id: Option<NonZeroU64>`, `version_time: Option<DateTime>`), so it parses no text; the HTTP binding parses `versionId` and `versionTime` and answers `INVALID_OPTIONS` for a value that does not parse, 0 or a negative number (did-btcr2-resolver-http tests `invalid_options_rows_are_400`, `post_rejections_are_400_or_501_before_the_resolver`). The companion rule, both options together, is covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options`
 - `update.md:target-version-id-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the current `versionId` as an explicit argument (`construct_signed_update`, the client's `update`/`deactivate`) and cannot observe whether the caller obtained it from a fresh resolution
 - `update.md:source-did-document-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution
 - `update.md:no-announcement-while-an-earlier-one-is-unresolved` (MUST NOT) — NotApplicable: a DID-controller operating rule: the library cannot see what a controller announced earlier
