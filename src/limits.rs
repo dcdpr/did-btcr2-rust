@@ -47,7 +47,7 @@ pub enum LimitBreach {
 /// canonicalizer writes), computed without building it. Unbounded: walks the
 /// whole value.
 pub fn jcs_len(value: &Value) -> usize {
-    match walk(value, usize::MAX, usize::MAX, &mut 0) {
+    match walk(value, usize::MAX, usize::MAX) {
         Ok((bytes, _)) => bytes,
         // Unreachable with both caps at usize::MAX; saturate rather than panic.
         Err(_) => usize::MAX,
@@ -57,7 +57,7 @@ pub fn jcs_len(value: &Value) -> usize {
 /// Container depth of `value`, as defined on [`MAX_DOCUMENT_DEPTH`]: a scalar
 /// is depth 0, `{}` and `[]` are depth 1. Unbounded: walks the whole value.
 pub fn depth(value: &Value) -> usize {
-    match walk(value, usize::MAX, usize::MAX, &mut 0) {
+    match walk(value, usize::MAX, usize::MAX) {
         Ok((_, depth)) => depth,
         Err(_) => usize::MAX,
     }
@@ -73,7 +73,7 @@ pub fn depth(value: &Value) -> usize {
 /// overflow the stack when that value is dropped, because serde_json's `Drop`
 /// is recursive; a value parsed from JSON text cannot be that deep.
 pub fn check_document(value: &Value) -> Result<(), LimitBreach> {
-    walk(value, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH, &mut 0).map(|_| ())
+    walk(value, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH).map(|_| ())
 }
 
 /// Add `len` to the running byte total, or the size breach once the total
@@ -95,14 +95,19 @@ fn charge(bytes: &mut usize, len: usize, max_bytes: usize) -> Result<(), LimitBr
 /// A container's own bytes (brackets and commas, and for an object each key
 /// with its colon) are counted, and the bound checked, before the values it
 /// holds are queued, so a refused value has queued no more than fits within
-/// `max_bytes`. `high_water` is raised to the stack's length after every push,
-/// so a caller can see the most entries the walk ever queued; the root seeds
-/// the stack and is not a push.
-fn walk(
+/// `max_bytes`.
+fn walk(value: &Value, max_bytes: usize, max_depth: usize) -> Result<(usize, usize), LimitBreach> {
+    walk_observed(value, max_bytes, max_depth, |_| {})
+}
+
+/// [`walk`], calling `pushed` with the stack's length after every push, so a
+/// test can see the most entries the walk ever queued. The root seeds the
+/// stack and is not a push. [`walk`] passes a closure that does nothing.
+fn walk_observed(
     value: &Value,
     max_bytes: usize,
     max_depth: usize,
-    high_water: &mut usize,
+    mut pushed: impl FnMut(usize),
 ) -> Result<(usize, usize), LimitBreach> {
     let mut bytes: usize = 0;
     let mut deepest: usize = 0;
@@ -122,7 +127,7 @@ fn walk(
                 let own = 2usize.saturating_add(items.len().saturating_sub(1));
                 charge(&mut bytes, own, max_bytes)?;
                 stack.extend(items.iter().map(|item| (item, depth)));
-                *high_water = (*high_water).max(stack.len());
+                pushed(stack.len());
             }
             Value::Object(members) => {
                 let depth = enter(parent_depth, max_depth)?;
@@ -134,7 +139,7 @@ fn walk(
                     // key and colon; the member value is measured when popped
                     charge(&mut bytes, string_len(key).saturating_add(1), max_bytes)?;
                     stack.push((member, depth));
-                    *high_water = (*high_water).max(stack.len());
+                    pushed(stack.len());
                 }
             }
         }
@@ -404,32 +409,34 @@ mod tests {
         std::mem::forget(deep);
     }
 
-    /// A root array of 10 x MAX_DOCUMENT_BYTES (2,621,440) nulls is refused
+    /// `walk` under the document bounds, and the most entries its stack held
+    /// after any push (0 when nothing was pushed).
+    fn walk_high_water(value: &Value) -> (Result<(usize, usize), LimitBreach>, usize) {
+        let mut high_water = 0;
+        let result = walk_observed(value, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH, |len| {
+            high_water = high_water.max(len);
+        });
+        (result, high_water)
+    }
+
+    /// A root array of 2 x MAX_DOCUMENT_BYTES (524,288) nulls is refused
     /// before one element is queued, so the high-water mark is exactly 0.
     ///
     /// The mark is sampled only after a push. The root enters the stack through
     /// its seed, which is not a push; it is popped, leaving the stack empty, and
-    /// its own bytes, 2 brackets plus 2,621,439 commas = 2,621,441, are past
+    /// its own bytes, 2 brackets plus 524,287 commas = 524,289, are past
     /// 262,144 before `stack.extend` runs. No push happens, and the mark keeps
     /// its initial 0. Were the elements queued before the check, it would read
-    /// 2,621,440.
+    /// 524,288.
     #[test]
     fn a_huge_array_is_refused_before_its_elements_are_pushed() {
-        let huge = Value::Array(vec![Value::Null; 10 * MAX_DOCUMENT_BYTES]);
+        let huge = Value::Array(vec![Value::Null; 2 * MAX_DOCUMENT_BYTES]);
         let size = Err(LimitBreach::Size {
             limit: MAX_DOCUMENT_BYTES,
         });
 
-        let mut high_water = 0;
-        assert_eq!(
-            walk(
-                &huge,
-                MAX_DOCUMENT_BYTES,
-                MAX_DOCUMENT_DEPTH,
-                &mut high_water
-            ),
-            size
-        );
+        let (result, high_water) = walk_high_water(&huge);
+        assert_eq!(result, size);
         assert_eq!(high_water, 0);
         assert_eq!(check_document(&huge), size.map(|_| ()));
     }
@@ -458,16 +465,8 @@ mod tests {
             limit: MAX_DOCUMENT_BYTES,
         });
 
-        let mut high_water = 0;
-        assert_eq!(
-            walk(
-                &wide,
-                MAX_DOCUMENT_BYTES,
-                MAX_DOCUMENT_DEPTH,
-                &mut high_water
-            ),
-            size
-        );
+        let (result, high_water) = walk_high_water(&wide);
+        assert_eq!(result, size);
         assert_eq!(high_water, 21_845);
         assert_eq!(check_document(&wide), size.map(|_| ()));
     }
