@@ -30,6 +30,14 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// is the requested version or deactivates the DID.
 pub const MAX_BEACONS: usize = 32;
 
+/// The media type of the DID document a resolution returns: did:btcr2
+/// resolvers return a bare document as `application/did`
+/// (did-btcr2/src/data-structures.md:366; DID Core 1.1 registers only this
+/// type). It is the one representation, so `resolutionOptions.accept`, a
+/// preference the resolver SHOULD honor only "if such a representation is
+/// supported", does not change it.
+const DOCUMENT_MEDIA_TYPE: &str = "application/did";
+
 /// Errors raised while the resolver FSM walks beacon signals and applies
 /// updates.
 ///
@@ -171,10 +179,6 @@ pub struct Resolver<T = ()> {
     /// `resolutionOptions.minConf` (default 6): a signal with fewer
     /// confirmations than this is skipped by `find_next_signals`.
     min_conf: NonZeroU32,
-    /// The media type reported as `didResolutionMetadata.contentType`
-    /// (data-structures.md "DID Resolution Metadata"):
-    /// `resolutionOptions.accept`, or `application/did` when unset.
-    content_type: String,
     /// The spec's `current_block_height` (resolve.md:40): the block height of
     /// the most recently applied update, set in "Apply `update`"
     /// (resolve.md:231). It is the basis for both `confirmations` and the
@@ -228,10 +232,6 @@ impl Resolver {
         let min_conf = resolution_options
             .min_conf
             .unwrap_or(ResolutionOptions::DEFAULT_MIN_CONF);
-        let content_type = resolution_options
-            .accept
-            .clone()
-            .unwrap_or_else(|| "application/did".to_string());
         let rpc_host = esplora_base(resolution_options.esplora_url.as_deref())?;
         let update_lookup_table = match resolution_options.sidecar_data {
             Some(SidecarData {
@@ -249,7 +249,6 @@ impl Resolver {
             update_lookup_table,
             chain_tip_height,
             min_conf,
-            content_type,
             current_block_height: None,
             rpc_host,
             request_cache: HashSet::new(),
@@ -945,7 +944,6 @@ impl<T> Resolver<T> {
             update_lookup_table: self.update_lookup_table,
             chain_tip_height: self.chain_tip_height,
             min_conf: self.min_conf,
-            content_type: self.content_type,
             current_block_height: self.current_block_height,
             rpc_host: self.rpc_host,
             request_cache: self.request_cache,
@@ -984,7 +982,7 @@ impl<T> Resolver<T> {
         };
         ResolutionResult {
             resolution_metadata: crate::document::ResolutionMetadata {
-                content_type: Some(self.content_type.clone()),
+                content_type: Some(DOCUMENT_MEDIA_TYPE.to_string()),
             },
             document: self.contemporary_doc.clone().into(),
             document_metadata,
@@ -5450,55 +5448,41 @@ mod tests {
         .expect("versionTime alone is valid");
     }
 
-    /// With no `accept` option, `didResolutionMetadata.contentType` is
-    /// `application/did`, the default representation.
+    /// `didResolutionMetadata.contentType` is `application/did` whatever the
+    /// `accept` option holds: absent, a type that is not a DID document
+    /// representation, a raw multi-range `Accept` header, the two DID Core 1.0
+    /// types, and `application/did` itself. The caller's text never becomes
+    /// the reported media type.
     ///
-    /// Spec: did-btcr2/src/data-structures.md "DID Resolution Metadata" (a
-    /// resolver returning a bare DID document MUST use the media type
-    /// `application/did`; `contentType` records the media type of the DID
-    /// document itself).
+    /// Spec: did-btcr2/src/data-structures.md:366 (a resolver returning a
+    /// bare DID document MUST use the media type `application/did`;
+    /// `contentType` records the media type of the DID document itself).
     #[test]
-    fn content_type_defaults_to_application_did_when_accept_is_unset() {
-        let (_did, initial) = chain_initial_document();
-        let resolver = Resolver::new(
-            initial,
-            ResolutionOptions {
-                accept: None,
-                ..test_options()
-            },
-        )
-        .expect("options are valid");
-        let result = drive_to_resolved(resolver, vec![]);
-        assert_eq!(
-            result.resolution_metadata.content_type.as_deref(),
-            Some("application/did"),
-            "data-structures.md: the default representation is application/did"
-        );
-    }
-
-    /// A caller-supplied `accept` option is echoed as
-    /// `didResolutionMetadata.contentType`.
-    ///
-    /// Spec: did-btcr2/src/data-structures.md "DID Resolution Metadata"
-    /// (`contentType` records the media type of the DID document itself) and
-    /// "DID Resolution Options" (`accept`, the caller's preferred media type).
-    #[test]
-    fn content_type_echoes_the_accept_option() {
-        let (_did, initial) = chain_initial_document();
-        let resolver = Resolver::new(
-            initial,
-            ResolutionOptions {
-                accept: Some("application/did+ld+json".to_string()),
-                ..test_options()
-            },
-        )
-        .expect("options are valid");
-        let result = drive_to_resolved(resolver, vec![]);
-        assert_eq!(
-            result.resolution_metadata.content_type.as_deref(),
+    fn content_type_is_application_did_whatever_accept_holds() {
+        for accept in [
+            None,
+            Some("image/png"),
+            Some("application/did+ld+json, */*;q=0.1"),
+            Some("application/did+json"),
             Some("application/did+ld+json"),
-            "data-structures.md: contentType records the requested media type"
-        );
+            Some("application/did"),
+        ] {
+            let (_did, initial) = chain_initial_document();
+            let resolver = Resolver::new(
+                initial,
+                ResolutionOptions {
+                    accept: accept.map(str::to_string),
+                    ..test_options()
+                },
+            )
+            .expect("options are valid");
+            let result = drive_to_resolved(resolver, vec![]);
+            assert_eq!(
+                result.resolution_metadata.content_type.as_deref(),
+                Some("application/did"),
+                "accept {accept:?}: data-structures.md:366 makes a bare document application/did"
+            );
+        }
     }
 
     /// The same rejection reaches a `Document::resolve` caller as the

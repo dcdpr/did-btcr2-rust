@@ -259,6 +259,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   that is not a conformant DID document, or whose beacon `serviceEndpoint` is
   not a Beacon Address (:130), is `INVALID_DID_DOCUMENT` with the reason in
   the detail; it was an uncoded parse error (HTTP 500 `INTERNAL_ERROR`).
+- `did-btcr2`: `didResolutionMetadata.contentType` is always
+  `application/did`. It used to echo `ResolutionOptions::accept` verbatim, so
+  `image/png` or a raw `Accept` header came back as the document's media type.
+  `accept` is no longer read.
 
 ### Deprecated
 
