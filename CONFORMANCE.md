@@ -14,7 +14,20 @@ coverage status:
 - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is
   missing.
 
-**Totals:** 88 requirements — 65 Covered, 16 DeferredAggregation, 6 NotApplicable, 1 Gap.
+**Totals:** 91 requirements — 65 Covered, 16 DeferredAggregation, 8 NotApplicable, 2 Gap.
+
+## Spec pin and known gaps
+
+Triaged against did-btcr2 `7d135124`. Two requirements that commit adds are not
+implemented yet; both wait on the re-recorded test-suite vectors, whose updates predate
+them:
+
+- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the
+  DID (data-structures.md:213, checked at resolve.md:245). Listed as a Gap below.
+- did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that
+  contains the Beacon Signal of the last applied update (resolve.md:61,
+  data-structures.md:394). The resolver does not emit `updated` yet; the line carries no
+  RFC 2119 keyword, so it has no row.
 
 ## Requirement Matrix
 
@@ -80,6 +93,7 @@ coverage status:
 | `data-structures.md:root-capability-map-only-properties` | MUST | Covered | `zcap::tests::test_round_trip` |
 | `data-structures.md:root-capability-context` | MUST | Covered | `zcap::tests::test_round_trip` |
 | `data-structures.md:root-capability-id-urn` | MUST | Covered | `zcap::tests::test_dereference_root_capability` |
+| `data-structures.md:invocation-target-is-the-did` | MUST | Gap | did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:245). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget` |
 | `data-structures.md:root-capability-invocation-target` | MUST | Covered | `zcap::tests::test_dereference_root_capability` |
 | `data-structures.md:root-capability-controller` | MUST | Covered | `zcap::tests::test_dereference_root_capability` |
 | `create.md:secp256k1-pubkey-genesis-bytes` | MUST | Covered | `document::tests::deterministically_generate` |
@@ -98,6 +112,8 @@ coverage status:
 | `resolve.md:capability-invocation-entry-identifies-proof-vm` | MUST | Covered | `document::tests::apply_update_accepts_embedded_capability_invocation` |
 | `update.md:apply-patch-invalid-did-update-on-failure` | MUST | Covered | `document::tests::construct_signed_update_rejects_failing_patch` |
 | `update.md:target-version-id-from-fresh-resolution` | MUST | NotApplicable | a DID-controller operating rule: the library takes the current `versionId` as an explicit argument (`construct_signed_update`, the client's `update`/`deactivate`) and cannot observe whether the caller obtained it from a fresh resolution |
+| `update.md:source-did-document-from-fresh-resolution` | MUST | NotApplicable | a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution |
+| `update.md:no-announcement-while-an-earlier-one-is-unresolved` | MUST NOT | NotApplicable | a DID-controller operating rule: the library cannot see what a controller announced earlier |
 | `update.md:unsigned-update-conformant` | MUST | Covered | `update::tests::unsigned_update_has_four_contexts` |
 | `update.md:invalid-did-update-capability-invocation-lacks-id` | MUST | Covered | `document::tests::update_rejects_vm_not_in_capability_invocation` |
 | `update.md:invalid-did-update-referenced-vm-missing` | MUST | Covered | `document::tests::construct_signed_update_rejects_reference_to_missing_verification_method` |
@@ -111,9 +127,10 @@ coverage status:
 
 ## Gap List
 
-1 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
+2 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
 this matrix does not overstate conformance:
 
+- `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:245). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
 - `resolve.md:version-id-parsed-as-integer-invalid-options` (MUST) — Gap: the parse half is not exercised: the core takes typed `version_id: Option<NonZeroU64>` / `version_time: Option<DateTime>` values and the CLI accepts neither, so no shipped front end parses a string `versionId` and raises `INVALID_OPTIONS` on an unparseable value; that lands with the HTTP binding. The companion rule — `versionId` and `versionTime` together are `INVALID_OPTIONS` — is modelled (`Btcr2Error::InvalidOptions`) and covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options`
 
 The justified non-gaps are:
@@ -138,6 +155,8 @@ The justified non-gaps are:
 - `data-structures.md:smt-proof-hashes-sibling-nodes` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:resolver-media-types` (MUST) — NotApplicable: media types are a property of the HTTP DID Resolution binding; this crate returns typed Rust values, not media-typed bytes, so there is no surface to test until the binding exists
 - `update.md:target-version-id-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the current `versionId` as an explicit argument (`construct_signed_update`, the client's `update`/`deactivate`) and cannot observe whether the caller obtained it from a fresh resolution
+- `update.md:source-did-document-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution
+- `update.md:no-announcement-while-an-earlier-one-is-unresolved` (MUST NOT) — NotApplicable: a DID-controller operating rule: the library cannot see what a controller announced earlier
 - `update-data-distribution.md:cas-retrieval-hash-verified` (MUST NOT) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `update-data-distribution.md:ipfs-chunking` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 
@@ -152,7 +171,7 @@ implementation's choices and have been raised with the spec editors.
 | Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
 | Nesting depth, in containers with the root at 1 | `64` | As above | As above |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
-| Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:41-47), so such an update past the limit fails resolution | `RESOURCE_LIMIT_EXCEEDED` |
+| Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:42-48), so such an update past the limit fails resolution | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
 
 The size check runs after each operation, so before rejection a document can exceed the
