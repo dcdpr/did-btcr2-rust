@@ -191,9 +191,12 @@ impl<T: BtcTransport> BtcTransport for RecordingTransport<T> {
 }
 
 /// Fetch `GET {base_url}/block/{hash}` through `transport` for the block of
-/// every confirmed announcement in `addresses` — a transaction whose last
-/// output is `OP_RETURN <32-byte push>` and that spends from the address whose
-/// history carries it — one request per distinct block. A payment to an
+/// every confirmed announcement in `addresses` — a transaction that carries
+/// Signal Bytes by the resolver's own parse
+/// ([`did_btcr2::beacon::signal_bytes`]: its last output is `OP_RETURN` and a
+/// 32-byte push, in either push form the resolver accepts) and that spends
+/// from the address whose history carries it — one request per distinct
+/// block. A payment to an
 /// address is not an announcement there, whatever its outputs, and an address
 /// key that does not parse, or a body that does not parse as an Esplora
 /// transaction, carries none (the capture's parse gate reports bad bodies).
@@ -218,17 +221,12 @@ pub fn capture_announcement_blocks<T: BtcTransport>(
         };
         let beacon = beacon.assume_checked();
         for tx in txs {
-            let announces = tx["vout"]
-                .as_array()
-                .and_then(|vout| vout.last())
-                .and_then(|out| out["scriptpubkey"].as_str())
-                .is_some_and(is_announcement_script);
-            if !announces {
-                continue;
-            }
             let Ok(parsed) = serde_json::from_value::<Transaction>(tx.clone()) else {
                 continue;
             };
+            if did_btcr2::beacon::signal_bytes(&parsed).is_none() {
+                continue;
+            }
             match did_btcr2::beacon::classify_spend(&parsed, &beacon) {
                 BeaconSpend::Spends => {}
                 BeaconSpend::DoesNotSpend => continue,
@@ -259,17 +257,6 @@ pub fn capture_announcement_blocks<T: BtcTransport>(
         transport.execute(request)?;
     }
     Ok(hashes)
-}
-
-/// `OP_RETURN OP_PUSHBYTES_32 <32 bytes>` as lowercase hex: `6a20` and 64
-/// hex digits, the shape of every beacon announcement's signal output.
-///
-/// This matches only the minimal `6a20` push. The resolver parses the script
-/// and also accepts the non-minimal `OP_PUSHDATA1 0x20` form of the same push;
-/// the specification does not decide whether a non-minimal push is Signal
-/// Bytes, so the two are left as they are.
-fn is_announcement_script(hex: &str) -> bool {
-    hex.len() == 68 && hex.starts_with("6a20") && hex.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// The JSON type name of a value, for an error an operator has to read.
@@ -860,6 +847,82 @@ mod tests {
         let fetched = capture_announcement_blocks(&transport, BASE, &addresses)
             .expect("neither transaction is an undecidable announcement");
         assert!(fetched.is_empty(), "neither is an announcement");
+    }
+
+    /// An announcement is recognized by the resolver's own parse,
+    /// `did_btcr2::beacon::signal_bytes`, not by a hex prefix: the minimal
+    /// `OP_PUSHBYTES_32` push and the non-minimal `OP_PUSHDATA1 0x20` form of
+    /// the same push both carry Signal Bytes, while a push of 33 or 31 bytes,
+    /// a 32-byte push with a trailing opcode and a push that runs past the
+    /// script do not. Each row is one transaction spending from ADDR and
+    /// confirmed in its own block; the block is fetched exactly when the
+    /// resolver would read a signal from it.
+    #[test]
+    fn announcement_blocks_recognize_a_signal_by_the_resolvers_parse() {
+        let bytes = "11".repeat(32);
+        for (script, is_signal, row) in [
+            (format!("6a20{bytes}"), true, "minimal 32-byte push"),
+            (
+                format!("6a4c20{bytes}"),
+                true,
+                "non-minimal OP_PUSHDATA1 32-byte push",
+            ),
+            (format!("6a21{bytes}11"), false, "33-byte push"),
+            (format!("6a1f{}", "11".repeat(31)), false, "31-byte push"),
+            (
+                format!("6a20{bytes}00"),
+                false,
+                "32-byte push and a trailing opcode",
+            ),
+            (
+                format!("6a20{}", "11".repeat(31)),
+                false,
+                "push longer than the script",
+            ),
+            (
+                "0014".to_string() + &"ab".repeat(20),
+                false,
+                "a payment output",
+            ),
+        ] {
+            let hash = "aa".repeat(32);
+            let mut tx = announcement(&"01".repeat(32), &hash, ADDR);
+            tx["vout"] = json!([{ "scriptpubkey": script, "value": 0 }]);
+            let parsed: Transaction =
+                serde_json::from_value(tx.clone()).expect("every row deserializes");
+            assert_eq!(
+                did_btcr2::beacon::signal_bytes(&parsed).is_some(),
+                is_signal,
+                "{row}: the row's expectation is the resolver's"
+            );
+            let addresses = BTreeMap::from([(ADDR.to_string(), vec![tx])]);
+
+            let inner = FakeInner::new().with_block(&hash, &one_block_body(&hash));
+            let transport = RecordingTransport::new(inner);
+            let fetched = capture_announcement_blocks(&transport, BASE, &addresses)
+                .unwrap_or_else(|e| panic!("{row}: {e:?}"));
+            let expected = if is_signal { vec![hash] } else { Vec::new() };
+            assert_eq!(fetched, expected, "{row}");
+        }
+    }
+
+    /// A history entry that does not parse as an Esplora transaction is
+    /// skipped, as before, even when its last output looks like a signal: the
+    /// capture's parse gate reports bad bodies, and the resolver could not
+    /// read it either.
+    #[test]
+    fn announcement_blocks_skip_an_entry_that_is_not_a_transaction() {
+        let hash = "aa".repeat(32);
+        let mut broken = announcement(&"01".repeat(32), &hash, ADDR);
+        broken["txid"] = json!(5);
+        assert!(serde_json::from_value::<Transaction>(broken.clone()).is_err());
+        let addresses = BTreeMap::from([(ADDR.to_string(), vec![broken])]);
+
+        let inner = FakeInner::new().with_block(&hash, &one_block_body(&hash));
+        let transport = RecordingTransport::new(inner);
+        let fetched = capture_announcement_blocks(&transport, BASE, &addresses)
+            .expect("an unreadable entry is skipped, not an error");
+        assert!(fetched.is_empty());
     }
 
     #[test]
