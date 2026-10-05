@@ -696,15 +696,12 @@ impl Resolver {
         &self,
         mut histories: HashMap<String, Vec<Transaction>>,
     ) -> Result<Vec<NextSignal>, Error> {
-        // The requests are built from `beacon.descriptor`
-        // (`/address/{descriptor}/txs`), `round_addresses` holds
-        // `beacon.address().to_string()`, and the driver keys each history by
-        // the address path segment of the request it answered. For a
-        // singleton beacon the two strings are the same address, so this
-        // allow-list compares like with like; were the two forms ever to
-        // differ, the history would show up here as an unrequested key.
-        // Several unrequested keys are sorted first, so the one reported does
-        // not depend on the map's iteration order.
+        // `next_signals_requests` builds each request path
+        // (`/address/{address}/txs`) and the matching `round_addresses` entry
+        // from one string, and the driver keys each history by the address
+        // path segment of the request it answered, so this allow-list
+        // compares like with like. Several unrequested keys are sorted first,
+        // so the one reported does not depend on the map's iteration order.
         let mut unrequested: Vec<&String> = histories
             .keys()
             .filter(|key| !self.round_addresses.contains(*key))
@@ -841,13 +838,19 @@ impl Resolver {
         for beacon in &self.contemporary_doc.fields.service {
             match beacon.ty {
                 BeaconType::Singleton => {
+                    // The round's addresses must be exactly the ones its
+                    // requests name: the driver keys each history by the
+                    // address segment of the request it answered, and a key
+                    // missing from `round_addresses` is refused as
+                    // `UnrequestedBeaconHistory`. One string serves both.
+                    let address = beacon.address().to_string();
                     // TODO: Move this to Esploda
-                    let req = self.request(&format!("/address/{}/txs", beacon.descriptor))?;
+                    let req = self.request(&format!("/address/{address}/txs"))?;
 
                     if !self.request_cache.contains(req.uri()) {
                         self.request_cache.insert(req.uri().clone());
                         map.entry(beacon.ty).or_default().push(req);
-                        round_addresses.push(beacon.address().to_string());
+                        round_addresses.push(address);
                     }
                 }
                 BeaconType::Cas => {
@@ -6811,8 +6814,9 @@ mod tests {
 
     /// Ordering fold-in: a DUPLICATE announcement of v2 in a block whose
     /// mediantime is AFTER versionTime, processed under the ascending
-    /// (target_version_id, block_height) sort BEFORE the UNIQUE v3 in a block
-    /// whose mediantime is BEFORE versionTime, must NOT abort the loop. v3 IS
+    /// (target_version_id, block_height, txid in display byte order, beacon
+    /// address) sort BEFORE the UNIQUE v3 in a block whose mediantime is
+    /// BEFORE versionTime, must NOT abort the loop. v3 IS
     /// still applied. This pins that the versionTime cutoff never fires on a
     /// duplicate tuple (`targetVersionId <= current_version_id`), only on a
     /// tuple above the current version — a naive per-every-tuple check would
@@ -7333,8 +7337,9 @@ mod tests {
 
     /// Sort-guaranteed dedup: the SAME update (v2) announced twice at
     /// heights 100 then 200 (h_low < h_high). Under the ascending
-    /// (target_version_id, block_height) sort the h_low announcement is applied
-    /// FIRST and becomes the confirmations height; a duplicate never
+    /// (target_version_id, block_height, txid in display byte order, beacon
+    /// address) sort the h_low announcement is applied FIRST and becomes the
+    /// confirmations height; a duplicate never
     /// overwrites the height, so the later h_high one does NOT raise it. With
     /// chain tip 300,
     /// confirmations = 300 - 100 + 1 = 201 (from h_low), never
@@ -7950,6 +7955,52 @@ mod tests {
         assert!(resolver.terminal_state().document_metadata.deactivated);
     }
 
+    /// The Init round requests each singleton beacon's history at
+    /// `/address/{a}/txs` and records the same `a` as a round address, in
+    /// document order. The driver keys each answer by the address segment of
+    /// the request it answered, and a key outside the round's addresses is
+    /// `UnrequestedBeaconHistory`, so the two must be one string: answering
+    /// every request under the key its own path names is accepted.
+    #[test]
+    fn singleton_history_request_and_round_address_are_one_string() {
+        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let declared: Vec<String> = resolver
+            .contemporary_doc
+            .fields
+            .service
+            .iter()
+            .map(|beacon| beacon.address().to_string())
+            .collect();
+        assert_eq!(declared.len(), 3, "the fixture declares three beacons");
+
+        let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let requested: Vec<String> = requests[&BeaconType::Singleton]
+            .iter()
+            .map(|req| address_from_txs_uri(req.uri()).to_string())
+            .collect();
+        assert_eq!(
+            requested, declared,
+            "one request per beacon, in document order"
+        );
+        assert_eq!(
+            next.round_addresses, requested,
+            "the round's addresses are the requested ones"
+        );
+
+        let histories: HashMap<String, Vec<Transaction>> = requested
+            .into_iter()
+            .map(|address| (address, Vec::new()))
+            .collect();
+        match next.process_responses(histories).resolve() {
+            Ok(ResolverState::Resolved(result)) => {
+                assert_eq!(result.document_metadata.version_id, NonZeroU64::MIN);
+            }
+            other => panic!("histories keyed by the request paths must be accepted: {other:?}"),
+        }
+    }
+
     /// once the contemporary document is deactivated, the FSM
     /// short-circuits — no further beacon signals mutate the document. The
     /// terminal state reflects `deactivated: true`.
@@ -7958,9 +8009,11 @@ mod tests {
     /// (if current_document.deactivated, resolve current_document as didDocument).
     #[test]
     fn deactivated_document_short_circuits_the_walk() {
-        // A resolver whose document is already deactivated, driven with empty
-        // signals, resolves directly and preserves version_id == 1 (no further
-        // update is applied past the short-circuit point).
+        // A resolver whose document is already deactivated still scans its
+        // beacons first (Find Beacon Signals precedes Process Next Update).
+        // Driven with one scan round of empty histories, it resolves after
+        // that round and preserves version_id == 1 (no further update is
+        // applied past the short-circuit point).
         let mut resolver = resolver_with(SidecarData::default(), None);
         resolver.contemporary_doc.fields.deactivated = true;
         let version_before = resolver.current_version_id;
@@ -8065,38 +8118,47 @@ mod tests {
         );
     }
 
-    /// a contemporary document carrying a `CASBeacon` service drives
-    /// the request-building path (`next_signals_requests`, via the Init FSM step)
-    /// to the typed `Btcr2Error::Unsupported` instead of a panic.
-    #[test]
-    fn cas_service_request_returns_unsupported() {
-        let mut resolver = resolver_with(SidecarData::default(), None);
-        // Subject-controlled: flip the genesis beacon to an unimplemented type.
-        resolver.contemporary_doc.fields.service.head.ty = BeaconType::Cas;
+    /// Resolve the regtest k1 qgpakaw4 document with its first beacon flipped
+    /// to `ty` (subject-controlled: the document names the beacon type), once
+    /// with no requested version and once at `versionId=1`. Both fail at the
+    /// Init step's request build (`next_signals_requests`) with the typed
+    /// `Btcr2Error::Unsupported`, not a panic. `versionId=1` scans the
+    /// genesis beacons too: a beacon this crate cannot scan cannot be shown to
+    /// be empty, so even the genesis version cannot be returned.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:45.
+    fn assert_a_genesis_beacon_of_type_is_unsupported(ty: BeaconType) {
+        for version_id in [None, Some(NonZeroU64::MIN)] {
+            let mut resolver = resolver_from_options(ResolutionOptions {
+                version_id,
+                ..test_options()
+            });
+            resolver.contemporary_doc.fields.service.head.ty = ty;
 
-        let err = resolver
-            .resolve()
-            .expect_err("CAS beacon request build must error, not panic");
-        assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
-            "expected Unsupported, got {err:?}"
-        );
+            let err = resolver
+                .resolve()
+                .expect_err("an unscannable beacon's request build must error, not panic");
+            assert!(
+                matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+                "{ty:?} beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
+            );
+        }
     }
 
-    /// a contemporary document carrying an `SMTBeacon` service drives
-    /// the request-building path to the typed `Btcr2Error::Unsupported`.
+    /// A contemporary document carrying a `CASBeacon` service is
+    /// `Unsupported` at the request build, with or without `versionId=1`; see
+    /// [`assert_a_genesis_beacon_of_type_is_unsupported`].
+    #[test]
+    fn cas_service_request_returns_unsupported() {
+        assert_a_genesis_beacon_of_type_is_unsupported(BeaconType::Cas);
+    }
+
+    /// A contemporary document carrying an `SMTBeacon` service is
+    /// `Unsupported` at the request build, with or without `versionId=1`; see
+    /// [`assert_a_genesis_beacon_of_type_is_unsupported`].
     #[test]
     fn smt_service_request_returns_unsupported() {
-        let mut resolver = resolver_with(SidecarData::default(), None);
-        resolver.contemporary_doc.fields.service.head.ty = BeaconType::SparseMerkleTree;
-
-        let err = resolver
-            .resolve()
-            .expect_err("SMT beacon request build must error, not panic");
-        assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
-            "expected Unsupported, got {err:?}"
-        );
+        assert_a_genesis_beacon_of_type_is_unsupported(BeaconType::SparseMerkleTree);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -8678,53 +8740,6 @@ mod tests {
             rounds,
             vec![addresses],
             "the genesis beacons are scanned once"
-        );
-    }
-
-    /// `versionId=1` with a CAS genesis beacon: a beacon this crate cannot
-    /// scan cannot be shown to be empty, so even the genesis version cannot be
-    /// returned.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:45.
-    #[test]
-    fn version_id_one_with_a_cas_genesis_beacon_is_unsupported() {
-        let (_did, initial) = chain_initial_document();
-        let options = ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
-            ..test_options()
-        };
-        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
-        resolver.contemporary_doc.fields.service.head.ty = BeaconType::Cas;
-
-        let err = resolver
-            .resolve()
-            .expect_err("an unscannable genesis beacon fails versionId 1");
-        assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
-            "expected Unsupported, got {err:?}"
-        );
-    }
-
-    /// `versionId=1` with an SMT genesis beacon: as for CAS, the beacon cannot
-    /// be scanned, so the genesis version cannot be returned.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:45.
-    #[test]
-    fn version_id_one_with_an_smt_genesis_beacon_is_unsupported() {
-        let (_did, initial) = chain_initial_document();
-        let options = ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
-            ..test_options()
-        };
-        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
-        resolver.contemporary_doc.fields.service.head.ty = BeaconType::SparseMerkleTree;
-
-        let err = resolver
-            .resolve()
-            .expect_err("an unscannable genesis beacon fails versionId 1");
-        assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
-            "expected Unsupported, got {err:?}"
         );
     }
 
@@ -11291,7 +11306,7 @@ mod tests {
         let resolver = chain_resolver(initial, vec![update]);
         match try_drive_to_resolved(resolver, vec![tx]) {
             Err(Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg))) => assert!(
-                msg.contains("target_version_id must be >= 2"),
+                msg.contains("targetVersionId must be at least 2"),
                 "unexpected rejection message: {msg}"
             ),
             other => panic!("expected InvalidDidUpdate, got {other:?}"),

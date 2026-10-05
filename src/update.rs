@@ -266,12 +266,17 @@ impl Update {
         // target_version_id == 1 (NonZeroU64 enforces non-zero, not >= 2);
         // without checked_sub, 1u64 - 2 would wrap to 0xFFFF_FFFF_FFFF_FFFF in
         // release mode and the index would then go out of bounds on hash_history.
+        //
+        // did-btcr2/src/operations/resolve.md:212 (Confirm Duplicate Update):
+        // raise INVALID_DID_UPDATE if `update.targetVersionId` is less than 2.
+        // A NonZeroU64 below 2 is 1, the only value `checked_sub(2)` refuses.
         let update_hash_index = u64::from(self.target_version_id)
             .checked_sub(2)
             .ok_or_else(|| {
-                Btcr2Error::InvalidDidUpdate(
-                    "target_version_id must be >= 2 for duplicate-check; got 1".into(),
-                )
+                Btcr2Error::InvalidDidUpdate(format!(
+                    "targetVersionId is {}, but an update's targetVersionId must be at least 2",
+                    self.target_version_id
+                ))
             })?;
         let update_hash_index = usize::try_from(update_hash_index).map_err(|_| {
             Btcr2Error::InvalidDidUpdate(
@@ -279,9 +284,12 @@ impl Update {
             )
         })?;
         let historical_update_hash = *hash_history.get(update_hash_index).ok_or_else(|| {
-            Btcr2Error::InvalidDidUpdate(
-                "duplicate-check index past end of update hash history".into(),
-            )
+            Btcr2Error::InvalidDidUpdate(format!(
+                "targetVersionId is {}, but the update hash history holds {} entries, so it has \
+                 no update_hash_history[targetVersionId - 2] to compare with",
+                self.target_version_id,
+                hash_history.len()
+            ))
         })?;
 
         if historical_update_hash != update_hash {
@@ -555,8 +563,9 @@ mod tests {
     use crate::json_tools::JsonError;
 
     /// `confirm_duplicate` must NOT panic when the
-    /// caller-supplied sidecar drives a duplicate-check index past the end of the
-    /// update hash history. With `target_version_id - 2 >= hash_history.len()` the
+    /// caller-supplied sidecar drives the Confirm Duplicate Update index
+    /// (`targetVersionId - 2`) past the end of the update hash history. With
+    /// `target_version_id - 2 >= hash_history.len()` the
     /// old raw slice index by position panicked out-of-bounds; the fix
     /// uses `.get(idx).ok_or_else(InvalidDidUpdate)` so the resolve path returns a
     /// typed spec error instead.
@@ -582,13 +591,44 @@ mod tests {
             .expect_err("out-of-range index must error, not panic");
 
         match err {
-            Btcr2Error::InvalidDidUpdate(_) => {}
+            Btcr2Error::InvalidDidUpdate(message) => assert_eq!(
+                message,
+                "targetVersionId is 2, but the update hash history holds 0 entries, so it has \
+                 no update_hash_history[targetVersionId - 2] to compare with"
+            ),
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
 
+    /// resolve.md:212 (Confirm Duplicate Update): an update whose
+    /// `targetVersionId` is less than 2 raises INVALID_DID_UPDATE. The message
+    /// states that rule, not the internal step that checks it. The case is the
+    /// first update of `sidecar-two-updates.json` with its `targetVersionId`
+    /// set to 1; the proof is never verified on this path.
+    #[test]
+    fn target_version_id_below_two_names_the_spec_rule() {
+        let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
+        let value: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
+        let mut first_update_json = value["updates"][0].clone();
+        first_update_json["targetVersionId"] = Value::from(1);
+        let update =
+            Update::from_json_value(first_update_json).expect("a targetVersionId of 1 parses");
+        assert_eq!(u64::from(update.target_version_id), 1);
+
+        let err = update
+            .confirm_duplicate(&[])
+            .expect_err("a targetVersionId below 2 is refused");
+        let Btcr2Error::InvalidDidUpdate(message) = err else {
+            panic!("expected InvalidDidUpdate, got {err:?}");
+        };
+        assert_eq!(
+            message,
+            "targetVersionId is 1, but an update's targetVersionId must be at least 2"
+        );
+    }
+
     /// resolve.md:214 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
-    /// duplicate-check index is
+    /// Confirm Duplicate Update index (`targetVersionId - 2`) is
     /// IN RANGE but the historical update hash at that index differs from this
     /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
     /// previously-published, conflicting update at the same version height is the
