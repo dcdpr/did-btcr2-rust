@@ -787,6 +787,10 @@ where
 /// `Deserialize` is implemented manually via a private wire type so
 /// `update_lookup_table` is rebuilt on every serde path and can never be left
 /// stale; wire fields are `pub(crate)` as defense-in-depth.
+///
+/// It reads a JSON object only. Read text with [`SidecarData::from_json_str`];
+/// the `Deserialize` impl and [`SidecarData::from_json_value`] see a parsed
+/// value.
 #[derive(Debug, Default)]
 pub struct SidecarData {
     /// Spec wire-form `genesisDocument` field: the intermediate (placeholder-DID)
@@ -845,12 +849,31 @@ struct SidecarDataWire {
     smt_proofs: Option<Vec<Value>>,
 }
 
+/// Reads sidecar data that serde has already parsed. A parsed JSON value keeps
+/// only the last of repeated member names, so text read this way
+/// (`serde_json::from_str::<SidecarData>`, `from_reader`, `from_slice`) is not
+/// checked for them. Read sidecar text with [`SidecarData::from_json_str`].
 impl<'de> Deserialize<'de> for SidecarData {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        let wire = SidecarDataWire::deserialize(deserializer)?;
+        // The derived wire type would also read the four members positionally
+        // from a JSON array. Sidecar data is an object, so only a map is visited.
+        struct ObjectOnly;
+        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
+            type Value = SidecarDataWire;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object of sidecar data members")
+            }
+            fn visit_map<A>(self, map: A) -> Result<SidecarDataWire, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                SidecarDataWire::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        let wire = deserializer.deserialize_map(ObjectOnly)?;
         // SidecarData::new builds update_lookup_table from updates eagerly, so a
         // SidecarData obtained through ANY serde path (from_value/from_str) has a
         // table consistent with its updates — never empty when updates are present
@@ -938,10 +961,55 @@ impl SidecarData {
     /// already builds the table on the serde path, so the trailing
     /// `rebuild_lookup_table()` is a harmless no-op kept to document intent and
     /// to satisfy the table-rebuild key-link.
+    ///
+    /// `value` is already parsed, so a member name its text repeated has been
+    /// reduced to its last occurrence and cannot be refused here. Read sidecar
+    /// text with [`SidecarData::from_json_str`].
     pub fn from_json_value(value: Value) -> Result<Self, serde_json::Error> {
         let mut data: Self = serde_json::from_value(value)?;
         data.rebuild_lookup_table();
         Ok(data)
+    }
+
+    /// Read sidecar data from JSON text.
+    ///
+    /// A parsed JSON value keeps only the last of repeated member names, so the
+    /// text is first checked with [`crate::json::check_member_names`] (RFC 8785
+    /// §3.1, §5). The error follows where a repeat sits: inside `genesisDocument`
+    /// it is committed document content, [`Btcr2Error::InvalidDidDocument`];
+    /// anywhere else (the envelope, an update, `casUpdates`, `smtProofs`) the
+    /// sidecar is a malformed resolution option, [`Btcr2Error::InvalidOptions`].
+    /// Text that is not JSON, or JSON that is not sidecar data (an array
+    /// included), is [`Btcr2Error::InvalidOptions`] too
+    /// (did-btcr2/src/operations/resolve.md:75).
+    ///
+    /// The detail can quote serde_json's message about the text. A server that
+    /// must not echo client text in an error should classify the text itself,
+    /// as `did-btcr2-resolver-http` does for a POST body.
+    pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
+        match crate::json::check_member_names(text.as_bytes()) {
+            Ok(()) => {}
+            Err(crate::json::MemberNameError::Duplicate { pointer })
+                if pointer.starts_with("/genesisDocument/") =>
+            {
+                return Err(Btcr2Error::InvalidDidDocument(format!(
+                    "the sidecar genesis document is not I-JSON: the member name at `{pointer}` is given more than once"
+                )));
+            }
+            Err(crate::json::MemberNameError::Duplicate { pointer }) => {
+                return Err(Btcr2Error::InvalidOptions(format!(
+                    "the sidecar is not I-JSON: the member name at `{pointer}` is given more than once"
+                )));
+            }
+            Err(crate::json::MemberNameError::Syntax(e)) => {
+                return Err(Btcr2Error::InvalidOptions(format!(
+                    "the sidecar is not JSON: {e}"
+                )));
+            }
+        }
+        serde_json::from_str::<Self>(text).map_err(|e| {
+            Btcr2Error::InvalidOptions(format!("the sidecar does not parse as sidecar data: {e}"))
+        })
     }
 
     /// Rebuild the lookup table from `self.updates`. Call after constructing via
@@ -3524,6 +3592,147 @@ mod tests {
         assert!(data.cas_updates.is_some());
         assert!(data.smt_proofs.is_some());
         assert!(data.update_lookup_table.is_empty());
+    }
+
+    /// The error `SidecarData::from_json_str` gives for `text`, with its
+    /// problem `type` URI and detail.
+    fn sidecar_refusal(text: &str) -> (Btcr2Error, String, String) {
+        let err = SidecarData::from_json_str(text).expect_err(text);
+        let details = err.details().expect("problem details");
+        let uri = details["type"]
+            .as_str()
+            .expect("type is a string")
+            .to_owned();
+        let detail = details["detail"]
+            .as_str()
+            .expect("detail is a string")
+            .to_owned();
+        (err, uri, detail)
+    }
+
+    /// Sidecar text is checked for repeated member names before it is parsed
+    /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` is committed
+    /// document content, `INVALID_DID_DOCUMENT`; a repeat anywhere else (the
+    /// envelope member itself, an update) is a malformed resolution option,
+    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:75). Each detail
+    /// names the repeat. Text without a repeat parses, the document's
+    /// structure being judged later by resolve.
+    #[test]
+    fn sidecar_text_is_read_through_the_repeated_member_check() {
+        let fixture = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
+        let data = SidecarData::from_json_str(fixture).expect("the fixture reads");
+        assert_eq!(data.updates.len(), 2);
+        assert_eq!(data.update_lookup_table.len(), 2);
+        let empty = SidecarData::from_json_str("{}").expect("an empty sidecar reads");
+        assert!(empty.updates.is_empty());
+        let placeholder =
+            SidecarData::from_json_str(r#"{"genesisDocument": {"id": "did:btcr2:_"}}"#)
+                .expect("a genesis document of any structure reads");
+        assert_eq!(
+            placeholder.genesis_document,
+            Some(json!({"id": "did:btcr2:_"}))
+        );
+
+        for (text, pointer) in [
+            (
+                r#"{"genesisDocument": {"id": "a", "id": "b"}}"#,
+                "/genesisDocument/id",
+            ),
+            (
+                r##"{"genesisDocument": {"service": [{"id": "#a", "id": "#b"}]}}"##,
+                "/genesisDocument/service/0/id",
+            ),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidDidDocument(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(
+                uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                "{text}"
+            );
+            assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
+        }
+
+        for (text, pointer) in [
+            (r#"{"updates": [], "updates": []}"#, "/updates"),
+            // The envelope member itself repeats, so the repeat is not inside
+            // the document.
+            (
+                r#"{"genesisDocument": {}, "genesisDocument": {}}"#,
+                "/genesisDocument",
+            ),
+            (
+                r#"{"updates": [{"patch": [], "patch": []}]}"#,
+                "/updates/0/patch",
+            ),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidOptions(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
+            assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
+        }
+    }
+
+    /// Text that is not JSON, and JSON that is not sidecar data (a scalar, a
+    /// mistyped member, a malformed update, an array), is `INVALID_OPTIONS`
+    /// (did-btcr2/src/operations/resolve.md:75), with a detail saying which.
+    #[test]
+    fn sidecar_text_that_is_not_sidecar_data_is_invalid_options() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/spec-form/sidecar-two-updates.json"
+        ))
+        .expect("fixture is valid JSON");
+        let positional = json!([null, [fixture["updates"][0].clone()]]).to_string();
+
+        let not_json = r#"{"updates": ["#;
+        let (err, uri, detail) = sidecar_refusal(not_json);
+        assert!(matches!(err, Btcr2Error::InvalidOptions(_)), "{err:?}");
+        assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS");
+        assert!(detail.starts_with("the sidecar is not JSON"), "{detail}");
+
+        for text in [
+            "5",
+            r#"{"updates": 5}"#,
+            r#"{"updates": [1]}"#,
+            "[]",
+            positional.as_str(),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidOptions(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
+            assert!(
+                detail.starts_with("the sidecar does not parse as sidecar data"),
+                "{text}: {detail}"
+            );
+        }
+    }
+
+    /// Sidecar data is a JSON object of optional properties
+    /// (did-btcr2/src/data-structures.md:260). The derived wire type would also
+    /// read its members positionally from an array, so `[]` was an empty
+    /// sidecar and `[null, [u]]` one carrying `u`; every serde path refuses an
+    /// array.
+    #[test]
+    fn sidecar_data_is_an_object_not_an_array() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/spec-form/sidecar-two-updates.json"
+        ))
+        .expect("fixture is valid JSON");
+        let positional = json!([null, [fixture["updates"][0].clone()]]);
+
+        assert!(SidecarData::from_json_value(json!([])).is_err());
+        assert!(SidecarData::from_json_value(positional.clone()).is_err());
+        assert!(serde_json::from_str::<SidecarData>("[]").is_err());
+        assert!(serde_json::from_str::<SidecarData>(&positional.to_string()).is_err());
+        SidecarData::from_json_value(json!({})).expect("an empty object is sidecar data");
     }
 
     /// Load the two distinct valid signed updates from the shared

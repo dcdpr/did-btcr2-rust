@@ -209,7 +209,9 @@ A decimal or exponent literal is accepted and canonicalized as the double it rou
 in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1
 names, are refused before the text is parsed (a `Value` keeps only the last one): in a
 signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text
-and after placeholder substitution (`INVALID_DID_DOCUMENT`).
+and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read
+through `SidecarData::from_json_str` (`INVALID_DID_DOCUMENT` inside its
+`genesisDocument`, `INVALID_OPTIONS` elsewhere).
 
 ## Self-Check Scope
 
