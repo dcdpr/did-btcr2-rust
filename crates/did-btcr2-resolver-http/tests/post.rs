@@ -394,6 +394,13 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             "more than once",
         ),
         ("{\"sidecar\": 1}", 400, INVALID_OPTIONS, "sidecar"),
+        // Sidecar data is a JSON object; an array is not read positionally.
+        (
+            "{\"sidecar\": []}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse",
+        ),
         (
             "{\"sidecar\": {\"updates\": [{}]}}",
             400,
@@ -469,6 +476,56 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         );
         assert_eq!(resp.status, 200, "{payload}");
         assert_success_result(&resp);
+    }
+}
+
+/// A member name repeated anywhere in the body is refused before the
+/// resolver, by where it sits (RFC 8785 §3.1: a parsed value would keep only
+/// the last occurrence, so the text could mean something other than what the
+/// resolver verified). Under `sidecar.genesisDocument` the repeat is committed
+/// document content, 500 `INVALID_DID_DOCUMENT`; in the sidecar envelope or
+/// under an update it makes the sidecar not parse, 400 `INVALID_OPTIONS`. The
+/// detail names the pointer and never the repeated value.
+#[test]
+fn post_repeated_member_names_are_refused_where_they_sit() {
+    for (payload, status, type_uri, detail_substring) in [
+        (
+            r#"{"sidecar": {"genesisDocument": {"id": "secret-value", "id": "b"}}}"#,
+            500,
+            INVALID_DID_DOCUMENT,
+            "`/sidecar/genesisDocument/id`",
+        ),
+        (
+            r#"{"sidecar": {"updates": [{"patch": "secret-value", "patch": []}]}}"#,
+            400,
+            INVALID_OPTIONS,
+            "`/sidecar/updates/0/patch`",
+        ),
+        (
+            r#"{"sidecar": {"updates": [], "updates": "secret-value"}}"#,
+            400,
+            INVALID_OPTIONS,
+            "`/sidecar/updates`",
+        ),
+    ] {
+        let resp = handle(
+            &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, status, "{payload}");
+        assert_error_result(&resp, type_uri);
+        let detail = error_detail(&resp);
+        assert!(
+            detail.contains(detail_substring),
+            "{payload}: {detail} lacks {detail_substring}"
+        );
+        assert!(detail.contains("more than once"), "{payload}: {detail}");
+        let body_text = String::from_utf8_lossy(&resp.body);
+        assert!(
+            !body_text.contains("secret-value"),
+            "the value is echoed: {body_text}"
+        );
+        assert!(resp.diagnostic.is_none(), "{payload}");
     }
 }
 
