@@ -839,11 +839,9 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "a **did:btcr2** resolver returning a bare did document must use the media type `",
-        status: Status::NotApplicable(
-            "media types are a property of the HTTP DID Resolution binding; this crate returns \
-             typed Rust values, not media-typed bytes, so there is no surface to test until the \
-             binding exists",
-        ),
+        status: Status::Covered(&[
+            "resolver::tests::content_type_is_application_did_whatever_accept_holds",
+        ]),
     },
     ConformanceRow {
         id: "data-structures.md:sidecar-maps-dids-to-update-hashes",

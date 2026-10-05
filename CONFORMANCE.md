@@ -14,7 +14,7 @@ coverage status:
 - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is
   missing.
 
-**Totals:** 91 requirements — 65 Covered, 16 DeferredAggregation, 9 NotApplicable, 1 Gap.
+**Totals:** 91 requirements — 66 Covered, 16 DeferredAggregation, 8 NotApplicable, 1 Gap.
 
 ## Spec pin and known gaps
 
@@ -88,7 +88,7 @@ them:
 | `data-structures.md:smt-proof-nonce-base64url` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone |
 | `data-structures.md:smt-proof-collapsed-bitmap` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone |
 | `data-structures.md:smt-proof-hashes-sibling-nodes` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone |
-| `data-structures.md:resolver-media-types` | MUST | NotApplicable | media types are a property of the HTTP DID Resolution binding; this crate returns typed Rust values, not media-typed bytes, so there is no surface to test until the binding exists |
+| `data-structures.md:resolver-media-types` | MUST | Covered | `resolver::tests::content_type_is_application_did_whatever_accept_holds` |
 | `data-structures.md:sidecar-maps-dids-to-update-hashes` | MUST | Covered | `resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash` |
 | `data-structures.md:root-capability-map-only-properties` | MUST | Covered | `zcap::tests::test_round_trip` |
 | `data-structures.md:root-capability-context` | MUST | Covered | `zcap::tests::test_round_trip` |
@@ -152,7 +152,6 @@ The justified non-gaps are:
 - `data-structures.md:smt-proof-nonce-base64url` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-collapsed-bitmap` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-hashes-sibling-nodes` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
-- `data-structures.md:resolver-media-types` (MUST) — NotApplicable: media types are a property of the HTTP DID Resolution binding; this crate returns typed Rust values, not media-typed bytes, so there is no surface to test until the binding exists
 - `resolve.md:version-id-parsed-as-integer-invalid-options` (MUST) — NotApplicable: the core takes typed options (`version_id: Option<NonZeroU64>`, `version_time: Option<DateTime>`), so it parses no text; the HTTP binding parses `versionId` and `versionTime` and answers `INVALID_OPTIONS` for a value that does not parse, 0 or a negative number (did-btcr2-resolver-http tests `invalid_options_rows_are_400`, `post_rejections_are_400_or_501_before_the_resolver`). The companion rule, both options together, is covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options`
 - `update.md:target-version-id-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the current `versionId` as an explicit argument (`construct_signed_update`, the client's `update`/`deactivate`) and cannot observe whether the caller obtained it from a fresh resolution
 - `update.md:source-did-document-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution

@@ -625,7 +625,9 @@ fn relationship_from_value(
 /// DID document resolution options.
 #[derive(Debug, Default)]
 pub struct ResolutionOptions {
-    /// The Media Type of the caller's preferred representation of the DID document
+    /// The DID Resolution `accept` option: the caller's preferred media type,
+    /// as an RFC 9110 `Accept` value. Not read by this resolver: it returns
+    /// one representation, `application/did`, so there is nothing to choose.
     pub accept: Option<String>,
 
     /// Flag which instructs a DID resolver to expand relative DID URLs
@@ -717,10 +719,9 @@ pub struct ResolutionResult {
 #[derive(Debug, Clone, Default)]
 pub struct ResolutionMetadata {
     /// Media type of the resolved DID document — `contentType` on the wire
-    /// (data-structures.md "DID Resolution Metadata", MUST): the value of
-    /// `resolutionOptions.accept`, or `application/did` (the default
-    /// representation) when the caller supplied none. `None` only for a
-    /// value built outside the resolver via `Default`.
+    /// (data-structures.md "DID Resolution Metadata", MUST): always
+    /// `application/did`, the one representation this resolver returns.
+    /// `None` only for a value built outside the resolver via `Default`.
     pub content_type: Option<String>,
 }
 
@@ -6889,7 +6890,7 @@ mod tests {
 
         let original = ResolutionResult {
             resolution_metadata: ResolutionMetadata {
-                content_type: Some("application/did+json".to_string()),
+                content_type: Some("application/did".to_string()),
             },
             document: Document::from(initial),
             document_metadata: DocumentMetadata {
