@@ -377,7 +377,7 @@ struct ConformanceRow {
 
 /// The curated Singleton conformance table.
 ///
-/// One row per method-spec MUST/SHALL line in the vendored snapshot (88 rows).
+/// One row per method-spec MUST/SHALL line in the vendored snapshot (91 rows).
 /// `prefix` values are the normalized 80-char join keys; they MUST match the
 /// INDEX guard's `normalize_prefix` output for the corresponding snippet (the
 /// `index_guard` + `curated_len_matches_parsed_must_rows` tests enforce this).
@@ -629,7 +629,7 @@ const CURATED: &[ConformanceRow] = &[
         // DeferredAggregation elsewhere in this table.
         //
         // What Find Beacon Signals finds is only a transaction that spends
-        // from the Beacon Address (resolve.md:132): the four acceptance tests
+        // from the Beacon Address (resolve.md:135): the four acceptance tests
         // pin that a payment to the beacon, a copy of a known announcement by
         // a third party, a signal spending from another beacon and a coinbase
         // input are not found, while an announcement whose spend a missing
@@ -637,7 +637,7 @@ const CURATED: &[ConformanceRow] = &[
         // beacon prevout hides nothing. One transaction spending from two
         // beacons is one update. The tie test pins that the processing order
         // does not depend on the order the driver supplies the histories in;
-        // resolve.md:180's sort has no MUST row of its own, so it is cited here.
+        // resolve.md:183's sort has no MUST row of its own, so it is cited here.
         status: Status::Covered(&[
             "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
             "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
@@ -874,6 +874,18 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered(&["zcap::tests::test_dereference_root_capability"]),
     },
     ConformanceRow {
+        id: "data-structures.md:invocation-target-is-the-did",
+        file: "did-btcr2/src/data-structures.md",
+        keyword: "MUST",
+        prefix: "- `invocationtarget`: must be the `did`.",
+        status: Status::Gap(
+            "did-btcr2#379 requires the Data Integrity Config of an update proof to carry \
+             `invocationTarget` equal to the DID: `construct_signed_update` does not write it and \
+             `apply_update` does not check it (resolve.md:245). Blocked on the re-recorded test \
+             suite, whose update vectors carry no `invocationTarget`",
+        ),
+    },
+    ConformanceRow {
         id: "data-structures.md:root-capability-invocation-target",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
@@ -1028,7 +1040,7 @@ const CURATED: &[ConformanceRow] = &[
         id: "update.md:apply-patch-invalid-did-update-on-failure",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
-        prefix: "apply `jsonpatch` to `didsourcedocument` to create `didtargetdocument`. an [`inv",
+        prefix: "apply `jsonpatch` to `sourcediddocument` to create `targetdiddocument`. an [`inv",
         status: Status::Covered(&[
             "document::tests::construct_signed_update_rejects_failing_patch",
         ]),
@@ -1045,6 +1057,27 @@ const CURATED: &[ConformanceRow] = &[
         ),
     },
     ConformanceRow {
+        id: "update.md:source-did-document-from-fresh-resolution",
+        file: "did-btcr2/src/operations/update.md",
+        keyword: "MUST",
+        prefix: "`sourcediddocument` must be the [did document (data structure)] that the same fr",
+        status: Status::NotApplicable(
+            "a DID-controller operating rule: the library takes the source document as an \
+             explicit argument and cannot observe whether the caller obtained it from a fresh \
+             resolution",
+        ),
+    },
+    ConformanceRow {
+        id: "update.md:no-announcement-while-an-earlier-one-is-unresolved",
+        file: "did-btcr2/src/operations/update.md",
+        keyword: "MUST NOT",
+        prefix: "a did controller must not announce a [btcr2 signed update] if it cannot resolve",
+        status: Status::NotApplicable(
+            "a DID-controller operating rule: the library cannot see what a controller announced \
+             earlier",
+        ),
+    },
+    ConformanceRow {
         id: "update.md:unsigned-update-conformant",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
@@ -1055,7 +1088,7 @@ const CURATED: &[ConformanceRow] = &[
         id: "update.md:invalid-did-update-capability-invocation-lacks-id",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
-        prefix: "an [`invalid_did_update`] error must be raised if no entry of the `didsourcedocu",
+        prefix: "an [`invalid_did_update`] error must be raised if no entry of the `sourcediddocu",
         status: Status::Covered(&[
             "document::tests::update_rejects_vm_not_in_capability_invocation",
         ]),
@@ -1064,7 +1097,7 @@ const CURATED: &[ConformanceRow] = &[
         id: "update.md:invalid-did-update-referenced-vm-missing",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
-        prefix: "if that entry is a reference, find the verification method in the `didsourcedocu",
+        prefix: "if that entry is a reference, find the verification method in the `sourcediddocu",
         status: Status::Covered(&[
             "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
         ]),
@@ -1155,6 +1188,10 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 // Matrix render
 // ---------------------------------------------------------------------------
 
+/// The did-btcr2 commit the matrix was triaged against; the parent repository's
+/// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
+const SPEC_PIN: &str = "7d135124";
+
 /// Render the curated table into the `CONFORMANCE.md` markdown document: a
 /// status matrix, a gap list, and the self-check scope note.
 fn render_matrix() -> String {
@@ -1197,6 +1234,23 @@ fn render_matrix() -> String {
         na,
         gap,
     ));
+
+    // The spec commit the rows were triaged against, and what it adds that the
+    // crate does not implement yet.
+    out.push_str("## Spec pin and known gaps\n\n");
+    out.push_str(&format!(
+        "Triaged against did-btcr2 `{SPEC_PIN}`. Two requirements that commit adds are not\n\
+         implemented yet; both wait on the re-recorded test-suite vectors, whose updates predate\n\
+         them:\n\n"
+    ));
+    out.push_str(
+        "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
+         DID (data-structures.md:213, checked at resolve.md:245). Listed as a Gap below.\n\
+         - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
+         contains the Beacon Signal of the last applied update (resolve.md:61,\n  \
+         data-structures.md:394). The resolver does not emit `updated` yet; the line carries no\n  \
+         RFC 2119 keyword, so it has no row.\n\n",
+    );
 
     // Matrix table
     out.push_str("## Requirement Matrix\n\n");
@@ -1292,7 +1346,7 @@ fn render_matrix() -> String {
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
          including the round that follows an update which is the requested `versionId` or \
          deactivates the DID (that round precedes those stops, \
-         did-btcr2/src/operations/resolve.md:41-47), so such an update past the limit fails \
+         did-btcr2/src/operations/resolve.md:42-48), so such an update past the limit fails \
          resolution | `RESOURCE_LIMIT_EXCEEDED` |\n\
          | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, \
          configurable (`Client::with_request_budget`, `--request-budget`) | Before each \
