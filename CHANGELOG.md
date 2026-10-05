@@ -306,7 +306,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   refine (did-btcr2#381); both were 500. A 404 carries no operator diagnostic.
 - `did-btcr2-resolver-http`: `Request::method` is a `Method` (`Get`, `Head`,
   `Post`, `Other`), parsed once from the listener's method; routing matches
-  on it.
+  on it. `Other` holds an `OtherMethod`, which only `Method::from` builds, so
+  a hand-built request cannot carry `GET`, `HEAD` or `POST` as `Other` and be
+  routed as another method than the one it logs.
 - `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's
   genesis hash before its structure (resolve.md:81 then :95), so any document
   the DID did not commit to is `INVALID_DID`. A committed genesis document

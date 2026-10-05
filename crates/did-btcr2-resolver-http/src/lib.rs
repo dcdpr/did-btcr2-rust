@@ -68,6 +68,17 @@ pub const BODY_LIMIT: usize = 1 << 20;
 
 /// The request method, parsed once where the request enters the binding.
 /// Method names are case-sensitive (RFC 9110 §9.1), so `post` is `Other`.
+///
+/// Build one with [`Method::from`] or a variant: `Other` holds an
+/// [`OtherMethod`], which only `Method::from` makes, so a `Method` never holds
+/// `GET`, `HEAD` or `POST` under `Other`, and a request built by hand is
+/// routed as the token that [`Method::as_str`] and the access log report.
+///
+/// ```compile_fail
+/// use did_btcr2_resolver_http::{Method, OtherMethod};
+/// // The token is private: `Other` cannot be built around `POST`.
+/// let _ = Method::Other(OtherMethod("POST".to_string()));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Method {
     /// `GET`.
@@ -77,7 +88,19 @@ pub enum Method {
     /// `POST`.
     Post,
     /// Any other token, kept as received for the 405 and the access log.
-    Other(String),
+    Other(OtherMethod),
+}
+
+/// A method token other than `GET`, `HEAD` and `POST`, as received. Only
+/// [`Method::from`] makes one, so it never holds a token the binding routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherMethod(String);
+
+impl OtherMethod {
+    /// The token as received.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl Method {
@@ -87,7 +110,7 @@ impl Method {
             Self::Get => "GET",
             Self::Head => "HEAD",
             Self::Post => "POST",
-            Self::Other(token) => token,
+            Self::Other(token) => token.as_str(),
         }
     }
 }
@@ -98,7 +121,7 @@ impl From<&str> for Method {
             "GET" => Self::Get,
             "HEAD" => Self::Head,
             "POST" => Self::Post,
-            other => Self::Other(other.to_string()),
+            other => Self::Other(OtherMethod(other.to_string())),
         }
     }
 }
@@ -1276,20 +1299,58 @@ mod tests {
     #[test]
     fn method_parses_case_sensitively() {
         for (token, method) in [
-            ("GET", Method::Get),
-            ("HEAD", Method::Head),
-            ("POST", Method::Post),
-            ("post", Method::Other("post".to_string())),
-            ("Get", Method::Other("Get".to_string())),
-            ("PATCH", Method::Other("PATCH".to_string())),
-            ("", Method::Other(String::new())),
+            ("GET", Some(Method::Get)),
+            ("HEAD", Some(Method::Head)),
+            ("POST", Some(Method::Post)),
+            ("post", None),
+            ("Get", None),
+            ("PATCH", None),
+            ("", None),
         ] {
             let parsed = Method::from(token);
-            assert_eq!(parsed, method, "{token:?}");
+            match (&parsed, method) {
+                (Method::Other(other), None) => assert_eq!(other.as_str(), token),
+                (parsed, Some(method)) => assert_eq!(*parsed, method, "{token:?}"),
+                (parsed, None) => panic!("{token:?} must be Other, got {parsed:?}"),
+            }
             assert_eq!(parsed.as_str(), token, "{token:?}");
             assert_eq!(parsed.to_string(), token, "{token:?}");
         }
-        assert_eq!(Method::Other("PATCH".into()).as_str(), "PATCH");
+    }
+
+    /// `Other` is built only by `Method::from`, so a request built by hand
+    /// with a routed token is routed as that token: `POST` reads its body
+    /// (here a bad `versionId`, 400) and `GET` its query, where `Other`
+    /// holding the same token would have been a 405 under a log line naming
+    /// the routed method. `HEAD` answers the liveness route.
+    #[test]
+    fn a_hand_built_request_is_routed_as_its_token() {
+        let did = did_on(Network::Mainnet);
+        let hand_built = |token: &str, path: String, query: Option<&str>, body: &[u8]| Request {
+            method: Method::from(token),
+            path,
+            query: query.map(str::to_string),
+            headers: vec![
+                ("Accept".to_string(), RESOLUTION_RESULT.to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+            ],
+            body: body.to_vec(),
+        };
+        for req in [
+            hand_built("POST", resolve_path(&did), None, br#"{"versionId": 0}"#),
+            hand_built("GET", resolve_path(&did), Some("versionId=0"), b""),
+        ] {
+            assert!(!matches!(req.method, Method::Other(_)), "{:?}", req.method);
+            let resp = handle(&req, &Untouchable);
+            assert_eq!(resp.status, 400, "{}", req.method);
+        }
+        let head = hand_built("HEAD", HEALTH_PATH.to_string(), None, b"");
+        assert_eq!(head.method, Method::Head);
+        assert_eq!(handle(&head, &Untouchable).status, 200);
+
+        let other = hand_built("PATCH", resolve_path(&did), None, b"");
+        assert!(matches!(&other.method, Method::Other(t) if t.as_str() == "PATCH"));
+        assert_eq!(handle(&other, &Untouchable).status, 405);
     }
 
     /// A method the binding does not route reaches the 405 and the access log
@@ -1299,7 +1360,8 @@ mod tests {
     fn unknown_method_reaches_the_405_and_the_log_verbatim() {
         let did = did_on(Network::Mainnet);
         let req = request("PATCH", &resolve_path(&did), None);
-        assert_eq!(req.method, Method::Other("PATCH".to_string()));
+        assert_eq!(req.method, Method::from("PATCH"));
+        assert!(matches!(req.method, Method::Other(_)));
         let resp = handle(&req, &Untouchable);
         assert_eq!(resp.status, 405);
         assert_eq!(resp.headers, vec![("Allow", "GET, POST".to_string())]);
