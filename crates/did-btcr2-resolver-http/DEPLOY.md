@@ -156,7 +156,7 @@ DID=<a never-anchored mutinynet k1 DID — mint one, see §7>
 
 ## 3. Build the binary (laptop)
 
-Build from the workspace root, where `rust-toolchain.toml` pins the toolchain (1.94.0); the musl
+Build from the workspace root, where `rust-toolchain.toml` pins the toolchain (1.99.0); the musl
 target is added to that toolchain, not to the default one. The musl build linked cleanly on the
 first attempt (`ring` and `secp256k1-sys` compiled with `musl-gcc`; `file` reports
 `static-pie linked`, `ldd` reports `statically linked`), so the gnu fallback below was never
@@ -164,12 +164,12 @@ used and the droplet's glibc version does not matter.
 
 ```sh
 # laptop, one-time
-rustup target add --toolchain 1.94.0 x86_64-unknown-linux-musl
+rustup target add --toolchain 1.99.0 x86_64-unknown-linux-musl
 sudo apt install -y musl-tools
 ```
 ```sh
 # laptop
-cargo --version                                   # 1.94.0 — the pin applies from here
+cargo --version                                   # 1.99.0 — the pin applies from here
 cargo build --release -p did-btcr2-resolver-http --target x86_64-unknown-linux-musl
 file target/x86_64-unknown-linux-musl/release/did-btcr2-resolver-http   # "static-pie linked"
 ```

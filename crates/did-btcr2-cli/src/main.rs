@@ -191,7 +191,14 @@ enum CliRunError {
 }
 
 impl OnlyArgs for Args {
-    const VERSION: &'static str = onlyargs::impl_version!();
+    // onlyargs::impl_version!() expands to this with a trailing `;`, which Rust 1.99 reports as
+    // semicolon_in_expressions_from_non_local_macros; use the macro again once onlyargs drops it.
+    const VERSION: &'static str = concat!(
+        env!("CARGO_PKG_NAME"),
+        " v",
+        env!("CARGO_PKG_VERSION"),
+        "\n"
+    );
 
     fn help() -> ! {
         let help_text = concat!(
