@@ -218,6 +218,16 @@ mod tests {
         strings.iter().map(OsString::from).collect()
     }
 
+    /// `--version` prints the package name and version; the literal name keeps the
+    /// test meaningful if the constant stops being derived from the manifest.
+    #[test]
+    fn version_names_the_package() {
+        assert_eq!(
+            <Args as OnlyArgs>::VERSION,
+            format!("did-btcr2-resolver-http v{}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
     #[test]
     fn defaults_are_loopback_8080_and_four_threads() {
         let parsed = Args::parse(args_from_strings(&[])).expect("no flags is valid");

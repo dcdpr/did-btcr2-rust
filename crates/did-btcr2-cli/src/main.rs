@@ -1305,6 +1305,16 @@ mod tests {
         strings.iter().map(OsString::from).collect()
     }
 
+    /// `--version` prints the package name and version; the literal name keeps the
+    /// test meaningful if the constant stops being derived from the manifest.
+    #[test]
+    fn version_names_the_package() {
+        assert_eq!(
+            <Args as OnlyArgs>::VERSION,
+            format!("did-btcr2-cli v{}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
     /// The resolve output's `didResolutionMetadata` carries the `contentType`
     /// the core reports, beside the document and its metadata under their
     /// spec keys (`versionId` as a string).
