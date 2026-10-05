@@ -89,6 +89,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   pointer), and its error `json::MemberNameError` (non-exhaustive).
 - `did-btcr2`: `Update::check_patch_operations`, which refuses a JSON Patch
   whose operations are not all JSON objects.
+- `did-btcr2`: `SidecarData::from_json_str`, which reads sidecar text and
+  refuses a repeated member name (`INVALID_DID_DOCUMENT` inside
+  `genesisDocument`, `INVALID_OPTIONS` elsewhere) and text that is not sidecar
+  data (`INVALID_OPTIONS`). The `Deserialize` impl and `from_json_value` take a
+  parsed value, which keeps only the last of repeated names.
 
 ### Changed
 
@@ -305,6 +310,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (`INVALID_DID_UPDATE`), naming its index. The JSON Patch parser also read
   `["add", "/x", 1]` as an add, which RFC 6902 §3-§4 do not allow, so this
   resolver applied a signed update that a resolver following the RFC refuses.
+- `did-btcr2`: sidecar data is read from a JSON object only. The deserializer
+  also read its members positionally from an array, so `[]` was an empty
+  sidecar; an array is now refused on every path (`INVALID_OPTIONS` from
+  `from_json_str` and at the HTTP binding).
 - `did-btcr2` package: ships every fixture its tests read (the bip340-jcs-2025
   text vectors and a discovery-layout fixture were missing, so the packaged
   tests did not compile) and the licence and provenance notes of the vendored
