@@ -444,6 +444,7 @@ dependencies = [
  "onlyargs",
  "onlyerror",
  "secp256k1",
+ "serde",
  "serde_json",
  "ureq",
 ]
