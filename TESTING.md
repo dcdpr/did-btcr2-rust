@@ -555,15 +555,14 @@ doc comment in `tests/conformance.rs`.
 
 ### Unit fixtures
 
-Three files sit at `fixtures/` directly.
+Two files sit at `fixtures/` directly.
 
 | Fixture | Read by | How |
 |---|---|---|
 | `singleton-beacon-signal-txs.json` | `src/resolver.rs`, as `UNCONFIRMED_FIXTURE` | `include_str!` |
-| `k1qypa5t...l0mgs4-transactions.json` | `src/document.rs`, in `test_document_from_did_components` | `include_str!`, and the test is gated behind the `old-spec-fixtures` feature |
 | `initialDidDoc-missing-verificationMethod-id.json` | `src/document.rs`, in `test_document_validation_missing_elements` | runtime `InitialDocument::from_file`, so a missing file fails the test rather than the build |
 
-The first two are compile-time inputs like the spec-form set. The third is the
+The first is a compile-time input like the spec-form set. The second is the
 only fixture in the crate opened at runtime by path; it pins that a verification
 method with no `id` is rejected with `JsonMissingKey("id")`.
 
