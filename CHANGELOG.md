@@ -378,6 +378,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   no longer reports the code of its source; it now also recognizes
   `UpdateError` (`INVALID_DID_UPDATE` for an update over the operation limit
   or not I-JSON).
+- `did-btcr2`: `limits::check_document` checks a container's size before
+  it queues the container's elements, so refusing a huge in-memory value no
+  longer costs memory in proportion to it, as its documentation promised.
 
 ### Security
 
