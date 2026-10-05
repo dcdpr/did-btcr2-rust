@@ -79,6 +79,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   in the dependency graph through `serde_jcs`.
 - `did-btcr2-client`: `DEFAULT_REQUEST_BUDGET` (1 000),
   `Client::with_request_budget` and `Client::request_budget`.
+- `did-btcr2`: `resolver::esplora_base_url` and `resolver::EsploraUrlError`,
+  the Esplora base URL rule the resolver applies to `esplora_url`, public so
+  every consumer of such a URL applies the same one.
+- `did-btcr2-client`: `Error::InvalidEsploraUrl`, which carries no
+  specification code (an operator configuration fault).
 - `did-btcr2-resolver-http`: `--request-budget <n>` (default 1 000; 0 is
   refused).
 - `CONFORMANCE.md` gains an "Implementation limits" section rendered from the
@@ -296,6 +301,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   such a genesis, both with `Btcr2Error::ResourceLimitExceeded` before signing
   or minting. A DID another implementation creates past the limit still
   resolves to `RESOURCE_LIMIT_EXCEEDED`.
+- `did-btcr2-client` and its front-ends refuse an Esplora base URL that is not
+  an absolute http or https URI, or that carries a query string, a fragment or
+  user information: at construction (`resolve_base_url`,
+  `Client::with_network`, `Client::for_did`, so the CLI's and chain-capture's
+  `--esplora-url`; `did-btcr2-resolver-http` at startup), and before any
+  request for a client built with `Client::new` (`resolve`, `build_update_tx`,
+  `broadcast`). The override used to be taken verbatim, so such a URL reached
+  the transport (the chain-tip fetch, the UTXO fetch, the broadcast) before the
+  resolver's own check could refuse it.
 - `did-btcr2-client` keeps only signal-shaped transactions that spend from the
   beacon (or whose spend it cannot judge) from each address-history page;
   payments to the address and ordinary spends from it are dropped as the page

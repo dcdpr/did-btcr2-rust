@@ -6,7 +6,8 @@
 //! and [`Error`] for the facade as a whole (transport, JSON parsing, the
 //! sans-I/O core's resolver/document errors, and the endpoint-selection
 //! rejections: an unknown network name, a network with no hosted endpoint,
-//! or a `--network` that contradicts the DID).
+//! an Esplora base URL request URIs cannot be formed from, or a `--network`
+//! that contradicts the DID).
 
 use did_btcr2::error::{Btcr2Error, ProblemDetails};
 use onlyerror::Error;
@@ -81,6 +82,14 @@ pub enum Error {
     /// from the DID and no URL was given.
     #[error("{0} has no default Esplora endpoint; pass --esplora-url")]
     NoDefaultEndpoint(&'static str),
+
+    /// An Esplora base URL (`--esplora-url`, or the URL given to
+    /// [`Client::new`](crate::Client::new)) that request URIs cannot be formed
+    /// from: not an absolute http or https URI, or carrying a query string, a
+    /// fragment or user information. An operator configuration fault, not a
+    /// resolution outcome, so it carries no specification code.
+    #[error("invalid Esplora base URL: {0}")]
+    InvalidEsploraUrl(#[from] did_btcr2::resolver::EsploraUrlError),
 
     /// `--network` named a chain other than the one the DID is anchored to.
     /// The DID's network is authoritative; the flag may only confirm it.
@@ -317,6 +326,11 @@ mod tests {
             did_network: "mutinynet".to_string(),
         };
         assert_eq!(mismatch.spec_code(), None);
+        let url = Error::from(
+            did_btcr2::resolver::esplora_base_url("ftp://h/api").expect_err("not http"),
+        );
+        assert!(matches!(url, Error::InvalidEsploraUrl(_)), "{url:?}");
+        assert_eq!(url.spec_code(), None);
     }
 
     /// A caller's error that wraps a client error as its source.

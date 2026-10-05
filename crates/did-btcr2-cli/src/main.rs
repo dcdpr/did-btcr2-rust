@@ -2976,6 +2976,27 @@ mod tests {
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
+    /// An `--esplora-url` request URIs cannot be formed from is refused
+    /// before any request, as an operator fault: the printed error names the
+    /// URL and carries no `Code:` line.
+    #[test]
+    fn resolve_with_an_unusable_esplora_url_names_it_without_a_code() {
+        for url in ["ftp://h/api", "http://h/api?x=1", "http://u:p@h/api"] {
+            let err = run_resolve(SAMPLE_DID, None, Some(url.to_string()), None, None)
+                .expect_err("an unusable URL is refused");
+            assert!(
+                matches!(
+                    err,
+                    CliRunError::Client(did_btcr2_client::Error::InvalidEsploraUrl(_))
+                ),
+                "{url}: got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.contains(url), "{printed}");
+            assert!(!printed.contains("Code:"), "{printed}");
+        }
+    }
+
     /// Failures that are not resolution outcomes (argument conflicts, an
     /// unparseable `--min-conf`, I/O, JSON, network selection, an unreachable
     /// Esplora) print their chain and no `Code:` line.
