@@ -135,6 +135,16 @@ fn conformance_cause(err: &Error) -> String {
     }
 }
 
+/// A genesis document that fails the DID Core structure checks, as
+/// `INVALID_DID_DOCUMENT` with the reason (resolve.md:95); an
+/// `INVALID_DID_DOCUMENT` raised inside the parse is kept as it is.
+fn not_conformant(err: Error) -> Btcr2Error {
+    match err {
+        Error::Btcr2Error(inner @ Btcr2Error::InvalidDidDocument(_)) => inner,
+        other => Btcr2Error::InvalidDidDocument(conformance_cause(&other)),
+    }
+}
+
 /// Rejects an update whose patch changes the DID document `id`.
 ///
 /// The DID document identifier is immutable across an update (update.md
@@ -1517,9 +1527,13 @@ impl InitialDocument {
         //   1. an in-memory `initial_document` supplied programmatically (legacy /
         //      test-harness path), OR
         //   2. the spec wire-form `genesisDocument` — the intermediate
-        //      (placeholder-DID) document — bridged into an initial document by
-        //      substituting this DID's own identifier and validated against the
-        //      External `genesisBytes`. This is the production sidecar path a CLI
+        //      (placeholder-DID) document — judged in the spec's order: its
+        //      numbers (I-JSON), then its hash as shipped against the External
+        //      `genesisBytes` (resolve.md:81, INVALID_DID), and only then its
+        //      structure (resolve.md:95, and the Beacon Address parse of
+        //      resolve.md:130, both INVALID_DID_DOCUMENT), before it is bridged
+        //      into an initial document by substituting this DID's own
+        //      identifier. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
         //      `genesis_document: Some(..)`).
         // If neither is present (no sidecar, or both fields None) the Genesis
@@ -1531,16 +1545,20 @@ impl InitialDocument {
         {
             doc.sidecar_initial_validation(hash)?
         } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // resolve.md "Process Sidecar Data": hash `sidecar.genesisDocument`
-            // AS SHIPPED and compare it to `genesis_bytes` — before any
-            // substitution, so a genesis document that legitimately spells
-            // its own full DID somewhere is judged on the bytes the
-            // identifier committed to, not on a reverse-substituted copy.
-            // Structural errors in the genesis document propagate as typed
-            // errors (no unwrap); the network is this DID's own.
-            let intermediate =
-                IntermediateDocument::from_json_value(genesis.clone(), did.components().network())?;
-            if genesis_hash(&intermediate)? != hash {
+            // resolve.md:81: hash `sidecar.genesisDocument` AS SHIPPED and
+            // compare it to `genesis_bytes` before anything else reads it, so a
+            // document the identifier did not commit to is INVALID_DID whatever
+            // its shape. The hash is of the bytes the identifier committed to,
+            // before any substitution, so a genesis document that spells its
+            // own full DID somewhere is not judged on a reverse-substituted
+            // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
+            // could otherwise match the hash.
+            crate::jcs::check_numbers(genesis)
+                .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))?;
+            let shipped = crate::jcs::hash(genesis).map_err(|e| {
+                Btcr2Error::InvalidDidDocument(format!("the genesis document is not I-JSON: {e}"))
+            })?;
+            if shipped != hash {
                 return Err(Btcr2Error::InvalidDid(
                     "sidecar genesisDocument does not match the DID's genesis hash: the \
                      document's JCS SHA-256 differs from the hash committed in the identifier"
@@ -1548,6 +1566,14 @@ impl InitialDocument {
                 )
                 .into());
             }
+            // resolve.md:95 and :130: the committed document must be a
+            // conformant DID document whose beacon endpoints are Beacon
+            // Addresses; the spec names no error, and committed document
+            // content that fails is INVALID_DID_DOCUMENT. The network is this
+            // DID's own.
+            let intermediate =
+                IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
+                    .map_err(not_conformant)?;
             // Then "Establish current_document": the placeholder replaced
             // with the DID by a simple string replacement.
             intermediate.into_initial(did)?
@@ -1838,9 +1864,9 @@ impl IntermediateDocument {
 
         // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
         // x1 sidecar) is structurally invalid as an initial document — surface a
-        // typed error, never panic on attacker-supplied sidecar data.
-        InitialDocument::from_json_value(json_data)
-            .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))
+        // typed error, never panic on attacker-supplied sidecar data. The
+        // detail names the fault, not only the wrapper's summary.
+        InitialDocument::from_json_value(json_data).map_err(not_conformant)
     }
 
     /// The inverse of [`IntermediateDocument::into_initial`]: every occurrence
@@ -2432,6 +2458,159 @@ mod tests {
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidDocument, got {other:?}"),
+        }
+    }
+
+    /// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
+    /// `genesis`, whatever its shape. `from_external_intermediate` parses the
+    /// document first, so it cannot mint over one that fails the structure
+    /// checks.
+    fn x1_did_over(genesis: &Value) -> Did {
+        DidComponents::new(
+            DidVersion::One,
+            Network::Regtest,
+            IdType::External(crate::jcs::hash(genesis).expect("the genesis document is I-JSON")),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an external id type encodes to a valid DID")
+    }
+
+    /// `genesis_with_placeholder_in_an_endpoint()` with one change.
+    fn genesis_with(change: fn(&mut Value)) -> Value {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        change(&mut genesis);
+        genesis
+    }
+
+    /// resolve.md:95: the Genesis Document, after the placeholder is
+    /// replaced, MUST be conformant to DID Core 1.1. The spec names no error
+    /// for one that is not; this resolver raises `INVALID_DID_DOCUMENT`, and
+    /// the detail names the fault, not the wrapper's summary. Each DID commits
+    /// to the broken document itself, so the hash check (resolve.md:81)
+    /// passes and the structure is what fails: before substitution for most
+    /// rows, after it for the empty `service` and the `id` that is not a
+    /// did:btcr2 identifier.
+    #[test]
+    fn resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document() {
+        let rows: [(&str, Value, &str); 7] = [
+            (
+                "no @context",
+                genesis_with(|g| {
+                    g.as_object_mut().expect("an object").remove("@context");
+                }),
+                "`@context` does not exist",
+            ),
+            (
+                "service is an object",
+                genesis_with(|g| g["service"] = g["service"][0].clone()),
+                "`service` was expected to be type `Array`",
+            ),
+            (
+                "verification method without id",
+                genesis_with(|g| {
+                    g["verificationMethod"][0]
+                        .as_object_mut()
+                        .expect("an object")
+                        .remove("id");
+                }),
+                "`id` does not exist",
+            ),
+            (
+                "empty service",
+                genesis_with(|g| g["service"] = json!([])),
+                "at least one beacon service",
+            ),
+            (
+                "id is not a did:btcr2 identifier",
+                genesis_with(|g| g["id"] = json!("https://example.com/x")),
+                "DID must start with `did:`",
+            ),
+            (
+                "controller is not DID syntax",
+                genesis_with(|g| g["controller"] = json!("alice")),
+                "controller `alice` does not conform to DID syntax",
+            ),
+            ("not an object", json!(5), "`id` does not exist"),
+        ];
+        for (name, genesis, word) in rows {
+            let did = x1_did_over(&genesis);
+            let result = resolve_genesis(&did, genesis);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+                panic!("{name}: expected InvalidDidDocument, got {result:?}");
+            };
+            assert!(
+                detail != "DID:BTCR2 error" && detail != "DID Encoding error",
+                "{name}: the detail is the wrapper's summary: {detail}"
+            );
+            assert!(detail.contains(word), "{name}: {detail}");
+        }
+    }
+
+    /// resolve.md:130 parses each beacon `serviceEndpoint` as a Beacon
+    /// Address and names no error for one that does not parse. On the
+    /// genesis path the endpoint is committed document content, as at :95,
+    /// so it is `INVALID_DID_DOCUMENT`, and the detail carries the address
+    /// error.
+    #[test]
+    fn resolve_external_reports_a_genesis_beacon_endpoint_that_is_not_a_beacon_address_as_invalid_did_document()
+     {
+        let rows: [(&str, Value, &[&str]); 2] = [
+            (
+                "not an address",
+                genesis_with(|g| {
+                    g["service"][0]["serviceEndpoint"] = json!("bitcoin:notanaddress")
+                }),
+                &["Bitcoin Address Parse error", "checksum"],
+            ),
+            (
+                "a mainnet address on a regtest DID",
+                genesis_with(|g| {
+                    g["service"][0]["serviceEndpoint"] =
+                        json!("bitcoin:1BoatSLRHtKNngkdXEeobR76b53LETtpyT")
+                }),
+                &[
+                    "Bitcoin Address Parse error",
+                    "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+                    "regtest",
+                ],
+            ),
+        ];
+        for (name, genesis, words) in rows {
+            let did = x1_did_over(&genesis);
+            let result = resolve_genesis(&did, genesis);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+                panic!("{name}: expected InvalidDidDocument, got {result:?}");
+            };
+            for word in words {
+                assert!(detail.contains(word), "{name}: {word} in {detail}");
+            }
+        }
+    }
+
+    /// resolve.md:81 before :95: a `genesisDocument` the DID did not commit to
+    /// is `INVALID_DID`, judged by its hash before anything reads its
+    /// structure, although each document below would also fail the
+    /// structure checks.
+    #[test]
+    fn resolve_external_judges_the_genesis_hash_before_its_structure() {
+        let intact = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&intact);
+        resolve_genesis(&did, intact).expect("the DID commits to the intact genesis document");
+
+        let broken = genesis_with(|g| {
+            g.as_object_mut().expect("an object").remove("@context");
+        });
+        assert!(
+            IntermediateDocument::from_json_value(broken.clone(), Network::Regtest).is_err(),
+            "the relayed document also fails the structure checks"
+        );
+        for (name, relayed) in [("not an object", json!(5)), ("no @context", broken)] {
+            let result = resolve_genesis(&did, relayed);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
+                panic!("{name}: expected InvalidDid, got {result:?}");
+            };
+            assert!(detail.contains("genesisDocument"), "{name}: {detail}");
         }
     }
 
