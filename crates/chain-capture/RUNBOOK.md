@@ -87,9 +87,11 @@ share one clock, so a session never bursts. A regtest session is unpaced; the
 indexer is your own container.
 
 An HTTP 429 (rate limited) answer is retried, up to **5 attempts** in all, after
-waiting 1, 2, 4 and 8 seconds. `Retry-After` is not read. The retry sits below
-the recorder, so a 429 body never lands in a fixture. Any other non-2xx answer
-and any network error are not retried; they fail the row as before.
+waiting 1, 2, 4 and 8 seconds. A 429 that carries `Retry-After` in seconds
+waits that long instead when it is longer, up to 60 seconds; a date or anything
+else in the header is ignored. The retry sits below the recorder, so a 429 body
+never lands in a fixture. Any other non-2xx answer and any network error are
+not retried; they fail the row as before.
 
 A session that is still rate limited after the last attempt fails the row with
 `HTTP 429 from <url> after 5 attempts` in its cause chain and writes nothing for
