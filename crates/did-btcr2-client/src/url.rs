@@ -57,9 +57,11 @@ pub fn network_base_url(network: &str) -> Option<&'static str> {
     }
 }
 
-/// Resolve the Esplora base URL. `esplora_url` wins verbatim (with any trailing
-/// slash trimmed); otherwise `network` maps to a confirmed URL; the default is
-/// `testnet`. An unrecognized `network` is a clean [`Error::UnknownNetwork`],
+/// Resolve the Esplora base URL. `esplora_url` wins, checked and normalized by
+/// [`did_btcr2::resolver::esplora_base_url`] (trailing slashes trimmed; a URL
+/// that is not an absolute http or https URI, or carries a query string, a
+/// fragment or user information, is [`Error::InvalidEsploraUrl`]); otherwise
+/// `network` maps to a confirmed URL; the default is `testnet`. An unrecognized `network` is a clean [`Error::UnknownNetwork`],
 /// not a silent fallback. `regtest` is a recognized network with no hosted
 /// Esplora endpoint: without an `--esplora-url` override it is a clean
 /// [`Error::NoDefaultEndpoint`] (never a testnet fallback, never `UnknownNetwork`).
@@ -67,13 +69,11 @@ pub fn resolve_base_url(
     network: Option<&str>,
     esplora_url: Option<String>,
 ) -> Result<String, Error> {
-    if let Some(mut url) = esplora_url {
-        // Consumers concatenate with a leading slash (`{base}/blocks/tip/height`),
-        // so a trailing slash here would yield a `//` in the path.
-        if url.ends_with('/') {
-            url.pop();
-        }
-        return Ok(url);
+    if let Some(url) = esplora_url {
+        // The core's rule, so the client never forms a request from a URL the
+        // resolver would refuse. Consumers concatenate with a leading slash
+        // (`{base}/blocks/tip/height`), and the rule drops trailing slashes.
+        return Ok(did_btcr2::resolver::esplora_base_url(&url)?);
     }
     let net = network.unwrap_or("testnet");
     if net == "regtest" {
@@ -120,6 +120,40 @@ mod tests {
             .unwrap(),
             "http://localhost:3000/api"
         );
+    }
+
+    /// An override request URIs cannot be formed from is refused, whatever
+    /// the network; http and https are accepted.
+    #[test]
+    fn an_unusable_esplora_url_is_refused() {
+        for url in [
+            "ftp://h/api",
+            "ws://h/api",
+            "http://h/api?x=1",
+            "http://h/api#x",
+            "http://u:p@h/api",
+            "/api",
+        ] {
+            for network in [Some("regtest"), Some("signet"), None] {
+                match resolve_base_url(network, Some(url.to_string())) {
+                    Err(Error::InvalidEsploraUrl(e)) => {
+                        assert!(e.to_string().contains(url), "{url}: {e}");
+                    }
+                    other => {
+                        panic!("{url} on {network:?}: expected InvalidEsploraUrl, got {other:?}")
+                    }
+                }
+            }
+        }
+        for (url, base) in [
+            ("http://h/api", "http://h/api"),
+            ("https://h/api/", "https://h/api"),
+        ] {
+            assert_eq!(
+                resolve_base_url(Some("regtest"), Some(url.to_string())).unwrap(),
+                base
+            );
+        }
     }
 
     #[test]

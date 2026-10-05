@@ -52,6 +52,15 @@ pub struct Client<T: BtcTransport> {
 impl<T: BtcTransport> Client<T> {
     /// Create a client against an explicit Esplora base URL, with the
     /// [`DEFAULT_REQUEST_BUDGET`].
+    ///
+    /// Infallible, because [`Client::create`] and [`Client::create_external`]
+    /// make no request and need no endpoint (regtest has no default one).
+    /// The URL is checked by [`did_btcr2::resolver::esplora_base_url`] before
+    /// any request is formed from it: [`Client::resolve`],
+    /// [`Client::build_update_tx`] and [`Client::broadcast`] fail with
+    /// [`Error::InvalidEsploraUrl`] on a URL that rule refuses, before any
+    /// transport call. [`Client::with_network`] and [`Client::for_did`] check
+    /// it at construction.
     pub fn new(base_url: String, transport: T) -> Self {
         Self {
             base_url,
@@ -76,6 +85,12 @@ impl<T: BtcTransport> Client<T> {
         self.request_budget
     }
 
+    /// The Esplora base URL, checked by the core's rule. Every request the
+    /// client forms starts from this, so none is built from an unchecked base.
+    fn checked_base_url(&self) -> Result<String, Error> {
+        Ok(did_btcr2::resolver::esplora_base_url(&self.base_url)?)
+    }
+
     /// Create a client by selecting the Esplora base URL from a network name,
     /// with an optional `--esplora-url` override (see
     /// [`resolve_base_url`](crate::resolve_base_url)).
@@ -94,8 +109,10 @@ impl<T: BtcTransport> Client<T> {
     /// (`did.components().network()`); `network_override` (the CLI's
     /// `--network`) may only confirm that network — a different name is
     /// [`Error::NetworkMismatch`], an unrecognized one [`Error::UnknownNetwork`].
-    /// An explicit `esplora_url` is used verbatim (trailing slash trimmed) and
-    /// is NOT checked against the DID: a URL does not name a chain. Without
+    /// An explicit `esplora_url` is checked by
+    /// [`did_btcr2::resolver::esplora_base_url`] ([`Error::InvalidEsploraUrl`]
+    /// when refused, trailing slashes trimmed) and is NOT checked against the
+    /// DID: a URL does not name a chain. Without
     /// one, a DID on regtest or a custom network is
     /// [`Error::NoDefaultEndpoint`].
     pub fn for_did(
@@ -114,7 +131,7 @@ impl<T: BtcTransport> Client<T> {
             });
         }
         if esplora_url.is_some() {
-            // `resolve_base_url` with no network only trims the URL; the
+            // `resolve_base_url` with no network only checks the URL; the
             // network default it would otherwise apply is never reached.
             return Ok(Self::new(resolve_base_url(None, esplora_url)?, transport));
         }
@@ -194,6 +211,7 @@ impl<T: BtcTransport> Client<T> {
         did: &Did,
         mut opts: ResolutionOptions,
     ) -> Result<ResolutionResult, Error> {
+        let base_url = self.checked_base_url()?;
         let mut budget = esplora::RequestBudget::new(self.request_budget);
         // Chain-tip GET, only when the caller did not pin one: a pinned tip is
         // what makes a capture's `confirmations` reproducible, and fetching a
@@ -202,12 +220,12 @@ impl<T: BtcTransport> Client<T> {
         if opts.chain_tip_height.is_none() {
             opts.chain_tip_height = Some(esplora::chain_tip_height(
                 &self.transport,
-                &self.base_url,
+                &base_url,
                 &mut budget,
             )?);
         }
         if opts.esplora_url.is_none() {
-            opts.esplora_url = Some(self.base_url.clone());
+            opts.esplora_url = Some(base_url);
         }
 
         // Drive the sans-I/O resolver FSM. The core returns the beacon requests
@@ -311,7 +329,8 @@ impl<T: BtcTransport> Client<T> {
         let spk = addr.script_pubkey();
         let change_addr = change.unwrap_or_else(|| addr.clone());
 
-        let utxos = funding::fetch_utxos(&self.transport, &self.base_url, &addr)?;
+        let base_url = self.checked_base_url()?;
+        let utxos = funding::fetch_utxos(&self.transport, &base_url, &addr)?;
         // Diagnostic-only rendering of the queried beacon address, threaded into
         // any NoSpendableUtxo raised below. The absolute-fee path reports the
         // address-wide confirmed total (from funding::select); the rate-fee path
@@ -424,7 +443,8 @@ impl<T: BtcTransport> Client<T> {
         // endpoint did not supply to compare against.
         let local = tx.as_tx().txid();
 
-        let req = http::Request::post(format!("{}/tx", self.base_url))
+        let base_url = self.checked_base_url()?;
+        let req = http::Request::post(format!("{base_url}/tx"))
             .body(hex_encode(&raw).into_bytes())
             .map_err(|e| TransportError::Io(std::io::Error::other(e.to_string())))?;
 
@@ -1247,8 +1267,8 @@ mod tests {
 
     /// Without a URL, a signet or testnet4 DID uses its hosted mempool.space
     /// endpoint and a regtest DID has none. An explicit URL is taken
-    /// verbatim (trailing slash trimmed) and is not checked against the DID,
-    /// because a URL does not name a chain.
+    /// (trailing slash trimmed) and is not checked against the DID, because a
+    /// URL does not name a chain.
     #[test]
     fn for_did_without_a_url_uses_the_hosted_endpoint_or_none() {
         let did = did_on(Network::Signet);
@@ -2850,6 +2870,101 @@ mod tests {
             1,
             "the broadcast was attempted before rejection"
         );
+    }
+
+    /// `Client::new` takes its base URL unchecked (creation needs none), so
+    /// every operation that forms a request checks it first: a URL the core's
+    /// rule refuses fails each one with `InvalidEsploraUrl` and no transport
+    /// call, and carries no specification code.
+    #[test]
+    fn an_unusable_base_url_is_refused_before_any_request() {
+        let good = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let (doc, did, vm_id) = created_doc(&good);
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+        let tx = good
+            .build_update_tx(
+                &doc,
+                doc.construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+                    .expect("a signed update constructs"),
+                1,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect("the announcement builds against a usable URL");
+
+        for url in [
+            "ftp://h/api",
+            "ws://h/api",
+            "http://h/api?x=1",
+            "http://h/api#x",
+            "http://u:p@h/api",
+            "/api",
+        ] {
+            let bad = Client::new(url.to_string(), FakeTransport::new("[]"));
+            let resolved = bad.resolve(&did, ResolutionOptions::default());
+            assert!(
+                matches!(resolved, Err(Error::InvalidEsploraUrl(_))),
+                "{url}: resolve: {:?}",
+                resolved.map(|_| ())
+            );
+            let built = bad.build_update_tx(
+                &doc,
+                doc.construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+                    .expect("a signed update constructs"),
+                1,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            );
+            assert!(
+                matches!(built, Err(Error::InvalidEsploraUrl(_))),
+                "{url}: build_update_tx: {:?}",
+                built.map(|_| ())
+            );
+            let sent = bad.broadcast(&tx);
+            let Err(err) = sent else {
+                panic!("{url}: broadcast succeeded");
+            };
+            assert!(matches!(err, Error::InvalidEsploraUrl(_)), "{url}: {err:?}");
+            assert_eq!(err.spec_code(), None);
+            assert_eq!(bad.transport.call_count(), 0, "{url}: no request is made");
+        }
+    }
+
+    /// The constructors that take an `--esplora-url` refuse an unusable one
+    /// at construction; http and https are accepted.
+    #[test]
+    fn constructors_refuse_an_unusable_esplora_url() {
+        let did = did_on(Network::Regtest);
+        for url in [
+            "ftp://h/api",
+            "ws://h/api",
+            "http://h/api?x=1",
+            "http://h/api#x",
+            "http://u:p@h/api",
+        ] {
+            let by_network =
+                Client::with_network("regtest", Some(url.to_string()), FakeTransport::new("[]"));
+            assert!(
+                matches!(by_network, Err(Error::InvalidEsploraUrl(_))),
+                "{url}: with_network"
+            );
+            let by_did =
+                Client::for_did(&did, None, Some(url.to_string()), FakeTransport::new("[]"));
+            assert!(
+                matches!(by_did, Err(Error::InvalidEsploraUrl(_))),
+                "{url}: for_did"
+            );
+        }
+        for url in ["http://h/api", "https://h/api"] {
+            let client =
+                Client::for_did(&did, None, Some(url.to_string()), FakeTransport::new("[]"))
+                    .expect("http and https are accepted");
+            assert_eq!(client.base_url, url);
+            Client::with_network("regtest", Some(url.to_string()), FakeTransport::new("[]"))
+                .expect("http and https are accepted");
+        }
     }
 
     #[test]

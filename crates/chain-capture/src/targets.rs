@@ -542,23 +542,27 @@ fn check_vector_id(id: &str) -> Result<(), TargetError> {
 /// runs against goes through ONE rule set: `mutinynet`, `signet` and `testnet4`
 /// resolve their hosted endpoints, while `regtest` has none and requires
 /// `--esplora-url`. There is deliberately no fallback — a fallback would
-/// silently capture a different chain than the operator named.
-/// The resolved URL is then checked for anything that must not be recorded (see
-/// [`reject_credential_in_endpoint`]).
+/// silently capture a different chain than the operator named. An override the
+/// client refuses (not an absolute http or https URI, or carrying a fragment)
+/// is [`TargetError::Endpoint`].
+///
+/// An override is first checked for anything that must not be recorded (see
+/// [`reject_credential_in_endpoint`]), before the client's rule, whose refusal
+/// would echo the URL, credential included.
 pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, TargetError> {
-    let url =
-        resolve_base_url(Some(network), override_url).map_err(|source| TargetError::Endpoint {
-            network: network.to_string(),
-            source,
-        })?;
-    reject_credential_in_endpoint(&url)?;
-    Ok(url)
+    if let Some(url) = &override_url {
+        reject_credential_in_endpoint(url)?;
+    }
+    resolve_base_url(Some(network), override_url).map_err(|source| TargetError::Endpoint {
+        network: network.to_string(),
+        source,
+    })
 }
 
 /// Refuse a base URL that carries a credential.
 ///
-/// `resolve_base_url` returns an operator's `--esplora-url` verbatim — only a
-/// trailing slash is trimmed — and both sessions RECORD that value: a capture
+/// `resolve_base_url` returns an operator's `--esplora-url` with only trailing
+/// slashes trimmed, and both sessions RECORD that value: a capture
 /// writes it into `endpoint` in a fixture this repository commits, and a minting
 /// session writes it there and into the state file. The fixture field's own
 /// documentation says no credential ever belongs in a committed fixture, and
@@ -2074,6 +2078,26 @@ mod tests {
                 .expect("an override resolves"),
             "http://localhost:3002"
         );
+    }
+
+    /// An override the client's URL rule refuses is an endpoint failure for
+    /// that chain, before any request.
+    #[test]
+    fn an_endpoint_the_client_refuses_is_an_endpoint_error() {
+        for url in ["ftp://h/api", "ws://h/api", "http://h/api#x", "/api"] {
+            let error = endpoint("regtest", Some(url.to_string()))
+                .expect_err("the client refuses this URL");
+            assert!(
+                matches!(
+                    &error,
+                    TargetError::Endpoint {
+                        network,
+                        source: did_btcr2_client::Error::InvalidEsploraUrl(_),
+                    } if network == "regtest"
+                ),
+                "`{url}`: got {error:?}"
+            );
+        }
     }
 
     #[test]
