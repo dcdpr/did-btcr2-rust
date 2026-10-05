@@ -87,6 +87,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: `json::check_member_names`, which refuses JSON text that
   repeats a member name inside an object and names where (an RFC 6901
   pointer), and its error `json::MemberNameError` (non-exhaustive).
+- `did-btcr2`: `Update::check_patch_operations`, which refuses a JSON Patch
+  whose operations are not all JSON objects.
 
 ### Changed
 
@@ -298,6 +300,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   update, sidecar data or a DID document is refused as not I-JSON
   (`UpdateError::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
   instead of panicking when it is hashed.
+- `did-btcr2`: an update whose JSON Patch carries an operation that is not a
+  JSON object is refused as `UpdateError::PatchOperationNotObject`
+  (`INVALID_DID_UPDATE`), naming its index. The JSON Patch parser also read
+  `["add", "/x", 1]` as an add, which RFC 6902 §3-§4 do not allow, so this
+  resolver applied a signed update that a resolver following the RFC refuses.
 - `did-btcr2` package: ships every fixture its tests read (the bip340-jcs-2025
   text vectors and a discovery-layout fixture were missing, so the packaged
   tests did not compile) and the licence and provenance notes of the vendored
