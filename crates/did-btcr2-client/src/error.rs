@@ -223,27 +223,38 @@ impl Error {
 }
 
 /// The specification error code of the first error in `err`'s source chain
-/// (starting with `err` itself) that carries one, or `None` when none does.
+/// (starting with `err` itself) whose type this function recognizes, or
+/// `None` when that error carries no code or no error is recognized. A
+/// recognized error without a code ends the walk, as `details()` does: its
+/// source is not consulted.
 ///
-/// Recognizes this crate's [`enum@Error`] and the core's spec-bearing errors
-/// (`Btcr2Error`, `document::Error`, `resolver::Error`, and an identifier
-/// parse error, which is an invalid DID or an unsupported method).
+/// Recognizes this crate's [`enum@Error`], the core's `Btcr2Error`,
+/// `document::Error`, `resolver::Error`, [`did_btcr2::UpdateError`], and an
+/// identifier parse error (an invalid DID or an unsupported method).
 pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<String> {
-    std::iter::successors(Some(err), |e| e.source()).find_map(|e| {
-        if let Some(e) = e.downcast_ref::<Error>() {
-            e.spec_code()
-        } else if let Some(e) = e.downcast_ref::<Btcr2Error>() {
-            code_of(&e.details()?)
-        } else if let Some(e) = e.downcast_ref::<did_btcr2::document::Error>() {
-            code_of(&e.details()?)
-        } else if let Some(e) = e.downcast_ref::<did_btcr2::resolver::Error>() {
-            code_of(&e.details()?)
-        } else if let Some(e) = e.downcast_ref::<did_btcr2::identifier::Error>() {
-            code_of(&identifier_details(e)?)
-        } else {
-            None
+    for e in std::iter::successors(Some(err), |e| e.source()) {
+        // `Some(details)` when this function recognizes the error's type
+        // (`details` is `None` when that error carries no code); `None` walks on.
+        let recognized: Option<Option<serde_json::Value>> =
+            if let Some(e) = e.downcast_ref::<Error>() {
+                Some(e.details())
+            } else if let Some(e) = e.downcast_ref::<Btcr2Error>() {
+                Some(e.details())
+            } else if let Some(e) = e.downcast_ref::<did_btcr2::document::Error>() {
+                Some(e.details())
+            } else if let Some(e) = e.downcast_ref::<did_btcr2::resolver::Error>() {
+                Some(e.details())
+            } else if let Some(e) = e.downcast_ref::<did_btcr2::UpdateError>() {
+                Some(e.details())
+            } else {
+                e.downcast_ref::<did_btcr2::identifier::Error>()
+                    .map(identifier_details)
+            };
+        if let Some(details) = recognized {
+            return details.as_ref().and_then(code_of);
         }
-    })
+    }
+    None
 }
 
 #[cfg(test)]
@@ -370,5 +381,79 @@ mod tests {
             spec_code_in_chain(&btcr2).as_deref(),
             Some("INVALID_DID_UPDATE")
         );
+    }
+
+    /// A document error that wraps an identifier parse error has no code of
+    /// its own, and the HTTP binding, which reads only the top-level
+    /// `details()`, answers 500 for it. The lookup must stop there rather
+    /// than report the wrapped parse error's `INVALID_DID`.
+    #[test]
+    fn chain_lookup_stops_at_a_recognized_error_without_a_code() {
+        let core = || {
+            Error::Core(did_btcr2::document::Error::DidEncoding(parse_error(
+                "did:btcr2:notbech32",
+            )))
+        };
+        assert_eq!(core().spec_code(), None);
+        assert_eq!(spec_code_in_chain(&Wrapper(core())), None);
+    }
+
+    /// A caller's error that wraps an update parse error as its source.
+    #[derive(Debug)]
+    struct UpdateWrapper(did_btcr2::UpdateError);
+
+    impl std::fmt::Display for UpdateWrapper {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the update was refused")
+        }
+    }
+
+    impl std::error::Error for UpdateWrapper {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn chain_lookup_reads_a_wrapped_update_error() {
+        let over_cap = UpdateWrapper(did_btcr2::UpdateError::TooManyPatchOperations {
+            count: 1001,
+            limit: 1000,
+        });
+        assert_eq!(
+            spec_code_in_chain(&over_cap).as_deref(),
+            Some("INVALID_DID_UPDATE")
+        );
+
+        // Both hashes decode (43 base64url `A`s are 32 zero bytes), the
+        // version is non-zero and the patch is empty, so the parser reaches the
+        // I-JSON check, which refuses 2^53 + 1 before it reads the proof.
+        let not_i_json = did_btcr2::Update::from_json_value(serde_json::json!({
+            "sourceHash": "A".repeat(43),
+            "targetHash": "A".repeat(43),
+            "targetVersionId": 2,
+            "patch": [],
+            "x": 9_007_199_254_740_993_u64,
+        }))
+        .expect_err("not I-JSON");
+        assert!(
+            matches!(not_i_json, did_btcr2::UpdateError::NotIJson(_)),
+            "{not_i_json}"
+        );
+        assert_eq!(
+            spec_code_in_chain(&UpdateWrapper(not_i_json)).as_deref(),
+            Some("INVALID_DID_UPDATE")
+        );
+    }
+
+    /// A pin, not a regression test: a JSON syntax failure carries no code,
+    /// and neither does the source it wraps, so this holds whether or not the
+    /// lookup stops at the first error it recognizes;
+    /// `chain_lookup_stops_at_a_recognized_error_without_a_code` tests that.
+    #[test]
+    fn chain_lookup_stops_at_an_update_error_without_a_code() {
+        let syntax = serde_json::from_str::<serde_json::Value>("{").expect_err("not JSON");
+        let wrapped = UpdateWrapper(did_btcr2::UpdateError::Json(syntax));
+        assert_eq!(spec_code_in_chain(&wrapped), None);
     }
 }
