@@ -7,7 +7,13 @@ use onlyerror::Error;
 use serde_json::Value;
 use std::{fs, num::NonZeroU64, path::Path};
 
+/// Why a signed update could not be read or was refused by the update
+/// parser. Re-exported as [`crate::UpdateError`].
+///
+/// Non-exhaustive: new refusals are added as the update rules follow the
+/// specification, so a match outside this crate needs a wildcard arm.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// I/O error
     Io(#[from] std::io::Error),
@@ -36,10 +42,11 @@ pub enum Error {
     NotIJson(crate::jcs::Error),
 }
 
-/// Direct callers of the update parser (library users, chain-capture) get the
-/// spec error code for an update this crate refuses to parse on a limit or
-/// because it is not I-JSON. Inside a sidecar the sidecar deserializer reports
-/// any malformed update, these included, as a sidecar that does not parse.
+/// Direct callers of the update parser (library users, and the
+/// `did-btcr2-client` error-code lookup the CLI prints) get the spec error
+/// code for an update this crate refuses to parse on a limit or because it is
+/// not I-JSON. Inside a sidecar the sidecar deserializer reports any malformed
+/// update, these included, as a sidecar that does not parse.
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
