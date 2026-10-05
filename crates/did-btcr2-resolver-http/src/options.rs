@@ -43,7 +43,7 @@
 //! which streams every key as written, because `serde_json::Value` collapses
 //! a repeat to its last occurrence before the binding could see it. A member
 //! repeated anywhere deeper in the body is rejected as well, through the
-//! core's `did_btcr2::json::check_member_names` over the body text: a parsed
+//! core's `did_btcr2::json::first_repeats` over the body text: a parsed
 //! value keeps only the last occurrence, so two sidecar texts that differ in
 //! an earlier one would hash and verify alike (RFC 8785 §3.1 and §5 require
 //! I-JSON, which has no repeated names, wherever JCS backs a signature). The
@@ -53,6 +53,14 @@
 //! or the sidecar not parse, `INVALID_OPTIONS`, as any malformed update in a
 //! sidecar does. The detail names the JSON Pointer of the repeat, cut from
 //! the front to 64 characters so the repeated name survives.
+//!
+//! A fault of the request wins over a repeat under `sidecar.genesisDocument`,
+//! whatever the order of the members (JSON object members are unordered,
+//! RFC 8259 §4). A repeat anywhere else is reported before any member is
+//! interpreted; a repeat under the genesis document only once every member
+//! has passed its checks. So a body that also carries a bad `versionId`, an
+//! unknown option, an unknown sidecar member, a declined option or a repeat
+//! elsewhere gets that answer, not `INVALID_DID_DOCUMENT`.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -333,9 +341,11 @@ pub struct BodyOptions {
 /// given more than once is rejected, as in the query form; the members are
 /// read in document order and checked before any is interpreted, so the
 /// detail names the duplicate whatever else the body carries. A member
-/// repeated deeper in the body is rejected too, before any member is
-/// interpreted: under `sidecar.genesisDocument` as `INVALID_DID_DOCUMENT`,
-/// anywhere else as `INVALID_OPTIONS` (see the module doc).
+/// repeated deeper in the body is rejected too. Outside
+/// `sidecar.genesisDocument` the repeat is `INVALID_OPTIONS`, reported before
+/// any member is interpreted. Under it the repeat is `INVALID_DID_DOCUMENT`,
+/// reported only after every member has passed its checks, so any other
+/// fault in the body is reported instead (see the module doc).
 pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     let mut opts = ResolutionOptions::default();
     let mut sidecar_updates = None;
@@ -365,30 +375,21 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
         )));
     }
     // Below the top level, `Value` has already collapsed a repeat, so the
-    // body text is walked again. The classification reads the full pointer;
-    // only the detail is shortened.
-    match did_btcr2::json::check_member_names(body) {
-        Ok(()) => {}
-        Err(did_btcr2::json::MemberNameError::Duplicate { pointer })
-            if pointer.starts_with("/sidecar/genesisDocument/") =>
-        {
-            return Err(OptionsError::InvalidGenesisDocument(
-                Btcr2Error::InvalidDidDocument(format!(
-                    "the sidecar genesis document is not I-JSON: the member name at `{}` is given more than once",
-                    shown_pointer(&pointer)
-                )),
-            ));
-        }
-        Err(did_btcr2::json::MemberNameError::Duplicate { pointer }) => {
-            return Err(invalid(format!(
-                "member `{}` is given more than once",
-                shown_pointer(&pointer)
-            )));
-        }
+    // body text is walked again. The first repeat outside the genesis
+    // document and the first inside it are found separately, so the answer
+    // does not depend on member order. An outside repeat is a fault of the
+    // request and is reported now; an inside one waits until every member
+    // has been checked, so a fault of the request wins over it. Only the
+    // detail is shortened.
+    let repeats = did_btcr2::json::first_repeats(body, &["sidecar", "genesisDocument"])
         // The `Body` parse above accepted the text, so a syntax error cannot
-        // occur; the arm also covers variants a later core adds (the enum is
-        // non-exhaustive). The error is not interpolated.
-        Err(_) => return Err(invalid("the request body is not valid JSON".to_string())),
+        // occur. The error is not interpolated.
+        .map_err(|_| invalid("the request body is not valid JSON".to_string()))?;
+    if let Some(pointer) = repeats.outside {
+        return Err(invalid(format!(
+            "member `{}` is given more than once",
+            shown_pointer(&pointer)
+        )));
     }
     for (key, value) in members {
         match key.as_str() {
@@ -501,6 +502,14 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     if opts.version_id.is_some() && opts.version_time.is_some() {
         return Err(invalid(
             "versionId and versionTime are mutually exclusive; supply at most one".to_string(),
+        ));
+    }
+    if let Some(pointer) = repeats.inside {
+        return Err(OptionsError::InvalidGenesisDocument(
+            Btcr2Error::InvalidDidDocument(format!(
+                "the sidecar genesis document is not I-JSON: the member name at `{}` is given more than once",
+                shown_pointer(&pointer)
+            )),
         ));
     }
     Ok(BodyOptions {
@@ -1139,6 +1148,112 @@ mod tests {
             matches!(unsupported, OptionsError::Unsupported(_)),
             "{unsupported:?}"
         );
+    }
+
+    /// A body carrying a repeat under `sidecar.genesisDocument`, with `top`
+    /// beside `sidecar` and `in_sidecar` beside the genesis document, in both
+    /// member orders: first as given, then with every member order reversed.
+    fn with_genesis_repeat(top: Option<&str>, in_sidecar: Option<&str>) -> [String; 2] {
+        const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
+        let object = |members: Vec<&str>| format!("{{{}}}", members.join(", "));
+        let forward = format!(
+            r#""sidecar": {}"#,
+            object(in_sidecar.into_iter().chain([GENESIS_REPEAT]).collect())
+        );
+        let reverse = format!(
+            r#""sidecar": {}"#,
+            object([GENESIS_REPEAT].into_iter().chain(in_sidecar).collect())
+        );
+        [
+            object(top.into_iter().chain([forward.as_str()]).collect()),
+            object([reverse.as_str()].into_iter().chain(top).collect()),
+        ]
+    }
+
+    /// Every fault of the request wins over a repeat under
+    /// `sidecar.genesisDocument`, in either member order: a repeat elsewhere,
+    /// a malformed option, an unknown option or sidecar member, a sidecar that
+    /// does not parse, the `versionId`/`versionTime` pair and a declined
+    /// option. With nothing else wrong the genesis repeat is
+    /// `INVALID_DID_DOCUMENT`, in either order.
+    #[test]
+    fn a_request_fault_wins_over_a_genesis_repeat_whatever_the_member_order() {
+        const INVALID_DID_DOCUMENT: &str = "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT";
+        for (top, in_sidecar, type_uri, names) in [
+            (
+                None,
+                Some(r#""updates": [{"a": 1, "a": 2}]"#),
+                INVALID_OPTIONS,
+                "member `/sidecar/updates/0/a` is given more than once",
+            ),
+            (
+                Some(r#""minConf": {"a": 1, "a": 2}"#),
+                None,
+                INVALID_OPTIONS,
+                "member `/minConf/a` is given more than once",
+            ),
+            (
+                Some(r#""versionId": 0"#),
+                None,
+                INVALID_OPTIONS,
+                "versionId must be a positive integer",
+            ),
+            (
+                Some(r#""versionld": 2"#),
+                None,
+                INVALID_OPTIONS,
+                "unknown resolution option `versionld`",
+            ),
+            (
+                None,
+                Some(r#""update": []"#),
+                INVALID_OPTIONS,
+                "unknown sidecar member `update`",
+            ),
+            (
+                None,
+                Some(r#""updates": 5"#),
+                INVALID_OPTIONS,
+                "sidecar does not parse",
+            ),
+            (
+                Some(r#""versionId": 1, "versionTime": "2026-01-01T00:00:00Z""#),
+                None,
+                INVALID_OPTIONS,
+                "mutually exclusive",
+            ),
+            (
+                Some(r#""noCache": true"#),
+                None,
+                FEATURE_NOT_SUPPORTED,
+                "noCache=true",
+            ),
+        ] {
+            for body in with_genesis_repeat(top, in_sidecar) {
+                assert_body_rejected(&body, type_uri, names);
+            }
+        }
+
+        for (top, in_sidecar) in [
+            (None, None),
+            (Some(r#""versionId": 2"#), Some(r#""updates": []"#)),
+        ] {
+            for body in with_genesis_repeat(top, in_sidecar) {
+                let err = parse_body_options(body.as_bytes()).expect_err(&body);
+                assert!(
+                    matches!(
+                        err,
+                        OptionsError::InvalidGenesisDocument(Btcr2Error::InvalidDidDocument(_))
+                    ),
+                    "{body}: {err:?}"
+                );
+                assert_body_rejected(
+                    &body,
+                    INVALID_DID_DOCUMENT,
+                    "`/sidecar/genesisDocument/id`",
+                );
+            }
+        }
     }
 
     #[test]

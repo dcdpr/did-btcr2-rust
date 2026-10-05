@@ -642,8 +642,9 @@ fn load_sidecar(
 /// Read a `--sidecar` file through the core's checked text entry point,
 /// [`SidecarData::from_json_str`]: a repeated member name, text that is not
 /// JSON and JSON that is not sidecar data are refused with the core's code,
-/// `INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument` and
-/// `INVALID_OPTIONS` otherwise. Bytes that are not UTF-8 are not JSON text
+/// `INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument` when nothing
+/// else is wrong with the file and `INVALID_OPTIONS` otherwise, whatever the
+/// order of its members. Bytes that are not UTF-8 are not JSON text
 /// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     let text = std::str::from_utf8(bytes).map_err(|e| {

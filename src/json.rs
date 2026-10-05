@@ -16,6 +16,12 @@
 //! with one member, which repeats nothing). Its depth is bounded by
 //! serde_json's recursion limit, the same limit a later parse of the text
 //! meets.
+//!
+//! [`check_member_names`] reports the first repeat in the text. A caller whose
+//! error depends on where a repeat sits uses [`first_repeats`], which reports
+//! the first repeat inside one subtree and the first outside it, so the
+//! answer does not depend on the order of an object's members (RFC 8259 §4:
+//! they are unordered).
 #![warn(clippy::unwrap_used)]
 
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -56,27 +62,98 @@ pub enum MemberNameError {
 /// parsed [`serde_json::Value`] has already kept only the last of repeated
 /// names, so the check cannot be made on it.
 pub fn check_member_names(text: &[u8]) -> Result<(), MemberNameError> {
-    let mut path = Vec::new();
-    let mut found = None;
-    let mut de = serde_json::Deserializer::from_slice(text);
-    Walk {
-        path: &mut path,
-        found: &mut found,
-    }
-    .deserialize(&mut de)
-    .and_then(|()| de.end())
-    .map_err(MemberNameError::Syntax)?;
-    match found {
+    // Every repeat is inside the subtree at the root, so `inside` is the
+    // first repeat in the text.
+    match first_repeats(text, &[])
+        .map_err(MemberNameError::Syntax)?
+        .inside
+    {
         Some(pointer) => Err(MemberNameError::Duplicate { pointer }),
         None => Ok(()),
     }
 }
 
-/// One step of the walk: the path from the root to the value being read, and
-/// the slot for the first repeat found anywhere in the text.
+/// The first repeated member name inside one subtree of a JSON text and the
+/// first outside it, as [`first_repeats`] reports them.
+///
+/// Non-exhaustive: more facts about the text may be reported, so a value is
+/// read through its fields, not built or destructured outside this crate.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FirstRepeats {
+    /// RFC 6901 JSON Pointer to the second occurrence of the first repeat
+    /// in document order inside the subtree, if any.
+    pub inside: Option<String>,
+    /// The same for the first repeat outside the subtree.
+    pub outside: Option<String>,
+}
+
+/// Find the first repeated member name inside the subtree at `subtree` and
+/// the first outside it.
+///
+/// `subtree` is the path to a value, one unescaped member name or decimal
+/// array index per segment: `&["sidecar", "genesisDocument"]` is the value
+/// at the pointer `/sidecar/genesisDocument`. A repeat is inside when the
+/// object that repeats the name is that value or lies within it, so the
+/// pointer of the repeat extends the subtree's pointer by at least one
+/// segment. A repeat of the subtree's own name, in the object that holds it,
+/// is outside. `&[]` is the root: every repeat is inside.
+///
+/// Recording one repeat of each kind makes the result independent of the
+/// order of members: a caller that judges a repeat by where it sits sees an
+/// outside repeat whether it comes before or after an inside one. Names are
+/// compared as in [`check_member_names`].
+///
+/// Text that is not JSON, or nests deeper than serde_json parses, is the
+/// parse error, also when it repeats a name before the fault.
+pub fn first_repeats(text: &[u8], subtree: &[&str]) -> Result<FirstRepeats, serde_json::Error> {
+    let mut path = Vec::new();
+    let mut found = FirstRepeats::default();
+    let mut de = serde_json::Deserializer::from_slice(text);
+    Walk {
+        path: &mut path,
+        subtree,
+        found: &mut found,
+    }
+    .deserialize(&mut de)
+    .and_then(|()| de.end())?;
+    Ok(found)
+}
+
+/// One step of the walk: the path from the root to the value being read, the
+/// subtree a repeat is judged against, and the slots for the first repeat
+/// inside and outside it.
 struct Walk<'a> {
     path: &'a mut Vec<String>,
-    found: &'a mut Option<String>,
+    subtree: &'a [&'a str],
+    found: &'a mut FirstRepeats,
+}
+
+impl Walk<'_> {
+    /// One level down: the same path, subtree and slots.
+    fn child(&mut self) -> Walk<'_> {
+        Walk {
+            path: &mut *self.path,
+            subtree: self.subtree,
+            found: &mut *self.found,
+        }
+    }
+
+    /// Record a repeat whose second occurrence is at `self.path`, if it is
+    /// the first of its kind. The path ends with the repeated name, so a
+    /// repeat inside the subtree has a path longer than the subtree's.
+    fn record_repeat(&mut self) {
+        let inside = self.path.len() > self.subtree.len()
+            && self.path.iter().zip(self.subtree).all(|(a, b)| a == b);
+        let slot = if inside {
+            &mut self.found.inside
+        } else {
+            &mut self.found.outside
+        };
+        if slot.is_none() {
+            *slot = Some(pointer(self.path));
+        }
+    }
 }
 
 impl<'de> DeserializeSeed<'de> for Walk<'_> {
@@ -118,15 +195,12 @@ impl<'de> Visitor<'de> for Walk<'_> {
         Ok(())
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
         // Read every element: a repeat can sit in the last one, and serde_json
         // expects the closing bracket once this returns.
         let mut index = 0usize;
         self.path.push(index.to_string());
-        while let Some(()) = seq.next_element_seed(Walk {
-            path: &mut *self.path,
-            found: &mut *self.found,
-        })? {
+        while let Some(()) = seq.next_element_seed(self.child())? {
             index += 1;
             if let Some(last) = self.path.last_mut() {
                 *last = index.to_string();
@@ -136,21 +210,19 @@ impl<'de> Visitor<'de> for Walk<'_> {
         Ok(())
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
         // The key arrives unescaped, so an escaped spelling of a name is the
         // name. The walk goes on past a repeat, so text that turns out not to
-        // be JSON is reported as such.
+        // be JSON is reported as such, and a later repeat of the other kind
+        // is still found.
         let mut seen = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
             let repeated = !seen.insert(key.clone());
             self.path.push(key);
-            if repeated && self.found.is_none() {
-                *self.found = Some(pointer(self.path));
+            if repeated {
+                self.record_repeat();
             }
-            map.next_value_seed(Walk {
-                path: &mut *self.path,
-                found: &mut *self.found,
-            })?;
+            map.next_value_seed(self.child())?;
             self.path.pop();
         }
         Ok(())
@@ -205,6 +277,88 @@ mod tests {
                 .to_string();
             assert!(message.contains(&format!("`{expected}`")), "{message}");
         }
+    }
+
+    /// `first_repeats` reports the first repeat inside the subtree and the
+    /// first outside it, whichever comes first in the text: the same members
+    /// in either order give the same answer. A repeat of the subtree's own
+    /// name is outside it; a repeat in an array element under it is inside.
+    #[test]
+    fn first_repeats_splits_by_subtree_whatever_the_member_order() {
+        const GENESIS: &[&str] = &["sidecar", "genesisDocument"];
+        let both = |inside: &str, outside: &str| FirstRepeats {
+            inside: Some(inside.to_owned()),
+            outside: Some(outside.to_owned()),
+        };
+        for (text, expected) in [
+            (
+                r#"{"sidecar":{"updates":[{"a":1,"a":2}],"genesisDocument":{"id":"x","id":"y"}}}"#,
+                both("/sidecar/genesisDocument/id", "/sidecar/updates/0/a"),
+            ),
+            (
+                r#"{"sidecar":{"genesisDocument":{"id":"x","id":"y"},"updates":[{"a":1,"a":2}]}}"#,
+                both("/sidecar/genesisDocument/id", "/sidecar/updates/0/a"),
+            ),
+            (
+                r#"{"sidecar":{"genesisDocument":{"s":[{"k":1,"k":2}]}},"v":{"b":1,"b":2}}"#,
+                both("/sidecar/genesisDocument/s/0/k", "/v/b"),
+            ),
+            (
+                r#"{"sidecar":{"genesisDocument":{"id":"x","id":"y"}}}"#,
+                FirstRepeats {
+                    inside: Some("/sidecar/genesisDocument/id".to_owned()),
+                    outside: None,
+                },
+            ),
+            (
+                r#"{"sidecar":{"genesisDocument":{},"genesisDocument":{}}}"#,
+                FirstRepeats {
+                    inside: None,
+                    outside: Some("/sidecar/genesisDocument".to_owned()),
+                },
+            ),
+            (
+                // A sibling whose name extends the subtree's last segment is
+                // not inside it.
+                r#"{"sidecar":{"genesisDocumentX":{"id":1,"id":2}}}"#,
+                FirstRepeats {
+                    inside: None,
+                    outside: Some("/sidecar/genesisDocumentX/id".to_owned()),
+                },
+            ),
+            (
+                // Two repeats of each kind: the first of each is kept.
+                r#"{"sidecar":{"genesisDocument":{"a":1,"a":2,"b":1,"b":2}},"x":1,"x":2,"y":1,"y":2}"#,
+                both("/sidecar/genesisDocument/a", "/x"),
+            ),
+            (
+                r#"{"sidecar":{"genesisDocument":{"a":1}}}"#,
+                FirstRepeats::default(),
+            ),
+        ] {
+            assert_eq!(
+                first_repeats(text.as_bytes(), GENESIS).expect(text),
+                expected,
+                "{text}"
+            );
+        }
+
+        // An array index is a segment, and the root holds every repeat.
+        assert_eq!(
+            first_repeats(br#"[{"a":1},{"a":1,"a":2}]"#, &["1"]).expect("JSON"),
+            FirstRepeats {
+                inside: Some("/1/a".to_owned()),
+                outside: None,
+            }
+        );
+        assert_eq!(
+            first_repeats(br#"{"a":1,"b":{"c":1,"c":2},"a":2}"#, &[]).expect("JSON"),
+            FirstRepeats {
+                inside: Some("/b/c".to_owned()),
+                outside: None,
+            }
+        );
+        assert!(first_repeats(br#"{"a":1,"a":2"#, GENESIS).is_err());
     }
 
     /// RFC 6901 §3: `~` is written `~0` and `/` is written `~1` in a pointer
