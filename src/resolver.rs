@@ -1018,16 +1018,9 @@ fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, 
 /// The URL is required: the resolver has no default endpoint, because the
 /// right one depends on the DID's network and a silent fallback to one chain
 /// would resolve a DID on another chain to its genesis document with no error.
-/// It must be an absolute URI with a host and the http or https scheme
-/// (matched case-insensitively), and carry no query string (a query would end
-/// up in the middle of every request path), no fragment (everything after it
-/// would be cut from every request path) and no user information (a
-/// credential would be copied into every request URI a driver logs or
-/// records). A trailing slash is dropped so `{base}/address/...` never
-/// contains `//`.
+/// The URL itself is checked by [`esplora_base_url`]; a refusal is
+/// `INVALID_OPTIONS`.
 fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
-    use esploda::http::uri::Scheme;
-
     let Some(url) = esplora_url else {
         return Err(Btcr2Error::InvalidOptions(
             "esplora_url is required: the resolver builds every beacon request from it and \
@@ -1035,37 +1028,103 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
                 .into(),
         ));
     };
+    esplora_base_url(url).map_err(|e| Btcr2Error::InvalidOptions(format!("esplora_url {e}")))
+}
+
+/// Why an Esplora base URL was refused by [`esplora_base_url`].
+#[derive(Debug, Clone, PartialEq, Eq, onlyerror::Error)]
+#[non_exhaustive]
+pub enum EsploraUrlError {
+    /// The URL does not parse as a URI.
+    #[error("`{url}` is not a valid URI: {reason}")]
+    NotAUri {
+        /// The URL as given.
+        url: String,
+        /// The parser's reason.
+        reason: String,
+    },
+
+    /// The URL has no scheme or no host.
+    #[error("`{url}` must be an absolute URI with a scheme and a host")]
+    NotAbsolute {
+        /// The URL as given.
+        url: String,
+    },
+
+    /// The scheme is neither http nor https.
+    #[error("`{url}` must use the http or https scheme")]
+    Scheme {
+        /// The URL as given.
+        url: String,
+    },
+
+    /// The URL carries a query string.
+    #[error("`{url}` must not carry a query string")]
+    Query {
+        /// The URL as given.
+        url: String,
+    },
+
+    /// The URL carries a fragment.
+    #[error("`{url}` must not carry a fragment")]
+    Fragment {
+        /// The URL as given.
+        url: String,
+    },
+
+    /// The URL carries user information.
+    #[error("`{url}` must not carry user information")]
+    UserInfo {
+        /// The URL as given.
+        url: String,
+    },
+}
+
+/// Check an Esplora base URL and return it normalized, the one rule every
+/// consumer of such a URL in this workspace applies.
+///
+/// The URL must be an absolute URI with a host and the http or https scheme
+/// (matched case-insensitively), and carry no query string (a query would end
+/// up in the middle of every request path), no fragment (everything after it
+/// would be cut from every request path) and no user information (a
+/// credential would be copied into every request URI a driver logs or
+/// records). Trailing slashes are dropped so `{base}/address/...` never
+/// contains `//`.
+pub fn esplora_base_url(url: &str) -> Result<String, EsploraUrlError> {
+    use esploda::http::uri::Scheme;
+
     let base = url.trim_end_matches('/');
-    let uri: esploda::http::Uri = base.parse().map_err(|e| {
-        Btcr2Error::InvalidOptions(format!("esplora_url `{url}` is not a valid URI: {e}"))
+    let uri: esploda::http::Uri = base.parse().map_err(|e| EsploraUrlError::NotAUri {
+        url: url.to_owned(),
+        reason: format!("{e}"),
     })?;
     if uri.scheme().is_none() || uri.authority().is_none() {
-        return Err(Btcr2Error::InvalidOptions(format!(
-            "esplora_url `{url}` must be an absolute URI with a scheme and a host"
-        )));
+        return Err(EsploraUrlError::NotAbsolute {
+            url: url.to_owned(),
+        });
     }
     if uri.scheme() != Some(&Scheme::HTTP) && uri.scheme() != Some(&Scheme::HTTPS) {
-        return Err(Btcr2Error::InvalidOptions(format!(
-            "esplora_url `{url}` must use the http or https scheme"
-        )));
+        return Err(EsploraUrlError::Scheme {
+            url: url.to_owned(),
+        });
     }
     if uri.query().is_some() {
-        return Err(Btcr2Error::InvalidOptions(format!(
-            "esplora_url `{url}` must not carry a query string"
-        )));
+        return Err(EsploraUrlError::Query {
+            url: url.to_owned(),
+        });
     }
     // `Uri` drops a fragment without a trace, so it is looked for in the
     // string: `{base}/address/...` would parse back to the bare base and
     // every request would go to the same URL.
     if url.contains('#') {
-        return Err(Btcr2Error::InvalidOptions(format!(
-            "esplora_url `{url}` must not carry a fragment"
-        )));
+        return Err(EsploraUrlError::Fragment {
+            url: url.to_owned(),
+        });
     }
     if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
-        return Err(Btcr2Error::InvalidOptions(format!(
-            "esplora_url `{url}` must not carry user information"
-        )));
+        return Err(EsploraUrlError::UserInfo {
+            url: url.to_owned(),
+        });
     }
     Ok(base.to_owned())
 }
@@ -5316,6 +5375,63 @@ mod tests {
             detail.contains("esplora_url is required"),
             "the detail names the missing option: {detail}"
         );
+    }
+
+    /// The URL rule on its own: each refusal is its own variant, and http,
+    /// https, an uppercase scheme and a trailing slash are accepted, the
+    /// slash dropped.
+    #[test]
+    fn esplora_base_url_names_each_refusal() {
+        let not_a_uri = |url: &str| {
+            matches!(
+                esplora_base_url(url),
+                Err(EsploraUrlError::NotAUri { url: u, .. }) if u == url
+            )
+        };
+        assert!(not_a_uri("http://bad host/api"));
+        for (url, expected) in [
+            ("/api", EsploraUrlError::NotAbsolute { url: "/api".into() }),
+            (
+                "ftp://h/api",
+                EsploraUrlError::Scheme {
+                    url: "ftp://h/api".into(),
+                },
+            ),
+            (
+                "ws://h/api",
+                EsploraUrlError::Scheme {
+                    url: "ws://h/api".into(),
+                },
+            ),
+            (
+                "http://h/api?x=1",
+                EsploraUrlError::Query {
+                    url: "http://h/api?x=1".into(),
+                },
+            ),
+            (
+                "http://h/api#x",
+                EsploraUrlError::Fragment {
+                    url: "http://h/api#x".into(),
+                },
+            ),
+            (
+                "http://u:p@h/api",
+                EsploraUrlError::UserInfo {
+                    url: "http://u:p@h/api".into(),
+                },
+            ),
+        ] {
+            assert_eq!(esplora_base_url(url), Err(expected), "{url}");
+        }
+        for (url, base) in [
+            ("http://h/api", "http://h/api"),
+            ("https://h/api", "https://h/api"),
+            ("HTTPS://h/api", "HTTPS://h/api"),
+            ("http://h/api/", "http://h/api"),
+        ] {
+            assert_eq!(esplora_base_url(url).as_deref(), Ok(base), "{url}");
+        }
     }
 
     /// An `esplora_url` the request URIs cannot be formed from is

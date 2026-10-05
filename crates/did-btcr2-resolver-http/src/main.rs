@@ -128,8 +128,11 @@ impl OnlyArgs for Args {
 }
 
 /// `<network>=<url>` entries -> a map keyed by network name. A malformed,
-/// unknown-network, duplicated or URL-less entry is a typed error naming the
-/// flag, so a typo cannot silently resolve against the wrong backend.
+/// unknown-network, duplicated or URL-less entry, or a URL the core's
+/// `esplora_base_url` refuses (not an absolute http or https URI, or carrying
+/// a query string, a fragment or user information), is a typed error naming
+/// the flag, so a typo cannot silently resolve against the wrong backend. The
+/// stored URL is the normalized one.
 fn parse_overrides(entries: Vec<String>) -> Result<HashMap<String, String>, CliError> {
     let mut overrides = HashMap::new();
     for entry in entries {
@@ -149,10 +152,9 @@ fn parse_overrides(entries: Vec<String>) -> Result<HashMap<String, String>, CliE
                 "--esplora-url: empty URL for `{network}`"
             )));
         }
-        if overrides
-            .insert(network.to_string(), url.to_string())
-            .is_some()
-        {
+        let url = did_btcr2::resolver::esplora_base_url(url)
+            .map_err(|e| CliError::MissingRequired(format!("--esplora-url: {e}")))?;
+        if overrides.insert(network.to_string(), url).is_some() {
             return Err(CliError::MissingRequired(format!(
                 "--esplora-url: network `{network}` given more than once"
             )));
@@ -348,6 +350,38 @@ mod tests {
         assert!(
             matches!(error, CliError::MissingRequired(ref m) if m.contains("empty")),
             "{error:?}"
+        );
+    }
+
+    /// A URL request URIs cannot be formed from is refused at startup, naming
+    /// the flag and the URL, never per request; a trailing slash is dropped.
+    #[test]
+    fn esplora_url_with_a_non_http_scheme_is_rejected() {
+        for url in [
+            "ftp://h",
+            "ws://h/api",
+            "http://h/api?x=1",
+            "http://h/api#x",
+            "http://u:p@h/api",
+            "/api",
+        ] {
+            let entry = format!("regtest={url}");
+            let error = Args::parse(args_from_strings(&["--esplora-url", &entry]))
+                .expect_err("an unusable URL is refused");
+            assert!(
+                matches!(error, CliError::MissingRequired(ref m)
+                    if m.contains("--esplora-url") && m.contains(url)),
+                "{url}: {error:?}"
+            );
+        }
+        let parsed = Args::parse(args_from_strings(&[
+            "--esplora-url",
+            "regtest=https://h/api/",
+        ]))
+        .expect("https is accepted");
+        assert_eq!(
+            parsed.esplora_urls.get("regtest").map(String::as_str),
+            Some("https://h/api")
         );
     }
 
