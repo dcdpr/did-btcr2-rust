@@ -37,7 +37,7 @@ pub const FULL: &str = "application/did-resolution";
 
 /// The bare-document representation: DID Core 1.1 registers `application/did`
 /// only (the 1.0 types `application/did+json` and `application/did+ld+json`
-/// were withdrawn), and did-btcr2 data-structures.md:366 requires it.
+/// were withdrawn), and did-btcr2 data-structures.md:373 requires it.
 pub const BARE: [&str; 1] = ["application/did"];
 
 /// How specifically a media range names a supported type: an exact name over

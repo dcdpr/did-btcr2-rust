@@ -47,7 +47,7 @@ const DID_PLACEHOLDER: &str = "did:btcr2:_";
 mod version_id_serde {
     //! Custom serde for `NonZeroU64` ↔ ASCII string.
     //!
-    //! Spec: did-btcr2/src/data-structures.md:395 — versionId is an
+    //! Spec: did-btcr2/src/data-structures.md:402 — versionId is an
     //! "ASCII string representation of the version".
     //!
     //! Pattern: matches the `Sha256Hash` manual-serde precedent for
@@ -502,7 +502,7 @@ where
         // an absent field defaults to false for initial documents (which
         // never carry it); the deactivate JSON Patch flips it to true via the
         // normal apply_update re-parse path — no special case here. A present
-        // field MUST be a JSON boolean (data-structures.md:393): a
+        // field MUST be a JSON boolean (data-structures.md:400): a
         // present-but-non-boolean value (e.g. `"true"`, `1`, `null`) is rejected
         // rather than silently coerced to false (active), which would let a
         // crafted `deactivated` mask a deactivated DID as active.
@@ -753,9 +753,9 @@ pub struct ResolutionMetadata {
 /// `didDocumentMetadata` per adrs/0004-did-document-metadata-shape.md
 /// UNION resolution:
 /// - `version_id`: REQUIRED per resolve.md:54-55 and
-///   data-structures.md:395. Always emitted.
+///   data-structures.md:402. Always emitted.
 /// - `confirmations`: REQUIRED per resolve.md:56 and
-///   data-structures.md:392. `0` when the tip is known and no update was
+///   data-structures.md:399. `0` when the tip is known and no update was
 ///   applied (the spec's starting value); `None` only when the caller did
 ///   not supply `chain_tip_height` (fail-closed).
 /// - `deactivated`: REQUIRED per both sources.
@@ -763,7 +763,7 @@ pub struct ResolutionMetadata {
 ///   Always emitted as a UNION.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
-    /// Spec wire shape: ASCII string per data-structures.md:395.
+    /// Spec wire shape: ASCII string per data-structures.md:402.
     /// Custom serde — `5` (number) would silently break interop.
     #[serde(rename = "versionId", with = "version_id_serde")]
     pub version_id: std::num::NonZeroU64,
@@ -800,7 +800,7 @@ where
         .collect()
 }
 
-/// Spec-form sidecar data per did-btcr2/src/data-structures.md:258-269
+/// Spec-form sidecar data per did-btcr2/src/data-structures.md:265-276
 /// (§sidecar-data). Keyed by JSON Document Hash, NOT by Txid.
 ///
 /// The hot-path lookup is `update_lookup_table.get(&signal_bytes)`; the table
@@ -3833,7 +3833,7 @@ mod tests {
     }
 
     /// Sidecar data is a JSON object of optional properties
-    /// (did-btcr2/src/data-structures.md:260). The derived wire type would also
+    /// (did-btcr2/src/data-structures.md:267). The derived wire type would also
     /// read its members positionally from an array, so `[]` was an empty
     /// sidecar and `[null, [u]]` one carrying `u`; every serde path refuses an
     /// array.
@@ -4026,7 +4026,7 @@ mod tests {
     /// through serde_json::to_string AND the RFC 8785 canonicalizer as the spec ASCII
     /// string form (`"5"`), NOT as a JSON number (`5`).
     ///
-    /// Spec: did-btcr2/src/data-structures.md:395.
+    /// Spec: did-btcr2/src/data-structures.md:402.
     ///
     /// This test pins the contract that the version_id_serde module emits a
     /// JSON string. A regression where the custom serde is replaced with a
@@ -6145,7 +6145,7 @@ mod tests {
     }
 
     /// the `deactivated` parse boundary distinguishes three cases on
-    /// subject-controlled JSON (data-structures.md:393 — `deactivated` is a
+    /// subject-controlled JSON (data-structures.md:400 — `deactivated` is a
     /// REQUIRED boolean):
     ///   - absent  -> defaults to `false` (legitimate for initial documents,
     ///     which never carry the field),
@@ -6306,7 +6306,7 @@ mod tests {
         );
     }
 
-    /// data-structures.md:238 — proofValue is a base58-btc multibase string
+    /// data-structures.md:245 — proofValue is a base58-btc multibase string
     /// (leading `z`) whose decoded body is exactly the 64-byte Schnorr signature.
     #[test]
     fn proof_value_is_base58btc_64_bytes() {
@@ -6332,7 +6332,7 @@ mod tests {
         );
     }
 
-    /// data-structures.md:149 — `targetVersionId` must be one more than the
+    /// data-structures.md:156 — `targetVersionId` must be one more than the
     /// current versionId. Construction-time enforcement is intentionally
     /// deferred to the resolver round-trip (the round-trip is the guard): an
     /// update built with targetVersionId 1 still produces a valid signed

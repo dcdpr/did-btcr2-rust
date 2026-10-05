@@ -18,15 +18,15 @@ coverage status:
 
 ## Spec pin and known gaps
 
-Triaged against did-btcr2 `7d135124`. Two requirements that commit adds are not
+Triaged against did-btcr2 `5737df39`. Two requirements added at `7d135124` are not
 implemented yet; both wait on the re-recorded test-suite vectors, whose updates predate
 them:
 
 - did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the
-  DID (data-structures.md:213, checked at resolve.md:245). Listed as a Gap below.
+  DID (data-structures.md:220, checked at resolve.md:245). Listed as a Gap below.
 - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that
   contains the Beacon Signal of the last applied update (resolve.md:61,
-  data-structures.md:394). The resolver does not emit `updated` yet; the line carries no
+  data-structures.md:401). The resolver does not emit `updated` yet; the line carries no
   RFC 2119 keyword, so it has no row.
 
 ## Requirement Matrix

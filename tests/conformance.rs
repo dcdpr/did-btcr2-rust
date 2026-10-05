@@ -1190,7 +1190,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 
 /// The did-btcr2 commit the matrix was triaged against; the parent repository's
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
-const SPEC_PIN: &str = "7d135124";
+const SPEC_PIN: &str = "5737df39";
 
 /// Render the curated table into the `CONFORMANCE.md` markdown document: a
 /// status matrix, a gap list, and the self-check scope note.
@@ -1239,16 +1239,16 @@ fn render_matrix() -> String {
     // crate does not implement yet.
     out.push_str("## Spec pin and known gaps\n\n");
     out.push_str(&format!(
-        "Triaged against did-btcr2 `{SPEC_PIN}`. Two requirements that commit adds are not\n\
+        "Triaged against did-btcr2 `{SPEC_PIN}`. Two requirements added at `7d135124` are not\n\
          implemented yet; both wait on the re-recorded test-suite vectors, whose updates predate\n\
          them:\n\n"
     ));
     out.push_str(
         "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
-         DID (data-structures.md:213, checked at resolve.md:245). Listed as a Gap below.\n\
+         DID (data-structures.md:220, checked at resolve.md:245). Listed as a Gap below.\n\
          - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
          contains the Beacon Signal of the last applied update (resolve.md:61,\n  \
-         data-structures.md:394). The resolver does not emit `updated` yet; the line carries no\n  \
+         data-structures.md:401). The resolver does not emit `updated` yet; the line carries no\n  \
          RFC 2119 keyword, so it has no row.\n\n",
     );
 
