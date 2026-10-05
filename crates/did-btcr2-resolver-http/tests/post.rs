@@ -529,6 +529,61 @@ fn post_repeated_member_names_are_refused_where_they_sit() {
     }
 }
 
+/// A fault of the request wins over a repeat under `sidecar.genesisDocument`,
+/// whatever the order of the members (RFC 8259 §4: object members are
+/// unordered). A repeat elsewhere, a bad `versionId` or an unknown option
+/// beside a genesis repeat is 400 `INVALID_OPTIONS`, with the members in
+/// either order; the genesis repeat alone is still 500
+/// `INVALID_DID_DOCUMENT`.
+#[test]
+fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
+    const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
+    for (forward, reverse, status, type_uri, detail_substring) in [
+        (
+            format!(r#"{{"sidecar": {{"updates": [{{"a": 1, "a": 2}}], {GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": [{{"a": 1, "a": 2}}]}}}}"#),
+            400,
+            INVALID_OPTIONS,
+            "`/sidecar/updates/0/a`",
+        ),
+        (
+            format!(r#"{{"versionId": 0, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionId": 0}}"#),
+            400,
+            INVALID_OPTIONS,
+            "versionId must be a positive integer",
+        ),
+        (
+            format!(r#"{{"versionld": 2, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionld": 2}}"#),
+            400,
+            INVALID_OPTIONS,
+            "unknown resolution option `versionld`",
+        ),
+        (
+            format!(r#"{{"versionId": 1, "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": 1}}"#),
+            500,
+            INVALID_DID_DOCUMENT,
+            "`/sidecar/genesisDocument/id`",
+        ),
+    ] {
+        for payload in [forward, reverse] {
+            let resp = handle(
+                &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+                &Untouchable,
+            );
+            assert_eq!(resp.status, status, "{payload}");
+            assert_error_result(&resp, type_uri);
+            let detail = error_detail(&resp);
+            assert!(
+                detail.contains(detail_substring),
+                "{payload}: {detail} lacks {detail_substring}"
+            );
+        }
+    }
+}
+
 /// `sidecar` belongs in a POST body; in a GET query string it is an unknown
 /// option, 400 `INVALID_OPTIONS`, before the resolver.
 #[test]
