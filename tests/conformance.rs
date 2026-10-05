@@ -1072,7 +1072,9 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "a did controller must not announce a [btcr2 signed update] if it cannot resolve",
         status: Status::NotApplicable(
             "a DID-controller operating rule: the library cannot see what a controller announced \
-             earlier",
+             earlier; the CLI refuses to announce while its `--sidecar` holds an update for a \
+             later version than a fresh resolution returns, naming that update's \
+             targetVersionId and hash (did-btcr2-cli)",
         ),
     },
     ConformanceRow {

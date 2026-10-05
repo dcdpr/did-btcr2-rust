@@ -1041,6 +1041,20 @@ impl SidecarData {
         self.updates.push(update);
         self.rebuild_lookup_table();
     }
+
+    /// The highest `targetVersionId` among this sidecar's updates, paired
+    /// with the JSON Document Hash ([`Update::json_document_hash`]) of the
+    /// update that carries it, or `None` when the sidecar holds no update.
+    /// When several updates share that `targetVersionId`, the last of them in
+    /// `updates` order. A DID controller MUST NOT announce while a fresh
+    /// resolution returns a `versionId` below this `targetVersionId`
+    /// (did-btcr2/src/operations/update.md:63).
+    pub fn highest_announced_update(&self) -> Option<(NonZeroU64, Sha256Hash)> {
+        self.updates
+            .iter()
+            .max_by_key(|u| u.target_version_id)
+            .map(|u| (u.target_version_id, u.json_document_hash()))
+    }
 }
 
 impl DocumentFields<Did> {
@@ -3747,6 +3761,55 @@ mod tests {
         let u1 = Update::from_json_value(updates[0].clone()).expect("update 0 parses");
         let u2 = Update::from_json_value(updates[1].clone()).expect("update 1 parses");
         (u1, u2)
+    }
+
+    /// `highest_announced_update` gives the largest `targetVersionId` and the
+    /// JSON Document Hash of the update carrying it, whatever the order of
+    /// `updates`; on a tie it names the last such update; with no update it
+    /// gives `None`.
+    #[test]
+    fn highest_announced_update_names_the_largest_target_and_its_hash() {
+        assert!(
+            SidecarData::new(None, vec![], None, None)
+                .highest_announced_update()
+                .is_none(),
+            "a sidecar with no update announced nothing"
+        );
+
+        let (u1, u2) = two_fixture_updates();
+        let three = NonZeroU64::new(3).expect("3 is non-zero");
+        assert_eq!(u1.target_version_id.get(), 2, "fixture update 0 targets 2");
+        assert_eq!(u2.target_version_id, three, "fixture update 1 targets 3");
+
+        for (label, updates) in [
+            ("in order", vec![u1.clone(), u2.clone()]),
+            ("reversed", vec![u2.clone(), u1.clone()]),
+        ] {
+            let got = SidecarData::new(None, updates, None, None)
+                .highest_announced_update()
+                .unwrap_or_else(|| panic!("{label}: two updates give Some"));
+            assert_eq!(got.0, three, "{label}: the largest targetVersionId");
+            assert_eq!(
+                got.1,
+                u2.json_document_hash(),
+                "{label}: the hash of the update carrying it"
+            );
+        }
+
+        // A second update for targetVersionId 3 with another patch, so another
+        // hash: the later one in `updates` is named.
+        let mut v = u2.json.clone();
+        v["patch"] = json!([]);
+        let u2b = Update::from_json_value(v).expect("the same update with an empty patch parses");
+        assert_ne!(
+            u2b.json_document_hash(),
+            u2.json_document_hash(),
+            "a different patch gives a different hash"
+        );
+        let got = SidecarData::new(None, vec![u1, u2, u2b.clone()], None, None)
+            .highest_announced_update()
+            .expect("three updates give Some");
+        assert_eq!(got, (three, u2b.json_document_hash()));
     }
 
     /// The emit half of the round-trip (roadmap criterion #5, core half): a
