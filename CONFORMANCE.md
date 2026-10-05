@@ -207,7 +207,9 @@ different documents.
 
 A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as
 in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1
-names, are not refused yet: the parser keeps the last one.
+names, are refused before the text is parsed (a `Value` keeps only the last one): in a
+signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text
+and after placeholder substitution (`INVALID_DID_DOCUMENT`).
 
 ## Self-Check Scope
 
