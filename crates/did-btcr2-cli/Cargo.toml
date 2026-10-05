@@ -8,6 +8,9 @@ publish = false
 [[bin]]
 name = "did-btcr2"
 path = "src/main.rs"
+# The library `did_btcr2` and this binary would both write
+# target/doc/did_btcr2/, and two rustdoc processes race on the same files.
+doc = false
 
 [dependencies]
 did-btcr2 = { path = "../.." }
