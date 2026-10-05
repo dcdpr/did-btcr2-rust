@@ -23,6 +23,7 @@ pub mod beacon;
 pub mod document;
 pub mod error;
 pub mod identifier;
+pub mod json;
 pub mod key;
 pub mod limits;
 pub mod resolver;

@@ -58,8 +58,9 @@ pub enum Error {
 /// A decimal or exponent literal is not refused. serde_json already holds it
 /// as the double it rounds to, and RFC 8785's own example input (§3.2.2)
 /// carries such literals (`333333333.33333329`, `1E30`). Duplicate member
-/// names, the other I-JSON rule §3.1 names, are not detected here: serde_json
-/// keeps the last one.
+/// names, the other I-JSON rule §3.1 names, cannot be seen in a `Value`
+/// (serde_json keeps the last one); [`crate::json::check_member_names`]
+/// refuses them in the text, before it is parsed.
 ///
 /// serde_json's `arbitrary_precision` feature, which this crate does not
 /// enable but a dependent can, changes what a `Value` holds: a number keeps
