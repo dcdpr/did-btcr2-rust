@@ -800,8 +800,8 @@ where
         .collect()
 }
 
-/// Spec-form sidecar data per did-btcr2/src/data-structures.md §sidecar-data
-/// (lines 215-227). Keyed by JSON Document Hash, NOT by Txid.
+/// Spec-form sidecar data per did-btcr2/src/data-structures.md:258-269
+/// (§sidecar-data). Keyed by JSON Document Hash, NOT by Txid.
 ///
 /// The hot-path lookup is `update_lookup_table.get(&signal_bytes)`; the table
 /// is built eagerly at the parse boundary via [`SidecarData::new`] /
@@ -3576,8 +3576,8 @@ mod tests {
     /// Smoke: the empty spec-form fixture deserializes into
     /// `SidecarData` with zero updates and an empty lookup table.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §Process Sidecar Data
-    /// lines 62-67. Fixture lives at `fixtures/spec-form/`, re-homed from
+    /// Spec: did-btcr2/src/operations/resolve.md:75-79 (Process Sidecar
+    /// Data). Fixture lives at `fixtures/spec-form/`, re-homed from
     /// `test-suite/spec-form/` because that path is a teammate-shared
     /// nested submodule.
     #[test]
@@ -3600,8 +3600,8 @@ mod tests {
     /// populated `updates` with an empty table and every beacon-signal lookup
     /// then raised a spurious `MISSING_UPDATE_DATA`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §Process Sidecar Data
-    /// lines 62-67 (build a hash → update map).
+    /// Spec: did-btcr2/src/operations/resolve.md:75-77 (Process Sidecar
+    /// Data: build a hash → update map).
     #[test]
     fn sidecar_data_deserialize_populates_lookup_table() {
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");

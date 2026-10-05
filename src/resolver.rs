@@ -5515,8 +5515,8 @@ mod tests {
     /// `update_lookup_table` contains one entry per spec-form update, keyed by
     /// the JSON Document Hash (`Update::json_document_hash`).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §Process Sidecar Data lines 69-74
-    /// (build a map from hash to update).
+    /// Spec: did-btcr2/src/operations/resolve.md:75-77 (Process Sidecar Data:
+    /// build a map from hash to update).
     #[test]
     fn sidecar_lookup_table_keyed_by_jcs_hash() {
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
@@ -5541,7 +5541,7 @@ mod tests {
     /// `ResolverState::Resolved(ResolutionResult { resolution_metadata, document,
     /// document_metadata })` — the spec resolution triple.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md lines 49-58 (return signature).
+    /// Spec: did-btcr2/src/operations/resolve.md:50-59 (return signature).
     #[test]
     fn resolve_returns_the_resolution_triple() {
         let resolver = resolver_with(SidecarData::default(), None);
