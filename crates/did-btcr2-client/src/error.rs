@@ -107,6 +107,20 @@ pub enum Error {
     #[error("unknown beacon type '{0}'; expected P2PKH, P2WPKH, or P2TR")]
     UnknownBeaconType(String),
 
+    /// The beacon at the requested index is not a Singleton beacon. This
+    /// client announces an update only as a Singleton beacon signal
+    /// (did-btcr2/src/operations/update.md:138-140); a CAS or SMT beacon
+    /// announces through its aggregation protocol, and a Singleton-style
+    /// signal on its address is not an update any resolver reads. Refused
+    /// before any request.
+    #[error("beacon {id} is a {beacon_type}; only SingletonBeacon announcements are supported")]
+    UnsupportedBeacon {
+        /// The beacon's service id.
+        id: String,
+        /// The beacon's type.
+        beacon_type: did_btcr2::beacon::BeaconType,
+    },
+
     /// The next `version_id` would overflow `u64` (the DID has been updated
     /// `u64::MAX` times — not reachable in practice).
     #[error("version_id overflow: the DID is already at the maximum version")]
@@ -269,6 +283,7 @@ pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use did_btcr2::beacon::BeaconType;
     use did_btcr2::identifier::{Did, Sha256Hash};
     use std::str::FromStr;
 
@@ -331,6 +346,33 @@ mod tests {
         );
         assert!(matches!(url, Error::InvalidEsploraUrl(_)), "{url:?}");
         assert_eq!(url.spec_code(), None);
+        let unsupported = Error::UnsupportedBeacon {
+            id: "did:btcr2:k1x#initialCAS".to_string(),
+            beacon_type: BeaconType::Cas,
+        };
+        assert_eq!(unsupported.spec_code(), None);
+        assert_eq!(Error::NoBeacon.spec_code(), None);
+    }
+
+    #[test]
+    fn unsupported_beacon_names_the_service_and_its_type() {
+        let id =
+            "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96#initialCAS";
+        for (beacon_type, name) in [
+            (BeaconType::Cas, "CASBeacon"),
+            (BeaconType::SparseMerkleTree, "SMTBeacon"),
+        ] {
+            let err = Error::UnsupportedBeacon {
+                id: id.to_string(),
+                beacon_type,
+            };
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "beacon {id} is a {name}; only SingletonBeacon announcements are supported"
+                )
+            );
+        }
     }
 
     /// A caller's error that wraps a client error as its source.

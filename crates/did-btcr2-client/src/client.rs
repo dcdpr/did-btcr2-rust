@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 
+use did_btcr2::beacon::BeaconType;
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
 };
@@ -59,8 +60,11 @@ impl<T: BtcTransport> Client<T> {
     /// any request is formed from it: [`Client::resolve`],
     /// [`Client::build_update_tx`] and [`Client::broadcast`] fail with
     /// [`Error::InvalidEsploraUrl`] on a URL that rule refuses, before any
-    /// transport call. [`Client::with_network`] and [`Client::for_did`] check
-    /// it at construction.
+    /// transport call. [`Client::build_update_tx`] likewise refuses, before any
+    /// transport call, an index past the document's last beacon
+    /// ([`Error::NoBeacon`]) and a beacon that is not a Singleton beacon
+    /// ([`Error::UnsupportedBeacon`]). [`Client::with_network`] and
+    /// [`Client::for_did`] check the URL at construction.
     pub fn new(base_url: String, transport: T) -> Self {
         Self {
             base_url,
@@ -315,6 +319,10 @@ impl<T: BtcTransport> Client<T> {
     /// fee is resolved from the deterministic
     /// [`predicted_vsize`](did_btcr2::UnsignedBeaconTx::predicted_vsize) of a single
     /// unsigned build — no throwaway signed build.
+    ///
+    /// Refuses, before any request, an index past the document's last beacon
+    /// ([`Error::NoBeacon`]) and a beacon that is not a Singleton beacon
+    /// ([`Error::UnsupportedBeacon`]).
     pub fn build_update_tx(
         &self,
         doc: &Document,
@@ -325,6 +333,16 @@ impl<T: BtcTransport> Client<T> {
         beacon_sk: SecretKey,
     ) -> Result<SignedBeaconTx, Error> {
         let beacon = doc.beacons().nth(beacon_idx).ok_or(Error::NoBeacon)?;
+        // The announcement this client builds is a Singleton beacon signal
+        // (did-btcr2/src/operations/update.md:135-140). Refuse any other beacon
+        // type here, before the UTXO fetch, so no request is made for an
+        // announcement that would not be read as this DID's update.
+        if beacon.beacon_type() != BeaconType::Singleton {
+            return Err(Error::UnsupportedBeacon {
+                id: beacon.id().to_string(),
+                beacon_type: beacon.beacon_type(),
+            });
+        }
         let addr = beacon.address().clone();
         let spk = addr.script_pubkey();
         let change_addr = change.unwrap_or_else(|| addr.clone());
@@ -481,7 +499,9 @@ impl<T: BtcTransport> Client<T> {
     /// explicit parameter (matching [`Client::deactivate`]) — the facade does not
     /// silently infer it. `update_sk` signs the update proof; `beacon_sk` signs
     /// the announcement inputs (for the default singleton path the same key backs
-    /// both, but a rotated beacon key is expressible).
+    /// both, but a rotated beacon key is expressible). The beacon at
+    /// `beacon_idx` must be a Singleton beacon; any other type is refused with
+    /// [`Error::UnsupportedBeacon`] before any request.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &self,
@@ -509,7 +529,10 @@ impl<T: BtcTransport> Client<T> {
     ///
     /// Same shape as [`Client::update`]; the update is the `/deactivated true`
     /// patch and targets `current_version_id + 1`. The core's Guard 0 rejects a
-    /// deactivate on an already-deactivated document before any broadcast.
+    /// deactivate on an already-deactivated document before any broadcast. As
+    /// for [`Client::update`], the beacon at `beacon_idx` must be a Singleton
+    /// beacon; any other type is refused with [`Error::UnsupportedBeacon`]
+    /// before any request.
     #[allow(clippy::too_many_arguments)]
     pub fn deactivate(
         &self,
@@ -577,6 +600,19 @@ mod tests {
 
     use super::*;
     use crate::transport::BtcTransport;
+
+    /// A transport that panics on any call, for tests that a refusal comes
+    /// before any request: if the code under test issues one, the test fails.
+    struct Untouchable;
+
+    impl BtcTransport for Untouchable {
+        fn execute(
+            &self,
+            req: http::Request<Vec<u8>>,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            panic!("no request may be issued: {}", req.uri());
+        }
+    }
 
     /// An in-process fake transport. Routes by request path + method and records
     /// both the total `execute` count and the `POST /tx` count. Each test owns
@@ -1231,18 +1267,6 @@ mod tests {
     /// transport never called.
     #[test]
     fn for_did_mismatch_makes_no_request() {
-        struct Untouchable;
-        impl BtcTransport for Untouchable {
-            fn execute(
-                &self,
-                req: http::Request<Vec<u8>>,
-            ) -> Result<http::Response<Vec<u8>>, TransportError> {
-                panic!(
-                    "no request may be issued for a mismatched network: {}",
-                    req.uri()
-                );
-            }
-        }
         let did = did_on(Network::Mainnet);
         assert!(matches!(
             Client::for_did(&did, Some("mutinynet"), None, Untouchable),
@@ -3050,6 +3074,170 @@ mod tests {
             last.script_pubkey.is_op_return(),
             "last output is OP_RETURN"
         );
+    }
+
+    /// `doc` with the service at `index` retyped to `beacon_type` (a CAS or
+    /// SMT beacon type), reparsed, and that service's id. The service keeps
+    /// its `bitcoin:` endpoint, so the reparsed beacon has a valid address
+    /// and only its type differs.
+    fn with_beacon_type(doc: &Document, index: usize, beacon_type: &str) -> (Document, String) {
+        let mut json = doc.as_ref().clone();
+        json["service"][index]["type"] = serde_json::json!(beacon_type);
+        let id = json["service"][index]["id"]
+            .as_str()
+            .expect("the service has a string id")
+            .to_string();
+        let reparsed = Document::from_json_value(json)
+            .expect("a document with a CAS or SMT beacon is still conformant");
+        let retyped = reparsed
+            .beacons()
+            .nth(index)
+            .expect("retyping a beacon keeps it in the beacon list")
+            .beacon_type();
+        assert_ne!(retyped, BeaconType::Singleton, "{beacon_type}");
+        assert_eq!(retyped.to_string(), beacon_type);
+        (reparsed, id)
+    }
+
+    /// The announcement this client builds is a Singleton beacon signal, so a
+    /// CAS or SMT beacon is refused, by name and type, before any request:
+    /// the transport panics on any call.
+    #[test]
+    fn build_update_tx_refuses_a_non_singleton_beacon_before_any_request() {
+        let client = Client::new("http://fake".to_string(), Untouchable);
+        let (genesis, _did, vm_id) = created_doc(&client);
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+
+        for (type_str, expected_type) in [
+            ("CASBeacon", BeaconType::Cas),
+            ("SMTBeacon", BeaconType::SparseMerkleTree),
+        ] {
+            for index in [1, 2] {
+                let (edited, service_id) = with_beacon_type(&genesis, index, type_str);
+                let signed = edited
+                    .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+                    .expect("a signed update constructs against the edited document");
+                let err = client
+                    .build_update_tx(
+                        &edited,
+                        signed,
+                        index,
+                        Fee::Absolute(1_000),
+                        None,
+                        test_secret_key(),
+                    )
+                    .expect_err("a non-Singleton beacon is refused");
+                let message = err.to_string();
+                match err {
+                    Error::UnsupportedBeacon { id, beacon_type } => {
+                        assert_eq!(id, service_id, "{type_str} at {index}");
+                        assert_eq!(beacon_type, expected_type, "{type_str} at {index}");
+                    }
+                    other => panic!("expected UnsupportedBeacon, got {other:?}"),
+                }
+                assert!(message.contains(&service_id), "{message}");
+                assert!(message.contains(type_str), "{message}");
+            }
+        }
+    }
+
+    /// `update` and `deactivate` both announce through `build_update_tx`, so
+    /// both refuse a CAS beacon with no request made. The counts are read
+    /// right after the two refusals: the positive control that follows makes
+    /// a `/utxo` request of its own.
+    #[test]
+    fn update_and_deactivate_refuse_a_non_singleton_beacon_without_a_request() {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let (genesis, _did, vm_id) = created_doc(&client);
+        let (edited, service_id) = with_beacon_type(&genesis, 1, "CASBeacon");
+        let v1 = NonZeroU64::new(1).expect("1 is non-zero");
+
+        let updated = client.update(
+            &edited,
+            benign_patch(&vm_id),
+            &vm_id,
+            test_update_sk(),
+            test_secret_key(),
+            v1,
+            1,
+            Fee::Absolute(1_000),
+            None,
+        );
+        match updated {
+            Err(Error::UnsupportedBeacon { id, beacon_type }) => {
+                assert_eq!(id, service_id);
+                assert_eq!(beacon_type, BeaconType::Cas);
+            }
+            other => panic!("expected UnsupportedBeacon from update, got {other:?}"),
+        }
+        let deactivated = client.deactivate(
+            &edited,
+            &vm_id,
+            test_update_sk(),
+            test_secret_key(),
+            v1,
+            1,
+            Fee::Absolute(1_000),
+            None,
+        );
+        match deactivated {
+            Err(Error::UnsupportedBeacon { id, beacon_type }) => {
+                assert_eq!(id, service_id);
+                assert_eq!(beacon_type, BeaconType::Cas);
+            }
+            other => panic!("expected UnsupportedBeacon from deactivate, got {other:?}"),
+        }
+        assert_eq!(
+            client.transport.call_count(),
+            0,
+            "a refused announcement makes no request"
+        );
+        assert_eq!(
+            client.transport.post_tx_count(),
+            0,
+            "a refused announcement broadcasts nothing"
+        );
+
+        // The guard refuses by beacon type, not by document: the Singleton
+        // beacon at index 0 of the same document still builds.
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+        let signed = edited
+            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .expect("a signed update constructs against the edited document");
+        client
+            .build_update_tx(
+                &edited,
+                signed,
+                0,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect("the Singleton beacon at index 0 still builds");
+    }
+
+    /// An index past the document's last beacon is `NoBeacon`, before any
+    /// request.
+    #[test]
+    fn build_update_tx_reports_no_beacon_past_the_last_index() {
+        let client = Client::new("http://fake".to_string(), Untouchable);
+        let (genesis, _did, vm_id) = created_doc(&client);
+        assert_eq!(genesis.beacons().count(), 3, "genesis has three beacons");
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+        let signed = genesis
+            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .expect("a signed update constructs against the genesis document");
+        let err = client
+            .build_update_tx(
+                &genesis,
+                signed,
+                3,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect_err("index 3 is past the last beacon");
+        assert!(matches!(err, Error::NoBeacon), "got {err:?}");
     }
 
     #[test]
