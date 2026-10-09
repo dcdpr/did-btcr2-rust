@@ -136,7 +136,7 @@ fn conformance_cause(err: &Error) -> String {
 }
 
 /// A genesis document that fails the DID Core structure checks, as
-/// `INVALID_DID_DOCUMENT` with the reason (resolve.md:95); an
+/// `INVALID_DID_DOCUMENT` with the reason (resolve.md:96); an
 /// `INVALID_DID_DOCUMENT` raised inside the parse is kept as it is.
 fn not_conformant(err: Error) -> Btcr2Error {
     match err {
@@ -172,7 +172,7 @@ fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Err
 /// and after the patch, not against the DID: on resolve, the document a
 /// resolution starts from already has the DID as its `id`
 /// ([`check_genesis_id`] on the x1 paths, the rendered template for k1), so an
-/// unchanged `id` is the DID, and resolve.md:225's "`current_document.id`
+/// unchanged `id` is the DID, and resolve.md:231's "`current_document.id`
 /// equals `did`" holds for every version. The comparison is on the raw JSON
 /// values, before any typed parse: the typed parse decodes `id` as a
 /// did:btcr2 identifier, so an `id` rewritten to a DID-Core-valid but
@@ -736,7 +736,7 @@ pub struct ResolutionResult {
     pub document_metadata: DocumentMetadata,
 }
 
-/// `didResolutionMetadata` per resolve.md:52 and data-structures.md
+/// `didResolutionMetadata` per resolve.md:53 and data-structures.md
 /// "DID Resolution Metadata". `#[non_exhaustive]` lets later work add the
 /// error JSON-LD fields without a breaking change; outside the crate, build
 /// it with `Default::default()` and assign fields.
@@ -752,9 +752,9 @@ pub struct ResolutionMetadata {
 
 /// `didDocumentMetadata` per adrs/0004-did-document-metadata-shape.md
 /// UNION resolution:
-/// - `version_id`: REQUIRED per resolve.md:54-55 and
+/// - `version_id`: REQUIRED per resolve.md:55-56 and
 ///   data-structures.md:402. Always emitted.
-/// - `confirmations`: REQUIRED per resolve.md:56 and
+/// - `confirmations`: REQUIRED per resolve.md:57 and
 ///   data-structures.md:399. `0` when the tip is known and no update was
 ///   applied (the spec's starting value); `None` only when the caller did
 ///   not supply `chain_tip_height` (fail-closed).
@@ -776,7 +776,7 @@ pub struct DocumentMetadata {
 
     /// Sourced from `contemporary_doc.fields.deactivated` after the
     /// resolver's final apply_update.
-    // Always emitted (no skip_serializing_if): REQUIRED by both resolve.md:57 and data-structures.md.
+    // Always emitted (no skip_serializing_if): REQUIRED by both resolve.md:58 and data-structures.md.
     pub deactivated: bool,
 
     /// ISO-8601 timestamp of the most recent applied update (UNION).
@@ -1007,7 +1007,7 @@ impl SidecarData {
     /// document content, [`Btcr2Error::InvalidDidDocument`]. Text that is not
     /// JSON, or JSON that is not sidecar data (an array included), is
     /// [`Btcr2Error::InvalidOptions`] too
-    /// (did-btcr2/src/operations/resolve.md:75).
+    /// (did-btcr2/src/operations/resolve.md:76).
     ///
     /// When the text has more than one fault, a fault of the sidecar itself
     /// wins over a repeat inside `genesisDocument`, whatever the order of the
@@ -1676,9 +1676,9 @@ impl InitialDocument {
         //   2. the spec wire-form `genesisDocument` — the intermediate
         //      (placeholder-DID) document — judged in the spec's order: its
         //      numbers (I-JSON), then its hash as shipped against the External
-        //      `genesisBytes` (resolve.md:81, INVALID_DID), and only then its
-        //      structure (resolve.md:95, and the Beacon Address parse of
-        //      resolve.md:130, both INVALID_DID_DOCUMENT), before it is bridged
+        //      `genesisBytes` (resolve.md:82, INVALID_DID), and only then its
+        //      structure (resolve.md:96, and the Beacon Address parse of
+        //      resolve.md:131, both INVALID_DID_DOCUMENT), before it is bridged
         //      into an initial document by substituting this DID's own
         //      identifier. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
@@ -1692,7 +1692,7 @@ impl InitialDocument {
         {
             doc.sidecar_initial_validation(did, hash)?
         } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // resolve.md:81: hash `sidecar.genesisDocument` AS SHIPPED and
+            // resolve.md:82: hash `sidecar.genesisDocument` AS SHIPPED and
             // compare it to `genesis_bytes` before anything else reads it, so a
             // document the identifier did not commit to is INVALID_DID whatever
             // its shape. The hash is of the bytes the identifier committed to,
@@ -1713,7 +1713,7 @@ impl InitialDocument {
                 )
                 .into());
             }
-            // resolve.md:95 and :130: the committed document must be a
+            // resolve.md:96 and :130: the committed document must be a
             // conformant DID document whose beacon endpoints are Beacon
             // Addresses; the spec names no error, and committed document
             // content that fails is INVALID_DID_DOCUMENT. The network is this
@@ -1874,7 +1874,7 @@ impl InitialDocument {
         }
 
         // Resolve-path apply site: a proof-verification failure MUST surface as
-        // INVALID_DID_UPDATE (resolve.md:261), not the granular ProofVerification
+        // INVALID_DID_UPDATE (resolve.md:275), not the granular ProofVerification
         // code. Every other error apply_update raises is already InvalidDidUpdate,
         // so the whole apply step is spec-uniform. Find-refs confirms apply_update
         // has one production caller — the resolver resolve path — so this collapse
@@ -1894,7 +1894,7 @@ impl InitialDocument {
         let mut patched = self.json_data.clone();
         apply_patch_bounded(&mut patched, &update.patch)?;
 
-        // The post-patch document id MUST equal the DID (resolve.md:225). This
+        // The post-patch document id MUST equal the DID (resolve.md:231). This
         // compares it with the pre-patch id; that one is the DID, because the
         // document a resolution starts from was refused unless its id was the
         // DID (`check_genesis_id`, or the k1 template) and every applied patch
@@ -2714,11 +2714,11 @@ mod tests {
     const OTHER_K1_DID: &str =
         "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 
-    /// resolve.md:95: the Genesis Document, after the placeholder is
+    /// resolve.md:96: the Genesis Document, after the placeholder is
     /// replaced, MUST be conformant to DID Core 1.1. The spec names no error
     /// for one that is not; this resolver raises `INVALID_DID_DOCUMENT`, and
     /// the detail names the fault, not the wrapper's summary. Each DID commits
-    /// to the broken document itself, so the hash check (resolve.md:81)
+    /// to the broken document itself, so the hash check (resolve.md:82)
     /// passes and the structure is what fails: before substitution for most
     /// rows, after it for the empty `service`, the `id` that is not a
     /// did:btcr2 identifier and the `id` that is another DID. The last is
@@ -2791,7 +2791,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:130 parses each beacon `serviceEndpoint` as a Beacon
+    /// resolve.md:131 parses each beacon `serviceEndpoint` as a Beacon
     /// Address and names no error for one that does not parse. On the
     /// genesis path the endpoint is committed document content, as at :95,
     /// so it is `INVALID_DID_DOCUMENT`, and the detail carries the address
@@ -2832,7 +2832,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:81 before :95: a `genesisDocument` the DID did not commit to
+    /// resolve.md:82 before :95: a `genesisDocument` the DID did not commit to
     /// is `INVALID_DID`, judged by its hash before anything reads its
     /// structure, although each document below would also fail the
     /// structure checks.
@@ -3614,7 +3614,7 @@ mod tests {
     /// Smoke: the empty spec-form fixture deserializes into
     /// `SidecarData` with zero updates and an empty lookup table.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:75-79 (Process Sidecar
+    /// Spec: did-btcr2/src/operations/resolve.md:76-80 (Process Sidecar
     /// Data). Fixture lives at `fixtures/spec-form/`, re-homed from
     /// `test-suite/spec-form/` because that path is a teammate-shared
     /// nested submodule.
@@ -3638,7 +3638,7 @@ mod tests {
     /// populated `updates` with an empty table and every beacon-signal lookup
     /// then raised a spurious `MISSING_UPDATE_DATA`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:75-77 (Process Sidecar
+    /// Spec: did-btcr2/src/operations/resolve.md:76-78 (Process Sidecar
     /// Data: build a hash → update map).
     #[test]
     fn sidecar_data_deserialize_populates_lookup_table() {
@@ -3708,7 +3708,7 @@ mod tests {
     /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` is committed
     /// document content, `INVALID_DID_DOCUMENT`; a repeat anywhere else (the
     /// envelope member itself, an update) is a malformed resolution option,
-    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:75). Each detail
+    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:76). Each detail
     /// names the repeat. Text without a repeat parses, the document's
     /// structure being judged later by resolve.
     #[test]
@@ -3835,7 +3835,7 @@ mod tests {
 
     /// Text that is not JSON, and JSON that is not sidecar data (a scalar, a
     /// mistyped member, a malformed update, an array), is `INVALID_OPTIONS`
-    /// (did-btcr2/src/operations/resolve.md:75), with a detail saying which.
+    /// (did-btcr2/src/operations/resolve.md:76), with a detail saying which.
     #[test]
     fn sidecar_text_that_is_not_sidecar_data_is_invalid_options() {
         let fixture: Value = serde_json::from_str(include_str!(
@@ -4917,7 +4917,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:249 — apply_update MUST reject an update whose proof
+    /// resolve.md:255 — apply_update MUST reject an update whose proof
     /// verificationMethod is NOT a member of the document's capabilityInvocation
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
@@ -5022,7 +5022,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:225 — apply_update MUST reject an update whose patch changes the
+    /// resolve.md:231 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
     /// (`Btcr2Error::InvalidDidUpdate`).
@@ -5083,7 +5083,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:225 — an id rewritten to a DID-Core-valid but non-bech32
+    /// resolve.md:231 — an id rewritten to a DID-Core-valid but non-bech32
     /// did:btcr2 string is reported as the id change it is, not as an encoding
     /// error from parsing the new id.
     #[test]
@@ -6311,7 +6311,7 @@ mod tests {
         );
     }
 
-    /// update.md:119 — the produced Data Integrity Config is shaped as a
+    /// update.md:125 — the produced Data Integrity Config is shaped as a
     /// capabilityInvocation Write over this DID's root capability, with the
     /// bip340-jcs-2025 cryptosuite and NO `created` field.
     #[test]
@@ -6774,7 +6774,7 @@ mod tests {
     /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
     /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
     /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
-    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:261), so this security
+    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:275), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
     #[test]
@@ -6821,7 +6821,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:261: a proof-verification failure raised on the resolve
+    /// resolve.md:275: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
     /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed

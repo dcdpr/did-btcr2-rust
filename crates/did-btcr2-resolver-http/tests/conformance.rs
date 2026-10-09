@@ -699,7 +699,7 @@ fn deactivated_document_maps_to_410() {
     assert_eq!(body(&resp)["didDocumentMetadata"]["deactivated"], true);
 }
 
-/// The method spec's shape (`resolve.md:180-182`): a deactivated DID resolves to
+/// The method spec's shape (`resolve.md:184-187`): a deactivated DID resolves to
 /// its deactivated document, so the 410 body is the full triple with
 /// `didDocument` present as an object, not null — under a bare `Accept` too,
 /// since a deactivated result is a resolution result whatever was negotiated.
@@ -1046,7 +1046,7 @@ fn transport_failures_are_500_with_category_only_detail() {
     }
 }
 
-/// resolve.md:95 and :130 name no error for committed document content that
+/// resolve.md:96 and :130 name no error for committed document content that
 /// is not a conformant DID document; this resolver raises
 /// `INVALID_DID_DOCUMENT`, which the binding answers with 500.
 /// A status pin over a scripted error: the real resolver path is
