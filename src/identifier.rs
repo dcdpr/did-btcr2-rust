@@ -1652,12 +1652,12 @@ mod pinned_key_based_spec_example_tests {
     // version 1, mainnet, the secp256k1 generator point. Pinned in both
     // directions. The key bytes and the string are hard-coded from the spec,
     // not derived from the codec under test.
-    const KEY_BASED_DID: &str =
+    pub(super) const KEY_BASED_DID: &str =
         "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96";
 
     // 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,
     // did-btcr2/src/algorithms.md:73.
-    const GENERATOR_POINT: [u8; 33] = [
+    pub(super) const GENERATOR_POINT: [u8; 33] = [
         0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
         0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,
         0xf8, 0x17, 0x98,
@@ -1831,5 +1831,224 @@ mod decoding_round_trip_tests {
              exactly once (round_tripped {round_tripped}, rejected {rejected}, vectors {})",
             vectors.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod invalid_did_boundary_tests {
+    use super::checksum_support::*;
+    use super::pinned_key_based_spec_example_tests::{GENERATOR_POINT, KEY_BASED_DID};
+    use super::*;
+    use crate::error::{Btcr2Error, ProblemDetails as _};
+    use std::collections::BTreeSet;
+
+    /// Every `Error` variant, by name. `variant_name` returns one of these.
+    const VARIANT_NAMES: [&str; 11] = [
+        "InvalidDidFormat",
+        "InvalidVersion",
+        "InvalidNetwork",
+        "InvalidHrp",
+        "InvalidGenesisLength",
+        "Bech32",
+        "NotBech32m",
+        "InvalidPublicKeyPoint",
+        "InvalidHashLength",
+        "MethodNotSupported",
+        "DidUrl",
+    ];
+
+    /// The variant of `e`, by name. The match has no wildcard arm, so a new
+    /// variant does not compile until it is classified here and given a row
+    /// in the table below.
+    fn variant_name(e: &Error) -> &'static str {
+        match e {
+            Error::InvalidDidFormat(_) => "InvalidDidFormat",
+            Error::InvalidVersion(_) => "InvalidVersion",
+            Error::InvalidNetwork(_) => "InvalidNetwork",
+            Error::InvalidHrp(_) => "InvalidHrp",
+            Error::InvalidGenesisLength(_, _) => "InvalidGenesisLength",
+            Error::Bech32(_) => "Bech32",
+            Error::NotBech32m => "NotBech32m",
+            Error::InvalidPublicKeyPoint(_) => "InvalidPublicKeyPoint",
+            Error::InvalidHashLength => "InvalidHashLength",
+            Error::MethodNotSupported(_) => "MethodNotSupported",
+            Error::DidUrl => "DidUrl",
+        }
+    }
+
+    /// `first` (the version/network byte), followed by `genesis`.
+    fn payload(first: u8, genesis: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![first];
+        bytes.extend_from_slice(genesis);
+        bytes
+    }
+
+    /// Any error raised while encoding (did-btcr2/src/algorithms.md:13) or
+    /// decoding (did-btcr2/src/algorithms.md:91) a did:btcr2 identifier MUST
+    /// raise `INVALID_DID`. Each row is a real failing call, and each error
+    /// is checked at the `Btcr2Error` / problem-details boundary a resolver
+    /// client sees.
+    ///
+    /// `MethodNotSupported` has no row: algorithms.md:95 hands method dispatch
+    /// to the DID Resolution algorithm, which raises `METHOD_NOT_SUPPORTED`
+    /// (`error::tests::identifier_errors_bridge_to_the_resolution_vocabulary`
+    /// pins that mapping).
+    #[test]
+    fn identifier_encode_and_decode_failures_surface_as_invalid_did() {
+        let key = PublicKey::from_slice(&GENERATOR_POINT).expect("the generator point is a key");
+        let method_specific_id = KEY_BASED_DID
+            .strip_prefix(DID_BTCR2_PREFIX)
+            .expect("a did:btcr2 string");
+        let parse_err = |did: &str, label: &str| did.parse::<Did>().expect_err(label);
+
+        let corrupted_checksum = {
+            let mut did = KEY_BASED_DID.to_string();
+            assert_eq!(did.pop(), Some('6'), "the spec example ends in '6'");
+            did.push('7');
+            let err = parse_err(&did, "corrupted checksum");
+            assert!(
+                matches!(err, Error::Bech32(Bech32Error::InvalidChecksum)),
+                "corrupted checksum: got {err:?}"
+            );
+            err
+        };
+        let non_zero_padding = {
+            let did = rechecksummed_did(KEY_BASED_DID, BECH32M_CONST, |s| {
+                *s.last_mut().expect("a non-empty data part") |= 1;
+            });
+            let err = parse_err(&did, "non-zero padding");
+            assert!(
+                matches!(err, Error::Bech32(Bech32Error::BitConversionError)),
+                "non-zero padding: got {err:?}"
+            );
+            err
+        };
+
+        let rows: Vec<(&str, &str, Error)> = vec![
+            (
+                "uppercase method-specific-id",
+                "InvalidDidFormat",
+                parse_err(
+                    &format!("{DID_BTCR2_PREFIX}{}", method_specific_id.to_uppercase()),
+                    "uppercase method-specific-id",
+                ),
+            ),
+            (
+                "missing method-specific-id",
+                "InvalidDidFormat",
+                parse_err(DID_BTCR2_PREFIX, "missing method-specific-id"),
+            ),
+            (
+                "DID URL",
+                "DidUrl",
+                parse_err(&format!("{KEY_BASED_DID}#initialKey"), "DID URL"),
+            ),
+            ("corrupted checksum", "Bech32", corrupted_checksum),
+            (
+                "Bech32 checksum",
+                "NotBech32m",
+                parse_err(
+                    &rechecksummed_did(KEY_BASED_DID, BECH32_CONST, |_| {}),
+                    "Bech32 checksum",
+                ),
+            ),
+            (
+                "HRP other than k or x",
+                "InvalidHrp",
+                parse_err(
+                    &bech32m_did("y", &payload(version_network_byte(0, 0), &key.serialize())),
+                    "HRP other than k or x",
+                ),
+            ),
+            (
+                "empty data part",
+                "InvalidDidFormat",
+                parse_err(&bech32m_did(HRP_KEY, &[]), "empty data part"),
+            ),
+            (
+                "k genesis bytes not 33",
+                "InvalidGenesisLength",
+                parse_err(
+                    &bech32m_did(HRP_KEY, &payload(version_network_byte(0, 0), &[0x02; 32])),
+                    "k genesis bytes not 33",
+                ),
+            ),
+            (
+                "x genesis bytes not 32",
+                "InvalidGenesisLength",
+                parse_err(
+                    &bech32m_did(
+                        HRP_EXTERNAL,
+                        &payload(version_network_byte(0, 0), &[0xab; 31]),
+                    ),
+                    "x genesis bytes not 32",
+                ),
+            ),
+            (
+                "not a curve point",
+                "InvalidPublicKeyPoint",
+                parse_err(
+                    &bech32m_did(HRP_KEY, &payload(version_network_byte(0, 0), &[0x00; 33])),
+                    "not a curve point",
+                ),
+            ),
+            (
+                "version 2",
+                "InvalidVersion",
+                parse_err(
+                    &bech32m_did(
+                        HRP_KEY,
+                        &payload(version_network_byte(1, 0), &key.serialize()),
+                    ),
+                    "version 2",
+                ),
+            ),
+            (
+                "reserved network",
+                "InvalidNetwork",
+                parse_err(
+                    &bech32m_did(
+                        HRP_KEY,
+                        &payload(version_network_byte(0, 6), &key.serialize()),
+                    ),
+                    "reserved network",
+                ),
+            ),
+            ("non-zero padding", "Bech32", non_zero_padding),
+            (
+                "encode: Custom(7) network",
+                "InvalidNetwork",
+                DidComponents::new(DidVersion::One, Network::Custom(7), IdType::Key(key))
+                    .expect_err("encode: Custom(7) network"),
+            ),
+            (
+                "encode: 31-byte genesis hash",
+                "InvalidHashLength",
+                IdType::from_sha256_hash(&[0u8; 31]).expect_err("encode: 31-byte genesis hash"),
+            ),
+        ];
+
+        let mut seen = BTreeSet::new();
+        for (label, expected, err) in rows {
+            assert_eq!(variant_name(&err), expected, "{label}: got {err:?}");
+            let message = err.to_string();
+            let converted = Btcr2Error::from(err);
+            assert!(
+                matches!(&converted, Btcr2Error::InvalidDid(detail) if *detail == message),
+                "{label}: expected InvalidDid({message:?}), got {converted:?}"
+            );
+            let details = converted.details().expect("InvalidDid details");
+            assert_eq!(
+                details["type"], "https://www.w3.org/ns/did#INVALID_DID",
+                "{label}"
+            );
+            seen.insert(expected);
+        }
+
+        let identifier_failures: BTreeSet<&str> = VARIANT_NAMES
+            .into_iter()
+            .filter(|name| *name != "MethodNotSupported")
+            .collect();
+        assert_eq!(seen, identifier_failures);
     }
 }
