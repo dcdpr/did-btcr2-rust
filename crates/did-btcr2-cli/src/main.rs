@@ -3737,7 +3737,7 @@ mod tests {
 
     /// A `--sidecar` file that is not UTF-8, not JSON, or not sidecar data (an
     /// array included) prints `INVALID_OPTIONS`, the code the HTTP binding
-    /// answers for a malformed sidecar (did-btcr2/src/operations/resolve.md:75).
+    /// answers for a malformed sidecar (did-btcr2/src/operations/resolve.md:76).
     /// A missing file is an I/O failure and prints no code.
     #[test]
     fn sidecar_file_that_is_not_sidecar_data_reports_invalid_options() {
@@ -3937,7 +3937,7 @@ mod tests {
     /// data (an empty array, a positional array), stops update and deactivate
     /// before anything is signed. Nothing is broadcast, dry run or not, and the
     /// printed error ends with `INVALID_OPTIONS`
-    /// (did-btcr2/src/operations/resolve.md:75).
+    /// (did-btcr2/src/operations/resolve.md:76).
     #[test]
     fn update_and_deactivate_with_a_sidecar_that_is_not_sidecar_data_broadcast_nothing() {
         for (text, names) in [
