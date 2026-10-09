@@ -39,7 +39,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bech32_rust::{Bech32Error, DecodedResult, decode, encode};
+use bech32_rust::{Bech32Error, DecodedResult, Encoding, decode, encode};
 use onlyerror::Error;
 use secp256k1::{PublicKey, constants::PUBLIC_KEY_SIZE};
 use serde::de::Error as _;
@@ -84,6 +84,16 @@ pub enum Error {
     /// Bech32 encoding/decoding error
     #[error("Bech32 error: {0}")]
     Bech32(#[from] Bech32Error),
+
+    /// The method-specific-id carries a valid Bech32 (BIP173, checksum
+    /// constant 1) checksum. A did:btcr2 identifier is Bech32m (BIP350) only
+    /// (did-btcr2/src/algorithms.md:60), so the string is rejected even though
+    /// a Bech32 decoder accepts it: otherwise one payload would have two
+    /// strings that both parse as the same DID.
+    #[error(
+        "the method-specific-id has a Bech32 (BIP173) checksum; did:btcr2 requires Bech32m (BIP350)"
+    )]
+    NotBech32m,
 
     /// Invalid identifier type
     #[error("Invalid identifier type: {0}")]
@@ -550,10 +560,11 @@ pub(crate) fn parse_did_syntax(s: &str) -> Result<DidSyntax<'_>, Error> {
 /// Parse a DID:BTCR2 identifier string into its components
 ///
 /// The generic DID Core §3.1 syntax is checked first ([`parse_did_syntax`]),
-/// then the method (`btcr2`), then the Bech32m payload — so a malformed DID
+/// then the method (`btcr2`), then the payload — so a malformed DID
 /// is reported as [`Error::InvalidDidFormat`] before a well-formed DID of
-/// another method is reported as [`Error::MethodNotSupported`], and a DID URL
-/// is [`Error::DidUrl`].
+/// another method is reported as [`Error::MethodNotSupported`], a DID URL
+/// is [`Error::DidUrl`], and a string whose checksum is Bech32 rather than
+/// Bech32m is [`Error::NotBech32m`].
 ///
 /// # Arguments
 ///
@@ -588,8 +599,17 @@ fn parse_did_identifier(did: &str) -> Result<DidComponents, Error> {
         ));
     }
 
-    // Decode the bech32 string
+    // The decoder accepts both checksum constants and reports which one
+    // matched. A did:btcr2 identifier is Bech32m only
+    // (did-btcr2/src/algorithms.md:60), so check before anything reads the
+    // payload.
     let decoded = decode(bech32_part)?;
+    match decoded.encoding {
+        Encoding::Bech32m => {}
+        // `decode` never returns `Invalid` inside `Ok`; if it ever did, the
+        // string is no more a did:btcr2 identifier than a Bech32 one.
+        Encoding::Bech32 | Encoding::Invalid => return Err(Error::NotBech32m),
+    }
 
     // Determine identifier type from HRP
     let id_type = IdType::try_from(&decoded)?;
@@ -1118,6 +1138,196 @@ mod tests {
             did.public_key().is_none(),
             "an External id must have no genesis public key"
         );
+    }
+
+    // ---- checksum constant and decode rejections -----------------
+
+    use super::checksum_support::*;
+
+    /// The spec's key-based example: the generator point on mainnet
+    /// (did-btcr2/src/algorithms.md:77).
+    const KEY_BASED_BECH32M: &str =
+        "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96";
+
+    /// The same payload as `KEY_BASED_BECH32M` under the BIP173 checksum
+    /// constant 1. It parsed as a mainnet DID before decoding checked which
+    /// constant the checksum matched.
+    const KEY_BASED_BECH32_PROBE: &str =
+        "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqz8x9qc";
+
+    /// The spec's external example on mutinynet
+    /// (did-btcr2/src/algorithms.md:118).
+    const EXTERNAL_BECH32M: &str =
+        "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7spmmf54";
+
+    /// The same payload as `EXTERNAL_BECH32M` under the BIP173 checksum
+    /// constant 1.
+    const EXTERNAL_BECH32: &str =
+        "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7s58t93h";
+
+    /// The test-only checksum arithmetic reproduces the vendored Bech32m
+    /// encoder on both spec examples, so a string it builds under another
+    /// constant or over an edited data part differs from a real encoding only
+    /// where the test edits it.
+    #[test]
+    fn checksum_support_reproduces_the_bech32m_encoder() {
+        for did in [KEY_BASED_BECH32M, EXTERNAL_BECH32M] {
+            assert_eq!(rechecksummed_did(did, BECH32M_CONST, |_| {}), did);
+        }
+    }
+
+    /// The method-specific-id MUST be Bech32m (did-btcr2/src/algorithms.md:60,
+    /// :97). The decoder accepts a Bech32 (constant 1) checksum too, so the
+    /// identifier check is what rejects it, with `NotBech32m`; the Bech32m
+    /// string for the same payload parses.
+    #[test]
+    fn bech32_checksum_is_rejected_and_bech32m_is_accepted() {
+        let derived = rechecksummed_did(KEY_BASED_BECH32M, BECH32_CONST, |_| {});
+        assert_eq!(
+            derived, KEY_BASED_BECH32_PROBE,
+            "the probe is the key-based spec example re-checksummed with constant 1"
+        );
+
+        let probe_part = &KEY_BASED_BECH32_PROBE[DID_BTCR2_PREFIX.len()..];
+        let decoded = decode(probe_part).expect("the decoder accepts a Bech32 checksum");
+        assert_eq!(decoded.encoding, Encoding::Bech32);
+
+        let result = parse_did_identifier(KEY_BASED_BECH32_PROBE);
+        assert!(
+            matches!(result, Err(Error::NotBech32m)),
+            "a Bech32 checksum must be rejected as NotBech32m, got {result:?}"
+        );
+        let result = KEY_BASED_BECH32_PROBE.parse::<Did>();
+        assert!(
+            matches!(result, Err(Error::NotBech32m)),
+            "a Bech32 checksum must be rejected as NotBech32m through FromStr, got {result:?}"
+        );
+
+        let derived = rechecksummed_did(EXTERNAL_BECH32M, BECH32_CONST, |_| {});
+        assert_eq!(
+            derived, EXTERNAL_BECH32,
+            "the external spec example re-checksummed with constant 1"
+        );
+        let result = parse_did_identifier(EXTERNAL_BECH32);
+        assert!(
+            matches!(result, Err(Error::NotBech32m)),
+            "a Bech32 checksum must be rejected as NotBech32m, got {result:?}"
+        );
+        let result = EXTERNAL_BECH32.parse::<Did>();
+        assert!(
+            matches!(result, Err(Error::NotBech32m)),
+            "a Bech32 checksum must be rejected as NotBech32m through FromStr, got {result:?}"
+        );
+
+        let components =
+            parse_did_identifier(KEY_BASED_BECH32M).expect("the Bech32m spec example parses");
+        assert_eq!(components.version(), DidVersion::One);
+        assert_eq!(components.network(), Network::Mainnet);
+        assert!(matches!(components.id_type(), IdType::Key(_)));
+        parse_did_identifier(EXTERNAL_BECH32M).expect("the Bech32m external spec example parses");
+    }
+}
+
+/// BIP173/BIP350 checksum arithmetic and payload construction for tests
+/// that need a string the vendored encoder cannot produce: a Bech32
+/// (constant 1) checksum, or a Bech32m checksum over a data part that is
+/// not a whole number of bytes.
+#[cfg(test)]
+mod checksum_support {
+    use super::DID_BTCR2_PREFIX;
+
+    /// The BIP173 (Bech32) checksum constant.
+    pub(super) const BECH32_CONST: u32 = 1;
+
+    /// The BIP350 (Bech32m) checksum constant.
+    pub(super) const BECH32M_CONST: u32 = 0x2bc_830a3;
+
+    const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+    const GEN: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+
+    fn polymod(values: &[u8]) -> u32 {
+        let mut chk: u32 = 1;
+        for value in values {
+            let b = chk >> 25;
+            chk = ((chk & 0x01ff_ffff) << 5) ^ u32::from(*value);
+            for (i, g) in GEN.iter().enumerate() {
+                if (b >> i) & 1 == 1 {
+                    chk ^= g;
+                }
+            }
+        }
+        chk
+    }
+
+    fn hrp_expand(hrp: &str) -> Vec<u8> {
+        let mut out: Vec<u8> = hrp.bytes().map(|c| c >> 5).collect();
+        out.push(0);
+        out.extend(hrp.bytes().map(|c| c & 31));
+        out
+    }
+
+    /// The HRP and the 5-bit data symbols of a Bech32 string, without its
+    /// six checksum symbols. The checksum itself is not verified.
+    pub(super) fn data_symbols(bech32_part: &str) -> (String, Vec<u8>) {
+        let (hrp, rest) = bech32_part
+            .rsplit_once('1')
+            .expect("a bech32 string has a '1' separator");
+        let symbols = rest
+            .bytes()
+            .map(|c| {
+                let pos = CHARSET
+                    .iter()
+                    .position(|&x| x == c)
+                    .unwrap_or_else(|| panic!("{:?} is not a bech32 character", c as char));
+                u8::try_from(pos).expect("a charset index fits in u8")
+            })
+            .collect::<Vec<u8>>();
+        let data_len = symbols
+            .len()
+            .checked_sub(6)
+            .expect("a bech32 string has six checksum symbols");
+        (hrp.to_string(), symbols[..data_len].to_vec())
+    }
+
+    /// `hrp` and the 5-bit `data` symbols, with a checksum under `constant`.
+    pub(super) fn checksummed(hrp: &str, data: &[u8], constant: u32) -> String {
+        let mut values = hrp_expand(hrp);
+        values.extend_from_slice(data);
+        values.extend_from_slice(&[0; 6]);
+        let pm = polymod(&values) ^ constant;
+        let checksum = (0..6).map(|i| ((pm >> (5 * (5 - i))) & 31) as u8);
+        let body: String = data
+            .iter()
+            .copied()
+            .chain(checksum)
+            .map(|s| CHARSET[usize::from(s)] as char)
+            .collect();
+        format!("{hrp}1{body}")
+    }
+
+    /// `did` with its data symbols passed through `edit` and re-checksummed
+    /// under `constant`.
+    pub(super) fn rechecksummed_did(
+        did: &str,
+        constant: u32,
+        edit: impl FnOnce(&mut Vec<u8>),
+    ) -> String {
+        let bech32_part = did
+            .strip_prefix(DID_BTCR2_PREFIX)
+            .expect("a did:btcr2 string");
+        let (hrp, mut symbols) = data_symbols(bech32_part);
+        edit(&mut symbols);
+        format!(
+            "{DID_BTCR2_PREFIX}{}",
+            checksummed(&hrp, &symbols, constant)
+        )
     }
 }
 

@@ -373,6 +373,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: a `did:btcr2` whose method-specific-id carries a Bech32
+  (BIP173) checksum no longer parses; it fails with the new
+  `identifier::Error::NotBech32m`, which maps to `INVALID_DID`. Only Bech32m
+  (BIP350) is accepted (did-btcr2 algorithms.md:60). The decoder accepted both
+  checksum constants, so one payload had two strings that parsed as the same
+  DID.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
