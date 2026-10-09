@@ -1039,17 +1039,18 @@ mod tests {
     //
     // Bech32m identifiers are attacker-supplied strings; malformed inputs must
     // fail closed with a typed error, never a panic. Variants confirmed against
-    // source: version-nibble -> InvalidVersion (identifier.rs:200 via
-    // parse_did_identifier's `version.try_into()` at :476), malformed bech32 ->
-    // Bech32 (decode at :464), from_sha256_hash wrong length -> the UNIT variant
-    // InvalidHashLength (identifier.rs:378), distinct from InvalidGenesisLength
-    // (the bech32-decode length path at :341).
+    // source: version-nibble -> InvalidVersion (`DidVersion::try_from`, reached
+    // through `parse_did_identifier`'s `version.try_into()`), malformed bech32
+    // -> Bech32 (the `decode` call in `parse_did_identifier`),
+    // from_sha256_hash wrong length -> the UNIT variant InvalidHashLength
+    // (`IdType::from_sha256_hash`), distinct from InvalidGenesisLength (the
+    // bech32-decode length path in `IdType::try_from`).
 
     /// A first byte with a non-zero high nibble decodes to version >= 2
-    /// (`version = (high_nibble) + 1`, identifier.rs:471), which `DidVersion::try_from`
-    /// rejects (identifier.rs:200) as `InvalidVersion`. The payload is a VALID
-    /// curve point so parsing reaches the version check AFTER `IdType::try_from`
-    /// (identifier.rs:467) succeeds.
+    /// (`version = (high_nibble) + 1` in `parse_did_identifier`), which
+    /// `DidVersion::try_from` rejects as `InvalidVersion`. The payload is a
+    /// VALID curve point so parsing reaches the version check AFTER
+    /// `IdType::try_from` succeeds.
     #[test]
     fn test_id_type_rejects_invalid_version() {
         let key = valid_secp256k1_pubkey_bytes();
@@ -1069,7 +1070,7 @@ mod tests {
     }
 
     /// A `did:btcr2:` string whose bech32 body has a corrupted checksum
-    /// fails at `decode` (identifier.rs:464) -> `Error::Bech32`. Mirrors
+    /// fails at the `decode` call in `parse_did_identifier` -> `Error::Bech32`. Mirrors
     /// `test_invalid_prefix`'s shape but drives the bech32 decode path, not the
     /// prefix path.
     #[test]
@@ -1111,7 +1112,8 @@ mod tests {
     }
 
     /// `IdType::from_sha256_hash` with a wrong-length slice hits
-    /// `hash.try_into().map_err(|_| Error::InvalidHashLength)` (identifier.rs:378),
+    /// `hash.try_into().map_err(|_| Error::InvalidHashLength)` in
+    /// `IdType::from_sha256_hash`,
     /// returning the UNIT variant `InvalidHashLength` — distinct from
     /// `InvalidGenesisLength(_, _)`, which belongs to the bech32-decode path.
     #[test]
@@ -1127,7 +1129,7 @@ mod tests {
 
     /// `Did::public_key` returns `None` for an External (`x1…`) id —
     /// there is no genesis public key for an external identifier. Positive-shape
-    /// assertion pinning the discriminated behavior (identifier.rs:161-166).
+    /// assertion pinning the discriminated behavior of `Did::public_key`.
     #[test]
     fn test_public_key_none_for_external_id() {
         let hash = IdType::from(&[0xAB_u8; SHA256_HASH_LEN][..]);
@@ -1226,6 +1228,170 @@ mod tests {
         assert!(matches!(components.id_type(), IdType::Key(_)));
         parse_did_identifier(EXTERNAL_BECH32M).expect("the Bech32m external spec example parses");
     }
+
+    /// A version-1 mainnet payload: the first byte, then `genesis`.
+    fn mainnet_payload(genesis: &[u8]) -> Vec<u8> {
+        let mut data = Vec::with_capacity(1 + genesis.len());
+        data.push(version_network_byte(0, 0));
+        data.extend_from_slice(genesis);
+        data
+    }
+
+    /// The HRP MUST be `k` or `x` (did-btcr2/src/algorithms.md:104); any other
+    /// HRP over a well-formed key payload is `InvalidHrp`, naming it.
+    #[test]
+    fn hrp_other_than_k_or_x_is_rejected() {
+        let data = mainnet_payload(&valid_secp256k1_pubkey_bytes());
+        for hrp in ["y", "bc", "kk"] {
+            let did = bech32m_did(hrp, &data);
+            let result = parse_did_identifier(&did);
+            assert!(
+                matches!(&result, Err(Error::InvalidHrp(h)) if h == hrp),
+                "HRP {hrp:?} must be rejected as InvalidHrp, got {result:?}"
+            );
+        }
+
+        let did = bech32m_did(HRP_KEY, &data);
+        let components = parse_did_identifier(&did).expect("the same payload under HRP k parses");
+        assert!(matches!(components.id_type(), IdType::Key(_)));
+    }
+
+    /// Decoding errors raise `INVALID_DID` (did-btcr2/src/algorithms.md:91,
+    /// :97): a Bech32m string with no data part decodes, but carries no
+    /// version/network byte and no genesis bytes.
+    #[test]
+    fn empty_data_part_is_rejected() {
+        for hrp in [HRP_KEY, HRP_EXTERNAL] {
+            let did = bech32m_did(hrp, &[]);
+            let result = parse_did_identifier(&did);
+            assert!(
+                matches!(&result, Err(Error::InvalidDidFormat(m)) if m == "No data in DID identifier"),
+                "an empty data part under HRP {hrp:?} must be rejected, got {result:?}"
+            );
+        }
+    }
+
+    /// Under HRP `k` the genesis bytes MUST be a 33-byte compressed public key
+    /// (did-btcr2/src/algorithms.md:106); one byte short or long is
+    /// `InvalidGenesisLength(actual, 33)`.
+    #[test]
+    fn hrp_k_genesis_bytes_other_than_33_are_rejected() {
+        for (genesis, actual) in [(&[0x02u8; 32][..], 32usize), (&[0x02u8; 34][..], 34)] {
+            let did = bech32m_did(HRP_KEY, &mainnet_payload(genesis));
+            let result = parse_did_identifier(&did);
+            assert!(
+                matches!(result, Err(Error::InvalidGenesisLength(a, 33)) if a == actual),
+                "a {actual}-byte key payload must be rejected as InvalidGenesisLength({actual}, 33), got {result:?}"
+            );
+        }
+
+        let did = bech32m_did(HRP_KEY, &mainnet_payload(&valid_secp256k1_pubkey_bytes()));
+        let components = parse_did_identifier(&did).expect("a 33-byte key payload parses");
+        assert!(matches!(components.id_type(), IdType::Key(_)));
+    }
+
+    /// Under HRP `x` the genesis bytes MUST be a 32-byte hash
+    /// (did-btcr2/src/algorithms.md:108); one byte short or long is
+    /// `InvalidGenesisLength(actual, 32)`.
+    #[test]
+    fn hrp_x_genesis_bytes_other_than_32_are_rejected() {
+        for (genesis, actual) in [(&[0xabu8; 31][..], 31usize), (&[0xabu8; 33][..], 33)] {
+            let did = bech32m_did(HRP_EXTERNAL, &mainnet_payload(genesis));
+            let result = parse_did_identifier(&did);
+            assert!(
+                matches!(result, Err(Error::InvalidGenesisLength(a, 32)) if a == actual),
+                "a {actual}-byte hash payload must be rejected as InvalidGenesisLength({actual}, 32), got {result:?}"
+            );
+        }
+
+        let did = bech32m_did(HRP_EXTERNAL, &mainnet_payload(&[0xab; 32]));
+        let components = parse_did_identifier(&did).expect("a 32-byte hash payload parses");
+        assert!(matches!(components.id_type(), IdType::External(_)));
+    }
+
+    /// Reserved network values MUST be rejected on decode
+    /// (did-btcr2/src/algorithms.md:102). A well-formed key payload behind a
+    /// reserved network nibble fails through `parse_did_identifier` and through
+    /// `FromStr`, not only through `Network::try_from`.
+    #[test]
+    fn reserved_network_nibble_is_rejected_through_parse() {
+        let key = valid_secp256k1_pubkey_bytes();
+        let did_for = |nibble: u8| {
+            let mut data = vec![version_network_byte(0, nibble)];
+            data.extend_from_slice(&key);
+            bech32m_did(HRP_KEY, &data)
+        };
+
+        for n in 6u8..=11 {
+            let did = did_for(n);
+            let result = parse_did_identifier(&did);
+            assert!(
+                matches!(result, Err(Error::InvalidNetwork(m)) if m == n),
+                "reserved network nibble {n} must be rejected as InvalidNetwork({n}), got {result:?}"
+            );
+            let result = did.parse::<Did>();
+            assert!(
+                matches!(result, Err(Error::InvalidNetwork(m)) if m == n),
+                "reserved network nibble {n} must be rejected through FromStr, got {result:?}"
+            );
+        }
+
+        let components = parse_did_identifier(&did_for(5)).expect("network nibble 5 parses");
+        assert_eq!(components.network(), Network::Mutinynet);
+        let components = parse_did_identifier(&did_for(12)).expect("network nibble 12 parses");
+        assert_eq!(components.network(), Network::Custom(12));
+    }
+
+    /// On decode, an incomplete final group MUST be all zeros
+    /// (did-btcr2/src/algorithms.md:60, footnote 3). The key-based spec
+    /// example has 55 data symbols (275 bits = 34 bytes + 3 pad bits) and the
+    /// external one 53 (265 bits = 33 bytes + 1 pad bit); setting any pad bit
+    /// and re-checksumming with Bech32m is a `BitConversionError`.
+    #[test]
+    fn non_zero_padding_bits_are_rejected() {
+        for bit in [1u8, 2, 4] {
+            let did = rechecksummed_did(KEY_BASED_BECH32M, BECH32M_CONST, |s| {
+                assert_eq!(s.len(), 55);
+                *s.last_mut().expect("non-empty data part") |= bit;
+            });
+            let result = parse_did_identifier(&did);
+            assert!(
+                matches!(result, Err(Error::Bech32(Bech32Error::BitConversionError))),
+                "key-based pad bit {bit} set must be rejected, got {result:?}"
+            );
+        }
+
+        let did = rechecksummed_did(EXTERNAL_BECH32M, BECH32M_CONST, |s| {
+            assert_eq!(s.len(), 53);
+            *s.last_mut().expect("non-empty data part") |= 1;
+        });
+        let result = parse_did_identifier(&did);
+        assert!(
+            matches!(result, Err(Error::Bech32(Bech32Error::BitConversionError))),
+            "external pad bit set must be rejected, got {result:?}"
+        );
+
+        let unedited = rechecksummed_did(KEY_BASED_BECH32M, BECH32M_CONST, |_| {});
+        parse_did_identifier(&unedited).expect("the unedited key-based re-checksum parses");
+        let unedited = rechecksummed_did(EXTERNAL_BECH32M, BECH32M_CONST, |_| {});
+        parse_did_identifier(&unedited).expect("the unedited external re-checksum parses");
+    }
+
+    /// On decode, an incomplete final group MUST be 4 bits or fewer
+    /// (did-btcr2/src/algorithms.md:60, footnote 3). Two extra zero symbols on
+    /// the key-based spec example give 57 symbols = 285 bits = 35 bytes + 5
+    /// bits, a final group of 5 bits, which is a `BitConversionError`. One
+    /// extra symbol would not do: 56 symbols = 280 bits decode to 35 whole
+    /// bytes and reach `InvalidGenesisLength` instead.
+    #[test]
+    fn final_group_of_five_bits_is_rejected() {
+        let did = rechecksummed_did(KEY_BASED_BECH32M, BECH32M_CONST, |s| s.extend([0, 0]));
+        let result = parse_did_identifier(&did);
+        assert!(
+            matches!(result, Err(Error::Bech32(Bech32Error::BitConversionError))),
+            "a final group of 5 bits must be rejected, got {result:?}"
+        );
+    }
 }
 
 /// BIP173/BIP350 checksum arithmetic and payload construction for tests
@@ -1234,7 +1400,7 @@ mod tests {
 /// not a whole number of bytes.
 #[cfg(test)]
 mod checksum_support {
-    use super::DID_BTCR2_PREFIX;
+    use super::{DID_BTCR2_PREFIX, encode};
 
     /// The BIP173 (Bech32) checksum constant.
     pub(super) const BECH32_CONST: u32 = 1;
@@ -1328,6 +1494,22 @@ mod checksum_support {
             "{DID_BTCR2_PREFIX}{}",
             checksummed(&hrp, &symbols, constant)
         )
+    }
+
+    /// A `did:btcr2:` string carrying `bytes` under `hrp`, Bech32m-encoded by
+    /// the vendored encoder. Neither the HRP nor the payload is validated.
+    pub(super) fn bech32m_did(hrp: &str, bytes: &[u8]) -> String {
+        format!(
+            "{DID_BTCR2_PREFIX}{}",
+            encode(hrp, bytes).expect("hrp and bytes are valid bech32m inputs")
+        )
+    }
+
+    /// The first payload byte from its two nibbles, as `parse_did_identifier`
+    /// reads it. This is the only place the tests write the version/network
+    /// nibble layout, so a change to the layout changes this one function.
+    pub(super) fn version_network_byte(version_minus_one: u8, network_nibble: u8) -> u8 {
+        (version_minus_one << 4) | network_nibble
     }
 }
 
