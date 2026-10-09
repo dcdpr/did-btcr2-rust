@@ -1701,6 +1701,7 @@ mod decoding_round_trip_tests {
     use super::*;
     use crate::error::Btcr2Error;
     use std::iter::once;
+    use std::path::Path;
 
     /// Decode `did`, re-encode the components, and require the identical
     /// string, through the private codec and through the public `Did` API.
@@ -1758,11 +1759,61 @@ mod decoding_round_trip_tests {
         }
     }
 
+    /// The number of DID-bearing fixtures under `root`: every
+    /// `create/output.json`, `resolve/input.json` and `resolve/<case>/input.json`
+    /// file at any depth, dot entries skipped. Each carries exactly one `did`.
+    ///
+    /// A plain directory walk that shares nothing with `discover_in`, so a
+    /// fixture that discovery or the round-trip loop drops makes the two
+    /// counts disagree instead of shrinking both.
+    fn count_did_fixtures(root: &Path) -> usize {
+        let entries = std::fs::read_dir(root)
+            .unwrap_or_else(|e| panic!("{}: unreadable directory: {e}", root.display()));
+        let mut count = 0;
+        for entry in entries {
+            let entry = entry
+                .unwrap_or_else(|e| panic!("{}: unreadable directory entry: {e}", root.display()));
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                count += count_did_fixtures(&path);
+            } else if is_did_fixture(&path) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// True for `.../create/output.json`, `.../resolve/input.json` and
+    /// `.../resolve/<case>/input.json`.
+    fn is_did_fixture(path: &Path) -> bool {
+        let tail: Vec<String> = path
+            .iter()
+            .rev()
+            .take(3)
+            .map(|c| c.to_string_lossy().into_owned())
+            .collect();
+        let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+        matches!(
+            tail.as_slice(),
+            ["output.json", "create", ..]
+                | ["input.json", "resolve", ..]
+                | ["input.json", _, "resolve"]
+        )
+    }
+
     /// Every `create/output.json` DID and every resolve input DID in the
     /// test suite either round-trips, or (for a resolve case that expects
     /// `INVALID_DID` with a DID other than the created one) fails to parse
-    /// with an error that maps to `INVALID_DID`. The count is an identity over
-    /// the discovered corpus, so a DID the loop does not reach fails the test.
+    /// with an error that maps to `INVALID_DID`.
+    ///
+    /// The DIDs checked are counted against an independent walk of the
+    /// fixture files on disk, so a fixture the loop does not reach fails the
+    /// test. The rejection branch must run at least once, so the suite losing
+    /// its malformed-DID vectors fails the test instead of passing on
+    /// round trips alone.
     #[test]
     fn decoding_inverts_encoding_for_every_test_suite_did() {
         if !crate::test_vectors::test_suite_checked_out() {
@@ -1773,16 +1824,13 @@ mod decoding_round_trip_tests {
         }
         use crate::test_vectors::{Corpus, Outcome, discover_in, field_str};
 
-        let vectors = discover_in(&Corpus::test_suite());
+        let corpus = Corpus::test_suite();
+        let vectors = discover_in(&corpus);
         assert!(
             !vectors.is_empty(),
             "the test-suite submodule is checked out but discovery found no vector"
         );
-        // Every vector has one create/output.json and one main
-        // resolve/input.json (discovery reads the main resolve pair of every
-        // set), plus one resolve/NN/input.json per numbered case.
-        let expected_dids =
-            2 * vectors.len() + vectors.iter().map(|v| v.resolve_cases.len()).sum::<usize>();
+        let on_disk = count_did_fixtures(&corpus.sets);
 
         let mut round_tripped = 0usize;
         let mut rejected = 0usize;
@@ -1820,15 +1868,21 @@ mod decoding_round_trip_tests {
         }
 
         eprintln!(
-            "vectors {}, expected DIDs {expected_dids}, round-tripped {round_tripped}, \
+            "vectors {}, DID fixtures on disk {on_disk}, round-tripped {round_tripped}, \
              rejected {rejected}",
             vectors.len()
         );
         assert_eq!(
             round_tripped + rejected,
-            expected_dids,
-            "every create DID and every resolve input DID is either round-tripped or rejected, \
-             exactly once (round_tripped {round_tripped}, rejected {rejected}, vectors {})",
+            on_disk,
+            "every DID fixture on disk is either round-tripped or rejected, exactly once \
+             (round_tripped {round_tripped}, rejected {rejected}, vectors {})",
+            vectors.len()
+        );
+        assert!(
+            rejected > 0,
+            "no resolve case exercised the INVALID_DID rejection branch \
+             (round_tripped {round_tripped}, vectors {})",
             vectors.len()
         );
     }
