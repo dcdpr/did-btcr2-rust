@@ -95,16 +95,9 @@ pub enum Error {
     )]
     NotBech32m,
 
-    /// Invalid identifier type
-    #[error("Invalid identifier type: {0}")]
-    InvalidIdType(String),
-
     /// Invalid secp256k1 public key (length-correct but not a valid curve point)
     #[error("Invalid secp256k1 public key point: {0}")]
     InvalidPublicKeyPoint(secp256k1::Error),
-
-    /// Error with key operations
-    Key(#[from] crate::key::Error),
 
     /// Invalid hash length
     InvalidHashLength,

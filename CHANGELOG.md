@@ -361,6 +361,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
+- `identifier::Error::InvalidIdType` and `identifier::Error::Key`. No code
+  path constructed either: no identifier operation fails with an unknown
+  identifier type, and none converts a `key::Error`. A `match` that names
+  either no longer compiles.
 - `resolver::Error::UnconfirmedBeaconTx`.
 - The `smt-sim` benchmark crate (its history stays at the `archive/smt-sim`
   tag).
