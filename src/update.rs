@@ -157,7 +157,7 @@ impl Update {
         // (did-btcr2/src/data-structures.md:154-156,
         // did-btcr2/src/example-data/btcr2-signed-update.json:29) and does integer
         // arithmetic/comparison on it during resolve
-        // (did-btcr2/src/operations/resolve.md:196-214: `targetVersionId - 2`,
+        // (did-btcr2/src/operations/resolve.md:202-220: `targetVersionId - 2`,
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
@@ -267,7 +267,7 @@ impl Update {
         // without checked_sub, 1u64 - 2 would wrap to 0xFFFF_FFFF_FFFF_FFFF in
         // release mode and the index would then go out of bounds on hash_history.
         //
-        // did-btcr2/src/operations/resolve.md:212 (Confirm Duplicate Update):
+        // did-btcr2/src/operations/resolve.md:218 (Confirm Duplicate Update):
         // raise INVALID_DID_UPDATE if `update.targetVersionId` is less than 2.
         // A NonZeroU64 below 2 is 1, the only value `checked_sub(2)` refuses.
         let update_hash_index = u64::from(self.target_version_id)
@@ -345,8 +345,8 @@ impl Update {
     /// [`AnnounceError::NoBeaconInput`](crate::AnnounceError::NoBeaconInput)
     /// when no prevout is locked to `beacon_address`'s script: a transaction
     /// that does not spend from the beacon address is not a Beacon Signal
-    /// (did-btcr2/src/operations/update.md:156,
-    /// did-btcr2/src/operations/resolve.md:135). The rule here is "at least
+    /// (did-btcr2/src/operations/update.md:162,
+    /// did-btcr2/src/operations/resolve.md:136). The rule here is "at least
     /// one": other prevouts may be locked elsewhere. A wallet that wants to
     /// fund only from the beacon enforces that itself, and the signer still
     /// rejects any prevout its key does not own
@@ -379,7 +379,7 @@ impl Update {
         }
 
         // At least one input must spend from the beacon address, or the
-        // announcement is not a Beacon Signal (update.md:156, resolve.md:135).
+        // announcement is not a Beacon Signal (update.md:162, resolve.md:136).
         let beacon_script = beacon_address.script_pubkey();
         if !prevouts.iter().any(|p| p.script_pubkey == beacon_script) {
             return Err(AnnounceError::NoBeaconInput);
@@ -600,7 +600,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:212 (Confirm Duplicate Update): an update whose
+    /// resolve.md:218 (Confirm Duplicate Update): an update whose
     /// `targetVersionId` is less than 2 raises INVALID_DID_UPDATE. The message
     /// states that rule, not the internal step that checks it. The case is the
     /// first update of `sidecar-two-updates.json` with its `targetVersionId`
@@ -627,7 +627,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:214 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
+    /// resolve.md:220 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
     /// Confirm Duplicate Update index (`targetVersionId - 2`) is
     /// IN RANGE but the historical update hash at that index differs from this
     /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
@@ -1919,7 +1919,7 @@ mod tests {
 
     // -- beacon-input rule: at least one prevout must be locked to the beacon
     //    address, or the transaction would not spend from it and resolvers
-    //    would not count it as a Beacon Signal (update.md:156, resolve.md:135).
+    //    would not count it as a Beacon Signal (update.md:162, resolve.md:136).
 
     #[test]
     fn announce_rejects_prevouts_that_all_spend_from_elsewhere() {
