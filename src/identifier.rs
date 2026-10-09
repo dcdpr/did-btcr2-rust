@@ -1650,3 +1650,193 @@ mod pinned_mutinynet_vector_tests {
         assert_eq!(encoded, MUTINYNET_DID);
     }
 }
+
+#[cfg(test)]
+mod pinned_key_based_spec_example_tests {
+    use super::*;
+
+    // The spec's key-based encoding example (did-btcr2/src/algorithms.md:70-77):
+    // version 1, mainnet, the secp256k1 generator point. Pinned in both
+    // directions. The key bytes and the string are hard-coded from the spec,
+    // not derived from the codec under test.
+    const KEY_BASED_DID: &str =
+        "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96";
+
+    // 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,
+    // did-btcr2/src/algorithms.md:73.
+    const GENERATOR_POINT: [u8; 33] = [
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
+        0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,
+        0xf8, 0x17, 0x98,
+    ];
+
+    #[test]
+    fn key_based_spec_example_decodes_to_the_generator_point() {
+        let components = parse_did_identifier(KEY_BASED_DID).expect("spec key-based DID parses");
+        assert_eq!(components.version(), DidVersion::One);
+        assert_eq!(components.network(), Network::Mainnet);
+        match components.id_type() {
+            IdType::Key(key) => assert_eq!(key.serialize(), GENERATOR_POINT),
+            IdType::External(_) => panic!("the key-based example must decode to a Key id_type"),
+        }
+    }
+
+    #[test]
+    fn key_based_spec_example_encodes_from_the_generator_point() {
+        let key = PublicKey::from_slice(&GENERATOR_POINT).expect("the generator point is a key");
+        let encoded = encode_did_identifier(DidVersion::One, Network::Mainnet, IdType::Key(key))
+            .expect("mainnet key components encode");
+        assert_eq!(encoded, KEY_BASED_DID);
+
+        let components = DidComponents::new(DidVersion::One, Network::Mainnet, IdType::Key(key))
+            .expect("mainnet key components are valid");
+        let did = Did::try_from(components).expect("valid components encode");
+        assert_eq!(did.encode(), KEY_BASED_DID);
+    }
+}
+
+/// Decoding inverts encoding exactly (did-btcr2/src/algorithms.md:110): the
+/// version, network and genesis bytes a DID decodes to encode back to the
+/// identical string.
+///
+/// The re-encode goes through `encode_did_identifier` and through
+/// `Did::try_from(DidComponents)`, never through `Did::encode()` of a parsed
+/// `Did`: `FromStr` stores the input string, so that would return the input
+/// and prove nothing.
+#[cfg(test)]
+mod decoding_round_trip_tests {
+    use super::*;
+    use crate::error::Btcr2Error;
+    use std::iter::once;
+
+    /// Decode `did`, re-encode the components, and require the identical
+    /// string, through the private codec and through the public `Did` API.
+    fn assert_decoding_inverts_encoding(did: &str, ctx: &str) {
+        let components = parse_did_identifier(did)
+            .unwrap_or_else(|e| panic!("{ctx}: {did} does not decode: {e}"));
+        let encoded = encode_did_identifier(
+            components.version(),
+            components.network(),
+            components.id_type(),
+        )
+        .unwrap_or_else(|e| panic!("{ctx}: {did} decodes but does not re-encode: {e}"));
+        assert_eq!(encoded, did, "{ctx}");
+
+        let parsed: Did = did
+            .parse()
+            .unwrap_or_else(|e| panic!("{ctx}: {did} does not parse: {e}"));
+        let rebuilt = Did::try_from(parsed.components().clone())
+            .unwrap_or_else(|e| panic!("{ctx}: {did} parses but does not re-encode: {e}"));
+        assert_eq!(rebuilt.encode(), did, "{ctx}");
+    }
+
+    /// Every distinct did:btcr2 identifier in the spec, with where it appears.
+    const SPEC_EXAMPLE_DIDS: [(&str, &str); 6] = [
+        (
+            "did-btcr2/src/algorithms.md:77",
+            "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96",
+        ),
+        (
+            "did-btcr2/src/algorithms.md:118",
+            "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7spmmf54",
+        ),
+        (
+            "did-btcr2/src/example-data/initial-did-document.json:6",
+            "did:btcr2:k1q5pxw76fzmq5fttej05clqr2wlg97zrj7897783pngqwa4kvunm538sev7lgu",
+        ),
+        (
+            "did-btcr2/src/example-data/sidecar-data.json:166",
+            "did:btcr2:k1q5p27vtztzx8sc4aqgkhfpu45wq28kkgh8cz7lsxf4qf3hmfylj2zfgq08ltl",
+        ),
+        (
+            "did-btcr2/src/example-data/sidecar-data.json:167",
+            "did:btcr2:k1q5p45r553eyay795wdf6h6ymkmal4e6cncuhvmg86u5n2wmxwrhx0tqckly4m",
+        ),
+        (
+            "did-btcr2/src/example-data/btcr2-unsigned-update.json:13",
+            "did:btcr2:x1qhm2yjspwgyeq7k8980n2twxmezmd0pzyd4qpwm7h7c23wgr6u3rj3gm8cg",
+        ),
+    ];
+
+    #[test]
+    fn decoding_inverts_encoding_for_every_spec_example() {
+        for (citation, did) in SPEC_EXAMPLE_DIDS {
+            assert_decoding_inverts_encoding(did, citation);
+        }
+    }
+
+    /// Every `create/output.json` DID and every resolve input DID in the
+    /// test suite either round-trips, or (for a resolve case that expects
+    /// `INVALID_DID` with a DID other than the created one) fails to parse
+    /// with an error that maps to `INVALID_DID`. The count is an identity over
+    /// the discovered corpus, so a DID the loop does not reach fails the test.
+    #[test]
+    fn decoding_inverts_encoding_for_every_test_suite_did() {
+        if !crate::test_vectors::test_suite_checked_out() {
+            eprintln!(
+                "SKIP: test-suite submodule absent; run `git submodule update --init --recursive`"
+            );
+            return;
+        }
+        use crate::test_vectors::{Corpus, Outcome, discover_in, field_str};
+
+        let vectors = discover_in(&Corpus::test_suite());
+        assert!(
+            !vectors.is_empty(),
+            "the test-suite submodule is checked out but discovery found no vector"
+        );
+        // Every vector has one create/output.json and one main
+        // resolve/input.json (discovery reads the main resolve pair of every
+        // set), plus one resolve/NN/input.json per numbered case.
+        let expected_dids =
+            2 * vectors.len() + vectors.iter().map(|v| v.resolve_cases.len()).sum::<usize>();
+
+        let mut round_tripped = 0usize;
+        let mut rejected = 0usize;
+        for vector in &vectors {
+            let create = vector.fixture("create/output.json");
+            let create_did = field_str(&create, "did", &vector.id).to_string();
+            assert_decoding_inverts_encoding(&create_did, &vector.id);
+            round_tripped += 1;
+
+            let cases = once(("resolve/input.json".to_string(), &vector.outcome)).chain(
+                vector
+                    .resolve_cases
+                    .iter()
+                    .map(|c| (format!("resolve/{}/input.json", c.name), &c.outcome)),
+            );
+            for (rel, outcome) in cases {
+                let ctx = format!("{}/{rel}", vector.id);
+                let input = vector.fixture(&rel);
+                let did = field_str(&input, "did", &ctx);
+                let expects_invalid_did =
+                    matches!(outcome, Outcome::Error { code } if code == "INVALID_DID");
+                if expects_invalid_did && did != create_did {
+                    let err = did.parse::<Did>().expect_err(&ctx);
+                    let converted = Btcr2Error::from(err);
+                    assert!(
+                        matches!(converted, Btcr2Error::InvalidDid(_)),
+                        "{ctx}: expected InvalidDid, got {converted:?}"
+                    );
+                    rejected += 1;
+                } else {
+                    assert_decoding_inverts_encoding(did, &ctx);
+                    round_tripped += 1;
+                }
+            }
+        }
+
+        eprintln!(
+            "vectors {}, expected DIDs {expected_dids}, round-tripped {round_tripped}, \
+             rejected {rejected}",
+            vectors.len()
+        );
+        assert_eq!(
+            round_tripped + rejected,
+            expected_dids,
+            "every create DID and every resolve input DID is either round-tripped or rejected, \
+             exactly once (round_tripped {round_tripped}, rejected {rejected}, vectors {})",
+            vectors.len()
+        );
+    }
+}
