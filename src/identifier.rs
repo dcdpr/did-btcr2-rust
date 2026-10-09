@@ -1896,7 +1896,11 @@ mod invalid_did_boundary_tests {
     use crate::error::{Btcr2Error, ProblemDetails as _};
     use std::collections::BTreeSet;
 
-    /// Every `Error` variant, by name. `variant_name` returns one of these.
+    /// Every `Error` variant, by name, kept by hand: Rust cannot enumerate an
+    /// enum's variants without a macro, so nothing checks this list against
+    /// `Error`. A new variant goes in here in the same change as its
+    /// `variant_name` arm below; the final assertion of the table test then
+    /// requires a row for every name here except `MethodNotSupported`.
     const VARIANT_NAMES: [&str; 11] = [
         "InvalidDidFormat",
         "InvalidVersion",
@@ -1912,8 +1916,9 @@ mod invalid_did_boundary_tests {
     ];
 
     /// The variant of `e`, by name. The match has no wildcard arm, so a new
-    /// variant does not compile until it is classified here and given a row
-    /// in the table below.
+    /// variant does not compile until it is classified here. That alone does
+    /// not force a row in the table below: only a name also listed in
+    /// `VARIANT_NAMES` does.
     fn variant_name(e: &Error) -> &'static str {
         match e {
             Error::InvalidDidFormat(_) => "InvalidDidFormat",
