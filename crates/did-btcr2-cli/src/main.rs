@@ -616,7 +616,8 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
 
 /// Map a `--beacon` type name to its index in the document's default beacon
 /// ordering (0 = P2PKH, 1 = P2WPKH, 2 = P2TR). The default is P2WPKH (index 1),
-/// which the default singleton DID key can spend.
+/// which the default singleton DID key can spend. The client refuses a beacon
+/// at that index that is not a Singleton beacon.
 fn beacon_index(beacon: Option<&str>) -> Result<usize, CliRunError> {
     match beacon.map(str::to_ascii_uppercase).as_deref() {
         None | Some("P2WPKH") => Ok(1),
@@ -2360,6 +2361,228 @@ mod tests {
             "a --dry-run --sidecar-out writes no file"
         );
         let _ = std::fs::remove_file(&sc_path);
+    }
+
+    /// `--beacon` maps to a fixed beacon index, and the CLI relies on the
+    /// client to refuse a beacon at that index that is not a Singleton beacon.
+    /// The refusal comes before any funding request or broadcast, names the
+    /// service id and the beacon type, and prints no `Code:` line.
+    ///
+    /// The test composes `beacon_index`, `Client::build_update_tx`, the
+    /// conversion into `CliRunError` and `render_error`, because
+    /// `execute_write` resolves the DID first and the resolver does not yet
+    /// resolve a document with a CAS or SMT service. The `?` at both
+    /// `build_update_tx` call sites in `execute_write` is exercised by the
+    /// dry-run tests.
+    #[test]
+    fn cli_beacon_onto_a_non_singleton_beacon_is_refused() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+        let sk = test_secret_key();
+        let pk = sk.public_key(&secp256k1::Secp256k1::new());
+
+        let doc = client
+            .create(&pk, did_btcr2::identifier::Network::Mutinynet)
+            .expect("create succeeds");
+        let did: did_btcr2::identifier::Did = doc.as_ref()["id"]
+            .as_str()
+            .expect("document has a string id")
+            .parse()
+            .expect("document id parses as a Did");
+        let vm_id = format!("{}#initialKey", did.encode());
+
+        let rows = [
+            (None, 1, "CASBeacon"),
+            (Some("P2TR"), 2, "SMTBeacon"),
+            (Some("p2pkh"), 0, "CASBeacon"),
+        ];
+        for (flag, index, beacon_type) in rows {
+            let beacon_idx = beacon_index(flag).expect("a known beacon type");
+            assert_eq!(beacon_idx, index, "--beacon {flag:?}");
+
+            let mut json = doc.as_ref().clone();
+            json["service"][beacon_idx]["type"] = serde_json::json!(beacon_type);
+            let id = json["service"][beacon_idx]["id"]
+                .as_str()
+                .expect("the service has a string id")
+                .to_string();
+            let edited = did_btcr2::Document::from_json_value(json)
+                .expect("the document with a retyped beacon parses");
+            let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
+                "op": "add",
+                "path": "/alsoKnownAs",
+                "value": ["https://example.com/alias"]
+            }]))
+            .expect("a JSON Patch");
+            let signed = edited
+                .construct_signed_update(
+                    patch,
+                    NonZeroU64::new(2).expect("2 is non-zero"),
+                    &vm_id,
+                    test_update_sk(),
+                )
+                .expect("the update is signed");
+
+            let err = client
+                .build_update_tx(&edited, signed, beacon_idx, Fee::Absolute(1_000), None, sk)
+                .map_err(CliRunError::from)
+                .expect_err("a beacon that is not a Singleton beacon is refused");
+            match &err {
+                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                    id: refused_id,
+                    beacon_type: refused_type,
+                }) => {
+                    assert_eq!(refused_id, &id);
+                    assert_eq!(refused_type.to_string(), beacon_type);
+                }
+                other => panic!("expected UnsupportedBeacon for {flag:?}, got {other:?}"),
+            }
+
+            let printed = render_error(&err);
+            assert!(printed.starts_with("Error: "), "{printed}");
+            assert!(printed.contains(&id), "{printed}");
+            assert!(printed.contains(beacon_type), "{printed}");
+            assert!(
+                printed.contains("only SingletonBeacon announcements are supported"),
+                "{printed}"
+            );
+            assert_eq!(
+                caused_by_lines(&printed),
+                err.sources().skip(1).count(),
+                "{printed}"
+            );
+            assert!(!printed.contains("Code:"), "{printed}");
+        }
+
+        drop(client);
+        assert_eq!(utxo_count.get(), 0, "no funding request before the refusal");
+        assert_eq!(post_count.get(), 0, "no broadcast before the refusal");
+    }
+
+    /// `--beacon P2TR` names beacon index 2. On a DID with one beacon there is
+    /// none there, and `execute_write` reports `NoBeacon` from both
+    /// `build_update_tx` call sites, the dry run and the real-run preview,
+    /// before any funding request or broadcast.
+    ///
+    /// Driven end to end through `execute_write`: an x1 regtest DID resolved
+    /// from its `--sidecar` file, whose genesis document carries the test key
+    /// as its verification method and the test key's P2PKH address as its one
+    /// Singleton beacon. The control at index 0 then signs for the beacon's
+    /// own prevout, so only the index decides.
+    #[test]
+    fn cli_beacon_past_the_last_beacon_reports_no_beacon() {
+        use did_btcr2::identifier::Network;
+
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+        let sk = test_secret_key();
+        let pk = sk.public_key(&secp256k1::Secp256k1::new());
+
+        // Signing uses the compressed key, so the beacon address is derived
+        // from its 33-byte serialization.
+        let beacon_addr = esploda::bitcoin::Address::p2pkh(
+            &esploda::bitcoin::PublicKey::from_slice(&pk.serialize())
+                .expect("a compressed secp256k1 key"),
+            esploda::bitcoin::Network::Regtest,
+        );
+        assert_ne!(
+            beacon_addr.to_string(),
+            "mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF",
+            "the fixture's beacon endpoint is replaced by the test key's address"
+        );
+        let mut intermediate = x1_intermediate_json();
+        intermediate["verificationMethod"][0]["publicKeyMultibase"] =
+            serde_json::json!(did_btcr2::key::PublicKeyExt::to_multikey(&pk));
+        intermediate["service"][0]["serviceEndpoint"] =
+            serde_json::json!(format!("bitcoin:{beacon_addr}"));
+
+        let sidecar_path = unique_temp_path("no-beacon-sidecar");
+        let patch_path = unique_temp_path("no-beacon-patch");
+        let did = create_external_and_print(
+            &client,
+            intermediate,
+            Network::Regtest,
+            Some(sidecar_path.clone()),
+        )
+        .expect("external create succeeds offline");
+        let vm_id = format!("{}#key-0", did.encode());
+        // The genesis document has no `alsoKnownAs`, so the add creates it as a
+        // set of one URI. The patch only has to sign: no beacon is reached.
+        std::fs::write(
+            &patch_path,
+            serde_json::json!([{
+                "op": "add",
+                "path": "/alsoKnownAs",
+                "value": ["https://example.com/alias"]
+            }])
+            .to_string(),
+        )
+        .expect("write patch file");
+
+        let params = |patch: Option<PathBuf>, beacon_idx: usize, dry_run: bool| WriteParams {
+            did: did.clone(),
+            patch,
+            vm_id: vm_id.clone(),
+            update_sk: test_update_sk(),
+            beacon_sk: sk,
+            beacon_idx,
+            fee: Fee::Absolute(1_000),
+            change: None,
+            dry_run,
+            yes: true,
+            sidecar: Some(sidecar_path.clone()),
+            sidecar_out: None,
+            min_conf: None,
+        };
+        let past_the_end = beacon_index(Some("P2TR")).expect("P2TR is a known beacon type");
+        assert_eq!(past_the_end, 2);
+
+        let update = execute_write(
+            &client,
+            params(Some(patch_path.clone()), past_the_end, true),
+            || unreachable!("the build fails before the confirm"),
+        );
+        let deactivate = execute_write(&client, params(None, past_the_end, false), || {
+            unreachable!("the build fails before the confirm")
+        });
+        let after_refusals = (utxo_count.get(), post_count.get());
+        let control = execute_write(&client, params(Some(patch_path.clone()), 0, true), || {
+            unreachable!("--dry-run never confirms")
+        });
+        let after_control = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        for (label, result) in [("update --dry-run", update), ("deactivate", deactivate)] {
+            let err = result.expect_err("there is no beacon at index 2");
+            assert!(
+                matches!(err, CliRunError::Client(did_btcr2_client::Error::NoBeacon)),
+                "{label}: expected NoBeacon, got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.starts_with("Error: "), "{label}: {printed}");
+            assert!(!printed.contains("Code:"), "{label}: {printed}");
+        }
+        assert_eq!(
+            after_refusals,
+            (0, 0),
+            "no funding request (/utxo) and no broadcast (POST /tx) before NoBeacon"
+        );
+
+        control.expect("the same DID at beacon index 0 builds its dry-run transaction");
+        assert_eq!(
+            after_control,
+            (1, 0),
+            "the control funds once and broadcasts nothing"
+        );
     }
 
     #[test]
