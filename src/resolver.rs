@@ -7105,6 +7105,12 @@ mod tests {
 
         let err = result.expect_err("a version gap within versionTime is late publishing");
         assert!(matches!(err, Error::LatePublishingError), "got {err:?}");
+        assert_eq!(
+            err.details()
+                .expect("the version gap has a problem-details body")["type"],
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "the version gap reports the late-publishing problem type at the resolution boundary"
+        );
     }
 
     /// With neither `versionId` nor `versionTime` requested there is no time
@@ -7362,6 +7368,53 @@ mod tests {
                     "the applied signal sits in the tip block"
                 );
             }
+        }
+    }
+
+    /// resolve.md: a Beacon Signal is processed once it has at least
+    /// `minConf` confirmations. A transaction still in the mempool has none,
+    /// so at `minConf` 1, with a chain tip supplied, it is skipped and the
+    /// walk ends at version 1, while the same signal confirmed at the tip is
+    /// applied. The tip is supplied so the mempool case can only end at
+    /// version 1 by being skipped, not by `MissingChainTip` (see
+    /// `confirmed_signal_without_chain_tip_is_a_driver_error`).
+    #[test]
+    fn an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one() {
+        let (initial, update1, _update2) = chained_two_updates();
+        let tip = 100;
+        let beacon = chain_first_beacon(&initial);
+        let cases = [
+            (
+                "confirmed at the tip",
+                confirmed_signal_tx(
+                    update1.json_document_hash(),
+                    tip,
+                    1_700_000_000,
+                    0xca,
+                    &beacon,
+                ),
+                2,
+            ),
+            (
+                "in the mempool",
+                unconfirmed_signal_tx(update1.json_document_hash(), 0xc9, &beacon),
+                1,
+            ),
+        ];
+        for (label, tx, expected_version) in cases {
+            let options = ResolutionOptions {
+                sidecar_data: Some(SidecarData::new(None, vec![update1.clone()], None, None)),
+                chain_tip_height: Some(tip),
+                min_conf: Some(NonZeroU32::MIN),
+                ..test_options()
+            };
+            let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
+            let result = drive_to_resolved(resolver, vec![tx]);
+            assert_eq!(
+                u64::from(result.document_metadata.version_id),
+                expected_version,
+                "{label}"
+            );
         }
     }
 
@@ -8067,6 +8120,10 @@ mod tests {
         let details = btcr2_error
             .details()
             .unwrap_or_else(|| panic!("{id}: the late-publishing error must carry a details body"));
+        assert_eq!(
+            details["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "{id}: the forked history reports the late-publishing problem type"
+        );
         let code = details["type"]
             .as_str()
             .and_then(|ty| ty.rsplit('#').next())
@@ -9557,6 +9614,12 @@ mod tests {
             "expected LATE_PUBLISHING from Confirm Duplicate Update, got {err:?}"
         );
         assert_eq!(
+            err.details()
+                .expect("the conflicting announcement has a problem-details body")["type"],
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "the conflicting announcement reports the late-publishing problem type"
+        );
+        assert_eq!(
             rounds,
             vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
             "the added beacon is scanned after v2 applies"
@@ -10133,6 +10196,12 @@ mod tests {
         assert!(
             matches!(err, Error::LatePublishingError),
             "expected LatePublishingError, got {err:?}"
+        );
+        assert_eq!(
+            err.details()
+                .expect("the version gap has a problem-details body")["type"],
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "the version gap reports the late-publishing problem type at the resolution boundary"
         );
         assert_eq!(
             rounds,
