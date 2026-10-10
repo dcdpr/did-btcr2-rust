@@ -2,7 +2,7 @@
 //!
 //! This integration test is the single source of truth for which did:btcr2
 //! method-spec MUST/SHALL requirements the Singleton-only milestone covers. It
-//! has five interlocking guards so the matrix cannot silently rot:
+//! has seven interlocking guards so the matrix cannot silently rot:
 //!
 //! 1. [`index_guard`] parses the vendored method-spec INDEX snapshot and FAILS
 //!    if any MUST/SHALL row is not accounted for in the curated table. A new
@@ -30,12 +30,27 @@
 //!    so a regenerated parent index cannot leave a stale snapshot passing guard
 //!    1 green; `BLESS=1` re-vendors the snapshot from the parent. When the
 //!    parent is absent the test prints `SKIP: …` and passes.
+//! 6. [`every_rejection_row_is_asserted_by_a_cited_test_naming_its_error`]
+//!    FAILS, naming the row and the test, when a `Covered` or `Partial` row
+//!    that declares a rejection does not show it: a blank error, no `by` test,
+//!    a `by` test the row does not cite, or a `by` test whose body names the
+//!    error neither in code (string literals and comments are stripped first,
+//!    so a message or a comment does not count; a literal equal to the error,
+//!    such as a problem-details type URI, does) nor through a helper on
+//!    [`TOKEN_HELPERS`] whose own body names it. A positive-only row must say
+//!    why.
+//! 7. [`no_row_rests_only_on_tests_that_skip_without_the_test_suite`] computes,
+//!    from `src/`, every fn that can skip when the `test-suite` submodule is
+//!    absent (see [`skip_reaching`]) and FAILS on a `Covered` or `Partial` row
+//!    whose every citation is one of them. There is no escape hatch; CI's
+//!    `BTCR2_REQUIRE_TEST_SUITE` does not change the result.
 //!
 //! Hermeticity: the snapshot is VENDORED at
 //! `specs-snapshot/method-spec-index.md` inside the crate and embedded with
 //! `include_str!`, so guards 1, 2 and 4 need no I/O and no parent repository.
-//! Guard 3 reads the crate's own `src/` at run time, which is present wherever
-//! these tests run, a standalone checkout and the packaged crate included. Guard 5
+//! Guards 3, 6 and 7 read the crate's own `src/` at run time, which is present
+//! wherever these tests run, a standalone checkout and the packaged crate
+//! included. Guard 5
 //! is the only reader of the parent's `../specs/INDEX.md`, and it does so with a
 //! runtime `std::fs` probe that skips (loudly) when the path does not exist —
 //! `cargo package` and a standalone checkout of this crate stay green.
@@ -2162,7 +2177,11 @@ fn render_matrix() -> String {
          path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix\n\
          itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:\n\
          citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any\n\
-         other form fails the check rather than passing it.\n",
+         other form fails the check rather than passing it.\n\
+         A Covered or Partial row that declares a rejection must name the error the MUST names and cite\n\
+         tests whose bodies name it, directly or through an allowlisted helper; a row whose every cited\n\
+         test skips when the `test-suite` submodule is absent fails, so each row cites at least one test\n\
+         that runs without it.\n",
     );
 
     out.trim_end().to_string()
@@ -2224,9 +2243,11 @@ fn at_indent(line: &str, indent: usize) -> Option<&str> {
     (line[..indent].bytes().all(|b| b == b' ') && !rest.starts_with(' ')).then_some(rest)
 }
 
-/// `item` with an optional `pub ` or `pub(crate) ` visibility stripped.
+/// `item` with an optional `pub `, `pub(crate) ` or `pub(super) ` visibility
+/// stripped.
 fn strip_visibility(item: &str) -> &str {
     item.strip_prefix("pub(crate) ")
+        .or_else(|| item.strip_prefix("pub(super) "))
         .or_else(|| item.strip_prefix("pub "))
         .unwrap_or(item)
 }
@@ -2792,6 +2813,141 @@ fn helper_problems(tree: &SourceTree, helpers: &[&str]) -> Vec<String> {
                 .map(|problem| format!("  helper `{h}`: {problem}"))
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Skip check: no row rests only on tests that skip without the test suite
+// ---------------------------------------------------------------------------
+
+/// Every fn with a body in `tree`: its name and its body lines (the lines
+/// after the `fn` line, or the `fn` line itself for a one-line fn). A line is
+/// a fn when, with its indent, visibility (`pub`, `pub(crate)`, `pub(super)`)
+/// and `const ` or `async ` stripped, it starts with `fn `; the name runs to
+/// the first `(` or `<`, and the body is the span [`fn_span`] gives at that
+/// indent. Body-less declarations are left out. A fn nested in another is
+/// collected on its own, and its text is part of the outer body too.
+fn all_functions(tree: &SourceTree) -> Vec<(String, Vec<String>)> {
+    let mut functions = Vec::new();
+    for (_, text) in &tree.files {
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let item = line.trim_start_matches(' ');
+            let indent = line.len() - item.len();
+            let item = strip_visibility(item);
+            let item = item.strip_prefix("const ").unwrap_or(item);
+            let item = item.strip_prefix("async ").unwrap_or(item);
+            let Some(rest) = item.strip_prefix("fn ") else {
+                continue;
+            };
+            let name: String = rest.chars().take_while(|&c| c != '(' && c != '<').collect();
+            let Some(span) = fn_span(&lines, i, indent) else {
+                continue;
+            };
+            let body = if span.start == span.end {
+                &lines[span.start..=span.end]
+            } else {
+                &lines[span.start + 1..=span.end]
+            };
+            functions.push((
+                name.trim().to_string(),
+                body.iter().map(|l| l.to_string()).collect(),
+            ));
+        }
+    }
+    functions
+}
+
+/// The functions that decide, by checking for the `test-suite` submodule,
+/// whether a test runs or skips.
+const SKIP_ROOTS: &[&str] = &["test_suite_checked_out", "read_fixture_or_skip"];
+
+/// The names of every fn in `tree` that can skip without the `test-suite`
+/// submodule: the [`SKIP_ROOTS`], every fn with a non-`//` body line holding
+/// `"SKIP:` (the prints put that literal at the start of a line after
+/// `eprintln!(`), and, to a fixpoint, every fn whose non-`//` body lines hold
+/// an identifier (a maximal run of ASCII alphanumerics and `_`) other than
+/// its own name that is already in the set. Matching is by bare name, so a
+/// name shared by two fns pulls both in; that over-approximates, which only
+/// makes the guard stricter.
+///
+/// Every fn that prints a `SKIP:` line is a root, including the one in
+/// `jcs.rs` that skips when the workspace's `crates/` directory is absent (a
+/// packaged crate). That makes this stricter than a reading limited to the
+/// `test-suite` submodule, by design: a row resting only on a test that skips
+/// for any reason fails.
+///
+/// `test_suite_root` and `network_dirs_with_vectors` are not roots. Making
+/// them roots pulls in every in-memory classifier test that names them
+/// without ever skipping: on the tree this was written against the set grows
+/// from 30 names to 78, and no cited test is among the added ones.
+///
+/// The one way to evade the set: a new test that reads the submodule through
+/// `network_dirs_with_vectors()` or `Corpus::test_suite()` without the
+/// presence check passes vacuously when the submodule is absent and does not
+/// join the set. Review such a reader by hand.
+fn skip_reaching(tree: &SourceTree) -> std::collections::BTreeSet<String> {
+    let functions = all_functions(tree);
+    let code = |body: &[String]| -> Vec<String> {
+        body.iter()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .cloned()
+            .collect()
+    };
+    let functions: Vec<(String, Vec<String>)> = functions
+        .into_iter()
+        .map(|(name, body)| {
+            let body = code(&body);
+            (name, body)
+        })
+        .collect();
+    let mut set: std::collections::BTreeSet<String> =
+        SKIP_ROOTS.iter().map(|r| r.to_string()).collect();
+    for (name, body) in &functions {
+        if body.iter().any(|l| l.contains("\"SKIP:")) {
+            set.insert(name.clone());
+        }
+    }
+    loop {
+        let mut grew = false;
+        for (name, body) in &functions {
+            if set.contains(name) {
+                continue;
+            }
+            let reaches = body.iter().any(|l| {
+                l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .any(|word| !word.is_empty() && word != name && set.contains(word))
+            });
+            if reaches {
+                set.insert(name.clone());
+                grew = true;
+            }
+        }
+        if !grew {
+            return set;
+        }
+    }
+}
+
+/// One line per `Covered` or `Partial` row in `rows` with at least one
+/// citation whose every citation is a test in [`skip_reaching`]: with the
+/// `test-suite` submodule absent, nothing the row cites would run.
+fn skip_problems(rows: &[ConformanceRow], tree: &SourceTree) -> Vec<String> {
+    let skipping = skip_reaching(tree);
+    let mut problems = Vec::new();
+    for row in rows {
+        let (Status::Covered { tests, .. } | Status::Partial { tests, .. }) = row.status else {
+            continue;
+        };
+        if !tests.is_empty() && tests.iter().all(|t| skipping.contains(last_segment(t))) {
+            problems.push(format!(
+                "  row `{}`: every cited test skips when the test-suite submodule is absent \
+                 ({}); cite a test that runs without it",
+                row.id,
+                backticked(tests)
+            ));
+        }
+    }
+    problems
 }
 
 // ---------------------------------------------------------------------------
@@ -3776,6 +3932,146 @@ fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
     assert!(
         problems[1].contains("nomodule::tests::present")
             && problems[1].contains("no src/nomodule.rs"),
+        "{problems:?}"
+    );
+}
+
+/// No `Covered` or `Partial` row rests only on tests that skip when the
+/// `test-suite` submodule is absent: each cites at least one test that runs
+/// without it. `BTCR2_REQUIRE_TEST_SUITE` does not change the result.
+#[test]
+fn no_row_rests_only_on_tests_that_skip_without_the_test_suite() {
+    let problems = skip_problems(CURATED, &SourceTree::read(Path::new(SRC_DIR)));
+    assert!(
+        problems.is_empty(),
+        "{} row(s) cite only tests that skip without the test-suite submodule \
+         (cite a test that runs without it):\n{}",
+        problems.len(),
+        problems.join("\n"),
+    );
+}
+
+/// On the crate source, the skip set holds both roots, a test that prints
+/// its own `SKIP:` line, tests that reach a root through helpers, and the
+/// packaged-crate `SKIP:` printer; it does not hold a submodule-free test,
+/// an in-memory resolver test, or the path helpers that are not roots.
+#[test]
+fn skip_reaching_set_on_the_crate_source() {
+    let set = skip_reaching(&SourceTree::read(Path::new(SRC_DIR)));
+    for name in [
+        "test_suite_checked_out",
+        "read_fixture_or_skip",
+        "decoding_inverts_encoding_for_every_test_suite_did",
+        "op_vectors_create_derives_expected_did",
+        "no_other_workspace_source_names_the_canonicalizer_crate",
+    ] {
+        assert!(set.contains(name), "{name} missing from {set:?}");
+    }
+    for name in [
+        "decoding_inverts_encoding_for_every_spec_example",
+        "a_later_update_at_the_introducing_height_is_found_and_applied",
+        "test_suite_root",
+        "network_dirs_with_vectors",
+    ] {
+        assert!(!set.contains(name), "{name} unexpectedly in {set:?}");
+    }
+}
+
+/// A row whose every citation skips, directly, through a wrapper, or through
+/// a `SKIP:` printer, is reported by row; a row with one citation that runs
+/// without the submodule is not. A test that calls nothing stays out of the
+/// set.
+#[test]
+fn skip_problems_flag_a_row_whose_citations_all_skip() {
+    const TEST_VECTORS: &str = "pub(crate) fn test_suite_checked_out() -> bool {\n    true\n}\n";
+    const M: &str = r#"mod tests {
+    #[test]
+    fn direct() {
+        if !test_suite_checked_out() {
+            return;
+        }
+        assert!(true);
+    }
+
+    fn wrapper() -> bool {
+        test_suite_checked_out()
+    }
+
+    #[test]
+    fn wrapped() {
+        if !wrapper() {
+            return;
+        }
+        assert!(true);
+    }
+
+    fn printer() -> Option<String> {
+        eprintln!(
+            "SKIP: absent"
+        );
+        None
+    }
+
+    #[test]
+    fn printed() {
+        let Some(_) = printer() else {
+            return;
+        };
+    }
+
+    #[test]
+    fn free() {
+        assert_eq!(1 + 1, 2);
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("test_vectors.rs", TEST_VECTORS), ("m.rs", M)]);
+    let set = skip_reaching(&tree);
+    for name in [
+        "test_suite_checked_out",
+        "direct",
+        "wrapper",
+        "wrapped",
+        "printer",
+        "printed",
+    ] {
+        assert!(set.contains(name), "{name} missing from {set:?}");
+    }
+    assert!(!set.contains("free"), "{set:?}");
+
+    let row = |id, tests| ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Covered {
+            tests,
+            rejection: Rejection::NotARejection,
+        },
+    };
+    let rows = [
+        row("synthetic.md:direct", &["m::tests::direct"]),
+        row("synthetic.md:wrapped", &["m::tests::wrapped"]),
+        row("synthetic.md:printed", &["m::tests::printed"]),
+        row(
+            "synthetic.md:mixed",
+            &["m::tests::direct", "m::tests::free"],
+        ),
+    ];
+    let problems = skip_problems(&rows, &tree);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for (problem, id) in problems.iter().zip([
+        "synthetic.md:direct",
+        "synthetic.md:wrapped",
+        "synthetic.md:printed",
+    ]) {
+        assert!(
+            problem.contains(id) && problem.contains("skips when the test-suite submodule"),
+            "{problems:?}"
+        );
+    }
+    assert!(
+        problems.iter().all(|p| !p.contains("synthetic.md:mixed")),
         "{problems:?}"
     );
 }
