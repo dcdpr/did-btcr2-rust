@@ -664,6 +664,7 @@ fn encode_did_identifier(
 
 #[cfg(test)]
 mod tests {
+    use super::identifier_test_support::*;
     use super::*;
 
     impl From<&[u8]> for IdType {
@@ -801,13 +802,8 @@ mod tests {
         // rejects the all-zero key (it is not on the curve).
         let bad_payload = [0u8; PUBLIC_KEY_SIZE];
 
-        // Build the encoded data: 1 version/network byte + 33 payload bytes.
-        let mut data = Vec::with_capacity(1 + bad_payload.len());
-        data.push(0u8); // version=1 (high nibble 0), network=Mainnet (low nibble 0)
-        data.extend_from_slice(&bad_payload);
-
-        let bech32_part = encode(HRP_KEY, &data).expect("HRP and data are valid bech32m inputs");
-        let did_str = format!("{DID_BTCR2_PREFIX}{bech32_part}");
+        // A version-1 mainnet first byte, then the 33 payload bytes.
+        let did_str = bech32m_did(HRP_KEY, &mainnet_payload(&bad_payload));
 
         // Must fail to parse — and specifically with InvalidPublicKeyPoint.
         let err = did_str
@@ -1048,12 +1044,7 @@ mod tests {
     fn test_id_type_rejects_invalid_version() {
         let key = valid_secp256k1_pubkey_bytes();
         // High nibble 1 -> version 2; low nibble 0 -> Mainnet.
-        let mut data = Vec::with_capacity(1 + key.len());
-        data.push(0x10);
-        data.extend_from_slice(&key);
-
-        let bech32_part = encode(HRP_KEY, &data).expect("HRP and data are valid bech32m inputs");
-        let did_str = format!("{DID_BTCR2_PREFIX}{bech32_part}");
+        let did_str = bech32m_did(HRP_KEY, &did_payload(version_network_byte(1, 0), &key));
 
         let result = parse_did_identifier(&did_str);
         assert!(
@@ -1137,8 +1128,6 @@ mod tests {
 
     // ---- checksum constant and decode rejections -----------------
 
-    use super::checksum_support::*;
-
     /// The spec's key-based example: the generator point on mainnet
     /// (did-btcr2/src/algorithms.md:77).
     const KEY_BASED_BECH32M: &str =
@@ -1165,7 +1154,7 @@ mod tests {
     /// constant or over an edited data part differs from a real encoding only
     /// where the test edits it.
     #[test]
-    fn checksum_support_reproduces_the_bech32m_encoder() {
+    fn checksum_arithmetic_reproduces_the_bech32m_encoder() {
         for did in [KEY_BASED_BECH32M, EXTERNAL_BECH32M] {
             assert_eq!(rechecksummed_did(did, BECH32M_CONST, |_| {}), did);
         }
@@ -1220,14 +1209,6 @@ mod tests {
         assert_eq!(components.network(), Network::Mainnet);
         assert!(matches!(components.id_type(), IdType::Key(_)));
         parse_did_identifier(EXTERNAL_BECH32M).expect("the Bech32m external spec example parses");
-    }
-
-    /// A version-1 mainnet payload: the first byte, then `genesis`.
-    fn mainnet_payload(genesis: &[u8]) -> Vec<u8> {
-        let mut data = Vec::with_capacity(1 + genesis.len());
-        data.push(version_network_byte(0, 0));
-        data.extend_from_slice(genesis);
-        data
     }
 
     /// The HRP MUST be `k` or `x` (did-btcr2/src/algorithms.md:104); any other
@@ -1309,11 +1290,8 @@ mod tests {
     #[test]
     fn reserved_network_nibble_is_rejected_through_parse() {
         let key = valid_secp256k1_pubkey_bytes();
-        let did_for = |nibble: u8| {
-            let mut data = vec![version_network_byte(0, nibble)];
-            data.extend_from_slice(&key);
-            bech32m_did(HRP_KEY, &data)
-        };
+        let did_for =
+            |nibble: u8| bech32m_did(HRP_KEY, &did_payload(version_network_byte(0, nibble), &key));
 
         for n in 6u8..=11 {
             let did = did_for(n);
@@ -1387,12 +1365,13 @@ mod tests {
     }
 }
 
-/// BIP173/BIP350 checksum arithmetic and payload construction for tests
-/// that need a string the vendored encoder cannot produce: a Bech32
-/// (constant 1) checksum, or a Bech32m checksum over a data part that is
-/// not a whole number of bytes.
+/// Builders the identifier tests share: BIP173/BIP350 checksum arithmetic
+/// for a string the vendored encoder cannot produce (a Bech32 (constant 1)
+/// checksum, or a Bech32m checksum over a data part that is not a whole
+/// number of bytes), and the payload bytes and Bech32m strings of
+/// hand-built identifiers.
 #[cfg(test)]
-mod checksum_support {
+mod identifier_test_support {
     use super::{DID_BTCR2_PREFIX, encode};
 
     /// The BIP173 (Bech32) checksum constant.
@@ -1503,6 +1482,21 @@ mod checksum_support {
     /// nibble layout, so a change to the layout changes this one function.
     pub(super) fn version_network_byte(version_minus_one: u8, network_nibble: u8) -> u8 {
         (version_minus_one << 4) | network_nibble
+    }
+
+    /// An identifier payload: `first` (the version/network byte), then
+    /// `genesis`.
+    pub(super) fn did_payload(first: u8, genesis: &[u8]) -> Vec<u8> {
+        let mut data = Vec::with_capacity(1 + genesis.len());
+        data.push(first);
+        data.extend_from_slice(genesis);
+        data
+    }
+
+    /// A version-1 mainnet identifier payload: that first byte, then
+    /// `genesis`.
+    pub(super) fn mainnet_payload(genesis: &[u8]) -> Vec<u8> {
+        did_payload(version_network_byte(0, 0), genesis)
     }
 }
 
@@ -1890,7 +1884,7 @@ mod decoding_round_trip_tests {
 
 #[cfg(test)]
 mod invalid_did_boundary_tests {
-    use super::checksum_support::*;
+    use super::identifier_test_support::*;
     use super::pinned_key_based_spec_example_tests::{GENERATOR_POINT, KEY_BASED_DID};
     use super::*;
     use crate::error::{Btcr2Error, ProblemDetails as _};
@@ -1933,13 +1927,6 @@ mod invalid_did_boundary_tests {
             Error::MethodNotSupported(_) => "MethodNotSupported",
             Error::DidUrl => "DidUrl",
         }
-    }
-
-    /// `first` (the version/network byte), followed by `genesis`.
-    fn payload(first: u8, genesis: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![first];
-        bytes.extend_from_slice(genesis);
-        bytes
     }
 
     /// Any error raised while encoding (did-btcr2/src/algorithms.md:13) or
@@ -2015,7 +2002,7 @@ mod invalid_did_boundary_tests {
                 "HRP other than k or x",
                 "InvalidHrp",
                 parse_err(
-                    &bech32m_did("y", &payload(version_network_byte(0, 0), &key.serialize())),
+                    &bech32m_did("y", &mainnet_payload(&key.serialize())),
                     "HRP other than k or x",
                 ),
             ),
@@ -2028,7 +2015,7 @@ mod invalid_did_boundary_tests {
                 "k genesis bytes not 33",
                 "InvalidGenesisLength",
                 parse_err(
-                    &bech32m_did(HRP_KEY, &payload(version_network_byte(0, 0), &[0x02; 32])),
+                    &bech32m_did(HRP_KEY, &mainnet_payload(&[0x02; 32])),
                     "k genesis bytes not 33",
                 ),
             ),
@@ -2036,10 +2023,7 @@ mod invalid_did_boundary_tests {
                 "x genesis bytes not 32",
                 "InvalidGenesisLength",
                 parse_err(
-                    &bech32m_did(
-                        HRP_EXTERNAL,
-                        &payload(version_network_byte(0, 0), &[0xab; 31]),
-                    ),
+                    &bech32m_did(HRP_EXTERNAL, &mainnet_payload(&[0xab; 31])),
                     "x genesis bytes not 32",
                 ),
             ),
@@ -2047,7 +2031,7 @@ mod invalid_did_boundary_tests {
                 "not a curve point",
                 "InvalidPublicKeyPoint",
                 parse_err(
-                    &bech32m_did(HRP_KEY, &payload(version_network_byte(0, 0), &[0x00; 33])),
+                    &bech32m_did(HRP_KEY, &mainnet_payload(&[0x00; 33])),
                     "not a curve point",
                 ),
             ),
@@ -2057,7 +2041,7 @@ mod invalid_did_boundary_tests {
                 parse_err(
                     &bech32m_did(
                         HRP_KEY,
-                        &payload(version_network_byte(1, 0), &key.serialize()),
+                        &did_payload(version_network_byte(1, 0), &key.serialize()),
                     ),
                     "version 2",
                 ),
@@ -2068,7 +2052,7 @@ mod invalid_did_boundary_tests {
                 parse_err(
                     &bech32m_did(
                         HRP_KEY,
-                        &payload(version_network_byte(0, 6), &key.serialize()),
+                        &did_payload(version_network_byte(0, 6), &key.serialize()),
                     ),
                     "reserved network",
                 ),
