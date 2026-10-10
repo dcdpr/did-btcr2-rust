@@ -6504,10 +6504,11 @@ mod tests {
     /// configuration of a constructed update is exactly these members. The
     /// URLs and the capability are written as literals, not through
     /// `UPDATE_CONTEXT` or `derive_root_capability`, so a typo in either cannot
-    /// agree with itself. The comparison is meant to fail when construction
-    /// starts writing `invocationTarget` (did-btcr2#379): update this literal
-    /// then, together with the conformance rows that record the member as
-    /// missing.
+    /// agree with itself.
+    ///
+    /// The comparison is meant to fail when construction starts writing
+    /// `invocationTarget` (did-btcr2#379): update this literal then, together
+    /// with the conformance rows that record the member as missing.
     #[test]
     fn data_integrity_config_is_the_full_literal() {
         let (_did, vm_id, _initial, document) = source_documents();
