@@ -6344,6 +6344,94 @@ mod tests {
         );
     }
 
+    /// data-structures.md, JSON Document Hashing: `targetHash` is SHA-256 over
+    /// the RFC 8785 canonical form of the patched document. RFC 8785 sorts
+    /// member names by UTF-16 code units and writes `1e21` as `1e+21`, where
+    /// `serde_json` sorts by code point and writes `1e21`, so a document
+    /// holding a non-BMP key (U+1F600, a surrogate pair below U+E000 in UTF-16)
+    /// beside a U+E000 key and the float `1e21` tells the two apart.
+    #[test]
+    fn target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key() {
+        use sha2::{Digest as _, Sha256};
+
+        let (_did, vm_id, _initial, document) = source_documents();
+        let patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/hashProbe", "value": {"\u{1f600}": "y", "\u{e000}": "z", "f": 1e21}}
+        ]))
+        .expect("the probe patch is a valid RFC 6902 op array");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+            .expect("a document holding a float and a non-BMP key is I-JSON");
+
+        let mut patched = document.as_ref().clone();
+        json_patch::patch(&mut patched, &patch).expect("the probe patch applies");
+        let canonical =
+            crate::jcs::canonicalize(&patched).expect("the patched document canonicalizes");
+        let fragment = format!(
+            "{{\"f\":1e+21,\"{}\":\"y\",\"{}\":\"z\"}}",
+            char::from_u32(0x1f600).expect("a scalar value"),
+            char::from_u32(0xe000).expect("a scalar value"),
+        );
+        assert!(
+            canonical.contains(&fragment),
+            "RFC 8785 form of the probe: {canonical}"
+        );
+        let plain = serde_json::to_string(&patched).expect("serializes");
+        assert!(
+            !plain.contains(&fragment),
+            "serde_json order and number form differ from RFC 8785"
+        );
+        let expected: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+        assert_eq!(update.target_hash, Sha256Hash::from(expected));
+    }
+
+    /// update.md:125 and data-structures.md "Data Integrity Config": the proof
+    /// configuration of a constructed update is exactly these members. The
+    /// URLs and the capability are written as literals, not through
+    /// `UPDATE_CONTEXT` or `derive_root_capability`, so a typo in either cannot
+    /// agree with itself. The comparison is meant to fail when construction
+    /// starts writing `invocationTarget` (did-btcr2#379): update this literal
+    /// then, together with the conformance rows that record the member as
+    /// missing.
+    #[test]
+    fn data_integrity_config_is_the_full_literal() {
+        let (_did, vm_id, _initial, document) = source_documents();
+        assert_eq!(
+            vm_id,
+            "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey",
+            "the fixture key derives this DID; the literal below is written for it"
+        );
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction must succeed");
+
+        let mut proof = serde_json::to_value(&update.proof).expect("proof serializes");
+        proof
+            .as_object_mut()
+            .expect("a proof is an object")
+            .remove("proofValue")
+            .expect("a signed proof carries proofValue");
+        assert_eq!(
+            proof,
+            serde_json::json!({
+                "@context": [
+                    "https://w3id.org/json-ld-patch/v1",
+                    "https://w3id.org/zcap/v1",
+                    "https://w3id.org/security/data-integrity/v2",
+                    "https://btcr2.dev/context/v1"
+                ],
+                "type": "DataIntegrityProof",
+                "cryptosuite": "bip340-jcs-2025",
+                "verificationMethod": "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey",
+                "proofPurpose": "capabilityInvocation",
+                "capability": "urn:zcap:root:did%3Abtcr2%3Ak1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku",
+                "capabilityAction": "Write"
+            })
+        );
+    }
+
     /// data-structures.md:245 — proofValue is a base58-btc multibase string
     /// (leading `z`) whose decoded body is exactly the 64-byte Schnorr signature.
     #[test]
