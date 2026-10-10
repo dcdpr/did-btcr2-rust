@@ -451,11 +451,7 @@ impl DidComponents {
     /// other inputs are already type-constrained (`DidVersion` has a single
     /// variant; the named `Network` variants are all valid).
     pub fn new(version: DidVersion, network: Network, id_type: IdType) -> Result<Self, Error> {
-        if let Network::Custom(n) = network
-            && !(12..=15).contains(&n)
-        {
-            return Err(Error::InvalidNetwork(n));
-        }
+        check_custom_network(network)?;
         Ok(Self {
             version,
             network,
@@ -617,7 +613,22 @@ fn parse_did_identifier(did: &str) -> Result<DidComponents, Error> {
     DidComponents::new(version.try_into()?, network, id_type)
 }
 
+/// Reject a [`Network::Custom`] whose nibble is outside the spec's custom
+/// range `12..=15` with [`Error::InvalidNetwork`]. The named `Network`
+/// variants are all valid.
+fn check_custom_network(network: Network) -> Result<(), Error> {
+    match network {
+        Network::Custom(n) if !(12..=15).contains(&n) => Err(Error::InvalidNetwork(n)),
+        _ => Ok(()),
+    }
+}
+
 /// Encode DID components into a DID:BTCR2 identifier string
+///
+/// An out-of-range [`Network::Custom`] is rejected with
+/// [`Error::InvalidNetwork`], as [`DidComponents::new`] rejects it, rather
+/// than masked to four bits: `Custom(7)` would otherwise encode a reserved
+/// network value and `Custom(16)` would encode as mainnet.
 ///
 /// # Arguments
 ///
@@ -634,6 +645,8 @@ fn encode_did_identifier(
     network: Network,
     id_type: IdType,
 ) -> Result<String, Error> {
+    check_custom_network(network)?;
+
     let key_bytes;
     let genesis_bytes = match &id_type {
         IdType::Key(key) => {
@@ -1009,6 +1022,30 @@ mod tests {
         // And an in-range Custom is accepted, including both ends of 12..=15.
         for n in [12u8, 13, 15] {
             assert!(DidComponents::new(DidVersion::One, Network::Custom(n), key).is_ok());
+        }
+    }
+
+    /// The encoder rejects an out-of-range `Network::Custom` itself, with the
+    /// error `DidComponents::new` uses, instead of masking it to four bits:
+    /// `Custom(7)` would encode the reserved network value 7, and
+    /// `Custom(16)` would encode as mainnet (value 0).
+    #[test]
+    fn encode_did_identifier_rejects_out_of_range_custom_network() {
+        let key = IdType::from(&valid_secp256k1_pubkey_bytes()[..]);
+        for n in [6u8, 7, 11, 16, 200] {
+            let result = encode_did_identifier(DidVersion::One, Network::Custom(n), key);
+            assert!(
+                matches!(result, Err(Error::InvalidNetwork(m)) if m == n),
+                "Custom({n}) must be rejected by the encoder as InvalidNetwork({n}), got {result:?}"
+            );
+        }
+
+        // An in-range Custom encodes, and decodes back to the same network.
+        for n in [12u8, 15] {
+            let did = encode_did_identifier(DidVersion::One, Network::Custom(n), key)
+                .unwrap_or_else(|e| panic!("Custom({n}) encodes: {e}"));
+            let components = parse_did_identifier(&did).expect("an encoded Custom DID parses");
+            assert_eq!(components.network(), Network::Custom(n));
         }
     }
 
@@ -2059,9 +2096,15 @@ mod invalid_did_boundary_tests {
             ),
             ("non-zero padding", "Bech32", non_zero_padding),
             (
-                "encode: Custom(7) network",
+                "construct components: Custom(7) network",
                 "InvalidNetwork",
                 DidComponents::new(DidVersion::One, Network::Custom(7), IdType::Key(key))
+                    .expect_err("construct components: Custom(7) network"),
+            ),
+            (
+                "encode: Custom(7) network",
+                "InvalidNetwork",
+                encode_did_identifier(DidVersion::One, Network::Custom(7), IdType::Key(key))
                     .expect_err("encode: Custom(7) network"),
             ),
             (
