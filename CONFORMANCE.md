@@ -27,11 +27,13 @@ reports one specification error as more than one Rust value; the cited tests com
 URI.
 
 This matrix covers the `did-btcr2` crate, the library published to crates.io. Its citations
-are that crate's own library unit tests, which run without the `test-suite` submodule or any
-other workspace member. The HTTP binding (`crates/did-btcr2-resolver-http`) keeps its own
-W3C-suite matrix in its `CONFORMANCE.md`. For `data-structures.md:resolver-media-types` the
-crate's share is the `contentType` it reports; the binding's media-type headers are tested
-there (`did_representation_accept_returns_only_the_document` for the bare document,
+are that crate's own library unit tests, which need no other workspace member. Every Covered
+or Partial row cites at least one test that runs without the `test-suite` submodule; a test
+that also checks the submodule's vectors skips when it is absent. The HTTP binding
+(`crates/did-btcr2-resolver-http`) keeps its own W3C-suite matrix in its `CONFORMANCE.md`.
+For `data-structures.md:resolver-media-types` the crate's share is the `contentType` it
+reports; the binding's media-type headers are tested there
+(`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
 **Totals:** 92 requirements — 54 Covered, 5 Partial, 17 DeferredAggregation, 14 NotApplicable, 2 Gap.
@@ -276,7 +278,7 @@ path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails t
 itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:
 citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any
 other form fails the check rather than passing it.
-A Covered or Partial row that declares a rejection must name the error the MUST names and cite
-tests whose bodies name it, directly or through an allowlisted helper; a row whose every cited
-test skips when the `test-suite` submodule is absent fails, so each row cites at least one test
-that runs without it.
+A Covered or Partial row that declares a rejection must cite tests whose bodies name the error
+it declares, directly or through an allowlisted helper; a row whose every cited test skips
+when the `test-suite` submodule is absent fails, so each row cites at least one test that
+runs without it.
