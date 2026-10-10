@@ -109,6 +109,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   repeated names.
 - `did-btcr2`: `SidecarData::highest_announced_update`, the highest
   `targetVersionId` in a sidecar and the hash of the update that carries it.
+- The conformance matrix test refuses a row that declares a rejection unless
+  its cited tests name the error the MUST names, and a row whose every cited
+  test skips when the `test-suite` submodule is absent.
 
 ### Changed
 
