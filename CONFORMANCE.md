@@ -276,3 +276,7 @@ path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails t
 itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:
 citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any
 other form fails the check rather than passing it.
+A Covered or Partial row that declares a rejection must name the error the MUST names and cite
+tests whose bodies name it, directly or through an allowlisted helper; a row whose every cited
+test skips when the `test-suite` submodule is absent fails, so each row cites at least one test
+that runs without it.
