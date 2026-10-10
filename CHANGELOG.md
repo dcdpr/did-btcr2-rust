@@ -112,6 +112,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `CONFORMANCE.md`: a Partial status for a MUST the crate implements only in
+  part, naming the missing clause; a Rejection column stating whether each
+  Covered or Partial MUST prescribes a refusal and which cited tests assert
+  its error; a statement that the matrix covers the `did-btcr2` crate; every
+  Covered row re-cited to tests that fail when its requirement is broken; and
+  the rows that describe a controller obligation or a Root Capability
+  structure the crate never builds marked NotApplicable.
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written
