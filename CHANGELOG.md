@@ -382,7 +382,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `identifier::Error::NotBech32m`, which maps to `INVALID_DID`. Only Bech32m
   (BIP350) is accepted (did-btcr2 algorithms.md:60). The decoder accepted both
   checksum constants, so one payload had two strings that parsed as the same
-  DID.
+  DID. `NotBech32m` is a new variant, so an exhaustive `match` on
+  `identifier::Error` needs an arm for it.
 - `did-btcr2-client`: `build_update_tx`, and through it `update` and
   `deactivate`, refuse a beacon that is not a Singleton beacon with the new
   `Error::UnsupportedBeacon`, which names the service id and the beacon type,
@@ -392,7 +393,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (did-btcr2 update.md:135). The CLI's `update --beacon` and
   `deactivate --beacon` print the refusal, with no code, before any funding
   request or broadcast (the CLI resolves the DID first, to learn which beacon
-  sits at the index).
+  sits at the index). `UnsupportedBeacon` is a new variant, so an exhaustive
+  `match` on `did_btcr2_client::Error` needs an arm for it.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
