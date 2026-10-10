@@ -678,6 +678,8 @@ fn encode_did_identifier(
 #[cfg(test)]
 mod tests {
     use super::identifier_test_support::*;
+    use super::pinned_key_based_spec_example_tests::KEY_BASED_DID;
+    use super::pinned_mutinynet_vector_tests::MUTINYNET_DID;
     use super::*;
 
     impl From<&[u8]> for IdType {
@@ -1164,24 +1166,18 @@ mod tests {
     }
 
     // ---- checksum constant and decode rejections -----------------
+    //
+    // `KEY_BASED_DID` and `MUTINYNET_DID` are the spec's key-based example
+    // (the generator point on mainnet) and its external example (on
+    // mutinynet), both Bech32m.
 
-    /// The spec's key-based example: the generator point on mainnet
-    /// (did-btcr2/src/algorithms.md:77).
-    const KEY_BASED_BECH32M: &str =
-        "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96";
-
-    /// The same payload as `KEY_BASED_BECH32M` under the BIP173 checksum
+    /// The same payload as `KEY_BASED_DID` under the BIP173 checksum
     /// constant 1. It parsed as a mainnet DID before decoding checked which
     /// constant the checksum matched.
     const KEY_BASED_BECH32_PROBE: &str =
         "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqz8x9qc";
 
-    /// The spec's external example on mutinynet
-    /// (did-btcr2/src/algorithms.md:118).
-    const EXTERNAL_BECH32M: &str =
-        "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7spmmf54";
-
-    /// The same payload as `EXTERNAL_BECH32M` under the BIP173 checksum
+    /// The same payload as `MUTINYNET_DID` under the BIP173 checksum
     /// constant 1.
     const EXTERNAL_BECH32: &str =
         "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7s58t93h";
@@ -1192,7 +1188,7 @@ mod tests {
     /// where the test edits it.
     #[test]
     fn checksum_arithmetic_reproduces_the_bech32m_encoder() {
-        for did in [KEY_BASED_BECH32M, EXTERNAL_BECH32M] {
+        for did in [KEY_BASED_DID, MUTINYNET_DID] {
             assert_eq!(rechecksummed_did(did, BECH32M_CONST, |_| {}), did);
         }
     }
@@ -1203,7 +1199,7 @@ mod tests {
     /// string for the same payload parses.
     #[test]
     fn bech32_checksum_is_rejected_and_bech32m_is_accepted() {
-        let derived = rechecksummed_did(KEY_BASED_BECH32M, BECH32_CONST, |_| {});
+        let derived = rechecksummed_did(KEY_BASED_DID, BECH32_CONST, |_| {});
         assert_eq!(
             derived, KEY_BASED_BECH32_PROBE,
             "the probe is the key-based spec example re-checksummed with constant 1"
@@ -1224,7 +1220,7 @@ mod tests {
             "a Bech32 checksum must be rejected as NotBech32m through FromStr, got {result:?}"
         );
 
-        let derived = rechecksummed_did(EXTERNAL_BECH32M, BECH32_CONST, |_| {});
+        let derived = rechecksummed_did(MUTINYNET_DID, BECH32_CONST, |_| {});
         assert_eq!(
             derived, EXTERNAL_BECH32,
             "the external spec example re-checksummed with constant 1"
@@ -1241,11 +1237,11 @@ mod tests {
         );
 
         let components =
-            parse_did_identifier(KEY_BASED_BECH32M).expect("the Bech32m spec example parses");
+            parse_did_identifier(KEY_BASED_DID).expect("the Bech32m spec example parses");
         assert_eq!(components.version(), DidVersion::One);
         assert_eq!(components.network(), Network::Mainnet);
         assert!(matches!(components.id_type(), IdType::Key(_)));
-        parse_did_identifier(EXTERNAL_BECH32M).expect("the Bech32m external spec example parses");
+        parse_did_identifier(MUTINYNET_DID).expect("the Bech32m external spec example parses");
     }
 
     /// The HRP MUST be `k` or `x` (did-btcr2/src/algorithms.md:104); any other
@@ -1358,7 +1354,7 @@ mod tests {
     #[test]
     fn non_zero_padding_bits_are_rejected() {
         for bit in [1u8, 2, 4] {
-            let did = rechecksummed_did(KEY_BASED_BECH32M, BECH32M_CONST, |s| {
+            let did = rechecksummed_did(KEY_BASED_DID, BECH32M_CONST, |s| {
                 assert_eq!(s.len(), 55);
                 *s.last_mut().expect("non-empty data part") |= bit;
             });
@@ -1369,7 +1365,7 @@ mod tests {
             );
         }
 
-        let did = rechecksummed_did(EXTERNAL_BECH32M, BECH32M_CONST, |s| {
+        let did = rechecksummed_did(MUTINYNET_DID, BECH32M_CONST, |s| {
             assert_eq!(s.len(), 53);
             *s.last_mut().expect("non-empty data part") |= 1;
         });
@@ -1379,9 +1375,9 @@ mod tests {
             "external pad bit set must be rejected, got {result:?}"
         );
 
-        let unedited = rechecksummed_did(KEY_BASED_BECH32M, BECH32M_CONST, |_| {});
+        let unedited = rechecksummed_did(KEY_BASED_DID, BECH32M_CONST, |_| {});
         parse_did_identifier(&unedited).expect("the unedited key-based re-checksum parses");
-        let unedited = rechecksummed_did(EXTERNAL_BECH32M, BECH32M_CONST, |_| {});
+        let unedited = rechecksummed_did(MUTINYNET_DID, BECH32M_CONST, |_| {});
         parse_did_identifier(&unedited).expect("the unedited external re-checksum parses");
     }
 
@@ -1393,7 +1389,7 @@ mod tests {
     /// bytes and reach `InvalidGenesisLength` instead.
     #[test]
     fn final_group_of_five_bits_is_rejected() {
-        let did = rechecksummed_did(KEY_BASED_BECH32M, BECH32M_CONST, |s| s.extend([0, 0]));
+        let did = rechecksummed_did(KEY_BASED_DID, BECH32M_CONST, |s| s.extend([0, 0]));
         let result = parse_did_identifier(&did);
         assert!(
             matches!(result, Err(Error::Bech32(Bech32Error::BitConversionError))),
@@ -1644,7 +1640,7 @@ mod pinned_mutinynet_vector_tests {
     // self-consistent-but-wrong codec (e.g. a flipped version/network nibble
     // layout, GAP-1) passes every existing self-inverse round-trip test but must
     // fail this one, settling GAP-1 at the byte level.
-    const MUTINYNET_DID: &str =
+    pub(super) const MUTINYNET_DID: &str =
         "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7spmmf54";
 
     // genesis SHA-256 e4ed4a777609ca3bbca99f80b982f571141d588f3b9b803d4fbe24a373741be8,
@@ -1729,6 +1725,8 @@ mod pinned_key_based_spec_example_tests {
 /// and prove nothing.
 #[cfg(test)]
 mod decoding_round_trip_tests {
+    use super::pinned_key_based_spec_example_tests::KEY_BASED_DID;
+    use super::pinned_mutinynet_vector_tests::MUTINYNET_DID;
     use super::*;
     use crate::error::Btcr2Error;
     use std::iter::once;
@@ -1757,14 +1755,8 @@ mod decoding_round_trip_tests {
 
     /// Every distinct did:btcr2 identifier in the spec, with where it appears.
     const SPEC_EXAMPLE_DIDS: [(&str, &str); 6] = [
-        (
-            "did-btcr2/src/algorithms.md:77",
-            "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96",
-        ),
-        (
-            "did-btcr2/src/algorithms.md:118",
-            "did:btcr2:x1qhjw6jnhwcyu5wau4x0cpwvz74c3g82c3uaehqpaf7lzfgmnwsd7spmmf54",
-        ),
+        ("did-btcr2/src/algorithms.md:77", KEY_BASED_DID),
+        ("did-btcr2/src/algorithms.md:118", MUTINYNET_DID),
         (
             "did-btcr2/src/example-data/initial-did-document.json:6",
             "did:btcr2:k1q5pxw76fzmq5fttej05clqr2wlg97zrj7897783pngqwa4kvunm538sev7lgu",
