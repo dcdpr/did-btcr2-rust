@@ -7,12 +7,32 @@ It enumerates every did:btcr2 method-spec **MUST** / **SHALL** requirement (from
 vendored `specs-snapshot/method-spec-index.md`) and tags each with its Singleton-milestone
 coverage status:
 
-- **Covered** — exercised by one or more named, currently-asserting `#[test]`s in the crate.
+- **Covered** — exercised by one or more named, currently-asserting `#[test]`s in the crate,
+  which fail when the requirement is broken.
+- **Partial** — the crate implements some clauses of the MUST and not others; the row cites the
+  tests for the implemented clauses and names the missing clause.
 - **DeferredAggregation** — applies only to CAS / SMT / aggregation beacons; deferred to a future
   milestone (not a Singleton gap).
 - **NotApplicable** — out of scope for this method implementation, with a reason.
 - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is
   missing.
+
+The Rejection column says whether a Covered or Partial MUST prescribes a refusal: `rejects`
+names the error the MUST names (or the crate's typed error where it names none) and the cited
+tests that assert it; `positive only` gives the reason no input reaches the refusal in this
+crate; `—` means the MUST constrains what the crate produces or how it processes, including a
+MUST NOT process rule whose input the crate skips rather than refuses (an unconfirmed Beacon
+Signal, for example). A `rejects` entry names a problem-details `type` URI where the crate
+reports one specification error as more than one Rust value; the cited tests compare that
+URI.
+
+This matrix covers the `did-btcr2` crate, the library published to crates.io. Its citations
+are that crate's own library unit tests, which run without the `test-suite` submodule or any
+other workspace member. The HTTP binding (`crates/did-btcr2-resolver-http`) keeps its own
+W3C-suite matrix in its `CONFORMANCE.md`. For `data-structures.md:resolver-media-types` the
+crate's share is the `contentType` it reports; the binding's media-type headers are tested
+there (`did_representation_accept_returns_only_the_document` for the bare document,
+`content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
 **Totals:** 92 requirements — 54 Covered, 5 Partial, 17 DeferredAggregation, 14 NotApplicable, 2 Gap.
 
@@ -23,7 +43,8 @@ implemented yet; both wait on the re-recorded test-suite vectors, whose updates 
 them:
 
 - did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the
-  DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below.
+  DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below; the two Data
+  Integrity Config rows are Partial until it lands.
 - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that
   contains the Beacon Signal of the last applied update (resolve.md:62,
   data-structures.md:401). The resolver does not emit `updated` yet; the line carries no
@@ -146,6 +167,14 @@ this matrix does not overstate conformance:
 - `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:251). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
 - `update.md:invalid-did-update-signing-method-checks` (MUST) — Gap: did-btcr2#389 requires the method that signs an update, embedded or referenced, to have `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:259-263) both reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level method that carries `publicKeyMultibase` under another type, so a referenced method is a `Multikey`; neither checks the `controller`, nor the `type` of an embedded method
 
+5 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
+
+- `beacons.md:resolvers-support-beacon-types` (MUST) — Partial: missing CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document with either service type; their resolution is deferred to the future CAS/SMT milestone
+- `data-structures.md:did-doc-required-properties` (MUST) — Partial: missing `@context` membership: the parse requires `@context` but does not check that it holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet implemented, tracked for a later release
+- `data-structures.md:data-integrity-config-properties` (MUST) — Partial: missing `invocationTarget`, the DID: `construct_signed_update` writes the other seven members and not this one (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
+- `resolve.md:update-hash-compared-to-signal` (MUST) — Partial: missing INVALID_SIGNAL_DATA for an update retrieved from CAS that does not hash to the signal: CAS retrieval returns `Unsupported`, so that arm is deferred to the future CAS/SMT milestone
+- `update.md:data-integrity-config-conformant` (MUST) — Partial: missing `invocationTarget`, the DID (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
+
 The justified non-gaps are:
 
 - `algorithms.md:smt-proof-fields-decoded-before-hashing` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
@@ -242,7 +271,8 @@ the CLI reads `--sidecar` through `SidecarData::from_json_str`.
 This matrix detects NEW or drifted spec MUST/SHALL rows: the INDEX cross-check guard
 (`index_guard`) fails CI on any unaccounted row, and `curated_len_matches_parsed_must_rows`
 fails on a row-count drift. `every_covered_row_names_a_real_test` reads the library source and
-fails on any Covered citation that names no `#[test] fn` at that module path, or one that is
-`#[ignore]`d, so a deleted, renamed or ignored test fails the matrix itself. Its limit:
+fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module
+path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix
+itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:
 citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any
 other form fails the check rather than passing it.

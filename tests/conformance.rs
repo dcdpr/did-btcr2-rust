@@ -12,10 +12,12 @@
 //!    typo'd join key that `index_guard` might otherwise accept as a "different"
 //!    row (an off-by-one with no obvious miss).
 //! 3. [`every_covered_row_names_a_real_test`] resolves every test a `Covered`
-//!    row cites against the crate's own `src/` and FAILS, naming the row and
-//!    the citation, unless a `#[test] fn` of that name sits at that module
-//!    path and is not `#[ignore]`d. The supported citation form is a library
-//!    unit test in an inline module, `<module>::<inline mod>…::<fn>` (see
+//!    or `Partial` row cites against the crate's own `src/` and FAILS, naming
+//!    the row and the citation, unless a `#[test] fn` of that name sits at
+//!    that module path and is not `#[ignore]`d. A `Partial` row must also cite
+//!    at least one test and name its missing clause. The supported citation
+//!    form is a library unit test in an inline module,
+//!    `<module>::<inline mod>…::<fn>` (see
 //!    [`check_citation`]); any other form (an integration test, a doctest, a
 //!    test in another crate, an out-of-line module) fails loud rather than
 //!    passing.
@@ -1890,12 +1892,34 @@ fn render_matrix() -> String {
          coverage status:\n\n",
     );
     out.push_str(
-        "- **Covered** — exercised by one or more named, currently-asserting `#[test]`s in the crate.\n\
+        "- **Covered** — exercised by one or more named, currently-asserting `#[test]`s in the crate,\n  \
+         which fail when the requirement is broken.\n\
+         - **Partial** — the crate implements some clauses of the MUST and not others; the row cites the\n  \
+         tests for the implemented clauses and names the missing clause.\n\
          - **DeferredAggregation** — applies only to CAS / SMT / aggregation beacons; deferred to a future\n  \
          milestone (not a Singleton gap).\n\
          - **NotApplicable** — out of scope for this method implementation, with a reason.\n\
          - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is\n  \
          missing.\n\n",
+    );
+    out.push_str(
+        "The Rejection column says whether a Covered or Partial MUST prescribes a refusal: `rejects`\n\
+         names the error the MUST names (or the crate's typed error where it names none) and the cited\n\
+         tests that assert it; `positive only` gives the reason no input reaches the refusal in this\n\
+         crate; `—` means the MUST constrains what the crate produces or how it processes, including a\n\
+         MUST NOT process rule whose input the crate skips rather than refuses (an unconfirmed Beacon\n\
+         Signal, for example). A `rejects` entry names a problem-details `type` URI where the crate\n\
+         reports one specification error as more than one Rust value; the cited tests compare that\n\
+         URI.\n\n",
+    );
+    out.push_str(
+        "This matrix covers the `did-btcr2` crate, the library published to crates.io. Its citations\n\
+         are that crate's own library unit tests, which run without the `test-suite` submodule or any\n\
+         other workspace member. The HTTP binding (`crates/did-btcr2-resolver-http`) keeps its own\n\
+         W3C-suite matrix in its `CONFORMANCE.md`. For `data-structures.md:resolver-media-types` the\n\
+         crate's share is the `contentType` it reports; the binding's media-type headers are tested\n\
+         there (`did_representation_accept_returns_only_the_document` for the bare document,\n\
+         `content_type_header_contains_did_resolution_metadata_content_type` for the full result).\n\n",
     );
 
     // Counts
@@ -1930,7 +1954,8 @@ fn render_matrix() -> String {
     ));
     out.push_str(
         "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
-         DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below.\n\
+         DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below; the two Data\n  \
+         Integrity Config rows are Partial until it lands.\n\
          - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
          contains the Beacon Signal of the last applied update (resolve.md:62,\n  \
          data-structures.md:401). The resolver does not emit `updated` yet; the line carries no\n  \
@@ -1980,15 +2005,18 @@ fn render_matrix() -> String {
 
     // Gap list: Gap rows are the genuine gaps — Singleton-applicable MUSTs the
     // crate does not implement — and are listed first so the matrix cannot
-    // overstate conformance. DeferredAggregation/NotApplicable rows are
-    // explicitly-justified non-gaps and follow under their own sentence.
+    // overstate conformance. Partial rows, which the crate implements only in
+    // part, follow with their missing clause. DeferredAggregation/NotApplicable
+    // rows are explicitly-justified non-gaps and follow under their own
+    // sentence.
     out.push_str("## Gap List\n\n");
-    if gap == 0 {
+    if gap == 0 && partial == 0 {
         out.push_str(
             "No Singleton-applicable MUST/SHALL is left uncovered: every requirement above is either\n\
              Covered by a test or explicitly justified as DeferredAggregation / NotApplicable.\n\n",
         );
-    } else {
+    }
+    if gap > 0 {
         out.push_str(&format!(
             "{gap} Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so\n\
              this matrix does not overstate conformance:\n\n",
@@ -1996,6 +2024,21 @@ fn render_matrix() -> String {
         for row in CURATED {
             if let Status::Gap(r) = row.status {
                 out.push_str(&format!("- `{}` ({}) — Gap: {}\n", row.id, row.keyword, r));
+            }
+        }
+        out.push('\n');
+    }
+    if partial > 0 {
+        out.push_str(&format!(
+            "{partial} row(s) are Partial: the crate implements the cited clauses of the MUST and not \
+             the one named here:\n\n",
+        ));
+        for row in CURATED {
+            if let Status::Partial { missing, .. } = row.status {
+                out.push_str(&format!(
+                    "- `{}` ({}) — Partial: missing {missing}\n",
+                    row.id, row.keyword,
+                ));
             }
         }
         out.push('\n');
@@ -2115,8 +2158,9 @@ fn render_matrix() -> String {
         "This matrix detects NEW or drifted spec MUST/SHALL rows: the INDEX cross-check guard\n\
          (`index_guard`) fails CI on any unaccounted row, and `curated_len_matches_parsed_must_rows`\n\
          fails on a row-count drift. `every_covered_row_names_a_real_test` reads the library source and\n\
-         fails on any Covered citation that names no `#[test] fn` at that module path, or one that is\n\
-         `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix itself. Its limit:\n\
+         fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module\n\
+         path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix\n\
+         itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:\n\
          citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any\n\
          other form fails the check rather than passing it.\n",
     );
@@ -2277,17 +2321,33 @@ fn check_citation(src_dir: &Path, citation: &str) -> Result<(), CitationProblem>
     find_test_in_source(&source, modules, name)
 }
 
-/// One line per citation of a `Covered` row in `rows` that does not resolve
-/// under `src_dir`, naming the row and the citation, plus one per `Covered`
-/// row that cites no test at all: such a row claims coverage it does not have.
+/// One line per citation of a `Covered` or `Partial` row in `rows` that does
+/// not resolve under `src_dir`, naming the row and the citation, plus one per
+/// `Covered` or `Partial` row that cites no test at all (such a row claims
+/// coverage it does not have) and one per `Partial` row whose missing clause
+/// is blank.
 fn citation_problems(rows: &[ConformanceRow], src_dir: &Path) -> Vec<String> {
     let mut problems = Vec::new();
     for row in rows {
         let (Status::Covered { tests, .. } | Status::Partial { tests, .. }) = row.status else {
             continue;
         };
-        if tests.is_empty() && matches!(row.status, Status::Covered { .. }) {
-            problems.push(format!("  row `{}`: Covered but cites no test", row.id));
+        match row.status {
+            Status::Covered { .. } if tests.is_empty() => {
+                problems.push(format!("  row `{}`: Covered but cites no test", row.id));
+            }
+            Status::Partial { missing, .. } => {
+                if tests.is_empty() {
+                    problems.push(format!("  row `{}`: Partial but cites no test", row.id));
+                }
+                if missing.trim().is_empty() {
+                    problems.push(format!(
+                        "  row `{}`: Partial but names no missing clause",
+                        row.id
+                    ));
+                }
+            }
+            _ => {}
         }
         for citation in tests {
             if let Err(problem) = check_citation(src_dir, citation) {
@@ -2347,10 +2407,12 @@ fn curated_len_matches_parsed_must_rows() {
     );
 }
 
-/// Every test a `Covered` row cites is a `#[test] fn` of that name at that
-/// module path in the library source, and is not `#[ignore]`d. FAILS, naming
-/// the row and the citation, on a test that was deleted, renamed, is not a
-/// `#[test]`, or is ignored, and on a `Covered` row that cites no test.
+/// Every test a `Covered` or `Partial` row cites is a `#[test] fn` of that
+/// name at that module path in the library source, and is not `#[ignore]`d.
+/// FAILS, naming the row and the citation, on a test that was deleted,
+/// renamed, is not a `#[test]`, or is ignored, on a `Covered` or `Partial`
+/// row that cites no test, and on a `Partial` row that names no missing
+/// clause.
 #[test]
 fn every_covered_row_names_a_real_test() {
     let problems = citation_problems(CURATED, Path::new(SRC_DIR));
@@ -2581,6 +2643,68 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:empty") && problems[0].contains("cites no test"),
+        "{problems:?}"
+    );
+}
+
+/// A Partial row must cite a test for the clauses the crate implements and
+/// name the clause it does not: one with no test, or with a blank missing
+/// clause, is reported by row; a well-formed one is not.
+#[test]
+fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
+    const GOOD: &str =
+        "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied";
+    let rows = [
+        ConformanceRow {
+            id: "synthetic.md:partial-without-tests",
+            file: "synthetic.md",
+            keyword: "MUST",
+            prefix: "",
+            status: Status::Partial {
+                tests: &[],
+                missing: "x",
+                rejection: Rejection::NotARejection,
+            },
+        },
+        ConformanceRow {
+            id: "synthetic.md:partial-without-missing-clause",
+            file: "synthetic.md",
+            keyword: "MUST",
+            prefix: "",
+            status: Status::Partial {
+                tests: &[GOOD],
+                missing: "  ",
+                rejection: Rejection::NotARejection,
+            },
+        },
+        ConformanceRow {
+            id: "synthetic.md:partial-well-formed",
+            file: "synthetic.md",
+            keyword: "MUST",
+            prefix: "",
+            status: Status::Partial {
+                tests: &[GOOD],
+                missing: "the clause the crate does not implement",
+                rejection: Rejection::NotARejection,
+            },
+        },
+    ];
+    let problems = citation_problems(&rows, Path::new(SRC_DIR));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:partial-without-tests")
+            && problems[0].contains("Partial but cites no test"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:partial-without-missing-clause")
+            && problems[1].contains("names no missing clause"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.contains("synthetic.md:partial-well-formed")),
         "{problems:?}"
     );
 }
