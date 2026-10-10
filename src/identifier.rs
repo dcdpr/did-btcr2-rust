@@ -1898,22 +1898,19 @@ mod decoding_round_trip_tests {
             }
         }
 
-        eprintln!(
-            "vectors {}, DID fixtures on disk {on_disk}, round-tripped {round_tripped}, \
-             rejected {rejected}",
-            vectors.len()
-        );
         assert_eq!(
             round_tripped + rejected,
             on_disk,
             "every DID fixture on disk is either round-tripped or rejected, exactly once \
-             (round_tripped {round_tripped}, rejected {rejected}, vectors {})",
+             (round_tripped {round_tripped}, rejected {rejected}, on disk {on_disk}, \
+             vectors {})",
             vectors.len()
         );
         assert!(
             rejected > 0,
             "no resolve case exercised the INVALID_DID rejection branch \
-             (round_tripped {round_tripped}, vectors {})",
+             (round_tripped {round_tripped}, rejected {rejected}, on disk {on_disk}, \
+             vectors {})",
             vectors.len()
         );
     }
