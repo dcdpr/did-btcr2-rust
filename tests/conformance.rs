@@ -1929,11 +1929,13 @@ fn render_matrix() -> String {
     );
     out.push_str(
         "This matrix covers the `did-btcr2` crate, the library published to crates.io. Its citations\n\
-         are that crate's own library unit tests, which run without the `test-suite` submodule or any\n\
-         other workspace member. The HTTP binding (`crates/did-btcr2-resolver-http`) keeps its own\n\
-         W3C-suite matrix in its `CONFORMANCE.md`. For `data-structures.md:resolver-media-types` the\n\
-         crate's share is the `contentType` it reports; the binding's media-type headers are tested\n\
-         there (`did_representation_accept_returns_only_the_document` for the bare document,\n\
+         are that crate's own library unit tests, which need no other workspace member. Every Covered\n\
+         or Partial row cites at least one test that runs without the `test-suite` submodule; a test\n\
+         that also checks the submodule's vectors skips when it is absent. The HTTP binding\n\
+         (`crates/did-btcr2-resolver-http`) keeps its own W3C-suite matrix in its `CONFORMANCE.md`.\n\
+         For `data-structures.md:resolver-media-types` the crate's share is the `contentType` it\n\
+         reports; the binding's media-type headers are tested there\n\
+         (`did_representation_accept_returns_only_the_document` for the bare document,\n\
          `content_type_header_contains_did_resolution_metadata_content_type` for the full result).\n\n",
     );
 
@@ -2178,10 +2180,10 @@ fn render_matrix() -> String {
          itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:\n\
          citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any\n\
          other form fails the check rather than passing it.\n\
-         A Covered or Partial row that declares a rejection must name the error the MUST names and cite\n\
-         tests whose bodies name it, directly or through an allowlisted helper; a row whose every cited\n\
-         test skips when the `test-suite` submodule is absent fails, so each row cites at least one test\n\
-         that runs without it.\n",
+         A Covered or Partial row that declares a rejection must cite tests whose bodies name the error\n\
+         it declares, directly or through an allowlisted helper; a row whose every cited test skips\n\
+         when the `test-suite` submodule is absent fails, so each row cites at least one test that\n\
+         runs without it.\n",
     );
 
     out.trim_end().to_string()
@@ -2536,7 +2538,7 @@ fn citation_problems(rows: &[ConformanceRow], tree: &SourceTree) -> Vec<String> 
 }
 
 // ---------------------------------------------------------------------------
-// Rejection check: every rejection row's tests name the error the MUST names
+// Rejection check: every rejection row's tests name the error the row declares
 // ---------------------------------------------------------------------------
 
 /// Where [`strip_strings_and_comments`] is at the end of a character.
