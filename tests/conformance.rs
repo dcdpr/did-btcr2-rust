@@ -2231,17 +2231,113 @@ fn strip_visibility(item: &str) -> &str {
         .unwrap_or(item)
 }
 
-/// Whether `name` is a `#[test] fn` directly inside the inline module path
-/// `modules` of `source`, which must be in rustfmt layout.
+/// Every `.rs` file of a crate's `src/`, keyed by its path relative to `src/`
+/// with `/` separators and sorted by that path. The citation, rejection and
+/// skip checks all read source through it, so their self-tests can run on
+/// source text held in memory.
+struct SourceTree {
+    files: Vec<(String, String)>,
+}
+
+impl SourceTree {
+    /// Every `.rs` file under `src_dir`, read recursively. Panics, naming the
+    /// path, on an I/O error: `src/` ships with the packaged crate, so a
+    /// failure here is loud rather than a silent pass.
+    fn read(src_dir: &Path) -> SourceTree {
+        fn walk(dir: &Path, prefix: &str, files: &mut Vec<(String, String)>) {
+            let entries = std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+            for entry in entries {
+                let entry = entry.unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    walk(&path, &format!("{prefix}{name}/"), files);
+                } else if name.ends_with(".rs") {
+                    let text = std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+                    files.push((format!("{prefix}{name}"), text));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(src_dir, "", &mut files);
+        files.sort();
+        SourceTree { files }
+    }
+
+    /// A tree of the given `(path, text)` files, for self-tests.
+    fn from_memory(files: &[(&str, &str)]) -> SourceTree {
+        let mut files: Vec<(String, String)> = files
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect();
+        files.sort();
+        SourceTree { files }
+    }
+
+    /// The source of module `top`: `{top}.rs`, else `{top}/mod.rs`.
+    fn module_source(&self, top: &str) -> Option<&str> {
+        let file = |path: String| {
+            self.files
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, text)| text.as_str())
+        };
+        file(format!("{top}.rs")).or_else(|| file(format!("{top}/mod.rs")))
+    }
+}
+
+/// The 0-based, inclusive line span of a function, from its `fn` line to the
+/// line that closes its body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FnSpan {
+    start: usize,
+    end: usize,
+}
+
+/// The span of the fn whose `fn` line is `lines[start]`, at `indent`, or
+/// `None` for a body-less declaration (`fn x();`, a trait method).
 ///
-/// That layout makes the scan exact without a Rust lexer: a module body ends
-/// at the first later line equal to its own indent plus `}`, its items sit at
-/// exactly that indent plus four, and a test's attributes sit on the lines
-/// directly above its `fn`. A layout the scan does not expect makes the test
-/// *not found*; it never makes an absent test pass, because a pass needs a
-/// `#[test] fn <name>(` at the exact item indent inside the exact module body.
-fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(), CitationProblem> {
-    let lines: Vec<&str> = source.lines().collect();
+/// The header ends at the first line, from `start` on, that ends in `{`, `}`
+/// or `;`. A `;` means no body; a `}` means the body sits on the header line
+/// (`fn x() {}`); otherwise the body closes at the first later line equal to
+/// `indent` spaces plus `}`. This relies on rustfmt layout, like
+/// [`find_test_in_source`], and needs no Rust lexer: braces inside the body,
+/// string literals holding braces included, sit deeper than `indent`. The one
+/// way to fool it is a multi-line string literal holding a line that is
+/// exactly the fn's indent plus `}`; `cargo fmt --check` in CI keeps the
+/// layout, and no such literal occurs in the crate. A body that never closes
+/// is `None` too.
+fn fn_span(lines: &[&str], start: usize, indent: usize) -> Option<FnSpan> {
+    let header_end = (start..lines.len()).find(|&i| {
+        let t = lines[i].trim_end();
+        t.ends_with('{') || t.ends_with('}') || t.ends_with(';')
+    })?;
+    let t = lines[header_end].trim_end();
+    if t.ends_with(';') {
+        return None;
+    }
+    if t.ends_with('}') {
+        return Some(FnSpan {
+            start,
+            end: header_end,
+        });
+    }
+    let close = format!("{}}}", " ".repeat(indent));
+    (header_end + 1..lines.len())
+        .find(|&i| lines[i] == close)
+        .map(|end| FnSpan { start, end })
+}
+
+/// Where a `fn {name}(` sits directly inside the inline module path `modules`
+/// of `source`: the module body's first line, the `fn` line and the item
+/// indent. The descent is the one [`find_test_in_source`] documents.
+fn locate_fn(
+    lines: &[&str],
+    modules: &[&str],
+    name: &str,
+) -> Result<(usize, usize, usize), CitationProblem> {
     let (mut from, mut to, mut indent) = (0, lines.len(), 0);
     for m in modules {
         let open = format!("mod {m} {{");
@@ -2276,6 +2372,26 @@ fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(),
     }) else {
         return Err(CitationProblem::NoSuchFunction);
     };
+    Ok((from, fn_line, indent))
+}
+
+/// The span of `name` if it is a `#[test] fn` directly inside the inline
+/// module path `modules` of `source`, which must be in rustfmt layout.
+///
+/// That layout makes the scan exact without a Rust lexer: a module body ends
+/// at the first later line equal to its own indent plus `}`, its items sit at
+/// exactly that indent plus four, and a test's attributes sit on the lines
+/// directly above its `fn`. A layout the scan does not expect makes the test
+/// *not found*; it never makes an absent test pass, because a pass needs a
+/// `#[test] fn <name>(` at the exact item indent inside the exact module body.
+/// The span is the one [`fn_span`] gives.
+fn find_test_in_source(
+    source: &str,
+    modules: &[&str],
+    name: &str,
+) -> Result<FnSpan, CitationProblem> {
+    let lines: Vec<&str> = source.lines().collect();
+    let (from, fn_line, indent) = locate_fn(&lines, modules, name)?;
 
     let attributes: Vec<&str> = lines[from..fn_line]
         .iter()
@@ -2295,10 +2411,61 @@ fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(),
     if attributes.iter().any(|line| line.starts_with("#[ignore")) {
         return Err(CitationProblem::Ignored);
     }
-    Ok(())
+    fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
 }
 
-/// Resolve one citation against the crate source under `src_dir`.
+/// The span of `name` if it is a `fn` with a body directly inside the inline
+/// module path `modules` of `source`, test or not: how a test helper is found.
+fn find_fn_in_source(
+    source: &str,
+    modules: &[&str],
+    name: &str,
+) -> Result<FnSpan, CitationProblem> {
+    let lines: Vec<&str> = source.lines().collect();
+    let (_, fn_line, indent) = locate_fn(&lines, modules, name)?;
+    fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
+}
+
+/// The finder [`resolve_path`] applies inside the module: [`find_test_in_source`]
+/// or [`find_fn_in_source`].
+type FindFn = fn(&str, &[&str], &str) -> Result<FnSpan, CitationProblem>;
+
+/// Resolve `path`, `<top>::<inline mod>…::<fn>`, in `tree` with `find`,
+/// returning the module source and the fn's span.
+fn resolve_path<'a>(
+    tree: &'a SourceTree,
+    path: &str,
+    find: FindFn,
+) -> Result<(&'a str, FnSpan), CitationProblem> {
+    let segments: Vec<&str> = path.split("::").collect();
+    let identifier =
+        |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if segments.len() < 2 || !segments.iter().all(identifier) {
+        return Err(CitationProblem::Malformed);
+    }
+    let top = segments[0];
+    let source = tree
+        .module_source(top)
+        .ok_or_else(|| CitationProblem::NoSourceFile(top.to_string()))?;
+    let (name, modules) = segments[1..].split_last().expect("at least two segments");
+    find(source, modules, name).map(|span| (source, span))
+}
+
+/// The lines of the fn at `path` in `tree`, found with `find`, or `None` if
+/// it does not resolve.
+fn fn_body<'a>(tree: &'a SourceTree, path: &str, find: FindFn) -> Option<Vec<&'a str>> {
+    let (source, span) = resolve_path(tree, path, find).ok()?;
+    Some(
+        source
+            .lines()
+            .skip(span.start)
+            .take(span.end - span.start + 1)
+            .collect(),
+    )
+}
+
+/// Resolve one citation against the crate source in `tree`, returning the
+/// cited test's span.
 ///
 /// Supported form: `<top>::<inline mod>…::<fn>`, a library unit test in one or
 /// more inline modules of `src/<top>.rs` or `src/<top>/mod.rs`. Every other
@@ -2306,27 +2473,16 @@ fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(),
 /// crate, a test in an out-of-line module) fails with a problem naming the
 /// supported form; none is skipped. Supporting another form means a new arm
 /// here, with a test.
-fn check_citation(src_dir: &Path, citation: &str) -> Result<(), CitationProblem> {
-    let segments: Vec<&str> = citation.split("::").collect();
-    let identifier =
-        |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if segments.len() < 2 || !segments.iter().all(identifier) {
-        return Err(CitationProblem::Malformed);
-    }
-    let top = segments[0];
-    let source = std::fs::read_to_string(src_dir.join(format!("{top}.rs")))
-        .or_else(|_| std::fs::read_to_string(src_dir.join(top).join("mod.rs")))
-        .map_err(|_| CitationProblem::NoSourceFile(top.to_string()))?;
-    let (name, modules) = segments[1..].split_last().expect("at least two segments");
-    find_test_in_source(&source, modules, name)
+fn check_citation(tree: &SourceTree, citation: &str) -> Result<FnSpan, CitationProblem> {
+    resolve_path(tree, citation, find_test_in_source).map(|(_, span)| span)
 }
 
 /// One line per citation of a `Covered` or `Partial` row in `rows` that does
-/// not resolve under `src_dir`, naming the row and the citation, plus one per
+/// not resolve in `tree`, naming the row and the citation, plus one per
 /// `Covered` or `Partial` row that cites no test at all (such a row claims
 /// coverage it does not have) and one per `Partial` row whose missing clause
 /// is blank.
-fn citation_problems(rows: &[ConformanceRow], src_dir: &Path) -> Vec<String> {
+fn citation_problems(rows: &[ConformanceRow], tree: &SourceTree) -> Vec<String> {
     let mut problems = Vec::new();
     for row in rows {
         let (Status::Covered { tests, .. } | Status::Partial { tests, .. }) = row.status else {
@@ -2350,12 +2506,292 @@ fn citation_problems(rows: &[ConformanceRow], src_dir: &Path) -> Vec<String> {
             _ => {}
         }
         for citation in tests {
-            if let Err(problem) = check_citation(src_dir, citation) {
+            if let Err(problem) = check_citation(tree, citation) {
                 problems.push(format!("  row `{}` -> `{citation}`: {problem}", row.id));
             }
         }
     }
     problems
+}
+
+// ---------------------------------------------------------------------------
+// Rejection check: every rejection row's tests name the error the MUST names
+// ---------------------------------------------------------------------------
+
+/// Where [`strip_strings_and_comments`] is at the end of a character.
+#[derive(Clone, Copy, PartialEq)]
+enum LexState {
+    Code,
+    Str,
+    RawStr(usize),
+    Block(usize),
+}
+
+/// `body` with its string literals and comments taken out: the code lines,
+/// each with every string literal replaced by `""` and every comment removed
+/// (a block comment by one space), right-trimmed; and the text of every
+/// complete string literal, the characters between its delimiters with
+/// escapes left as written and the lines of a multi-line literal joined with
+/// `\n`.
+///
+/// One pass, with the state carried from line to line:
+/// - in code, `//` drops the rest of the line (doc comments and a trailing
+///   comment after code included); `/*` opens a block comment; `"` opens a
+///   string (a `b` or `c` prefix stays in the code); an `r` that does not
+///   follow an identifier character, or follows a lone `b` or `c`, and is
+///   followed by zero or more `#` and a `"` opens a raw string closed by `"`
+///   and as many `#` (`r#ident` has no `"` and stays code); a `'` that does
+///   not follow an identifier character, or follows a lone `b`, starts a char
+///   or byte literal when the next character is `\` (it ends at the next `'`
+///   after the escape) or the one after next is `'`, and is replaced by
+///   `' '`; any other `'` is a lifetime or a label and stays code;
+/// - in a string, `\` skips the next character (a `\` ending a line
+///   continues the literal on the next) and `"` closes it;
+/// - block comments nest.
+///
+/// A token in an assert message, a panic message or a comment is not an
+/// assertion of that error, which is why [`names_token`] looks only at what
+/// this leaves.
+fn strip_strings_and_comments(body: &[&str]) -> (Vec<String>, Vec<String>) {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut state = LexState::Code;
+    let mut code_lines = Vec::new();
+    let mut literals = Vec::new();
+    let mut literal = String::new();
+    for line in body {
+        let chars: Vec<char> = line.chars().collect();
+        let at = |i: usize| chars.get(i).copied();
+        let mut code = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            match state {
+                LexState::Code => {
+                    let prev = i.checked_sub(1).and_then(at);
+                    let prev2 = i.checked_sub(2).and_then(at);
+                    let free = !prev.is_some_and(ident);
+                    let lone_prefix = |prefixes: &[char]| {
+                        prev.is_some_and(|p| prefixes.contains(&p)) && !prev2.is_some_and(ident)
+                    };
+                    if c == '/' && at(i + 1) == Some('/') {
+                        break;
+                    }
+                    if c == '/' && at(i + 1) == Some('*') {
+                        state = LexState::Block(1);
+                        code.push(' ');
+                        i += 2;
+                        continue;
+                    }
+                    if c == '"' {
+                        state = LexState::Str;
+                        code.push_str("\"\"");
+                        i += 1;
+                        continue;
+                    }
+                    if c == 'r' && (free || lone_prefix(&['b', 'c'])) {
+                        let hashes = chars[i + 1..].iter().take_while(|&&h| h == '#').count();
+                        if at(i + 1 + hashes) == Some('"') {
+                            state = LexState::RawStr(hashes);
+                            code.push_str("\"\"");
+                            i += hashes + 2;
+                            continue;
+                        }
+                    }
+                    if c == '\'' && (free || lone_prefix(&['b'])) {
+                        let end = if at(i + 1) == Some('\\') {
+                            (i + 3..chars.len()).find(|&j| chars[j] == '\'')
+                        } else if at(i + 2) == Some('\'') {
+                            Some(i + 2)
+                        } else {
+                            None
+                        };
+                        if let Some(end) = end {
+                            code.push_str("' '");
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                    code.push(c);
+                    i += 1;
+                }
+                LexState::Str => {
+                    if c == '\\' {
+                        literal.extend(chars[i..].iter().take(2));
+                        i += 2;
+                    } else if c == '"' {
+                        literals.push(std::mem::take(&mut literal));
+                        state = LexState::Code;
+                        i += 1;
+                    } else {
+                        literal.push(c);
+                        i += 1;
+                    }
+                }
+                LexState::RawStr(hashes) => {
+                    if c == '"'
+                        && chars[i + 1..].iter().take_while(|&&h| h == '#').count() >= hashes
+                    {
+                        literals.push(std::mem::take(&mut literal));
+                        state = LexState::Code;
+                        i += hashes + 1;
+                    } else {
+                        literal.push(c);
+                        i += 1;
+                    }
+                }
+                LexState::Block(depth) => {
+                    if c == '/' && at(i + 1) == Some('*') {
+                        state = LexState::Block(depth + 1);
+                        i += 2;
+                    } else if c == '*' && at(i + 1) == Some('/') {
+                        state = if depth == 1 {
+                            LexState::Code
+                        } else {
+                            LexState::Block(depth - 1)
+                        };
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        if matches!(state, LexState::Str | LexState::RawStr(_)) {
+            literal.push('\n');
+        }
+        code_lines.push(code.trim_end().to_string());
+    }
+    (code_lines, literals)
+}
+
+/// Whether `body` names `token` as code: once [`strip_strings_and_comments`]
+/// has taken out string literals and comments, some code line holds `token`
+/// with a non-identifier character, or the line edge, on both sides
+/// (identifier characters are ASCII alphanumerics and `_`); or some string
+/// literal's whole content equals `token`.
+///
+/// A token that appears only in an assert or panic message, or in a comment,
+/// does not count: the message does not assert the error. A sentence-style
+/// message never equals a token exactly, so the literal arm admits only a
+/// compared value such as a problem-details type URI.
+fn names_token(body: &[&str], token: &str) -> bool {
+    let (code, literals) = strip_strings_and_comments(body);
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.iter().any(|l| {
+        l.match_indices(token).any(|(i, _)| {
+            !l[..i].chars().next_back().is_some_and(ident)
+                && !l[i + token.len()..].chars().next().is_some_and(ident)
+        })
+    }) || literals.iter().any(|l| l == token)
+}
+
+/// Test helpers a `by` test may assert through, as `<top>::<inline mod>…::<fn>`.
+/// Each must resolve to a fn at that path, and a call to one counts only if
+/// the helper's own body names the row's error. `expect_invalid_did_document`
+/// is not listed because no `by` test asserts through it.
+const TOKEN_HELPERS: &[&str] = &["document::tests::invalid_did_update_detail"];
+
+/// The last `::` segment of a path: the fn name.
+fn last_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// One line per way a `Covered` or `Partial` row in `rows` declares a
+/// rejection it does not show, naming the row and, where there is one, the
+/// test or helper:
+/// - `Rejects` with a blank `error`, or with no `by` test;
+/// - a `by` test the row does not cite;
+/// - a `by` test whose body does not name `error` (see [`names_token`]) and
+///   calls no helper in `helpers` that does;
+/// - `PositiveOnly` with a blank justification.
+///
+/// A `by` citation that does not resolve is left to [`citation_problems`].
+fn rejection_problems(rows: &[ConformanceRow], tree: &SourceTree, helpers: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for row in rows {
+        let (Status::Covered { tests, rejection }
+        | Status::Partial {
+            tests, rejection, ..
+        }) = row.status
+        else {
+            continue;
+        };
+        let id = row.id;
+        match rejection {
+            Rejection::NotARejection => {}
+            Rejection::PositiveOnly(reason) => {
+                if reason.trim().is_empty() {
+                    problems.push(format!(
+                        "  row `{id}`: positive only, with no justification"
+                    ));
+                }
+            }
+            Rejection::Rejects { error, by } => {
+                if error.trim().is_empty() {
+                    problems.push(format!("  row `{id}`: rejects but names no error"));
+                    continue;
+                }
+                if by.is_empty() {
+                    problems.push(format!(
+                        "  row `{id}`: rejects `{error}` but names neither a `by` test \
+                         nor a positive-only justification"
+                    ));
+                    continue;
+                }
+                for b in by {
+                    if !tests.contains(b) {
+                        problems.push(format!(
+                            "  row `{id}` -> `{b}`: a `by` test the row does not cite"
+                        ));
+                        continue;
+                    }
+                    let Some(body) = fn_body(tree, b, find_test_in_source) else {
+                        continue;
+                    };
+                    if names_token(&body, error) {
+                        continue;
+                    }
+                    let called: Vec<&str> = helpers
+                        .iter()
+                        .copied()
+                        .filter(|h| names_token(&body, last_segment(h)))
+                        .collect();
+                    if called.is_empty() {
+                        problems.push(format!(
+                            "  row `{id}` -> `{b}`: its body does not name `{error}`"
+                        ));
+                        continue;
+                    }
+                    let helper_names = |h: &&str| {
+                        fn_body(tree, h, find_fn_in_source)
+                            .is_some_and(|helper_body| names_token(&helper_body, error))
+                    };
+                    if !called.iter().any(helper_names) {
+                        for h in called {
+                            problems.push(format!(
+                                "  row `{id}` -> `{b}`: asserts through helper `{h}`, \
+                                 whose body does not name `{error}`"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// One line per helper in `helpers` that does not resolve to a fn with a body
+/// at its path in `tree`.
+fn helper_problems(tree: &SourceTree, helpers: &[&str]) -> Vec<String> {
+    helpers
+        .iter()
+        .filter_map(|h| {
+            resolve_path(tree, h, find_fn_in_source)
+                .err()
+                .map(|problem| format!("  helper `{h}`: {problem}"))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -2415,7 +2851,7 @@ fn curated_len_matches_parsed_must_rows() {
 /// clause.
 #[test]
 fn every_covered_row_names_a_real_test() {
-    let problems = citation_problems(CURATED, Path::new(SRC_DIR));
+    let problems = citation_problems(CURATED, &SourceTree::read(Path::new(SRC_DIR)));
     assert!(
         problems.is_empty(),
         "{} Covered citation(s) name no real, currently-asserting test \
@@ -2449,21 +2885,27 @@ fn every_covered_row_names_a_real_test() {
 #[test]
 fn find_test_in_source_accepts_a_test_in_an_inline_module() {
     let plain = "fn helper() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn name() {\n        assert!(true);\n    }\n}\n";
-    assert_eq!(find_test_in_source(plain, &["tests"], "name"), Ok(()));
+    assert_eq!(
+        find_test_in_source(plain, &["tests"], "name"),
+        Ok(FnSpan { start: 7, end: 9 })
+    );
 
     let documented = "mod tests {\n    /// What it checks.\n    ///\n    /// More detail.\n    #[test]\n    fn name() {}\n}\n";
-    assert_eq!(find_test_in_source(documented, &["tests"], "name"), Ok(()));
+    assert_eq!(
+        find_test_in_source(documented, &["tests"], "name"),
+        Ok(FnSpan { start: 5, end: 5 })
+    );
 
     let should_panic = "mod tests {\n    fn other() {}\n\n    #[test]\n    #[should_panic(\n        expected = \"a long expected message\"\n    )]\n    fn name() {}\n}\n";
     assert_eq!(
         find_test_in_source(should_panic, &["tests"], "name"),
-        Ok(())
+        Ok(FnSpan { start: 7, end: 7 })
     );
 
     let nested = "pub(crate) mod outer {\n    mod inner {\n        #[test]\n        fn name() {}\n    }\n}\n";
     assert_eq!(
         find_test_in_source(nested, &["outer", "inner"], "name"),
-        Ok(())
+        Ok(FnSpan { start: 3, end: 3 })
     );
 }
 
@@ -2569,7 +3011,7 @@ fn find_test_in_source_reports_missing_and_out_of_line_modules() {
 /// missing, and a real cited test resolves.
 #[test]
 fn check_citation_resolves_against_the_crate_source() {
-    let src = Path::new(SRC_DIR);
+    let src = &SourceTree::read(Path::new(SRC_DIR));
     assert_eq!(
         check_citation(src, "nosuchmodule::tests::x"),
         Err(CitationProblem::NoSourceFile("nosuchmodule".into()))
@@ -2586,12 +3028,12 @@ fn check_citation_resolves_against_the_crate_source() {
         check_citation(src, "resolver::tests::no_such_test_anywhere"),
         Err(CitationProblem::NoSuchFunction)
     );
-    assert_eq!(
+    assert!(
         check_citation(
             src,
             "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied"
-        ),
-        Ok(())
+        )
+        .is_ok()
     );
 }
 
@@ -2621,7 +3063,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
             status: Status::Gap("not implemented"),
         },
     ];
-    let problems = citation_problems(&rows, Path::new(SRC_DIR));
+    let problems = citation_problems(&rows, &SourceTree::read(Path::new(SRC_DIR)));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:good-and-bogus") && problems[0].contains(BOGUS),
@@ -2639,7 +3081,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
             rejection: Rejection::NotARejection,
         },
     }];
-    let problems = citation_problems(&empty, Path::new(SRC_DIR));
+    let problems = citation_problems(&empty, &SourceTree::read(Path::new(SRC_DIR)));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:empty") && problems[0].contains("cites no test"),
@@ -2689,7 +3131,7 @@ fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
             },
         },
     ];
-    let problems = citation_problems(&rows, Path::new(SRC_DIR));
+    let problems = citation_problems(&rows, &SourceTree::read(Path::new(SRC_DIR)));
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:partial-without-tests")
@@ -2739,6 +3181,603 @@ fn rejection_cell_renders_each_kind() {
     };
     assert_eq!(rejection_cell(&not_a_rejection), "—");
     assert_eq!(rejection_cell(&Status::Gap("g")), "—");
+}
+
+/// Every `Covered` or `Partial` row that declares a rejection shows it: each
+/// `by` test is cited by the row and names the declared error in code (or as
+/// a string literal equal to it), directly or through a helper on
+/// [`TOKEN_HELPERS`] whose body names it; a positive-only row says why; and
+/// every allowlisted helper resolves.
+#[test]
+fn every_rejection_row_is_asserted_by_a_cited_test_naming_its_error() {
+    let tree = SourceTree::read(Path::new(SRC_DIR));
+    let mut problems = helper_problems(&tree, TOKEN_HELPERS);
+    problems.extend(rejection_problems(CURATED, &tree, TOKEN_HELPERS));
+    assert!(
+        problems.is_empty(),
+        "{} rejection row problem(s) (fix the `by` list or the token, or strengthen \
+         the test):\n{}",
+        problems.len(),
+        problems.join("\n"),
+    );
+
+    // Sanity: the check looked at real rejection rows and their tests.
+    let rejects: Vec<usize> = CURATED
+        .iter()
+        .filter_map(|row| match row.status {
+            Status::Covered {
+                rejection: Rejection::Rejects { by, .. },
+                ..
+            }
+            | Status::Partial {
+                rejection: Rejection::Rejects { by, .. },
+                ..
+            } => Some(by.len()),
+            _ => None,
+        })
+        .collect();
+    let by_tests: usize = rejects.iter().sum();
+    assert!(!rejects.is_empty(), "no Rejects rows to check");
+    assert!(
+        by_tests >= rejects.len(),
+        "{by_tests} `by` tests checked across {} Rejects rows",
+        rejects.len()
+    );
+}
+
+/// A body closes at the first later line equal to the fn's indent plus `}`,
+/// whatever braces sit deeper (a raw string holding braces included); a
+/// one-line fn is its own span; a declaration with no body, or a body that
+/// never closes, has none.
+#[test]
+fn fn_span_closes_bodies_at_the_indent_brace() {
+    let lines = |s: &'static str| -> Vec<&'static str> { s.lines().collect() };
+
+    assert_eq!(
+        fn_span(&lines("fn x() {}"), 0, 0),
+        Some(FnSpan { start: 0, end: 0 })
+    );
+    assert_eq!(
+        fn_span(&lines("fn x() {\n    let a = 1;\n}\nfn y() {}\n"), 0, 0),
+        Some(FnSpan { start: 0, end: 2 })
+    );
+    let raw_braces = r##"    fn x() {
+        let s = r#"{ }"#;
+        if s.is_empty() {
+            f(s);
+        }
+    }
+    fn y() {}
+"##;
+    assert_eq!(
+        fn_span(&lines(raw_braces), 0, 4),
+        Some(FnSpan { start: 0, end: 5 })
+    );
+    assert_eq!(
+        fn_span(&lines("fn x(\n    a: u8,\n) -> u8 {\n    a\n}\n"), 0, 0),
+        Some(FnSpan { start: 0, end: 4 })
+    );
+    assert_eq!(fn_span(&lines("fn x();\nfn y() {}\n"), 0, 0), None);
+    assert_eq!(fn_span(&lines("fn x() {\n    a\n"), 0, 0), None);
+}
+
+/// The lexer keeps code and drops comments (trailing, nested blocks over
+/// several lines), replaces string literals (raw with `#`, continued across
+/// lines) by `""` and char and byte literals by `' '`, leaves lifetimes as
+/// code, and collects each literal's text.
+#[test]
+fn strip_strings_and_comments_keeps_code_and_collects_literals() {
+    let source = r###"let a = f(x); // trailing comment
+/* outer /* inner
+   still inside */ still outer
+*/ let b = 2;
+let c = r##"a "# b"##;
+let d = "first \
+    second";
+let q = '"'; let y = b'"'; let z = '\'';
+fn g<'a>(s: &'a str) -> &'a str { s }"###;
+    let body: Vec<&str> = source.lines().collect();
+    let (code, literals) = strip_strings_and_comments(&body);
+    assert_eq!(
+        code,
+        [
+            "let a = f(x);",
+            "",
+            "",
+            " let b = 2;",
+            r#"let c = "";"#,
+            r#"let d = """#,
+            ";",
+            "let q = ' '; let y = b' '; let z = ' ';",
+            "fn g<'a>(s: &'a str) -> &'a str { s }",
+        ]
+    );
+    assert_eq!(
+        literals,
+        [
+            r##"a "# b"##.to_string(),
+            [r"first \", "    second"].join("\n")
+        ]
+    );
+}
+
+/// The token matches as code at identifier boundaries, or as a string literal
+/// equal to it; never inside a longer identifier, a comment of any kind, a
+/// message, a raw string or a string continued across lines. Char and byte
+/// literals holding `"` and lifetimes do not throw the lexer off.
+#[test]
+fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
+    let names = |source: &str, token: &str| {
+        let body: Vec<&str> = source.lines().collect();
+        names_token(&body, token)
+    };
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    for source in [
+        "let _ = Btcr2Error::InvalidDidUpdate(m);",
+        r#"let q = '"'; let e = Btcr2Error::InvalidDidUpdate(m);"#,
+        r#"let b = b'"'; let e = Btcr2Error::InvalidDidUpdate(m);"#,
+        "fn f<'a>(x: &'a str) -> Btcr2Error { Btcr2Error::InvalidDidUpdate(x.into()) }",
+    ] {
+        assert!(names(source, T), "{source}");
+    }
+    for source in [
+        "let e = Btcr2Error::InvalidDidUpdateX;",
+        "// Btcr2Error::InvalidDidUpdate",
+        "let x = 1; // Btcr2Error::InvalidDidUpdate",
+        "/* Btcr2Error::InvalidDidUpdate */",
+        "let a = 1; /* opened\nBtcr2Error::InvalidDidUpdate\nclosed */ let b = 2;",
+        "/* a /* b */ Btcr2Error::InvalidDidUpdate */",
+        r#"panic!("expected Btcr2Error::InvalidDidUpdate, got {e:?}")"#,
+        r#"assert!(ok, "must be Btcr2Error::InvalidDidUpdate")"#,
+        r##"let s = r#"see Btcr2Error::InvalidDidUpdate"#;"##,
+        concat!(
+            r#"let s = "first \"#,
+            "\n",
+            r#"    Btcr2Error::InvalidDidUpdate";"#
+        ),
+    ] {
+        assert!(!names(source, T), "{source}");
+    }
+
+    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
+    let compared = r#"assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");"#;
+    let raw = r##"let t = r#"https://btcr2.dev/context/v1#LATE_PUBLISHING"#;"##;
+    assert!(names(compared, URI));
+    assert!(names(raw, URI));
+    assert!(!names(
+        r#"let s = "see https://btcr2.dev/context/v1#LATE_PUBLISHING";"#,
+        URI
+    ));
+    assert!(!names(compared, "LATE_PUBLISHING"));
+    assert!(!names(raw, "LATE_PUBLISHING"));
+    assert!(!names("let c = INVALID_DID_UPDATE;", "INVALID_DID"));
+    assert!(names("let c = INVALID_DID;", "INVALID_DID"));
+}
+
+/// A synthetic `Covered` row rejecting `error`, asserted by `by`.
+fn rejects_row(
+    id: &'static str,
+    tests: &'static [&'static str],
+    error: &'static str,
+    by: &'static [&'static str],
+) -> ConformanceRow {
+    ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Covered {
+            tests,
+            rejection: Rejection::Rejects { error, by },
+        },
+    }
+}
+
+/// A rejection row with no `by` test, a blank error or a blank positive-only
+/// justification is reported by row; a justified positive-only row is not.
+#[test]
+fn rejection_problems_flag_a_rejection_with_no_by_test_or_justification() {
+    const SRC: &str = "mod tests {\n    #[test]\n    fn t() {\n        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));\n    }\n}\n";
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let positive_only = |id, reason| ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Partial {
+            tests: &["m::tests::t"],
+            missing: "x",
+            rejection: Rejection::PositiveOnly(reason),
+        },
+    };
+    let rows = [
+        rejects_row(
+            "synthetic.md:no-by",
+            &["m::tests::t"],
+            "Btcr2Error::InvalidDidUpdate",
+            &[],
+        ),
+        rejects_row(
+            "synthetic.md:blank-error",
+            &["m::tests::t"],
+            " ",
+            &["m::tests::t"],
+        ),
+        positive_only("synthetic.md:blank-justification", ""),
+        positive_only("synthetic.md:justified", "no input reaches it"),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:no-by")
+            && problems[0].contains("neither a `by` test nor a positive-only justification"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:blank-error") && problems[1].contains("names no error"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[2].contains("synthetic.md:blank-justification")
+            && problems[2].contains("no justification"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.contains("synthetic.md:justified")),
+        "{problems:?}"
+    );
+}
+
+/// A `by` test the row does not cite is reported, naming the row and that
+/// test; the cited `by` test is not named.
+#[test]
+fn rejection_problems_flag_a_by_test_the_row_does_not_cite() {
+    const SRC: &str = r#"mod tests {
+    #[test]
+    fn names_it() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+
+    #[test]
+    fn uncited() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let rows = [rejects_row(
+        "synthetic.md:uncited-by",
+        &["m::tests::names_it"],
+        "Btcr2Error::InvalidDidUpdate",
+        &["m::tests::names_it", "m::tests::uncited"],
+    )];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:uncited-by")
+            && problems[0].contains("m::tests::uncited")
+            && problems[0].contains("does not cite"),
+        "{problems:?}"
+    );
+    assert!(!problems[0].contains("names_it"), "{problems:?}");
+}
+
+/// A cited `by` test whose body does not name the token, names only a longer
+/// identifier, or names it only in a `//` line, is reported by row and test;
+/// one that names it is not.
+#[test]
+fn rejection_problems_flag_a_by_test_whose_body_lacks_the_token() {
+    const SRC: &str = r#"mod tests {
+    #[test]
+    fn names_it() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+
+    #[test]
+    fn lacks_it() {
+        assert!(run().is_err());
+    }
+
+    #[test]
+    fn near_miss() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdateX(_))));
+    }
+
+    #[test]
+    fn comment_only() {
+        // Btcr2Error::InvalidDidUpdate
+        assert!(run().is_err());
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    let rows = [
+        rejects_row(
+            "synthetic.md:names-it",
+            &["m::tests::names_it"],
+            T,
+            &["m::tests::names_it"],
+        ),
+        rejects_row(
+            "synthetic.md:lacks-it",
+            &["m::tests::lacks_it"],
+            T,
+            &["m::tests::lacks_it"],
+        ),
+        rejects_row(
+            "synthetic.md:near-miss",
+            &["m::tests::near_miss"],
+            T,
+            &["m::tests::near_miss"],
+        ),
+        rejects_row(
+            "synthetic.md:comment-only",
+            &["m::tests::comment_only"],
+            T,
+            &["m::tests::comment_only"],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for (problem, (row, test)) in problems.iter().zip([
+        ("synthetic.md:lacks-it", "m::tests::lacks_it"),
+        ("synthetic.md:near-miss", "m::tests::near_miss"),
+        ("synthetic.md:comment-only", "m::tests::comment_only"),
+    ]) {
+        assert!(
+            problem.contains(row)
+                && problem.contains(test)
+                && problem.contains("does not name `Btcr2Error::InvalidDidUpdate`"),
+            "{problems:?}"
+        );
+    }
+    assert!(
+        problems.iter().all(|p| !p.contains("names_it")),
+        "{problems:?}"
+    );
+}
+
+/// A token that appears only in an assert or panic message, after a trailing
+/// `//`, or inside a block comment does not show the rejection; the same
+/// token in a `matches!` pattern does. A problem-details type URI counts as
+/// a string literal equal to it, and not inside a longer message.
+#[test]
+fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
+    const SRC: &str = r##"mod tests {
+    #[test]
+    fn message_only() {
+        let r = run();
+        assert!(r.is_err(), "expected Btcr2Error::InvalidDidUpdate, got {r:?}");
+    }
+
+    #[test]
+    fn panic_only() {
+        match run() {
+            Err(_) => {}
+            other => panic!("expected Btcr2Error::InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trailing_comment() {
+        assert!(run().is_err()); // Btcr2Error::InvalidDidUpdate
+    }
+
+    #[test]
+    fn block_comment() {
+        /* the refusal is
+           Btcr2Error::InvalidDidUpdate */
+        assert!(run().is_err());
+    }
+
+    #[test]
+    fn in_code() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))), "the refusal is typed");
+    }
+
+    #[test]
+    fn uri_literal() {
+        assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");
+    }
+
+    #[test]
+    fn uri_in_message() {
+        assert!(ok, "expected https://btcr2.dev/context/v1#LATE_PUBLISHING");
+    }
+}
+"##;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    let rows = [
+        rejects_row(
+            "synthetic.md:message-only",
+            &["m::tests::message_only"],
+            T,
+            &["m::tests::message_only"],
+        ),
+        rejects_row(
+            "synthetic.md:panic-only",
+            &["m::tests::panic_only"],
+            T,
+            &["m::tests::panic_only"],
+        ),
+        rejects_row(
+            "synthetic.md:trailing-comment",
+            &["m::tests::trailing_comment"],
+            T,
+            &["m::tests::trailing_comment"],
+        ),
+        rejects_row(
+            "synthetic.md:block-comment",
+            &["m::tests::block_comment"],
+            T,
+            &["m::tests::block_comment"],
+        ),
+        rejects_row(
+            "synthetic.md:in-code",
+            &["m::tests::in_code"],
+            T,
+            &["m::tests::in_code"],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    for (problem, (row, test)) in problems.iter().zip([
+        ("synthetic.md:message-only", "m::tests::message_only"),
+        ("synthetic.md:panic-only", "m::tests::panic_only"),
+        (
+            "synthetic.md:trailing-comment",
+            "m::tests::trailing_comment",
+        ),
+        ("synthetic.md:block-comment", "m::tests::block_comment"),
+    ]) {
+        assert!(
+            problem.contains(row) && problem.contains(test),
+            "{problems:?}"
+        );
+    }
+    assert!(
+        problems.iter().all(|p| !p.contains("in_code")),
+        "{problems:?}"
+    );
+
+    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
+    let rows = [
+        rejects_row(
+            "synthetic.md:uri-literal",
+            &["m::tests::uri_literal"],
+            URI,
+            &["m::tests::uri_literal"],
+        ),
+        rejects_row(
+            "synthetic.md:uri-in-message",
+            &["m::tests::uri_in_message"],
+            URI,
+            &["m::tests::uri_in_message"],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:uri-in-message")
+            && problems[0].contains("m::tests::uri_in_message"),
+        "{problems:?}"
+    );
+}
+
+/// A `by` test that asserts through an allowlisted helper passes only when
+/// the helper's body names the token; a helper that lacks it is named, and a
+/// helper that names the token but is not on the allowlist does not count.
+#[test]
+fn rejection_problems_flag_an_allowlisted_helper_that_lacks_the_token() {
+    const SRC: &str = r#"mod tests {
+    fn good_helper(err: Btcr2Error) -> String {
+        match err {
+            Btcr2Error::InvalidDidUpdate(detail) => detail,
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    fn bad_helper(err: Btcr2Error) -> String {
+        format!("{err:?}")
+    }
+
+    fn unlisted_helper(err: Btcr2Error) -> bool {
+        matches!(err, Btcr2Error::InvalidDidUpdate(_))
+    }
+
+    #[test]
+    fn calls_good() {
+        let detail = good_helper(run().unwrap_err());
+        assert!(detail.contains("id"));
+    }
+
+    #[test]
+    fn calls_bad() {
+        let detail = bad_helper(run().unwrap_err());
+        assert!(detail.contains("id"));
+    }
+
+    #[test]
+    fn calls_unlisted() {
+        assert!(unlisted_helper(run().unwrap_err()));
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    let helpers = ["m::tests::good_helper", "m::tests::bad_helper"];
+    let rows = [
+        rejects_row(
+            "synthetic.md:calls-good",
+            &["m::tests::calls_good"],
+            T,
+            &["m::tests::calls_good"],
+        ),
+        rejects_row(
+            "synthetic.md:calls-bad",
+            &["m::tests::calls_bad"],
+            T,
+            &["m::tests::calls_bad"],
+        ),
+        rejects_row(
+            "synthetic.md:calls-unlisted",
+            &["m::tests::calls_unlisted"],
+            T,
+            &["m::tests::calls_unlisted"],
+        ),
+    ];
+    assert!(helper_problems(&tree, &helpers).is_empty());
+    let problems = rejection_problems(&rows, &tree, &helpers);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:calls-bad")
+            && problems[0].contains("m::tests::calls_bad")
+            && problems[0].contains("helper `m::tests::bad_helper`"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:calls-unlisted")
+            && problems[1].contains("m::tests::calls_unlisted")
+            && problems[1].contains("its body does not name"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.contains("calls-good") && !p.contains("good_helper")),
+        "{problems:?}"
+    );
+}
+
+/// An allowlisted helper that names no fn at its path is reported; one that
+/// resolves, test or not, is not.
+#[test]
+fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
+    const SRC: &str = "mod tests {\n    fn present(err: Btcr2Error) -> bool {\n        matches!(err, Btcr2Error::InvalidDidUpdate(_))\n    }\n}\n";
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let problems = helper_problems(
+        &tree,
+        &[
+            "m::tests::present",
+            "m::tests::renamed_away",
+            "nomodule::tests::present",
+        ],
+    );
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("m::tests::renamed_away")
+            && problems[0].contains("no fn of that name"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("nomodule::tests::present")
+            && problems[1].contains("no src/nomodule.rs"),
+        "{problems:?}"
+    );
 }
 
 /// the rendered matrix + gap list match the committed `CONFORMANCE.md`
