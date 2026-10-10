@@ -1559,6 +1559,25 @@ mod sha256_hash_serde_tests {
         assert_eq!(parsed, hash);
     }
 
+    /// Spec: did-btcr2/src/data-structures.md:14-15, base64url without
+    /// padding. These bytes encode to `-` and `_` (standard base64 would give
+    /// `+/+/…8=`), so only the URL-safe, unpadded alphabet passes. The literal
+    /// is computed outside the crate, not re-encoded here.
+    #[test]
+    fn sha256_hash_serializes_with_the_url_safe_alphabet() {
+        let mut bytes = [0u8; 32];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = [0xfb, 0xff, 0xbf][i % 3];
+        }
+        let hash = Sha256Hash(bytes);
+        let expected = "-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_8";
+        let json = serde_json::to_string(&hash).unwrap();
+        assert_eq!(json, format!("\"{expected}\""));
+        assert!(!expected.contains(['+', '/', '=']));
+        let parsed: Sha256Hash = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, hash);
+    }
+
     #[test]
     fn sha256_hash_rejects_padded_base64url() {
         let padded = "\"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=\"";

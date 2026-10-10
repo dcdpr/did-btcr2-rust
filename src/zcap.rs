@@ -145,4 +145,24 @@ mod tests {
 
         assert_eq!(TEST_DID, dereferenced_did.encode());
     }
+
+    /// data-structures.md, Root Capability: the `id` is `urn:zcap:root:`
+    /// followed by the percent-encoded DID. `test_round_trip` cannot catch a
+    /// missing encode, because decoding an unencoded DID is the identity, so
+    /// this compares the derived id with literals computed outside the crate.
+    #[test]
+    fn derive_root_capability_of_a_known_did_is_the_known_urn() {
+        assert_eq!(
+            derive_root_capability(TEST_DID.parse().unwrap()),
+            TEST_CAP_ID
+        );
+        assert_eq!(
+            derive_root_capability(
+                "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku"
+                    .parse()
+                    .unwrap()
+            ),
+            "urn:zcap:root:did%3Abtcr2%3Ak1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku"
+        );
+    }
 }
