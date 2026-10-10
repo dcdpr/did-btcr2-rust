@@ -3462,6 +3462,25 @@ mod tests {
         );
     }
 
+    /// data-structures.md, DID document: `id` is a required property, so a
+    /// document without it fails the parse with the typed missing-key error.
+    #[test]
+    fn missing_top_level_id_is_rejected() {
+        let (_did, _vm_id, _initial, document) = source_documents();
+
+        let mut absent = document.as_ref().clone();
+        absent
+            .as_object_mut()
+            .expect("a DID document is a JSON object")
+            .remove("id")
+            .expect("the source document carries id");
+        let err = Document::from_json_value(absent).expect_err("a document without id is rejected");
+        assert!(
+            matches!(&err, Error::JsonValue(json_tools::JsonError::JsonMissingKey(k)) if k == "id"),
+            "got {err:?}"
+        );
+    }
+
     #[test]
     fn test_document_validation_missing_elements() {
         let path = "./fixtures/initialDidDoc-missing-verificationMethod-id.json";
@@ -5313,7 +5332,10 @@ mod tests {
 
     /// resolve.md "Check update.proof": a reference entry whose verification
     /// method does not exist is INVALID_DID_UPDATE — not the granular
-    /// ProofVerification the resolve path used to raise.
+    /// ProofVerification the resolve path used to raise. The second case puts
+    /// the signing key under another id, so a lookup that fell back to the
+    /// first method would sign and verify, and only the dangling-reference
+    /// check can refuse it.
     #[test]
     fn apply_update_rejects_reference_to_missing_verification_method() {
         let (did, vm_id, _initial, document) = source_documents();
@@ -5322,43 +5344,79 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
             .expect("a valid signed update is produced");
 
-        let mut json = document_json(&did, &vm_id);
-        json["verificationMethod"] = serde_json::json!([]);
-        json["capabilityInvocation"] = serde_json::json!([vm_id]);
-        let mut target =
-            InitialDocument::from_json_value(json).expect("the apply target is conformant");
-        let err = target
-            .apply_update(&update, &AnnouncingBlock::fixed())
-            .expect_err("a dangling capabilityInvocation reference must be rejected on apply");
-        match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("not present in the document"),
-                "rejection must be the dangling-reference check; got: {msg}"
-            ),
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        let secp = Secp256k1::new();
+        let same_key = source_secret_key()
+            .as_inner()
+            .public_key(&secp)
+            .to_multikey();
+        let other_method = serde_json::json!([{
+            "id": format!("{}#other", did.encode()),
+            "type": "Multikey",
+            "controller": did.encode(),
+            "publicKeyMultibase": same_key,
+        }]);
+        for (label, methods) in [
+            ("empty", serde_json::json!([])),
+            ("another method", other_method),
+        ] {
+            let mut json = document_json(&did, &vm_id);
+            json["verificationMethod"] = methods;
+            json["capabilityInvocation"] = serde_json::json!([vm_id]);
+            let mut target =
+                InitialDocument::from_json_value(json).expect("the apply target is conformant");
+            let err = target
+                .apply_update(&update, &AnnouncingBlock::fixed())
+                .expect_err("a dangling capabilityInvocation reference must be rejected on apply");
+            match err {
+                Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                    msg.contains("not present in the document"),
+                    "{label}: rejection must be the dangling-reference check; got: {msg}"
+                ),
+                other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
+            }
         }
     }
 
     /// update.md "Construct BTCR2 Signed Update": a reference entry whose
     /// verification method does not exist is INVALID_DID_UPDATE before signing.
+    /// The second case puts the signing key under another id, so a lookup that
+    /// fell back to the first method would sign and verify, and only the
+    /// dangling-reference check can refuse it.
     #[test]
     fn construct_signed_update_rejects_reference_to_missing_verification_method() {
         let (did, vm_id, _initial, _document) = source_documents();
-        let mut json = document_json(&did, &vm_id);
-        json["verificationMethod"] = serde_json::json!([]);
-        json["capabilityInvocation"] = serde_json::json!([vm_id]);
         let version = NonZeroU64::new(2).expect("2 is non-zero");
 
-        let document = Document::from_json_value(json).expect("document is conformant");
-        let err = document
-            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
-            .expect_err("a dangling capabilityInvocation reference must be rejected");
-        match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("not present in the document"),
-                "rejection must be the dangling-reference check; got: {msg}"
-            ),
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        let secp = Secp256k1::new();
+        let same_key = source_secret_key()
+            .as_inner()
+            .public_key(&secp)
+            .to_multikey();
+        let other_method = serde_json::json!([{
+            "id": format!("{}#other", did.encode()),
+            "type": "Multikey",
+            "controller": did.encode(),
+            "publicKeyMultibase": same_key,
+        }]);
+        for (label, methods) in [
+            ("empty", serde_json::json!([])),
+            ("another method", other_method),
+        ] {
+            let mut json = document_json(&did, &vm_id);
+            json["verificationMethod"] = methods;
+            json["capabilityInvocation"] = serde_json::json!([vm_id]);
+
+            let document = Document::from_json_value(json).expect("document is conformant");
+            let err = document
+                .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+                .expect_err("a dangling capabilityInvocation reference must be rejected");
+            match err {
+                Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                    msg.contains("not present in the document"),
+                    "{label}: rejection must be the dangling-reference check; got: {msg}"
+                ),
+                other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
+            }
         }
     }
 
@@ -5997,6 +6055,62 @@ mod tests {
             .expect_err("a patch that retypes a Multikey method must be rejected on apply");
         assert!(
             matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if names_the_cause(m)),
+            "got: {err:?}"
+        );
+        assert_eq!(
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
+            "a rejected update leaves the document unchanged"
+        );
+    }
+
+    /// resolve.md: the current document conforms to DID Core after each
+    /// update. A document with no capabilityInvocation entry cannot authorize
+    /// any later update, so a patch that empties the list is
+    /// INVALID_DID_UPDATE on apply; construction refuses it too. The update is
+    /// signed by hand because construction refuses it.
+    #[test]
+    fn apply_update_rejects_a_patch_that_empties_capability_invocation() {
+        /// A raw JSON value hashed through the crate's canonical hash, for a
+        /// target document that cannot parse as a `Document`.
+        struct RawDocument(Value);
+        impl AsRef<Value> for RawDocument {
+            fn as_ref(&self) -> &Value {
+                &self.0
+            }
+        }
+        impl CanonicalHash for RawDocument {}
+
+        let (_did, vm_id, initial, document) = source_documents();
+        let empty_patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "replace", "path": "/capabilityInvocation", "value": []}
+        ]))
+        .expect("the emptying patch is a valid RFC 6902 op array");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        // Construct path.
+        let err = document
+            .construct_signed_update(empty_patch.clone(), version, &vm_id, source_secret_key())
+            .expect_err("construction must refuse a patch that empties capabilityInvocation");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("non-conformant")),
+            "got: {err:?}"
+        );
+
+        // Apply path: target hash over the raw patched JSON so the hash check
+        // cannot be what rejects it.
+        let mut target_value = initial.as_ref().clone();
+        json_patch::patch(&mut target_value, &empty_patch)
+            .expect("the emptying patch applies to the genesis json");
+        let target_hash = RawDocument(target_value).hash().unwrap();
+        let update = hand_signed_update(&initial, &vm_id, &empty_patch, target_hash, version);
+
+        let mut target = initial.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("a patch that empties capabilityInvocation must be rejected on apply");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("non-conformant")),
             "got: {err:?}"
         );
         assert_eq!(
