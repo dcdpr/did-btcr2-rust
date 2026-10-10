@@ -6899,7 +6899,24 @@ mod tests {
     ///       string.
     #[test]
     fn deterministically_generate() {
-        let (_did, _vm_id, _initial, document) = source_documents();
+        let secp = Secp256k1::new();
+        let public_key = source_secret_key().as_inner().public_key(&secp);
+        let did: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Mutinynet,
+            IdType::from(public_key),
+        )
+        .expect("mutinynet is a valid network")
+        .try_into()
+        .expect("version 1, mutinynet and a key id type encode to a valid DID");
+
+        // Render the key-based template and parse it here rather than through
+        // a shared fixture, so a rendered template that does not parse as a
+        // conformant DID document fails this test.
+        let document = match InitialDocument::from_did(&did, &ResolutionOptions::default()) {
+            Ok(initial) => Document::from(initial),
+            Err(e) => panic!("the rendered key-based template is not a conformant document: {e}"),
+        };
         let json: Value = serde_json::from_str(
             &serde_json::to_string(document.as_ref()).expect("genesis document serializes to JSON"),
         )
