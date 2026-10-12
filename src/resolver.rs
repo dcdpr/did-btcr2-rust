@@ -7640,10 +7640,13 @@ mod tests {
         let err = try_drive_to_resolved(resolver, vec![tx])
             .expect_err("a sourceHash mismatch must reject the update");
         match err {
-            Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg)) => assert!(
-                msg.contains("sourceHash"),
-                "unexpected rejection message: {msg}"
-            ),
+            Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("sourceHash"),
+                    "unexpected rejection message: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -8259,10 +8262,14 @@ mod tests {
             .expect_err("missing update must error");
 
         match err {
-            Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash }) => {
-                assert_eq!(update_hash, missing_hash, "error carries the missed hash");
+            Error::Btcr2Error(e) if e.code() == ErrorCode::MissingUpdateData => {
+                assert_eq!(
+                    e.detail(),
+                    format!("update_hash={}", hex::encode(missing_hash.as_bytes())),
+                    "error carries the missed hash"
+                );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
     }
 
@@ -8529,10 +8536,14 @@ mod tests {
 
         let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v1-unknown");
         match result {
-            Err(Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash })) => {
-                assert_eq!(update_hash, unknown, "the error carries the announced hash");
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::MissingUpdateData => {
+                assert_eq!(
+                    e.detail(),
+                    format!("update_hash={}", hex::encode(unknown.as_bytes())),
+                    "the error carries the announced hash"
+                );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
         assert_eq!(
             rounds,
@@ -9978,14 +9989,17 @@ mod tests {
         let resolver = Resolver::new(initial.clone(), options()).expect("the options are valid");
         let (result, _rounds) = drive_capture_rounds(resolver, &fixture, "test/foreign-hash");
         match result.expect_err("no sidecar update hashes to the signal bytes") {
-            Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash }) => {
+            Error::Btcr2Error(e) if e.code() == ErrorCode::MissingUpdateData => {
                 assert_eq!(
-                    update_hash,
-                    other_v2.json_document_hash(),
+                    e.detail(),
+                    format!(
+                        "update_hash={}",
+                        hex::encode(other_v2.json_document_hash().as_bytes())
+                    ),
                     "the error names the signal bytes"
                 );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
 
         let fixture = capture_fixture(vec![
