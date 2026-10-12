@@ -215,7 +215,8 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
         // remove and test never grow a document, so the walk after them is skipped.
         if !matches!(op, PatchOperation::Remove(_) | PatchOperation::Test(_)) {
             limits::check_document(doc).map_err(|breach| {
-                Btcr2Error::invalid_did_update(format!("JSON Patch operation {i}: {breach}"))
+                Btcr2Error::invalid_did_update(format!("JSON Patch operation {i}"))
+                    .with_source(breach)
             })?;
         }
     }
@@ -228,7 +229,7 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
 /// away.
 fn genesis_hash(doc: &impl CanonicalHash) -> Result<Sha256Hash, Btcr2Error> {
     doc.hash().map_err(|e| {
-        Btcr2Error::invalid_did_document(format!("the genesis document is not I-JSON: {e}"))
+        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
     })
 }
 
@@ -238,9 +239,8 @@ fn genesis_hash(doc: &impl CanonicalHash) -> Result<Sha256Hash, Btcr2Error> {
 /// resolution rejects.
 fn check_genesis_bounds(initial: &InitialDocument) -> Result<(), Btcr2Error> {
     limits::check_document(&initial.json_data).map_err(|breach| {
-        Btcr2Error::invalid_did_document(format!(
-            "the genesis document is past a document bound: {breach}"
-        ))
+        Btcr2Error::invalid_did_document("the genesis document is past a document bound")
+            .with_source(breach)
     })
 }
 
@@ -415,8 +415,9 @@ where
         // could be altered without changing the hash the DID commits to.
         // Every document this crate builds is parsed here first: a genesis
         // document from sidecar data, a generated one, and a patched one.
-        crate::jcs::check_numbers(value)
-            .map_err(|e| Btcr2Error::invalid_did_document(e.to_string()))?;
+        crate::jcs::check_numbers(value).map_err(|e| {
+            Btcr2Error::invalid_did_document("the DID document is not I-JSON").with_source(e)
+        })?;
 
         let id = T::parse_id(string_from_object(value, "id")?)?;
         let network = id.try_network().or(network).ok_or_else(|| {
@@ -1034,14 +1035,14 @@ impl SidecarData {
     /// as `did-btcr2-resolver-http` does for a POST body.
     pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
         let repeats = crate::json::first_repeats(text.as_bytes(), &["genesisDocument"])
-            .map_err(|e| Btcr2Error::invalid_options(format!("the sidecar is not JSON: {e}")))?;
+            .map_err(|e| Btcr2Error::invalid_options("the sidecar is not JSON").with_source(e))?;
         if let Some(pointer) = repeats.outside {
             return Err(Btcr2Error::invalid_options(format!(
                 "the sidecar is not I-JSON: the member name at `{pointer}` is given more than once"
             )));
         }
         let data = serde_json::from_str::<Self>(text).map_err(|e| {
-            Btcr2Error::invalid_options(format!("the sidecar does not parse as sidecar data: {e}"))
+            Btcr2Error::invalid_options("the sidecar does not parse as sidecar data").with_source(e)
         })?;
         if let Some(pointer) = repeats.inside {
             return Err(Btcr2Error::invalid_did_document(format!(
@@ -1183,10 +1184,10 @@ fn decode_invoking_multikey(public_key_multibase: Option<&str>) -> Result<Public
         Btcr2Error::invalid_did_update("the invoking verification method has no publicKeyMultibase")
     })?;
     PublicKey::from_multikey(multikey).map_err(|e| {
-        Btcr2Error::invalid_did_update(format!(
-            "the invoking verification method's publicKeyMultibase is not a secp256k1 \
-             Multikey: {e}"
-        ))
+        Btcr2Error::invalid_did_update(
+            "the invoking verification method's publicKeyMultibase is not a secp256k1 Multikey",
+        )
+        .with_source(e)
     })
 }
 
@@ -1260,7 +1261,7 @@ impl Document {
         target_version_id: NonZeroU64,
     ) -> Result<(UnsecuredUpdate, Sha256Hash, Sha256Hash), Btcr2Error> {
         let source_hash = self.hash().map_err(|e| {
-            Btcr2Error::invalid_did_update(format!("the source document is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update("the source document is not I-JSON").with_source(e)
         })?;
 
         // Apply the patch to a clone so `self` is left untouched. The resolver's
@@ -1293,7 +1294,7 @@ impl Document {
 
         // Hash the patched document for the targetHash.
         let target_hash = target.hash().map_err(|e| {
-            Btcr2Error::invalid_did_update(format!("the patched document is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update("the patched document is not I-JSON").with_source(e)
         })?;
 
         let unsigned =
@@ -1305,7 +1306,7 @@ impl Document {
         // parsed above; this catches the rest, such as a targetVersionId above
         // 2^53.
         crate::jcs::check_numbers(unsigned.as_ref()).map_err(|e| {
-            Btcr2Error::invalid_did_update(format!("the update is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update("the update is not I-JSON").with_source(e)
         })?;
 
         Ok((unsigned, source_hash, target_hash))
@@ -1702,10 +1703,13 @@ impl InitialDocument {
             // own full DID somewhere is not judged on a reverse-substituted
             // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
             // could otherwise match the hash.
-            crate::jcs::check_numbers(genesis)
-                .map_err(|e| Btcr2Error::invalid_did_document(e.to_string()))?;
+            crate::jcs::check_numbers(genesis).map_err(|e| {
+                Btcr2Error::invalid_did_document("the genesis document is not I-JSON")
+                    .with_source(e)
+            })?;
             let shipped = crate::jcs::hash(genesis).map_err(|e| {
-                Btcr2Error::invalid_did_document(format!("the genesis document is not I-JSON: {e}"))
+                Btcr2Error::invalid_did_document("the genesis document is not I-JSON")
+                    .with_source(e)
             })?;
             if shipped != hash {
                 return Err(Btcr2Error::invalid_did(
@@ -1881,7 +1885,7 @@ impl InitialDocument {
         CryptoSuite
             .data_integrity_verify_proof(public_key, update, &ProofPurpose::CapabilityInvocation)
             .map_err(|e| {
-                Btcr2Error::invalid_did_update(format!("update proof failed verification: {e}"))
+                Btcr2Error::invalid_did_update("update proof failed verification").with_source(e)
             })?;
 
         // Apply the patch to a clone and commit only after every check below
@@ -1915,7 +1919,7 @@ impl InitialDocument {
             json_data: patched,
         };
         let candidate_hash = candidate.hash().map_err(|e| {
-            Btcr2Error::invalid_did_update(format!("the updated document is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update("the updated document is not I-JSON").with_source(e)
         })?;
         if candidate_hash != update.target_hash {
             return Err(Btcr2Error::invalid_did_update(
@@ -2010,9 +2014,10 @@ impl IntermediateDocument {
         // Refuse it before the serialized, substituted copy is built (each
         // placeholder grows about sixfold). The exact check runs on the result.
         limits::check_document(&self.json_data).map_err(|breach| {
-            Btcr2Error::invalid_did_document(format!(
-                "the genesis document is past a document bound before placeholder substitution: {breach}"
-            ))
+            Btcr2Error::invalid_did_document(
+                "the genesis document is past a document bound before placeholder substitution",
+            )
+            .with_source(breach)
         })?;
         let json_data = replace_text(&self.json_data, DID_PLACEHOLDER, did.encode())?;
 
@@ -2056,13 +2061,14 @@ impl IntermediateDocument {
 /// repeated names before it is parsed (RFC 8785 §3.1).
 fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error> {
     let text = serde_json::to_string(value).map_err(|e| {
-        Btcr2Error::invalid_did_document(format!("document does not serialize: {e}"))
+        Btcr2Error::invalid_did_document("document does not serialize").with_source(e)
     })?;
     let replaced = text.replace(from, to);
     let not_json = |e: serde_json::Error| {
         Btcr2Error::invalid_did_document(format!(
-            "document is not JSON after replacing `{from}` with `{to}`: {e}"
+            "document is not JSON after replacing `{from}` with `{to}`"
         ))
+        .with_source(e)
     };
     if let Some(pointer) = crate::json::first_repeat(replaced.as_bytes()).map_err(not_json)? {
         return Err(Btcr2Error::invalid_did_document(format!(
@@ -2688,7 +2694,7 @@ mod tests {
         );
         match IntermediateDocument::from_json_value(relayed.clone(), Network::Regtest) {
             Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                let detail = e.detail();
+                let detail = e.rendered_detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidDocument, got {other:?}"),
@@ -2702,11 +2708,43 @@ mod tests {
         };
         match InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options) {
             Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                let detail = e.detail();
+                let detail = e.rendered_detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidDocument, got {other:?}"),
         }
+    }
+
+    /// The number check on a shipped genesis document keeps its refusal as
+    /// the source: `INVALID_DID_DOCUMENT` with its own detail, the wire
+    /// detail ending with the refusal, `Display` without it.
+    #[test]
+    fn shipped_genesis_number_check_keeps_its_cause() {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        genesis["n"] = json!(9_007_199_254_740_993u64);
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(
+                SidecarData::from_json_value(json!({ "genesisDocument": genesis }))
+                    .expect("the sidecar carries the genesis document unparsed"),
+            ),
+            ..Default::default()
+        };
+        let err =
+            InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options)
+                .expect_err("2^53 + 1 is not I-JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert_eq!(err.detail(), "the genesis document is not I-JSON");
+        let cause = crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+        assert!(
+            matches!(cause, crate::jcs::Error::InexactInteger(_)),
+            "{cause:?}"
+        );
+        assert!(
+            err.rendered_detail().ends_with(&cause.to_string()),
+            "{}",
+            err.rendered_detail()
+        );
     }
 
     /// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
@@ -3377,7 +3415,8 @@ mod tests {
             );
         };
         assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
-        let msg = e.detail();
+        crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&e);
+        let msg = e.rendered_detail();
         assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
     }
 
@@ -3399,7 +3438,8 @@ mod tests {
             );
         };
         assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
-        let msg = e.detail();
+        crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&e);
+        let msg = e.rendered_detail();
         assert!(msg.contains("deeper than 64"), "{msg}");
     }
 
@@ -7129,7 +7169,10 @@ mod tests {
             .clone()
             .apply_update(&tampered, &AnnouncingBlock::fixed())
         {
-            Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {}
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                assert_eq!(e.detail(), "update proof failed verification", "{e:?}");
+                crate::error::assert_keeps_cause::<Btcr2Error>(&e);
+            }
             other => panic!("expected InvalidDidUpdate for a changed proofValue, got {other:?}"),
         }
     }
@@ -7148,7 +7191,7 @@ mod tests {
             json["service"][0]["extra"] = json!({ "nested": [n.clone()] });
             match Document::from_json_value(json.clone()) {
                 Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                    let detail = e.detail();
+                    let detail = e.rendered_detail();
                     assert!(detail.contains(&n.to_string()), "{label}: {detail}");
                 }
                 other => panic!("{label}: expected InvalidDidDocument, got {other:?}"),
@@ -7186,7 +7229,7 @@ mod tests {
                 assert!(e.rendered_detail().contains("number out of range"), "{e:?}");
             }
             Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                let detail = e.detail();
+                let detail = e.rendered_detail();
                 assert!(detail.contains("no finite IEEE 754 double"), "{detail}");
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -7208,7 +7251,7 @@ mod tests {
             source_secret_key(),
         ) {
             Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
-                let detail = e.detail();
+                let detail = e.rendered_detail();
                 assert!(
                     detail.contains("not I-JSON") && detail.contains("9007199254740993"),
                     "{detail}"
@@ -7222,6 +7265,119 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), exact, &vm_id, source_secret_key())
             .expect("a targetVersionId of 2^53 is I-JSON");
         assert_eq!(u64::from(update.target_version_id), 9_007_199_254_740_992);
+    }
+
+    /// The number check of every document parse keeps its refusal as the
+    /// source: `INVALID_DID_DOCUMENT` with its own detail, the wire detail
+    /// ending with the refusal, `Display` without it.
+    #[test]
+    fn document_number_check_keeps_its_cause() {
+        let mut json = valid_resolved_doc_json();
+        json["service"][0]["extra"] = json!(9_007_199_254_740_993u64);
+        let err = Document::from_json_value(json).expect_err("2^53 + 1 is not I-JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert_eq!(err.detail(), "the DID document is not I-JSON");
+        let cause = crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+        assert!(
+            matches!(cause, crate::jcs::Error::InexactInteger(_)),
+            "{cause:?}"
+        );
+        assert!(
+            err.rendered_detail().ends_with(&cause.to_string()),
+            "{}",
+            err.rendered_detail()
+        );
+    }
+
+    /// A patch that writes an integer no double holds is refused when the
+    /// update is built, and the number check's refusal stays reachable down
+    /// the chain: the update error's cause is the document error, whose
+    /// cause is the refusal. (A signed update carrying such a patch never
+    /// parses, so the resolver cannot be handed one.)
+    #[test]
+    fn patched_document_number_check_keeps_its_cause() {
+        let (_did, vm_id, _initial, document) = source_documents();
+        let patch: Patch = serde_json::from_value(json!([
+            {"op": "add", "path": "/n", "value": 9_007_199_254_740_993u64}
+        ]))
+        .expect("an add operation is a valid patch");
+        let err = document
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect_err("the signer refuses the patched document");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(err.detail(), "patched document is non-conformant");
+        let document_error = crate::error::assert_keeps_cause::<Btcr2Error>(&err);
+        assert_eq!(document_error.code(), ErrorCode::InvalidDidDocument);
+        assert_eq!(document_error.detail(), "the DID document is not I-JSON");
+        let cause = crate::error::assert_keeps_cause::<crate::jcs::Error>(document_error);
+        assert!(
+            matches!(cause, crate::jcs::Error::InexactInteger(_)),
+            "{cause:?}"
+        );
+        assert!(
+            err.rendered_detail().ends_with(&cause.to_string()),
+            "{}",
+            err.rendered_detail()
+        );
+    }
+
+    /// The I-JSON check on a constructed unsigned update, the bound check on
+    /// a patch and the sidecar parse each keep their cause as the source.
+    #[test]
+    fn update_and_sidecar_refusals_keep_their_cause() {
+        let (_did, vm_id, _initial, document) = source_documents();
+        let inexact = NonZeroU64::new(9_007_199_254_740_993).expect("non-zero");
+        let err = document
+            .construct_signed_update(benign_patch(&vm_id), inexact, &vm_id, source_secret_key())
+            .expect_err("a targetVersionId of 2^53 + 1 is not I-JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(err.detail(), "the update is not I-JSON");
+        crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+
+        let err = document
+            .construct_signed_update(
+                root_copy_doubling_patch(),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect_err("the doubling patch is past the size bound");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert!(err.detail().starts_with("JSON Patch operation "), "{err:?}");
+        let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+        assert!(
+            matches!(breach, crate::limits::LimitBreach::Size { .. }),
+            "{breach:?}"
+        );
+
+        for (text, own) in [
+            ("{", "the sidecar is not JSON"),
+            ("[]", "the sidecar does not parse as sidecar data"),
+        ] {
+            let err = SidecarData::from_json_str(text).expect_err("not sidecar data");
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+            assert_eq!(err.detail(), own);
+            crate::error::assert_keeps_cause::<serde_json::Error>(&err);
+        }
+    }
+
+    /// A `publicKeyMultibase` that is not a secp256k1 Multikey is
+    /// `INVALID_DID_UPDATE` with the key decoder's refusal as the source.
+    #[test]
+    fn invoking_multikey_refusal_keeps_its_cause() {
+        let err =
+            decode_invoking_multikey(Some("not-a-multikey")).expect_err("no `z` multibase prefix");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "the invoking verification method's publicKeyMultibase is not a secp256k1 Multikey"
+        );
+        crate::error::assert_keeps_cause::<crate::key::Error>(&err);
     }
 
     /// the deterministically generated genesis document is
@@ -7821,7 +7977,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("the doubling patch must be rejected");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
-        let msg = err.detail();
+        let msg = err.rendered_detail();
         assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
         assert!(!msg.contains("target hash"), "{msg}");
         let index: usize = msg
@@ -7844,8 +8000,8 @@ mod tests {
             .expect_err("the nesting patch must be rejected");
         assert!(
             err.code() == ErrorCode::InvalidDidUpdate
-                && err.detail().contains("deeper than 64")
-                && !err.detail().contains("target hash"),
+                && err.rendered_detail().contains("deeper than 64")
+                && !err.rendered_detail().contains("target hash"),
             "got {err:?}"
         );
         assert_eq!(target, before);
@@ -7896,14 +8052,15 @@ mod tests {
             .expect_err("the doubling patch must be refused");
         assert!(
             err.code() == ErrorCode::InvalidDidUpdate
-                && err.detail().contains("exceeds 262144 bytes"),
+                && err.rendered_detail().contains("exceeds 262144 bytes"),
             "got {err:?}"
         );
         let err = document
             .construct_signed_update(move_nesting_patch(), version, &vm_id, source_secret_key())
             .expect_err("the nesting patch must be refused");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("deeper than 64"),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.rendered_detail().contains("deeper than 64"),
             "got {err:?}"
         );
     }

@@ -663,9 +663,12 @@ fn load_sidecar(
 /// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     let text = std::str::from_utf8(bytes).map_err(|e| {
-        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::invalid_options(format!(
-            "the sidecar is not JSON: it is not UTF-8 text ({e})"
-        )))
+        did_btcr2_client::Error::Btcr2(
+            did_btcr2::error::Btcr2Error::invalid_options(
+                "the sidecar is not JSON: it is not UTF-8 text",
+            )
+            .with_source(e),
+        )
     })?;
     Ok(SidecarData::from_json_str(text).map_err(did_btcr2_client::Error::Btcr2)?)
 }
@@ -4040,6 +4043,43 @@ mod tests {
         assert!(matches!(err, CliRunError::Io(_)), "got {err:?}");
         let printed = render_error(&err);
         assert!(!printed.contains("Code:"), "{printed}");
+    }
+
+    /// A `--sidecar` file that is not UTF-8 keeps the UTF-8 decoder's refusal
+    /// as the source: printed once, as its own `Caused by:` line, after an
+    /// `Error:` line that does not repeat it.
+    #[test]
+    fn non_utf8_sidecar_keeps_its_cause() {
+        let err = parse_sidecar(&[b'{', 0xff, b'}']).expect_err("not UTF-8");
+        let CliRunError::Client(did_btcr2_client::Error::Btcr2(core)) = &err else {
+            panic!("expected a core error, got {err:?}");
+        };
+        assert_eq!(core.code(), ErrorCode::InvalidOptions, "{core:?}");
+        assert_eq!(
+            core.detail(),
+            "the sidecar is not JSON: it is not UTF-8 text"
+        );
+        let cause = std::error::Error::source(core)
+            .and_then(|e| e.downcast_ref::<std::str::Utf8Error>())
+            .unwrap_or_else(|| panic!("the UTF-8 refusal is the source: {core:?}"));
+        assert!(!core.to_string().contains(&cause.to_string()), "{core}");
+        assert!(
+            core.problem_details()["detail"]
+                .as_str()
+                .is_some_and(|d| d.ends_with(&format!("UTF-8 text: {cause}"))),
+            "{}",
+            core.problem_details()
+        );
+        let printed = render_error(&err);
+        assert_eq!(
+            printed.matches(&cause.to_string()).count(),
+            1,
+            "the cause is printed once: {printed}"
+        );
+        assert!(
+            printed.contains(&format!("  Caused by: {cause}\n")),
+            "{printed}"
+        );
     }
 
     /// `update --sidecar` read its file as a `Value`, which kept the last of a
