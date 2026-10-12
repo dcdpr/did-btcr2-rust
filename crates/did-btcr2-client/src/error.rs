@@ -4,7 +4,7 @@
 //! the HTTP seam (a genuine network failure, an I/O read error, a typed
 //! non-2xx status, or a well-formed response whose body has the wrong shape),
 //! and [`Error`] for the facade as a whole (transport, JSON parsing, the
-//! sans-I/O core's resolver/document errors, and the endpoint-selection
+//! sans-I/O core's document and resolution errors, and the endpoint-selection
 //! rejections: an unknown network name, a network with no hosted endpoint,
 //! an Esplora base URL request URIs cannot be formed from, or a `--network`
 //! that contradicts the DID).
@@ -60,11 +60,12 @@ pub enum Error {
     /// An error constructing the resolver or applying an update in the core.
     Core(#[from] did_btcr2::document::Error),
 
-    /// A spec-level (`did:btcr2`) error from the core.
+    /// An error from the core that carries an error code: a spec-level
+    /// (`did:btcr2`) failure, or any failure stepping the resolver. A driver
+    /// precondition the resolver refused is an `INTERNAL_ERROR` whose typed
+    /// cause is [`Btcr2Error::driver_error`].
+    #[error("A spec-level (`did:btcr2`) error from the core.")]
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
-
-    /// An error stepping the resolver FSM in the core.
-    Resolver(#[from] did_btcr2::resolver::Error),
 
     /// An invalid DID identifier.
     Identifier(#[from] did_btcr2::identifier::Error),
@@ -211,7 +212,6 @@ impl ProblemDetails for Error {
         match self {
             Error::Btcr2(e) => e.details(),
             Error::Core(e) => e.details(),
-            Error::Resolver(e) => e.details(),
             Error::Identifier(e) => identifier_details(e),
             _ => None,
         }
@@ -252,7 +252,7 @@ impl Error {
 /// source is not consulted.
 ///
 /// Recognizes this crate's [`enum@Error`], the core's `Btcr2Error`,
-/// `document::Error`, `resolver::Error`, [`did_btcr2::UpdateError`], and an
+/// `document::Error`, [`did_btcr2::UpdateError`], and an
 /// identifier parse error (an invalid DID or an unsupported method).
 pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<String> {
     for e in std::iter::successors(Some(err), |e| e.source()) {
@@ -264,8 +264,6 @@ pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<Str
             } else if let Some(e) = e.downcast_ref::<Btcr2Error>() {
                 Some(e.details())
             } else if let Some(e) = e.downcast_ref::<did_btcr2::document::Error>() {
-                Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<did_btcr2::resolver::Error>() {
                 Some(e.details())
             } else if let Some(e) = e.downcast_ref::<did_btcr2::UpdateError>() {
                 Some(e.details())
@@ -297,12 +295,33 @@ mod tests {
         assert_eq!(err.spec_code().as_deref(), Some("MISSING_UPDATE_DATA"));
     }
 
+    /// A resolve failure reaches the caller as the core's own error, with
+    /// its code: a spec failure keeps its code, and a driver precondition is
+    /// `INTERNAL_ERROR` with its typed cause still reachable.
     #[test]
-    fn a_resolver_spec_error_has_its_code() {
-        let late = Error::Resolver(did_btcr2::resolver::Error::from(
-            Btcr2Error::late_publishing("found targetVersionId 3 while the current versionId is 1"),
+    fn a_resolve_failure_has_its_code() {
+        let late = Error::from(Btcr2Error::late_publishing(
+            "found targetVersionId 3 while the current versionId is 1",
         ));
         assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
+
+        let driver = Error::from(Btcr2Error::from(
+            did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".to_string(),
+            },
+        ));
+        assert_eq!(driver.spec_code().as_deref(), Some("INTERNAL_ERROR"));
+        let Error::Btcr2(e) = &driver else {
+            panic!("a resolve failure is the core's error: {driver:?}")
+        };
+        assert!(
+            matches!(
+                e.driver_error(),
+                Some(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory { address })
+                    if address == "bc1qexample"
+            ),
+            "{e:?}"
+        );
     }
 
     #[test]
@@ -423,12 +442,17 @@ mod tests {
         );
     }
 
+    /// A bare core error is read for its own code. A driver precondition is
+    /// `INTERNAL_ERROR`: the lookup stops at the core error and does not walk
+    /// on into the driver error behind it.
     #[test]
     fn chain_lookup_reads_bare_core_errors() {
-        let late = did_btcr2::resolver::Error::from(Btcr2Error::late_publishing("x"));
+        let driver = Btcr2Error::from(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+            address: "bc1qexample".to_string(),
+        });
         assert_eq!(
-            spec_code_in_chain(&late).as_deref(),
-            Some("LATE_PUBLISHING")
+            spec_code_in_chain(&driver).as_deref(),
+            Some("INTERNAL_ERROR")
         );
         let btcr2 = Btcr2Error::invalid_did_update("x".to_string());
         assert_eq!(

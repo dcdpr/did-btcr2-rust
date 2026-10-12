@@ -2344,8 +2344,11 @@ mod tests {
             .expect_err("an announcement without prevouts cannot be judged");
         assert!(
             matches!(
-                err,
-                Error::Resolver(did_btcr2::resolver::Error::MissingPrevout { .. })
+                &err,
+                Error::Btcr2(e) if matches!(
+                    e.driver_error(),
+                    Some(did_btcr2::resolver::DriverError::MissingPrevout { .. })
+                )
             ),
             "got {err:?}"
         );
@@ -2554,16 +2557,14 @@ mod tests {
             .expect_err("an update that expired before its announcing block is rejected");
 
         match err {
-            Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(e))
-                if e.code() == ErrorCode::InvalidDidUpdate =>
-            {
+            Error::Btcr2(e) if e.code() == ErrorCode::InvalidDidUpdate => {
                 let msg = e.detail();
                 assert!(
                     msg.contains("expires is before the announcing block"),
                     "message must name the expires check, got: {msg}"
                 )
             }
-            other => panic!("expected Resolver(Btcr2Error) with INVALID_DID_UPDATE, got {other:?}"),
+            other => panic!("expected Btcr2 with INVALID_DID_UPDATE, got {other:?}"),
         }
     }
 

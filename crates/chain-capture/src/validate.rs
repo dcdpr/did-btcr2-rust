@@ -336,7 +336,7 @@ pub fn assert_bodies_parse(
 /// address and transaction of the first that is not.
 ///
 /// The resolver refuses a history holding such a transaction
-/// ([`did_btcr2::resolver::Error::MissingPrevout`]), so it is refused here
+/// ([`did_btcr2::resolver::DriverError::MissingPrevout`]), so it is refused here
 /// with the same classifier, [`did_btcr2::beacon::classify_spend`], before
 /// anything scans for announcements: [`scan_all`] and [`validate_signals`]
 /// count only a transaction that spends, and would otherwise pass over one

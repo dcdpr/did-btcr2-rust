@@ -1625,8 +1625,7 @@ fn require_distinct_heights(state: &MintState) -> Result<(), MintError> {
 /// rules out.
 fn is_late_publishing(error: &did_btcr2_client::Error) -> bool {
     match error {
-        did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(e))
-        | did_btcr2_client::Error::Btcr2(e) => e.code() == ErrorCode::LatePublishing,
+        did_btcr2_client::Error::Btcr2(e) => e.code() == ErrorCode::LatePublishing,
         _ => false,
     }
 }
@@ -4014,21 +4013,12 @@ mod tests {
 
     #[test]
     fn the_anomaly_is_recognized_by_code_and_not_by_wording() {
-        use did_btcr2::resolver::Error as ResolverError;
-
-        assert!(is_late_publishing(&did_btcr2_client::Error::Resolver(
-            ResolverError::Btcr2Error(Btcr2Error::late_publishing(
-                "Found hash `aa`, expected `bb`"
-            ))
-        )));
         assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(
             Btcr2Error::late_publishing("Found hash `aa`, expected `bb`")
         )));
         // The skipped-version arm is the same spec error, and is accepted too.
-        assert!(is_late_publishing(&did_btcr2_client::Error::Resolver(
-            ResolverError::Btcr2Error(Btcr2Error::late_publishing(
-                "found targetVersionId 3 while the current versionId is 1"
-            ))
+        assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(
+            Btcr2Error::late_publishing("found targetVersionId 3 while the current versionId is 1")
         )));
 
         // The code decides, whatever the detail says: a late-publishing error
@@ -4043,10 +4033,16 @@ mod tests {
         assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
             Btcr2Error::invalid_did_update("late publishing was suspected".to_string())
         )));
-        assert!(!is_late_publishing(&did_btcr2_client::Error::Resolver(
-            ResolverError::Btcr2Error(Btcr2Error::invalid_did_update(
+        assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
+            Btcr2Error::invalid_did_update(
                 "update hash does not match the expected beacon-signal hash"
-            ))
+            )
+        )));
+        // A driver precondition is an internal error, never the anomaly.
+        assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
+            Btcr2Error::from(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".to_string(),
+            })
         )));
         assert!(!is_late_publishing(&did_btcr2_client::Error::NoBeacon));
     }
