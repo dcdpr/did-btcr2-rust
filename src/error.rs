@@ -668,30 +668,31 @@ mod tests {
     fn identifier_errors_bridge_to_the_resolution_vocabulary() {
         use crate::identifier::Error as IdError;
 
-        match Btcr2Error::from(IdError::MethodNotSupported("btc1".into())) {
-            Btcr2Error::MethodNotSupported(m) => assert_eq!(m, "btc1"),
-            other => panic!("expected MethodNotSupported, got {other:?}"),
-        }
+        let err = Btcr2Error::from(IdError::MethodNotSupported("btc1".into()));
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
+        assert_eq!(err.detail(), "btc1");
 
-        match Btcr2Error::from(IdError::InvalidDidFormat("x".into())) {
-            Btcr2Error::InvalidDid(d) => assert_eq!(d, "Invalid DID format: x"),
-            other => panic!("expected InvalidDid, got {other:?}"),
-        }
         let err = Btcr2Error::from(IdError::InvalidDidFormat("x".into()));
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.detail(), "Invalid DID format: x");
         assert_eq!(
             err.details().expect("details")["type"],
             "https://www.w3.org/ns/did#INVALID_DID"
         );
 
-        match Btcr2Error::from(IdError::DidUrl) {
-            Btcr2Error::InvalidDid(_) => {}
-            other => panic!("expected InvalidDid for a DID URL, got {other:?}"),
-        }
+        let err = Btcr2Error::from(IdError::DidUrl);
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidDid,
+            "a DID URL where a DID is required: {err:?}"
+        );
 
-        match Btcr2Error::from(IdError::InvalidHashLength) {
-            Btcr2Error::InvalidDid(_) => {}
-            other => panic!("expected InvalidDid for InvalidHashLength, got {other:?}"),
-        }
+        let err = Btcr2Error::from(IdError::InvalidHashLength);
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidDid,
+            "a genesis hash of the wrong length: {err:?}"
+        );
     }
 
     /// End to end through `Did::from_str`: a malformed DID is `INVALID_DID`
@@ -701,17 +702,18 @@ mod tests {
     fn suite_inputs_split_into_invalid_did_and_method_not_supported() {
         use crate::identifier::Did;
 
-        match "did:example".parse::<Did>().map_err(Btcr2Error::from) {
-            Err(Btcr2Error::InvalidDid(_)) => {}
-            other => panic!("expected InvalidDid for did:example, got {other:?}"),
-        }
-        match "did:unsupported:123456789abcdefghi"
+        let err = "did:example"
             .parse::<Did>()
             .map_err(Btcr2Error::from)
-        {
-            Err(Btcr2Error::MethodNotSupported(m)) => assert_eq!(m, "unsupported"),
-            other => panic!("expected MethodNotSupported, got {other:?}"),
-        }
+            .expect_err("did:example is not a DID");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "did:example: {err:?}");
+
+        let err = "did:unsupported:123456789abcdefghi"
+            .parse::<Did>()
+            .map_err(Btcr2Error::from)
+            .expect_err("another method is not resolved here");
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
+        assert_eq!(err.detail(), "unsupported");
     }
 
     /// `InvalidDid` carries the W3C `did` namespace prefix, the `INVALID_DID`
