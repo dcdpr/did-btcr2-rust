@@ -18,8 +18,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
-    Document, DocumentMetadata, InitialDocument, ResolutionMetadata, ResolutionOptions,
-    ResolutionResult,
+    Document, DocumentMetadata, InitialDocument, ResolutionOptions, ResolutionResult,
 };
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, Sha256Hash};
@@ -84,18 +83,12 @@ fn ok_result(did: &Did, deactivated: bool) -> ResolutionResult {
         InitialDocument::from_did(did, &ResolutionOptions::default())
             .expect("a k1 DID generates its initial document"),
     );
-    let mut resolution_metadata = ResolutionMetadata::default();
-    resolution_metadata.content_type = Some("application/did".to_string());
-    ResolutionResult {
-        resolution_metadata,
-        document,
-        document_metadata: DocumentMetadata {
-            version_id: NonZeroU64::MIN,
-            confirmations: Some(0),
-            deactivated,
-            updated: None,
-        },
-    }
+    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+    document_metadata.confirmations = Some(0);
+    document_metadata.deactivated = deactivated;
+    let mut result = ResolutionResult::new(document, document_metadata);
+    result.resolution_metadata.content_type = Some("application/did".to_string());
+    result
 }
 
 fn ok() -> Scripted {
