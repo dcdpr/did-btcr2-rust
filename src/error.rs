@@ -14,16 +14,6 @@ const DID_RESOLUTION_NAMESPACE: &str = "https://www.w3.org/ns/did";
 /// the method namespace is written.
 const METHOD_ERROR_NAMESPACE: &str = "https://btcr2.dev/context/v1";
 
-/// Maps an error to a W3C DID Resolution Problem Details JSON-LD object, as
-/// returned in `didResolutionMetadata` when a resolution operation fails.
-pub trait ProblemDetails {
-    /// The Problem Details JSON-LD object for this error, or `None` when the
-    /// error carries no spec-defined detail body.
-    fn details(&self) -> Option<Value> {
-        None
-    }
-}
-
 /// A spec error code: one of the error types DID Resolution defines, or one
 /// of the method's own. Each code has a fixed wire name, problem-details
 /// `type` URI and `title`, and may refine a DID Resolution code.
@@ -467,12 +457,6 @@ impl std::error::Error for Btcr2Error {
     }
 }
 
-impl ProblemDetails for Btcr2Error {
-    fn details(&self) -> Option<Value> {
-        Some(self.problem_details())
-    }
-}
-
 /// A driver precondition is an `INTERNAL_ERROR` whose source is the typed
 /// [`DriverError`](crate::resolver::DriverError): the caller driving the
 /// resolver did not follow its request protocol, which says nothing about
@@ -653,7 +637,6 @@ mod tests {
                 json!({ "type": type_uri, "title": title, "detail": "d" }),
                 "{err:?}"
             );
-            assert_eq!(err.details(), Some(err.problem_details()), "{err:?}");
         }
 
         // A constructor takes any `Into<String>`.
@@ -755,7 +738,6 @@ mod tests {
                 "detail": "a: b: c",
             })
         );
-        assert_eq!(err.details(), Some(err.problem_details()));
         assert_eq!(
             err.code(),
             ErrorCode::InvalidDid,
@@ -859,7 +841,7 @@ mod tests {
             ),
             "the parser's failure is the source: {err:?}"
         );
-        let details = err.details().expect("details");
+        let details = err.problem_details();
         assert_eq!(details["type"], "https://www.w3.org/ns/did#INVALID_DID");
         assert_eq!(
             details["detail"],

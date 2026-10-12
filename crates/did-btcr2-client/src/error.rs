@@ -9,7 +9,7 @@
 //! an Esplora base URL request URIs cannot be formed from, or a `--network`
 //! that contradicts the DID).
 
-use did_btcr2::error::{Btcr2Error, ErrorCode, ProblemDetails};
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use onlyerror::Error;
 
 /// An error crossing the HTTP transport seam.
@@ -200,15 +200,6 @@ pub enum Error {
     },
 }
 
-/// The problem details of the core error this wraps, or `None` for a facade
-/// failure that is not a resolution outcome (transport, JSON, endpoint
-/// selection, funding).
-impl ProblemDetails for Error {
-    fn details(&self) -> Option<serde_json::Value> {
-        self.spec_error().map(Btcr2Error::problem_details)
-    }
-}
-
 impl Error {
     /// The core error this wraps, or `None` for a facade failure that is not
     /// a resolution outcome (transport, JSON, endpoint selection, funding).
@@ -260,7 +251,8 @@ mod tests {
     }
 
     /// A core error is the client error's spec error, with its own code and
-    /// its own problem details; a facade failure has neither.
+    /// its own problem details; a facade failure has neither a spec error
+    /// nor a code.
     #[test]
     fn a_core_error_is_the_spec_error_with_its_code() {
         let err = Error::Btcr2(Btcr2Error::not_found("x"));
@@ -268,12 +260,18 @@ mod tests {
         let spec = err.spec_error().expect("a core error is a spec error");
         assert_eq!(spec.code(), ErrorCode::NotFound);
         assert_eq!(spec.detail(), "x");
-        assert_eq!(err.details(), Some(spec.problem_details()));
+        assert_eq!(
+            spec.problem_details(),
+            serde_json::json!({
+                "type": "https://www.w3.org/ns/did#NOT_FOUND",
+                "title": "The DID document was not found",
+                "detail": "x",
+            })
+        );
 
         let transport = Error::Transport(TransportError::Malformed("x".to_string()));
         assert!(transport.spec_error().is_none(), "{transport:?}");
         assert_eq!(transport.spec_code(), None);
-        assert_eq!(transport.details(), None);
     }
 
     #[test]
@@ -438,8 +436,8 @@ mod tests {
     }
 
     /// A facade error that is not a resolution outcome has no code of its
-    /// own, and the HTTP binding, which reads only the top-level `details()`,
-    /// answers 500 for it. The lookup must stop there rather than report a
+    /// own, and the HTTP binding, which reads only the top-level
+    /// `spec_error()`, answers 500 for it. The lookup must stop there rather than report a
     /// code from further down the chain: here a transport read error whose
     /// cause chain reaches a coded core error.
     #[test]

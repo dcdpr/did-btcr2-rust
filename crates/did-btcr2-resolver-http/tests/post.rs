@@ -1056,7 +1056,10 @@ fn post_beacon_cap_is_503_before_any_history_request() {
         .map(|(did, _)| did.encode().to_owned())
         .expect_err("creation refuses a genesis past the beacon limit");
     assert_eq!(refused.spec_code(), Some(ErrorCode::ResourceLimitExceeded));
-    let details = did_btcr2::error::ProblemDetails::details(&refused).expect("a problem body");
+    let details = refused
+        .spec_error()
+        .expect("the refusal is a spec error")
+        .problem_details();
     let message = details["detail"].as_str().expect("detail is a string");
     assert!(
         message.contains("33") && message.contains("32"),

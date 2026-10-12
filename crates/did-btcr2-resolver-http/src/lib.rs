@@ -36,7 +36,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
-use did_btcr2::error::{Btcr2Error, ProblemDetails};
+use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::Did;
 use did_btcr2_client::network_name;
 use serde::Serialize;
@@ -45,9 +45,7 @@ use serde_json::{Value, json};
 pub use accept::{Mode, negotiate};
 pub use options::{BodyOptions, OptionsError, parse_body_options, parse_options};
 pub use path::{DecodeError, HEALTH_PATH, Route, percent_decode, route};
-pub use problem::{
-    Problem, RESOLUTION_RESULT, error_body, map_client_error, problem_response, status_for,
-};
+pub use problem::{RESOLUTION_RESULT, error_body, map_client_error, problem_response, status_for};
 pub use resolve::{
     CACHE_CAPACITY, CACHE_TTL, CacheOutcome, CachingResolver, ClientResolver, Clock, Resolve,
     SystemClock,
@@ -221,8 +219,8 @@ fn handle_traced(req: &Request, resolver: &impl Resolve) -> Handled {
     };
     let response = match result {
         Err(e) => {
-            let (details, diagnostic) = map_client_error(e);
-            problem_response(details, diagnostic)
+            let (err, diagnostic) = map_client_error(e);
+            problem_response(&err, diagnostic)
         }
         Ok(result) => {
             if result.document_metadata.deactivated {
@@ -268,17 +266,15 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
     }
     let decoded = percent_decode(encoded_did).map_err(|e| {
         problem_response(
-            details_of(&Btcr2Error::invalid_did(format!(
+            &Btcr2Error::invalid_did(format!(
                 "the DID path segment is not valid percent-encoding: {e}"
-            ))),
+            )),
             None,
         )
     })?;
     if decoded.is_empty() {
         return Err(problem_response(
-            details_of(&Btcr2Error::invalid_did(
-                "the DID path segment is empty".to_string(),
-            )),
+            &Btcr2Error::invalid_did("the DID path segment is empty"),
             None,
         ));
     }
@@ -287,16 +283,13 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
     // the DID parse, which answers a DID URL with `INVALID_DID`.
     if did_btcr2::identifier::is_did_url(&decoded) {
         return Err(problem_response(
-            details_of(&Problem::FeatureNotSupported(
-                "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment"
-                    .to_string(),
-            )),
+            &Btcr2Error::feature_not_supported(
+                "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment",
+            ),
             None,
         ));
     }
-    let did: Did = decoded
-        .parse()
-        .map_err(|e| problem_response(details_of(&e), None))?;
+    let did: Did = decoded.parse().map_err(|e| problem_response(&e, None))?;
     let (opts, sidecar_updates) = match req.method {
         Method::Post => {
             // A POST carries its options in the body and nothing in the
@@ -308,21 +301,20 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
             // (unknown option), and a POST answers the same.
             if req.query.is_some() {
                 return Err(problem_response(
-                    details_of(&Btcr2Error::invalid_options(
-                        "a POST carries its resolution options in the request body, not in the query string"
-                            .to_string(),
-                    )),
+                    &Btcr2Error::invalid_options(
+                        "a POST carries its resolution options in the request body, not in the query string",
+                    ),
                     None,
                 ));
             }
             let BodyOptions {
                 opts,
                 sidecar_updates,
-            } = parse_body_options(&req.body).map_err(|e| problem_response(e.details(), None))?;
+            } = parse_body_options(&req.body).map_err(|e| problem_response(e.error(), None))?;
             (opts, sidecar_updates)
         }
         _ => (
-            parse_options(req.query.as_deref()).map_err(|e| problem_response(e.details(), None))?,
+            parse_options(req.query.as_deref()).map_err(|e| problem_response(e.error(), None))?,
             None,
         ),
     };
@@ -331,10 +323,10 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         // The 406 exists only because of what `Accept` said: a cache
         // must not hand it to a client whose `Accept` would negotiate.
         let mut response = problem_response(
-            details_of(&Problem::RepresentationNotSupported(format!(
+            &Btcr2Error::representation_not_supported(format!(
                 "none of the requested media types is supported; offered: {}",
                 offered.join(", ")
-            ))),
+            )),
             None,
         );
         response.headers.push(vary_accept());
@@ -489,7 +481,7 @@ fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
                 eprintln!("handler panicked on {shown_target}; the worker continues");
                 Handled {
                     response: problem_response(
-                        problem::internal("the resolver failed internally"),
+                        &problem::internal("the resolver failed internally"),
                         Some(format!("panic: {}", panic_message(payload.as_ref()))),
                     ),
                     cache: None,
@@ -688,11 +680,6 @@ fn plain(status: u16, headers: Vec<(&'static str, String)>) -> Response {
         body: Vec::new(),
         diagnostic: None,
     }
-}
-
-fn details_of(p: &impl ProblemDetails) -> Value {
-    p.details()
-        .expect("spec-shaped errors carry problem details")
 }
 
 /// All values of a header, case-insensitive on the name, joined with `, `

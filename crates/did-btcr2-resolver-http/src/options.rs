@@ -67,15 +67,16 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use did_btcr2::document::{ResolutionOptions, SidecarData};
-use did_btcr2::error::{Btcr2Error, ProblemDetails};
+use did_btcr2::error::Btcr2Error;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use crate::path::percent_decode;
-use crate::problem::Problem;
 
 /// Why the query string or body was rejected: the caller turns it into a
-/// problem body.
+/// problem body. Every variant carries the coded error the response reports;
+/// one the binding builds itself has no source, so its wire detail is
+/// exactly the text written here and never grows by a parser's message.
 #[derive(Debug)]
 pub enum OptionsError {
     /// `INVALID_OPTIONS` — a malformed value, an unknown or duplicated name,
@@ -83,7 +84,7 @@ pub enum OptionsError {
     Invalid(Btcr2Error),
     /// `FEATURE_NOT_SUPPORTED` — a registered option this resolver does not
     /// implement.
-    Unsupported(Problem),
+    Unsupported(Btcr2Error),
     /// `INVALID_DID_DOCUMENT` — the sidecar's genesis document repeats a
     /// member name (RFC 8785 §3.1): committed document content, not a
     /// malformed request.
@@ -91,18 +92,20 @@ pub enum OptionsError {
 }
 
 impl OptionsError {
-    /// The RFC 9457 object for this failure.
-    pub fn details(&self) -> Value {
+    /// The coded error this failure reports.
+    pub fn error(&self) -> &Btcr2Error {
         match self {
-            Self::Invalid(e) | Self::InvalidGenesisDocument(e) => e.details(),
-            Self::Unsupported(p) => p.details(),
+            Self::Invalid(e) | Self::Unsupported(e) | Self::InvalidGenesisDocument(e) => e,
         }
-        .expect("every variant carries problem details")
     }
 }
 
 fn invalid(detail: String) -> OptionsError {
     OptionsError::Invalid(Btcr2Error::invalid_options(detail))
+}
+
+fn unsupported(detail: String) -> OptionsError {
+    OptionsError::Unsupported(Btcr2Error::feature_not_supported(detail))
 }
 
 /// The most characters of a client-supplied name a rejection detail echoes.
@@ -213,10 +216,10 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
                 // The spec's default: caching is allowed. Nothing to set.
                 "false" => {}
                 "true" => {
-                    return Err(OptionsError::Unsupported(Problem::FeatureNotSupported(
+                    return Err(unsupported(
                         "bypassing the response cache (noCache=true) is not supported by this resolver"
                             .to_string(),
-                    )));
+                    ));
                 }
                 other => {
                     return Err(invalid(format!(
@@ -225,8 +228,8 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
                 }
             },
             "expandRelativeUrls" => {
-                return Err(OptionsError::Unsupported(Problem::FeatureNotSupported(
-                    format!("resolution option `{key}` is not supported by this resolver"),
+                return Err(unsupported(format!(
+                    "resolution option `{key}` is not supported by this resolver"
                 )));
             }
             "accept" => {
@@ -435,10 +438,10 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 // The spec's default: caching is allowed. Nothing to set.
                 Value::Bool(false) => {}
                 Value::Bool(true) => {
-                    return Err(OptionsError::Unsupported(Problem::FeatureNotSupported(
+                    return Err(unsupported(
                         "bypassing the response cache (noCache=true) is not supported by this resolver"
                             .to_string(),
-                    )));
+                    ));
                 }
                 _ => {
                     return Err(invalid(
@@ -447,8 +450,8 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 }
             },
             "expandRelativeUrls" => {
-                return Err(OptionsError::Unsupported(Problem::FeatureNotSupported(
-                    format!("resolution option `{key}` is not supported by this resolver"),
+                return Err(unsupported(format!(
+                    "resolution option `{key}` is not supported by this resolver"
                 )));
             }
             "accept" => {
@@ -562,7 +565,7 @@ mod tests {
         let err = parse_options(Some(query))
             .err()
             .unwrap_or_else(|| panic!("`{query}` must be rejected"));
-        let details = err.details();
+        let details = err.error().problem_details();
         assert_eq!(details["type"], type_uri, "{query}");
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(
@@ -580,7 +583,7 @@ mod tests {
         let err = parse_body_options(body.as_bytes())
             .err()
             .unwrap_or_else(|| panic!("`{body}` must be rejected"));
-        let details = err.details();
+        let details = err.error().problem_details();
         assert_eq!(details["type"], type_uri, "{body}");
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(
@@ -632,7 +635,7 @@ mod tests {
             assert_rejected(query, INVALID_OPTIONS, "versionTime");
             let err = parse_options(Some(query)).expect_err("rejected");
             assert_eq!(
-                err.details()["detail"],
+                err.error().problem_details()["detail"],
                 "versionId and versionTime are mutually exclusive; supply at most one",
                 "{query}"
             );
@@ -704,7 +707,7 @@ mod tests {
             ),
         ] {
             let err = parse_options(Some(&query)).expect_err("rejected");
-            let details = err.details();
+            let details = err.error().problem_details();
             assert_eq!(details["detail"], expected, "{query:.80}");
             let body = serde_json::to_vec(&details).expect("serialises");
             assert!(
@@ -825,6 +828,72 @@ mod tests {
         );
     }
 
+    /// Every options error is the coded error the response reports, and the
+    /// binding builds each one without a source: the wire detail is exactly
+    /// the detail written here, so a parser's message (which can echo the
+    /// client's value) never reaches the body. The two parses whose failure
+    /// is dropped on purpose (sidecar data and the repeat walk) are among
+    /// the rows.
+    #[test]
+    fn options_errors_are_coded_and_carry_no_source() {
+        let query_rows = [
+            ("foo=1", ErrorCode::InvalidOptions),
+            ("versionId=abc", ErrorCode::InvalidOptions),
+            ("noCache=true", ErrorCode::FeatureNotSupported),
+            ("expandRelativeUrls=true", ErrorCode::FeatureNotSupported),
+        ];
+        let errors = query_rows.iter().map(|(query, code)| {
+            (
+                *query,
+                *code,
+                parse_options(Some(query)).expect_err("rejected"),
+            )
+        });
+        let body_rows = [
+            (r#"{"noCache": true}"#, ErrorCode::FeatureNotSupported),
+            (
+                r#"{"sidecar": {"updates": "secret-value"}}"#,
+                ErrorCode::InvalidOptions,
+            ),
+            (r#"{"sidecar": []}"#, ErrorCode::InvalidOptions),
+            (
+                r#"{"minConf": {"a": 1, "a": 2}}"#,
+                ErrorCode::InvalidOptions,
+            ),
+            (
+                r#"{"sidecar": {"genesisDocument": {"id": "a", "id": "b"}}}"#,
+                ErrorCode::InvalidDidDocument,
+            ),
+        ];
+        let errors = errors.chain(body_rows.iter().map(|(body, code)| {
+            (
+                *body,
+                *code,
+                parse_body_options(body.as_bytes()).expect_err("rejected"),
+            )
+        }));
+        for (input, code, err) in errors {
+            let coded = err.error();
+            assert_eq!(coded.code(), code, "{input}: {err:?}");
+            assert!(
+                std::error::Error::source(coded).is_none(),
+                "{input}: a binding-built error has no source: {err:?}"
+            );
+            assert_eq!(
+                coded.problem_details()["detail"],
+                coded.detail(),
+                "{input}: the wire detail is the own detail alone"
+            );
+            assert!(!coded.detail().contains("secret-value"), "{input}: {err:?}");
+        }
+        let err = parse_body_options(br#"{"sidecar": {"updates": "secret-value"}}"#)
+            .expect_err("rejected");
+        assert_eq!(
+            err.error().detail(),
+            "sidecar does not parse as sidecar data"
+        );
+    }
+
     fn body(body: &str) -> BodyOptions {
         parse_body_options(body.as_bytes()).unwrap_or_else(|e| panic!("`{body}`: {e:?}"))
     }
@@ -927,7 +996,7 @@ mod tests {
             ),
             "{err:?}"
         );
-        let details = err.details();
+        let details = err.error().problem_details();
         assert_eq!(
             details["type"],
             "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT"
@@ -941,7 +1010,7 @@ mod tests {
             r#"{"minConf": {"a": "secret-value", "a": 2}}"#,
         ] {
             let err = parse_body_options(payload.as_bytes()).expect_err("rejected");
-            let text = serde_json::to_string(&err.details()).expect("serialises");
+            let text = serde_json::to_string(&err.error().problem_details()).expect("serialises");
             assert!(!text.contains("secret-value"), "{payload}: {text}");
             assert!(text.contains("more than once"), "{payload}: {text}");
         }
@@ -953,7 +1022,7 @@ mod tests {
             "b".repeat(30)
         );
         let err = parse_body_options(long_pointer.as_bytes()).expect_err("rejected");
-        let details = err.details();
+        let details = err.error().problem_details();
         assert_eq!(details["type"], INVALID_OPTIONS);
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(detail.contains('…'), "{detail}");
@@ -1060,7 +1129,7 @@ mod tests {
         let err = parse_body_options(br#"{"versionId": 1, "versionTime": "2026-01-02T03:04:05Z"}"#)
             .expect_err("rejected");
         assert_eq!(
-            err.details()["detail"],
+            err.error().problem_details()["detail"],
             "versionId and versionTime are mutually exclusive; supply at most one"
         );
         // The value is not echoed: the body form's detail names the member,
@@ -1068,7 +1137,7 @@ mod tests {
         // serde error would render the offending value.
         let err = parse_body_options(br#"{"versionId": "abc"}"#).expect_err("rejected");
         assert_eq!(
-            err.details()["detail"],
+            err.error().problem_details()["detail"],
             "versionId must be a positive integer, as a JSON number or a string of decimal digits"
         );
         let marker = "MARKER-".repeat(64);
@@ -1076,7 +1145,7 @@ mod tests {
             parse_body_options(format!(r#"{{"sidecar": {{"updates": "{marker}"}}}}"#).as_bytes())
                 .expect_err("rejected");
         assert_eq!(
-            err.details()["detail"],
+            err.error().problem_details()["detail"],
             "sidecar does not parse as sidecar data"
         );
         // A member name is echoed, but cut: the detail of a body whose only
@@ -1099,7 +1168,7 @@ mod tests {
             ),
         ] {
             let err = parse_body_options(payload.as_bytes()).expect_err("rejected");
-            let details = err.details();
+            let details = err.error().problem_details();
             assert_eq!(details["detail"], expected);
             let body = serde_json::to_vec(&details).expect("serialises");
             assert!(
@@ -1114,14 +1183,14 @@ mod tests {
         let err =
             parse_body_options(format!(r#"{{"{exact}": 1}}"#).as_bytes()).expect_err("rejected");
         assert_eq!(
-            err.details()["detail"],
+            err.error().problem_details()["detail"],
             format!("unknown resolution option `{exact}`")
         );
         let accented = "é".repeat(65);
         let err =
             parse_body_options(format!(r#"{{"{accented}": 1}}"#).as_bytes()).expect_err("rejected");
         assert_eq!(
-            err.details()["detail"],
+            err.error().problem_details()["detail"],
             format!("unknown resolution option `{}…`", "é".repeat(64))
         );
 
@@ -1139,7 +1208,7 @@ mod tests {
         // serde's error channel, so no ` at line N column M` suffix.
         let err = parse_body_options(br#"{"minConf": 1, "minConf": 1}"#).expect_err("rejected");
         assert_eq!(
-            err.details()["detail"],
+            err.error().problem_details()["detail"],
             "member `minConf` is given more than once"
         );
 

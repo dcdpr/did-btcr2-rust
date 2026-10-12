@@ -2226,7 +2226,6 @@ fn generate_beacons(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ProblemDetails;
     use crate::test_vectors::read_vendor_copy;
     use crate::zcap::dereference_root_capability;
 
@@ -3302,7 +3301,7 @@ mod tests {
 
     fn expect_invalid_did_document(result: Result<InitialDocument, Btcr2Error>) -> String {
         let err = result.expect_err("the genesis is past a document bound");
-        let details = err.details().expect("the error has a spec code");
+        let details = err.problem_details();
         assert_eq!(
             details["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
             "{err:?}"
@@ -3345,7 +3344,7 @@ mod tests {
                 .expect("the small genesis mints an x1 DID");
         let (oversized, _) = oversized_intermediate();
         let err = resolve_genesis(&did, oversized).expect_err("the genesis does not match");
-        let details = err.details().expect("the error has a spec code");
+        let details = err.problem_details();
         let kind = details["type"].as_str().expect("type is a string");
         assert!(kind.ends_with("#INVALID_DID"), "{kind}");
     }
@@ -3995,7 +3994,7 @@ mod tests {
     /// problem `type` URI and detail.
     fn sidecar_refusal(text: &str) -> (Btcr2Error, String, String) {
         let err = SidecarData::from_json_str(text).expect_err(text);
-        let details = err.details().expect("problem details");
+        let details = err.problem_details();
         let uri = details["type"]
             .as_str()
             .expect("type is a string")
@@ -7974,7 +7973,7 @@ mod tests {
                 && detail.contains(&crate::resolver::MAX_BEACONS.to_string()),
             "the detail names the count and the limit: {detail}"
         );
-        let details = err.details().expect("ResourceLimitExceeded has a body");
+        let details = err.problem_details();
         assert_eq!(
             details["type"],
             "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
