@@ -740,9 +740,10 @@ fn create_external_and_print<T: BtcTransport>(
     network: did_btcr2::identifier::Network,
     sidecar_out: Option<PathBuf>,
 ) -> Result<did_btcr2::identifier::Did, CliRunError> {
-    // A structural error in the intermediate document is a core document error;
-    // route it through the facade's `Error::Core` so it surfaces as a typed
-    // `CliRunError::Client` (no new CLI error variant, no panic).
+    // A structural error in the intermediate document is the core's
+    // INVALID_DID_DOCUMENT; route it through the facade's `Error::Btcr2` so it
+    // surfaces as a typed `CliRunError::Client` with its code (no new CLI
+    // error variant, no panic).
     let intermediate = IntermediateDocument::from_json_value(intermediate_json.clone(), network)
         .map_err(did_btcr2_client::Error::from)?;
     let (did, doc) = client.create_external(intermediate, network)?;
@@ -1559,7 +1560,8 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
 /// code the HTTP binding answers for a malformed sidecar; a repeat inside its
 /// `genesisDocument`, or in an `--intermediate-document` file, prints
-/// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file, or an operation in
+/// `INVALID_DID_DOCUMENT`, as does an `--intermediate-document` that is not a
+/// conformant DID document. A repeat in a `--patch` file, or an operation in
 /// it that is not a JSON object, prints no `Code:` line. Neither does the
 /// refusal to announce while the `--sidecar` input holds an unprocessed
 /// update: that is a rule for the DID controller, not a resolution outcome.
@@ -4144,6 +4146,46 @@ mod tests {
         assert_eq!(
             printed.lines().last(),
             Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+            "{printed}"
+        );
+        assert_eq!(post_count.get(), 0);
+        assert_eq!(utxo_count.get(), 0);
+    }
+
+    /// An intermediate document that is not a conformant DID document (here
+    /// it has no `@context`) is the core's `INVALID_DID_DOCUMENT`: the printed
+    /// error names the missing member once and ends with the code, and
+    /// nothing reaches the network.
+    #[test]
+    fn create_external_of_a_non_conformant_document_prints_invalid_did_document() {
+        use did_btcr2::identifier::Network;
+
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+        let mut genesis = x1_intermediate_json();
+        genesis
+            .as_object_mut()
+            .expect("the intermediate document is an object")
+            .remove("@context");
+
+        let err = create_external_and_print(&client, genesis, Network::Regtest, None)
+            .expect_err("a document without @context is refused");
+        assert!(
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
+            "got {err:?}"
+        );
+        let printed = render_error(&err);
+        assert_eq!(
+            printed.matches("`@context` does not exist").count(),
+            1,
+            "{printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID_DOCUMENT"),
             "{printed}"
         );
         assert_eq!(post_count.get(), 0);

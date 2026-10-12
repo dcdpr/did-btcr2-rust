@@ -2758,16 +2758,6 @@ mod tests {
         (err.code().name().to_string(), detail.to_string())
     }
 
-    /// The spec error inside a document error, for the harness. A document
-    /// error that carries no spec error is a driver-side failure, not a spec
-    /// outcome.
-    fn spec_error_of(err: crate::document::Error, ctx: &str) -> Btcr2Error {
-        match err {
-            crate::document::Error::Btcr2Error(inner) => inner,
-            other => panic!("{ctx}: is a driver error, not a spec error code: {other}"),
-        }
-    }
-
     /// The rejection-cause check of a negative set's main Resolve pair.
     ///
     /// A set with an entry in `table` must be rejected with a detail that
@@ -2988,7 +2978,7 @@ mod tests {
             match field_str(&input, "did", &ctx).parse::<Did>() {
                 Err(e) => Err(emitted_code_and_detail(&Btcr2Error::from(e), &ctx)),
                 Ok(did) => match Document::resolve(&did, case_options(&input, fixture, &ctx)) {
-                    Err(e) => Err(emitted_code_and_detail(&spec_error_of(e, &ctx), &ctx)),
+                    Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                     Ok(resolver) => match fixture {
                         Some(f) => drive_to_resolved_from_capture(resolver, f, id),
                         None => try_resolve_with_no_signals(resolver),
@@ -4185,7 +4175,10 @@ mod tests {
         let update = source_doc
             .construct_signed_update(patch, target_version_id, vm_id, secret)
             .unwrap_or_else(|e| {
-                panic!("{ctx}: construct_signed_update must succeed for the vector inputs: {e}")
+                panic!(
+                    "{ctx}: construct_signed_update must succeed for the vector inputs: {}",
+                    e.rendered_detail()
+                )
             });
 
         StepFixtures {
@@ -5598,10 +5591,7 @@ mod tests {
             },
         )
         .expect_err("versionId and versionTime together must be rejected");
-        assert!(
-            matches!(&err, crate::document::Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidOptions),
-            "expected InvalidOptions, got {err:?}"
-        );
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
     }
 
     /// A spec-form sidecar JSON deserializes into `SidecarData`;

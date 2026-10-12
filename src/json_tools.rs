@@ -5,21 +5,25 @@ use onlyerror::Error;
 use serde_json::Value;
 use std::fmt::Display;
 
+/// Why a member of a JSON document could not be read. Crate-private: it
+/// reaches callers only as the source of the error the document or update
+/// parser returns, so its messages are written for that chain.
 #[derive(Error, Debug)]
-pub enum JsonError {
-    /// Error converting JSON Value to str
-    #[error("Object key `{0}` was expected to be type `{1}`")]
+pub(crate) enum JsonError {
+    /// A member has the wrong JSON type.
+    #[error("object key `{0}` was expected to be type `{1}`")]
     UnexpectedJsonType(String, ExpectedType),
 
-    /// Missing object key
-    #[error("Object key `{0}` does not exist")]
+    /// A required member is absent.
+    #[error("object key `{0}` does not exist")]
     JsonMissingKey(String),
 
-    /// Invalid SHA256 hash
-    #[error("Invalid SHA256 hash: {0}")]
+    /// A member that holds a hash is not 32 base64url-encoded bytes.
+    #[error("invalid SHA256 hash: {0}")]
     InvalidHash(String),
 
-    /// Expected a JSON string
+    /// An array entry that must be a JSON string is not one.
+    #[error("expected a JSON string")]
     ExpectedJsonStr,
 
     /// A `controller` entry that does not conform to DID syntax (DID Core 1.1
@@ -27,31 +31,34 @@ pub enum JsonError {
     #[error("controller `{0}` does not conform to DID syntax")]
     InvalidControllerDid(String),
 
-    /// Invalid Base58 encoding
-    // retained pending a later error-vocabulary cleanup
-    #[allow(dead_code)]
-    Base58(#[from] esploda::bitcoin::base58::Error),
-
-    /// Error with key operations
+    /// A key in the document does not decode.
+    #[error("a key in the document is malformed")]
     Key(#[from] crate::key::Error),
 
-    /// DID Encoding error
+    /// A DID-valued member is not a valid DID.
+    #[error("a DID-valued member is not a valid DID")]
     DidEncoding(#[from] crate::identifier::Error),
 
-    /// Document beacon endpoints error
+    /// A beacon service is malformed (for example, its endpoint is not a
+    /// Bitcoin address on the DID's network).
+    #[error("a beacon service is malformed")]
     Beacon(#[from] crate::beacon::Error),
-
-    /// This should not happen: Only needed to satisfy `String: FromStr` trait bound
-    Infallible(#[from] std::convert::Infallible),
 }
 
+/// Lets the generic document parser require `JsonError: From<T::Err>` for a
+/// member type whose parse cannot fail (`String`, `VerificationMethodId`).
+impl From<std::convert::Infallible> for JsonError {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
+}
+
+/// The JSON type a member was expected to have.
 #[derive(Debug)]
-pub enum ExpectedType {
+pub(crate) enum ExpectedType {
     Number,
     String,
-    Boolean,
     Array,
-    Object,
     /// Either a JSON string or a JSON object — the two shapes a
     /// verification-relationship entry may take.
     StringOrObject,
@@ -65,9 +72,7 @@ impl Display for ExpectedType {
         match self {
             ExpectedType::Number => write!(f, "Number"),
             ExpectedType::String => write!(f, "String"),
-            ExpectedType::Boolean => write!(f, "Boolean"),
             ExpectedType::Array => write!(f, "Array"),
-            ExpectedType::Object => write!(f, "Object"),
             ExpectedType::StringOrObject => write!(f, "string or object"),
             ExpectedType::StringOrArray => write!(f, "string or array of strings"),
         }
@@ -229,6 +234,64 @@ mod tests {
             "btcr2:abc",
         ] {
             assert!(!is_did_syntax(bad), "{bad} is not a DID");
+        }
+    }
+
+    /// Each member error names its own fault only, in lowercase: a wrapped
+    /// cause is its source, never repeated in its message.
+    #[test]
+    fn member_error_messages_name_only_their_own_fault() {
+        use crate::key::PublicKeyExt as _;
+        use std::error::Error as _;
+
+        let key = crate::key::PublicKey::from_multikey("x").expect_err("not a Multikey");
+        let did = "x"
+            .parse::<crate::identifier::Did>()
+            .expect_err("not a DID");
+        let beacon = "x"
+            .parse::<crate::beacon::BeaconType>()
+            .expect_err("not a beacon type");
+        let rows: [(JsonError, &str, bool); 8] = [
+            (
+                JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array),
+                "object key `service` was expected to be type `Array`",
+                false,
+            ),
+            (
+                JsonError::JsonMissingKey("id".into()),
+                "object key `id` does not exist",
+                false,
+            ),
+            (
+                JsonError::InvalidHash("sourceHash".into()),
+                "invalid SHA256 hash: sourceHash",
+                false,
+            ),
+            (JsonError::ExpectedJsonStr, "expected a JSON string", false),
+            (
+                JsonError::InvalidControllerDid("alice".into()),
+                "controller `alice` does not conform to DID syntax",
+                false,
+            ),
+            (
+                JsonError::from(key),
+                "a key in the document is malformed",
+                true,
+            ),
+            (
+                JsonError::from(did),
+                "a DID-valued member is not a valid DID",
+                true,
+            ),
+            (
+                JsonError::from(beacon),
+                "a beacon service is malformed",
+                true,
+            ),
+        ];
+        for (err, message, has_source) in rows {
+            assert_eq!(err.to_string(), message);
+            assert_eq!(err.source().is_some(), has_source, "{message}");
         }
     }
 

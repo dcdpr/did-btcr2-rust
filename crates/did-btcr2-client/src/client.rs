@@ -592,7 +592,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 mod tests {
     use std::cell::RefCell;
 
-    use did_btcr2::document::{Error as DocumentError, SidecarData};
+    use did_btcr2::document::SidecarData;
     use did_btcr2::error::{ErrorCode, ProblemDetails as _};
     use did_btcr2::identifier::Network;
     use did_btcr2::key::PublicKey;
@@ -2637,10 +2637,9 @@ mod tests {
     /// An externally-created (`x1`) DID whose genesis document is supplied
     /// neither in the sidecar nor by a CAS fetcher cannot be resolved: the
     /// core raises the standard DID Resolution `NOT_FOUND` while constructing
-    /// the resolver, and the client surfaces it unchanged inside `Error::Core`
-    /// (the resolver-construction error, which delegates its problem details
-    /// to the spec error it wraps). The check happens before any beacon
-    /// request is issued, so the transport body is never consulted.
+    /// the resolver, and the client surfaces it unchanged inside
+    /// `Error::Btcr2`. The check happens before any beacon request is issued,
+    /// so the transport body is never consulted.
     #[test]
     fn resolve_external_without_genesis_is_not_found() {
         let transport = FakeTransport::new("[]");
@@ -2653,11 +2652,11 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("no genesis source");
 
-        let Error::Core(core @ DocumentError::Btcr2Error(inner)) = &err else {
-            panic!("expected Error::Core(Btcr2Error(_)), got {err:?}");
+        let Error::Btcr2(inner) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
         };
         assert_eq!(inner.code(), ErrorCode::NotFound, "{err:?}");
-        let details = core.details().expect("NotFound yields problem details");
+        let details = err.details().expect("NotFound yields problem details");
         assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
     }
 

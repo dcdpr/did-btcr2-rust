@@ -644,13 +644,13 @@ fn method_not_supported_maps_to_501() {
 }
 
 /// 10-bindings.js:232 "NOT_FOUND error MUST map to HTTP status 404" —
-/// through every wrapping the facade emits for a `NotFound`:
-/// - `Error::Core(document::Error::Btcr2Error(NotFound))`: genesis-document
-///   retrieval inside `InitialDocument::from_did` (`document.rs`, the
-///   `Btcr2Error::not_found` return in `from_did`);
-/// - bare `Error::Btcr2(NotFound)`: the resolver FSM (`resolver.rs`, the
-///   `Btcr2Error::not_found(..)` return while stepping), which the facade
-///   converts directly.
+/// from each place the core raises a `NotFound`, both reaching the facade
+/// as `Error::Btcr2`:
+/// - genesis-document retrieval inside `InitialDocument::from_did`
+///   (`document.rs`, the `Btcr2Error::not_found` return when no sidecar
+///   genesis document is supplied), run here over an x1 DID;
+/// - the resolver FSM (`resolver.rs`, the `Btcr2Error::not_found(..)` return
+///   while stepping).
 ///
 /// Each row is a 404 with `#NOT_FOUND` and the error-result shape.
 #[test]
@@ -659,12 +659,15 @@ fn not_found_maps_to_404() {
     use did_btcr2_client::Error;
     let rows: [(&str, Scripted); 2] = [
         (
-            "Error::Core(document::Error::Btcr2Error(NotFound)) — genesis retrieval",
-            failing(|| {
-                Error::Core(did_btcr2::document::Error::Btcr2Error(
-                    Btcr2Error::not_found("no genesis document"),
-                ))
-            }),
+            "Error::Btcr2(NotFound) — genesis retrieval in the core",
+            Scripted(Arc::new(|_, _| {
+                let x1: Did = GENESIS_WITHOUT_CONTEXT_DID
+                    .parse()
+                    .expect("a well-formed x1 DID");
+                InitialDocument::from_did(&x1, &ResolutionOptions::default())
+                    .map_err(Error::from)?;
+                panic!("an x1 DID without a genesis document is not found")
+            })),
         ),
         (
             "Error::Btcr2(NotFound) — resolver step, bare",
@@ -1048,14 +1051,81 @@ fn committed_document_faults_are_500_invalid_did_document() {
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Core(did_btcr2::document::Error::Btcr2Error(
-                Btcr2Error::invalid_did_document("genesis service is not an array"),
+            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did_document(
+                "genesis service is not an array",
             ))
         }),
     );
     assert_eq!(resp.status, 500);
     assert_error_result(&resp, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT");
     assert_eq!(error_detail(&resp), "genesis service is not an array");
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
+}
+
+/// A committed genesis document with no `@context`: conformant in every other
+/// respect, with the placeholder DID in every `id` position.
+fn genesis_without_context() -> Value {
+    json!({
+        "id": "did:btcr2:_",
+        "verificationMethod": [{
+            "id": "did:btcr2:_#key-0",
+            "type": "Multikey",
+            "controller": "did:btcr2:_",
+            "publicKeyMultibase": "zQ3shTHn9hZ1BHtoZayz4VmPAZT97p2v8swmuPEUwBKHCanTL"
+        }],
+        "authentication": ["did:btcr2:_#key-0"],
+        "assertionMethod": ["did:btcr2:_#key-0"],
+        "capabilityInvocation": ["did:btcr2:_#key-0"],
+        "capabilityDelegation": ["did:btcr2:_#key-0"],
+        "service": [{
+            "id": "did:btcr2:_#service-0",
+            "type": "SingletonBeacon",
+            "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF"
+        }],
+    })
+}
+
+/// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
+/// `genesis_without_context()`, computed once with the core (this crate has
+/// no hash function). A wrong value answers 400 `INVALID_DID`, so the test
+/// catches it.
+const GENESIS_WITHOUT_CONTEXT_DID: &str =
+    "did:btcr2:x1qgepm8glvrt2qfq77pfx8e05fqp8ewe4ppp8mzh66vh338nlrxwagk3rle5";
+
+/// resolve.md:96: a committed genesis document that is not a conformant DID
+/// document is `INVALID_DID_DOCUMENT`, 500, also when the structure check
+/// that fails is a missing member rather than one of the checks that raise
+/// a spec error themselves. The resolver runs the core's genesis step over
+/// the sidecar the request would carry, so the answer is the core's own.
+#[test]
+fn a_genesis_document_failing_a_non_spec_structure_check_answers_invalid_did_document() {
+    use did_btcr2::document::SidecarData;
+    let resolver = Scripted(Arc::new(|did, _| {
+        let options = ResolutionOptions {
+            sidecar_data: Some(
+                SidecarData::from_json_value(
+                    json!({ "genesisDocument": genesis_without_context() }),
+                )
+                .expect("the sidecar carries the genesis document unparsed"),
+            ),
+            ..ResolutionOptions::default()
+        };
+        InitialDocument::from_did(did, &options).map_err(did_btcr2_client::Error::from)?;
+        panic!("a genesis document without @context is refused")
+    }));
+    let resp = handle(&full(&resolve_path(GENESIS_WITHOUT_CONTEXT_DID)), &resolver);
+    assert_eq!(resp.status, 500, "{}", error_detail(&resp));
+    assert_error_result(&resp, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT");
+    let detail = error_detail(&resp);
+    assert!(
+        detail.ends_with("`@context` does not exist"),
+        "the detail names the fault: {detail}"
+    );
+    assert_eq!(
+        detail,
+        "a member of the DID document is missing or malformed: \
+         object key `@context` does not exist"
+    );
     assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
 }
 
@@ -1226,12 +1296,11 @@ fn facade_identifier_errors_bridge_to_the_resolution_vocabulary() {
     }
 }
 
-/// A `Core` error that is not a spec-shaped `Btcr2Error` has no problem
-/// details of its own, and a driver precondition is an `INTERNAL_ERROR`
-/// whose own detail names the driver's internals: each is a 500
-/// `INTERNAL_ERROR` with the generic category and its chain in the
-/// diagnostic — never a panic, and never the driver error's text on the
-/// wire.
+/// A core invariant failing (a key-based DID without a genesis key) is an
+/// `INTERNAL_ERROR`, and so is a driver precondition, whose own detail names
+/// the driver's internals: each is a 500 `INTERNAL_ERROR` with the generic
+/// category and its chain in the diagnostic — never a panic, and never the
+/// driver error's text on the wire.
 #[test]
 fn non_spec_core_errors_and_driver_preconditions_are_500_internal_error() {
     use did_btcr2::error::Btcr2Error;
@@ -1251,8 +1320,12 @@ fn non_spec_core_errors_and_driver_preconditions_are_500_internal_error() {
         .to_string();
     let rows: [(&str, Scripted, Option<&str>); 2] = [
         (
-            "Core(MissingGenesisKey)",
-            failing(|| Error::Core(did_btcr2::document::Error::MissingGenesisKey)),
+            "Btcr2(INTERNAL_ERROR) — a key-based DID without a genesis key",
+            failing(|| {
+                Error::Btcr2(Btcr2Error::internal_error(
+                    "a key-based DID has no genesis public key",
+                ))
+            }),
             None,
         ),
         (

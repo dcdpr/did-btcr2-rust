@@ -57,13 +57,11 @@ pub enum Error {
     /// A JSON (de)serialization error (response body parsing).
     Json(#[from] serde_json::Error),
 
-    /// An error constructing the resolver or applying an update in the core.
-    Core(#[from] did_btcr2::document::Error),
-
-    /// An error from the core that carries an error code: a spec-level
-    /// (`did:btcr2`) failure, or any failure stepping the resolver. A driver
-    /// precondition the resolver refused is an `INTERNAL_ERROR` whose typed
-    /// cause is [`Btcr2Error::driver_error`].
+    /// An error from the core, which always carries an error code: a
+    /// spec-level (`did:btcr2`) failure, a document that does not parse, or
+    /// any failure starting or stepping the resolver. A driver precondition
+    /// the resolver refused is an `INTERNAL_ERROR` whose typed cause is
+    /// [`Btcr2Error::driver_error`].
     #[error("A spec-level (`did:btcr2`) error from the core.")]
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
 
@@ -211,7 +209,6 @@ impl ProblemDetails for Error {
     fn details(&self) -> Option<serde_json::Value> {
         match self {
             Error::Btcr2(e) => e.details(),
-            Error::Core(e) => e.details(),
             Error::Identifier(e) => identifier_details(e),
             _ => None,
         }
@@ -251,10 +248,9 @@ impl Error {
 /// recognized error without a code ends the walk, as `details()` does: its
 /// source is not consulted.
 ///
-/// Recognizes this crate's [`enum@Error`], the core's `Btcr2Error`,
-/// `document::Error`, and an identifier parse error (an invalid DID or an
-/// unsupported method). An update the core refuses to parse is a
-/// `Btcr2Error`.
+/// Recognizes this crate's [`enum@Error`], the core's `Btcr2Error`, and an
+/// identifier parse error (an invalid DID or an unsupported method). A
+/// document or an update the core refuses to parse is a `Btcr2Error`.
 pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<String> {
     for e in std::iter::successors(Some(err), |e| e.source()) {
         // `Some(details)` when this function recognizes the error's type
@@ -263,8 +259,6 @@ pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<Str
             if let Some(e) = e.downcast_ref::<Error>() {
                 Some(e.details())
             } else if let Some(e) = e.downcast_ref::<Btcr2Error>() {
-                Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<did_btcr2::document::Error>() {
                 Some(e.details())
             } else {
                 e.downcast_ref::<did_btcr2::identifier::Error>()
@@ -460,19 +454,50 @@ mod tests {
         );
     }
 
-    /// A document error that wraps an identifier parse error has no code of
-    /// its own, and the HTTP binding, which reads only the top-level
-    /// `details()`, answers 500 for it. The lookup must stop there rather
-    /// than report the wrapped parse error's `INVALID_DID`.
+    /// A facade error that is not a resolution outcome has no code of its
+    /// own, and the HTTP binding, which reads only the top-level `details()`,
+    /// answers 500 for it. The lookup must stop there rather than report a
+    /// code from further down the chain: here a transport read error whose
+    /// cause chain reaches a coded core error.
     #[test]
     fn chain_lookup_stops_at_a_recognized_error_without_a_code() {
-        let core = || {
-            Error::Core(did_btcr2::document::Error::DidEncoding(parse_error(
-                "did:btcr2:notbech32",
-            )))
+        let transport = || {
+            Error::Transport(TransportError::Io(std::io::Error::other(UpdateWrapper(
+                Btcr2Error::invalid_did("x"),
+            ))))
         };
-        assert_eq!(core().spec_code(), None);
-        assert_eq!(spec_code_in_chain(&Wrapper(core())), None);
+        let wrapped = Wrapper(transport());
+        assert!(
+            std::iter::successors(Some(&wrapped as &(dyn std::error::Error + 'static)), |e| {
+                e.source()
+            })
+            .any(|e| e.is::<Btcr2Error>()),
+            "the chain reaches a coded error below the facade error"
+        );
+        assert_eq!(transport().spec_code(), None);
+        assert_eq!(spec_code_in_chain(&wrapped), None);
+        assert_eq!(Error::NoDefaultEndpoint("regtest").spec_code(), None);
+    }
+
+    /// A document the core refuses to parse reaches the caller as the
+    /// core's error with its code, also when the failure is a DID inside the
+    /// document: that is the document's fault, `INVALID_DID_DOCUMENT`, not
+    /// the `INVALID_DID` of a DID the caller supplied.
+    #[test]
+    fn a_document_failure_is_the_core_error_with_its_code() {
+        let document = serde_json::json!({
+            "id": "did:btcr2:notbech32",
+            "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"],
+        });
+        let err = Error::from(
+            did_btcr2::Document::from_json_value(document).expect_err("the id is not a DID"),
+        );
+        assert!(matches!(err, Error::Btcr2(_)), "{err:?}");
+        assert_eq!(err.spec_code().as_deref(), Some("INVALID_DID_DOCUMENT"));
+        assert_eq!(
+            spec_code_in_chain(&Wrapper(err)).as_deref(),
+            Some("INVALID_DID_DOCUMENT")
+        );
     }
 
     /// A caller's error that wraps an update parse error as its source.
