@@ -26,6 +26,32 @@ pub const MAX_DOCUMENT_DEPTH: usize = 64;
 pub const MAX_PATCH_OPERATIONS: usize = 1000;
 
 /// A document past one of the bounds.
+///
+/// Non-exhaustive: new limits are added as more of the specification's size
+/// rules are enforced, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::limits::LimitBreach;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &LimitBreach) -> u8 {
+///     match value {
+///         LimitBreach::Size { .. } => 0,
+///         LimitBreach::Depth { .. } => 1,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::limits::LimitBreach;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &LimitBreach) -> u8 {
+///     match value {
+///         LimitBreach::Size { .. } => 0,
+///         LimitBreach::Depth { .. } => 1,
+///         _ => 2,
+///     }
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, onlyerror::Error)]
 pub enum LimitBreach {

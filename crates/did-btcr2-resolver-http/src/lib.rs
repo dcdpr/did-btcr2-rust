@@ -77,6 +77,36 @@ pub const BODY_LIMIT: usize = 1 << 20;
 /// // The token is private: `Other` cannot be built around `POST`.
 /// let _ = Method::Other(OtherMethod("POST".to_string()));
 /// ```
+///
+/// Non-exhaustive: variants are added as the binding routes more methods,
+/// such as OPTIONS, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2_resolver_http::Method;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &Method) -> u8 {
+///     match value {
+///         Method::Get => 0,
+///         Method::Head => 1,
+///         Method::Post => 2,
+///         Method::Other(_) => 3,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2_resolver_http::Method;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &Method) -> u8 {
+///     match value {
+///         Method::Get => 0,
+///         Method::Head => 1,
+///         Method::Post => 2,
+///         Method::Other(_) => 3,
+///         _ => 4,
+///     }
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Method {

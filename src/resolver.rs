@@ -46,6 +46,33 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 ///
 /// Non-exhaustive: driver preconditions are added as the driver contract is
 /// tightened, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::resolver::DriverError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &DriverError) -> u8 {
+///     match value {
+///         DriverError::MissingBlockMediantime { .. } => 0,
+///         DriverError::MissingChainTip { .. } => 1,
+///         DriverError::UnrequestedBeaconHistory { .. } => 2,
+///         DriverError::MissingPrevout { .. } => 3,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::resolver::DriverError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &DriverError) -> u8 {
+///     match value {
+///         DriverError::MissingBlockMediantime { .. } => 0,
+///         DriverError::MissingChainTip { .. } => 1,
+///         DriverError::UnrequestedBeaconHistory { .. } => 2,
+///         DriverError::MissingPrevout { .. } => 3,
+///         _ => 4,
+///     }
+/// }
+/// ```
 // Each `#[error]` message is a single-line literal: the derive copies the
 // literal without processing a `\` line continuation, so a wrapped message
 // would print the backslash, the newline and the indentation.
@@ -1003,6 +1030,40 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
 }
 
 /// Why an Esplora base URL was refused by [`esplora_base_url`].
+///
+/// Non-exhaustive: new refusals are added as the accepted URL forms are
+/// tightened, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::resolver::EsploraUrlError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &EsploraUrlError) -> u8 {
+///     match value {
+///         EsploraUrlError::NotAUri { .. } => 0,
+///         EsploraUrlError::NotAbsolute { .. } => 1,
+///         EsploraUrlError::Scheme { .. } => 2,
+///         EsploraUrlError::Query { .. } => 3,
+///         EsploraUrlError::Fragment { .. } => 4,
+///         EsploraUrlError::UserInfo { .. } => 5,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::resolver::EsploraUrlError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &EsploraUrlError) -> u8 {
+///     match value {
+///         EsploraUrlError::NotAUri { .. } => 0,
+///         EsploraUrlError::NotAbsolute { .. } => 1,
+///         EsploraUrlError::Scheme { .. } => 2,
+///         EsploraUrlError::Query { .. } => 3,
+///         EsploraUrlError::Fragment { .. } => 4,
+///         EsploraUrlError::UserInfo { .. } => 5,
+///         _ => 6,
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, onlyerror::Error)]
 #[non_exhaustive]
 pub enum EsploraUrlError {

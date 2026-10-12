@@ -21,6 +21,65 @@ const METHOD_ERROR_NAMESPACE: &str = "https://btcr2.dev/context/v1";
 /// Non-exhaustive: codes are added as the method specification and DID
 /// Resolution define them, so a match outside this crate needs a wildcard
 /// arm.
+///
+/// ```compile_fail
+/// use did_btcr2::error::ErrorCode;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &ErrorCode) -> u8 {
+///     match value {
+///         ErrorCode::InvalidDid => 0,
+///         ErrorCode::InvalidDidUrl => 1,
+///         ErrorCode::InvalidDidDocument => 2,
+///         ErrorCode::InvalidOptions => 3,
+///         ErrorCode::NotFound => 4,
+///         ErrorCode::MethodNotSupported => 5,
+///         ErrorCode::FeatureNotSupported => 6,
+///         ErrorCode::RepresentationNotSupported => 7,
+///         ErrorCode::InternalError => 8,
+///         ErrorCode::InvalidSidecarData => 9,
+///         ErrorCode::LatePublishing => 10,
+///         ErrorCode::MissingUpdateData => 11,
+///         ErrorCode::InvalidUpdateProof => 12,
+///         ErrorCode::InvalidDidUpdate => 13,
+///         ErrorCode::ProofVerificationError => 14,
+///         ErrorCode::ProofTransformationError => 15,
+///         ErrorCode::ProofGenerationError => 16,
+///         ErrorCode::UnsupportedBeacon => 17,
+///         ErrorCode::ResourceLimitExceeded => 18,
+///         ErrorCode::InvalidSignalData => 19,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::error::ErrorCode;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &ErrorCode) -> u8 {
+///     match value {
+///         ErrorCode::InvalidDid => 0,
+///         ErrorCode::InvalidDidUrl => 1,
+///         ErrorCode::InvalidDidDocument => 2,
+///         ErrorCode::InvalidOptions => 3,
+///         ErrorCode::NotFound => 4,
+///         ErrorCode::MethodNotSupported => 5,
+///         ErrorCode::FeatureNotSupported => 6,
+///         ErrorCode::RepresentationNotSupported => 7,
+///         ErrorCode::InternalError => 8,
+///         ErrorCode::InvalidSidecarData => 9,
+///         ErrorCode::LatePublishing => 10,
+///         ErrorCode::MissingUpdateData => 11,
+///         ErrorCode::InvalidUpdateProof => 12,
+///         ErrorCode::InvalidDidUpdate => 13,
+///         ErrorCode::ProofVerificationError => 14,
+///         ErrorCode::ProofTransformationError => 15,
+///         ErrorCode::ProofGenerationError => 16,
+///         ErrorCode::UnsupportedBeacon => 17,
+///         ErrorCode::ResourceLimitExceeded => 18,
+///         ErrorCode::InvalidSignalData => 19,
+///         _ => 20,
+///     }
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -243,6 +302,23 @@ impl ErrorCode {
 /// Non-exhaustive, and the fields are private: a value is built through the
 /// constructor for its code, such as [`invalid_did`](Self::invalid_did), and
 /// [`with_source`](Self::with_source) attaches its cause.
+///
+/// ```compile_fail
+/// use did_btcr2::error::{Btcr2Error, ErrorCode};
+/// // The fields are private and the struct is non-exhaustive.
+/// let _ = Btcr2Error {
+///     code: ErrorCode::InvalidDid,
+///     detail: "x".to_string(),
+///     source: None,
+/// };
+/// ```
+///
+/// ```
+/// use did_btcr2::error::{Btcr2Error, ErrorCode};
+/// // Built through the constructor for its code.
+/// let err = Btcr2Error::invalid_did("x");
+/// assert_eq!(err.code(), ErrorCode::InvalidDid);
+/// ```
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct Btcr2Error {
