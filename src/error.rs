@@ -484,19 +484,19 @@ impl From<crate::resolver::DriverError> for Btcr2Error {
     }
 }
 
-/// Bridge a DID-identifier parse failure to the resolution vocabulary: an
-/// unsupported method is `METHOD_NOT_SUPPORTED`; everything else — a
-/// malformed DID, a DID URL where a DID is required, a bad bech32 payload —
-/// is `INVALID_DID`, carrying the parser's message as the detail. The parse
-/// taxonomy stays granular for callers that want it; this is the
-/// spec-facing view.
+/// Classify a DID-identifier parse or encode failure: an unsupported method
+/// is `METHOD_NOT_SUPPORTED` with the method name as its detail and no
+/// source (the method name is the whole cause); everything else (a malformed
+/// DID, a DID URL where a DID is required, a bad Bech32m payload, an
+/// out-of-range network) is `INVALID_DID`, with the parser's failure as its
+/// source, so the wire detail names the cause after the own detail.
 impl From<crate::identifier::Error> for Btcr2Error {
     fn from(err: crate::identifier::Error) -> Self {
         match err {
             crate::identifier::Error::MethodNotSupported(method) => {
                 Self::method_not_supported(method)
             }
-            other => Self::invalid_did(other.to_string()),
+            other => Self::invalid_did("the DID is malformed").with_source(other),
         }
     }
 }
@@ -830,25 +830,40 @@ mod tests {
         assert_eq!(err.to_string(), "example");
     }
 
-    /// The identifier parser's taxonomy folds into the resolution vocabulary:
-    /// an unsupported method keeps its name as `METHOD_NOT_SUPPORTED`; every
-    /// other parse failure — malformed syntax, a DID URL where a DID is
-    /// required, a payload-level failure — is `INVALID_DID` carrying the
-    /// parser's message.
+    /// The identifier parser's failures fold into the resolution vocabulary:
+    /// an unsupported method keeps its name as the `METHOD_NOT_SUPPORTED`
+    /// detail and has no source (the wire detail is the bare method name);
+    /// every other failure (malformed syntax, a DID URL where a DID is
+    /// required, a payload-level failure) is `INVALID_DID` with its own
+    /// detail and the parser's failure as source, rendered after it on the
+    /// wire and never in `Display`.
     #[test]
     fn identifier_errors_bridge_to_the_resolution_vocabulary() {
         use crate::identifier::Error as IdError;
+        use std::error::Error as _;
 
         let err = Btcr2Error::from(IdError::MethodNotSupported("btc1".into()));
         assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
         assert_eq!(err.detail(), "btc1");
+        assert!(err.source().is_none(), "the method name is the whole cause");
+        assert_eq!(err.problem_details()["detail"], "btc1");
 
         let err = Btcr2Error::from(IdError::InvalidDidFormat("x".into()));
         assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
-        assert_eq!(err.detail(), "Invalid DID format: x");
+        assert_eq!(err.detail(), "the DID is malformed");
+        assert_eq!(err.to_string(), "the DID is malformed");
+        assert!(
+            matches!(
+                err.source().and_then(|s| s.downcast_ref::<IdError>()),
+                Some(IdError::InvalidDidFormat(m)) if m == "x"
+            ),
+            "the parser's failure is the source: {err:?}"
+        );
+        let details = err.details().expect("details");
+        assert_eq!(details["type"], "https://www.w3.org/ns/did#INVALID_DID");
         assert_eq!(
-            err.details().expect("details")["type"],
-            "https://www.w3.org/ns/did#INVALID_DID"
+            details["detail"],
+            "the DID is malformed: Invalid DID format: x"
         );
 
         let err = Btcr2Error::from(IdError::DidUrl);
@@ -857,6 +872,7 @@ mod tests {
             ErrorCode::InvalidDid,
             "a DID URL where a DID is required: {err:?}"
         );
+        assert!(err.source().is_some(), "{err:?}");
 
         let err = Btcr2Error::from(IdError::InvalidHashLength);
         assert_eq!(
@@ -875,13 +891,11 @@ mod tests {
 
         let err = "did:example"
             .parse::<Did>()
-            .map_err(Btcr2Error::from)
             .expect_err("did:example is not a DID");
         assert_eq!(err.code(), ErrorCode::InvalidDid, "did:example: {err:?}");
 
         let err = "did:unsupported:123456789abcdefghi"
             .parse::<Did>()
-            .map_err(Btcr2Error::from)
             .expect_err("another method is not resolved here");
         assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
         assert_eq!(err.detail(), "unsupported");

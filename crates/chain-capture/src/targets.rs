@@ -342,9 +342,10 @@ pub enum TargetError {
         vector: String,
         /// The identifier, verbatim.
         did: String,
-        /// The underlying parse failure.
+        /// The underlying parse failure (`INVALID_DID`, or
+        /// `METHOD_NOT_SUPPORTED` for another method).
         #[source]
-        source: did_btcr2::identifier::Error,
+        source: did_btcr2::error::Btcr2Error,
     },
 
     /// The set resolves past genesis, but its record announces no update that
@@ -2508,6 +2509,52 @@ mod tests {
         );
         assert!(error.to_string().contains(id), "names the set: {error}");
         std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
+    }
+
+    /// A set whose `did` does not parse is refused naming the set and the
+    /// DID, with the core's classified parse failure as source: a malformed
+    /// DID is `INVALID_DID`, another method `METHOD_NOT_SUPPORTED`.
+    #[test]
+    fn load_in_refuses_a_set_whose_did_does_not_parse() {
+        use did_btcr2::error::ErrorCode;
+        let id = "regtest/k1/qgph7nre";
+        for (bad, code) in [
+            ("did:btcr2:notbech32", ErrorCode::InvalidDid),
+            ("did:example:abc", ErrorCode::MethodNotSupported),
+        ] {
+            let root = scratch_suite("bad-did");
+            write_set(
+                &root,
+                id,
+                Some(serde_json::json!([entry(Some(1), 0xa1, 300, 0x11, 310)])),
+                None,
+                positive_output(),
+                None,
+            );
+            std::fs::write(
+                root.join(id).join("resolve/input.json"),
+                serde_json::json!({ "did": bad, "resolutionOptions": {} }).to_string(),
+            )
+            .expect("the input is writable");
+
+            let error = load_in(&root, id).expect_err("a set whose DID does not parse");
+            match &error {
+                TargetError::Identifier {
+                    vector,
+                    did,
+                    source,
+                } => {
+                    assert_eq!((vector.as_str(), did.as_str()), (id, bad));
+                    assert_eq!(source.code(), code, "{bad}: {source:?}");
+                }
+                other => panic!("{bad}: expected an identifier refusal, got {other:?}"),
+            }
+            assert_eq!(
+                error.to_string(),
+                format!("{id}: `{bad}` is not a valid did:btcr2 identifier")
+            );
+            std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
+        }
     }
 
     #[test]
