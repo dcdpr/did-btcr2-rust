@@ -6077,7 +6077,7 @@ mod tests {
             .construct_signed_update(retype_patch.clone(), version, &vm_id, source_secret_key())
             .expect_err("construction must refuse a patch that retypes the method");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.detail()),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(err.detail()),
             "got: {err:?}"
         );
 
@@ -6094,7 +6094,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that retypes a Multikey method must be rejected on apply");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.detail()),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(err.detail()),
             "got: {err:?}"
         );
         assert_eq!(
@@ -6179,7 +6179,7 @@ mod tests {
             .construct_signed_update(remove_patch.clone(), version, &vm_id, source_secret_key())
             .expect_err("construction must refuse a patch that cannot apply");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_path(&err.detail()),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_path(err.detail()),
             "got: {err:?}"
         );
 
@@ -6197,7 +6197,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that cannot apply must be rejected on apply");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_path(&err.detail()),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_path(err.detail()),
             "got: {err:?}"
         );
         assert_eq!(
@@ -6207,9 +6207,9 @@ mod tests {
         );
     }
 
-    /// A spec-level error is unwrapped to its own title and detail; any
-    /// other parse error is rendered with its source, not only the
-    /// wrapper's summary.
+    /// A spec-level error is unwrapped to its own detail, without its
+    /// code's title; any other parse error is rendered with its source, not
+    /// only the wrapper's summary.
     #[test]
     fn conformance_cause_renders_the_source_of_a_non_spec_error() {
         let json_err = serde_json::from_str::<Value>("{").expect_err("truncated JSON fails");
@@ -6217,10 +6217,7 @@ mod tests {
         assert!(cause.contains("EOF"), "got: {cause}");
 
         let spec = Error::Btcr2Error(Btcr2Error::invalid_did_document("x"));
-        assert_eq!(
-            conformance_cause(&spec),
-            "The DID document was malformed: x"
-        );
+        assert_eq!(conformance_cause(&spec), "x");
     }
 
     /// An embedded relationship object whose `publicKeyMultibase` is present

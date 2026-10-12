@@ -368,6 +368,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - CI fails when a tracked source, test or fixture file is left out of the
   packaged crate, and when either file list it compares is empty; the check
   has its own test in the scripts job.
+- `did-btcr2`: the `detail` of an `INVALID_DID_DOCUMENT` for a genesis
+  document that fails the DID Core structure checks, and of an
+  `INVALID_DID_UPDATE` for an update whose patched document is non-conformant,
+  no longer repeats the inner error's title: the inner error is rendered as
+  its own detail (for example
+  `patched document is non-conformant: <detail>`, where it was
+  `patched document is non-conformant: <Title>: <detail>`). The `type` and
+  `title` of every error code are unchanged.
 
 ### Deprecated
 
