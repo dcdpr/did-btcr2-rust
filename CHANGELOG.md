@@ -20,12 +20,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `ResolutionOptions::min_conf` (`resolutionOptions.minConf`, default 6): a
   beacon signal is processed only once its transaction has that many
   confirmations against `chain_tip_height`; the CLI takes `--min-conf <n>`.
-- `Btcr2Error::InvalidOptions` (`https://www.w3.org/ns/did#INVALID_OPTIONS`):
+- `INVALID_OPTIONS` (`https://www.w3.org/ns/did#INVALID_OPTIONS`):
   `versionId` and `versionTime` together, or an `esplora_url` that is absent
   or cannot form request URIs.
-- `resolver::Error::MissingChainTip`: a confirmed signal met with no
+- `resolver::DriverError::MissingChainTip`: a confirmed signal met with no
   `chain_tip_height` supplied. A driver precondition, like
-  `MissingBlockMediantime`; neither carries a spec problem-details body.
+  `MissingBlockMediantime`, reported as `INTERNAL_ERROR`.
 - The `did-btcr2-client` facade pages through Esplora's address history
   (`/txs/chain/{last_seen_txid}`) so the resolver sees a beacon's complete
   confirmed history, and fetches the chain tip only when the caller did not
@@ -57,26 +57,26 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   transaction `Undecidable`. `spends_from` is true only for `Spends`.
 - `AnnounceError::NoBeaconInput`: `Update::build_unsigned` was given no
   prevout locked to the beacon address (update.md:162).
-- `resolver::Error::UnrequestedBeaconHistory`: a history keyed by an address
-  the resolver did not request in that round.
-- `resolver::Error::MissingPrevout`: a transaction whose last output is
+- `resolver::DriverError::UnrequestedBeaconHistory`: a history keyed by an
+  address the resolver did not request in that round.
+- `resolver::DriverError::MissingPrevout`: a transaction whose last output is
   `OP_RETURN <32 bytes>`, and that passed the status, height and `minConf`
   filters, matched no supplied prevout to the beacon while an input other
   than a coinbase input came without its prevout. Both are
-  driver preconditions and carry no problem-details body.
+  driver preconditions, reported as `INTERNAL_ERROR`.
 - `did-btcr2`: the `limits` module: `MAX_DOCUMENT_BYTES` (262 144),
   `MAX_DOCUMENT_DEPTH` (64), `MAX_PATCH_OPERATIONS` (1 000), `jcs_len`,
   `depth`, `check_document` and `LimitBreach`. Size is the UTF-8 length of the
   JCS serialization the document hash is computed over; depth counts
   containers with the root at 1.
-- `Btcr2Error::ResourceLimitExceeded`
+- `RESOURCE_LIMIT_EXCEEDED`
   (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`): a resolution past
   a limit of this resolver, or a create or update this implementation refuses
   because its resolver would not resolve the result; never a fault of the DID.
-- `resolver::MAX_BEACONS` (32), `beacon::signal_bytes`, and problem details for
-  update parse errors (`UpdateError::TooManyPatchOperations` is
-  `INVALID_DID_UPDATE`). `ryu-js` becomes a direct dependency; it was already
-  in the dependency graph through `serde_jcs`.
+- `resolver::MAX_BEACONS` (32) and `beacon::signal_bytes`; an update carrying
+  more than `MAX_PATCH_OPERATIONS` operations is `INVALID_DID_UPDATE`.
+  `ryu-js` becomes a direct dependency; it was already in the dependency graph
+  through `serde_jcs`.
 - `did-btcr2-client`: `DEFAULT_REQUEST_BUDGET` (1 000),
   `Client::with_request_budget` and `Client::request_budget`.
 - `did-btcr2`: `resolver::esplora_base_url` and `resolver::EsploraUrlError`,
@@ -88,14 +88,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   refused).
 - `CONFORMANCE.md` gains an "Implementation limits" section rendered from the
   constants.
-- `did-btcr2`: `UpdateError`, a public re-export of the update parser's error
-  type, so callers can match it and read its problem details. It is
-  non-exhaustive, so a match needs a wildcard arm.
 - `did-btcr2`: `json::check_member_names`, which refuses JSON text that
   repeats a member name inside an object and names where (an RFC 6901
   pointer), and its error `json::MemberNameError` (non-exhaustive).
 - `did-btcr2`: `Update::check_patch_operations`, which refuses a JSON Patch
-  whose operations are not all JSON objects.
+  whose operations are not all JSON objects, and its error `PatchShapeError`
+  (re-exported from the crate root, non-exhaustive), which names the index of
+  the first operation that is not an object. It carries no specification
+  error code; update parsing reports it as the source of an
+  `INVALID_DID_UPDATE`.
 - `did-btcr2`: `json::first_repeats` and its result `json::FirstRepeats`
   (non-exhaustive): the first repeated member name inside one subtree of a
   JSON text and the first outside it, so a caller that judges a repeat by
@@ -111,7 +112,36 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `targetVersionId` in a sidecar and the hash of the update that carries it.
 - The conformance matrix test refuses a row that declares a rejection unless
   its cited tests name the error the row declares, and a row whose every cited
-  test skips when the `test-suite` submodule is absent.
+  test skips when the `test-suite` submodule is absent. A row may declare
+  several rejections, each with the tests that assert it.
+- `did-btcr2`: `error::ErrorCode`, one value for every error code the crate or
+  a binding raises: the DID Resolution codes (`INVALID_DID_URL` included) and
+  the method's own (`INVALID_SIGNAL_DATA` included, which no resolution path
+  raises yet). Each has `name` (the wire name), `type_uri`, `title` and
+  `refines` (the DID Resolution code a method code refines, per the method's
+  error registry); `ErrorCode::ALL` lists them.
+- `did-btcr2`: `Btcr2Error::code`, `detail`, `with_source`, `problem_details`
+  and `driver_error`, and one constructor per code (`invalid_did`,
+  `invalid_options`, ... `invalid_signal_data`; `missing_update_data` takes
+  the update hash).
+- `did-btcr2`: `resolver::DriverError`, the driver preconditions
+  (`MissingBlockMediantime`, `MissingChainTip`, `UnrequestedBeaconHistory`,
+  `MissingPrevout`). Each is reported as the source of an `INTERNAL_ERROR`
+  and read back with `Btcr2Error::driver_error`.
+- `did-btcr2`: `identifier::is_did_url`, whether a string is a DID URL (a DID
+  followed by a path, query or fragment), decided by the parser `Did` uses.
+  The HTTP binding routes a DID URL by it.
+- `did-btcr2`: `Network::bitcoin_network`, the Bitcoin network whose addresses
+  a DID network's beacons use (`None` for a custom network).
+- `did-btcr2`: `DocumentMetadata::new(version_id)` and
+  `ResolutionResult::new(document, document_metadata)`, to build the two
+  outside the crate.
+- `did-btcr2`: `beacon::Error::NoBitcoinNetwork` (replaces `IdentifierParse`):
+  a BIP21 address checked on a network that has no Bitcoin network.
+- `did-btcr2-client`: `Error::spec_error`, the core `Btcr2Error` a client
+  error carries.
+- `did-btcr2-resolver-http`: `OptionsError::error`, the coded error a refused
+  query string or body reports.
 
 ### Changed
 
@@ -130,8 +160,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   in its ECMAScript form. The document size limit measures the same bytes.
 - `did-btcr2`: a signed update or DID document holding an integer that no
   IEEE 754 double holds exactly (such as 2^53 + 1), at any depth, is refused
-  as not I-JSON (RFC 8785 §3.1, §5): `UpdateError::NotIJson`
-  (`INVALID_DID_UPDATE`) from the update parser, which makes sidecar data
+  as not I-JSON (RFC 8785 §3.1, §5): `INVALID_DID_UPDATE` from the update
+  parser, which makes sidecar data
   carrying such an update fail to parse; `INVALID_DID_DOCUMENT` for a
   document, a sidecar genesis document included; and `INVALID_DID_UPDATE`
   from `Document::construct_signed_update`, before signing. The canonical form
@@ -141,8 +171,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   hashed as the double they round to.
 - `did-btcr2`: text that repeats a member name inside an object is refused as
   not I-JSON (RFC 8785 §3.1, §5), since a parsed value keeps only the last
-  occurrence: `UpdateError::DuplicateMember` (`INVALID_DID_UPDATE`) from the
-  update parser; `INVALID_DID_DOCUMENT` from the document parsers and after
+  occurrence: `INVALID_DID_UPDATE` from the update parser;
+  `INVALID_DID_DOCUMENT` from the document parsers and after
   placeholder substitution.
 - `did-btcr2-resolver-http`: a POST body that repeats a member name anywhere
   is refused: under `sidecar.genesisDocument` as `INVALID_DID_DOCUMENT` (500),
@@ -174,9 +204,6 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   resolver's own parse (`beacon::signal_bytes`), so the non-minimal
   `OP_PUSHDATA1` form of the 32-byte push is captured as the resolver accepts
   it.
-- **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
-  a match outside the crate needs a wildcard arm. Both already change shape in
-  this release.
 - A beacon signal is read only from a transaction that spends from the Beacon
   Address (resolve.md:136). A payment to a beacon address, whatever its last
   output holds, no longer raises `MISSING_UPDATE_DATA`, demands a chain tip or
@@ -184,7 +211,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - A driver must pass each history transaction with `prevout` on every input.
   A signal-shaped transaction that no supplied prevout ties to the beacon and
   that has an input other than a coinbase input without one is refused as
-  `resolver::Error::MissingPrevout` rather than skipped, so a driver that
+  `resolver::DriverError::MissingPrevout` rather than skipped, so a driver that
   strips prevouts gets an error instead of an older document. Other history
   entries, and signal-shaped ones that are unconfirmed, below the current
   block height or short of `minConf`, are skipped as before and not judged.
@@ -192,7 +219,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   to the beacon address (`AnnounceError::NoBeaconInput`); an announcement
   funded entirely from elsewhere would not be a beacon signal.
 - A history keyed by an address the resolver did not request in that round is
-  `resolver::Error::UnrequestedBeaconHistory`. A driver that re-sends every
+  `resolver::DriverError::UnrequestedBeaconHistory`. A driver that re-sends every
   beacon's history each round now fails; answer only the round's requests. The
   round's histories are read in document order, not map order.
 - Announcements of the same `targetVersionId` in the same block are processed
@@ -212,7 +239,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `versionId=1` now requests the genesis beacons' histories instead of
   returning the genesis document at once, so an unknown-hash signal on a
   genesis beacon raises `MISSING_UPDATE_DATA` at every `versionId`, and a
-  genesis document with a CAS or SMT beacon returns `Unsupported` for
+  genesis document with a CAS or SMT beacon returns `UNSUPPORTED_BEACON` for
   `versionId=1` as it already did for later versions. Beacons added by the
   deactivating or requested update are scanned before the document is
   returned.
@@ -237,17 +264,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (every occurrence, including inside longer strings).
 - A document's `controller` may be a string or a set of strings, each a DID of
   any method.
-- `resolver::Error` no longer converts into `Btcr2Error`; it implements
-  `ProblemDetails` directly, and driver preconditions yield no body.
 - The two minted chain fixtures are re-minted with settled tips (six
   confirmations on the last announcement) and carry their announcements'
   blocks; their replay tests run under the default `minConf` and their
   `versionTime` probes run. The clean scenario's third update is announced
   from the beacon its second update added, so its replay exercises the
   mid-walk beacon re-scan on real transactions.
-- `Btcr2Error::NotFound`'s fixed title (problem-details `title`, leading clause
-  of `Display`) is now "The DID document was not found"; the genesis-retrieval
-  or `versionId` reason stays in `detail`.
+- The fixed title of `NOT_FOUND` (problem-details `title`) is now "The DID
+  document was not found"; the genesis-retrieval or `versionId` reason stays
+  in `detail`.
 - The CLI's `resolve`, `update`, and `deactivate` no longer default to testnet:
   the endpoint follows the DID; a contradicting `--network` is an error before
   any request. `create` still defaults to testnet.
@@ -260,7 +285,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   HTTP resolver and chain-capture alike.
 - A top-level verification method that carries `publicKeyMultibase` must
   declare type `Multikey`; any other type is rejected as
-  `InvalidDidDocument`, and an update that produces one is
+  `INVALID_DID_DOCUMENT`, and an update that produces one is
   `INVALID_DID_UPDATE`. This is the crate's reading of the resolve
   algorithm's DID Core conformance check; the method spec does not name the
   rule, and the question is open with the spec authors.
@@ -310,7 +335,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   whose patched document declares more than `resolver::MAX_BEACONS` (32)
   beacons, and x1 creation (`InitialDocument::from_external_intermediate`,
   `Client::create_external`, CLI `create --intermediate-document`) refuses
-  such a genesis, both with `Btcr2Error::ResourceLimitExceeded` before signing
+  such a genesis, both with `RESOURCE_LIMIT_EXCEEDED` before signing
   or minting. A DID another implementation creates past the limit still
   resolves to `RESOURCE_LIMIT_EXCEEDED`.
 - `did-btcr2-client` and its front-ends refuse an Esplora base URL that is not
@@ -376,16 +401,120 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `patched document is non-conformant: <detail>`, where it was
   `patched document is non-conformant: <Title>: <detail>`). The `type` and
   `title` of every error code are unchanged.
+- **Breaking:** `did-btcr2`: `Btcr2Error` is a struct holding an `ErrorCode`,
+  the occurrence's own detail and an optional source, built through the
+  per-code constructors; match on `code()`. Its `Display` is the own detail
+  only (it was `<Title>: <detail>`) and never the source's text, so a printer
+  that walks `source()` shows each cause once; `problem_details()` joins the
+  own detail and the cause chain, each cause after `": "`, into the wire
+  `detail`.
+- **Breaking:** `did-btcr2`: `Resolver::resolve` returns `Btcr2Error`. A driver
+  precondition is an `INTERNAL_ERROR` whose source is a
+  `resolver::DriverError`, read back with `Btcr2Error::driver_error`.
+- **Breaking:** `did-btcr2`: `FromStr for Did`, `TryFrom<DidComponents> for
+  Did`, `DidComponents::new`, `TryFrom<u8>` for `DidVersion` and `Network`,
+  and `IdType::from_sha256_hash` return `Btcr2Error`: `INVALID_DID` with the
+  parse failure as `source()`, or `METHOD_NOT_SUPPORTED` naming the method.
+  The document parsers (`Document`, `InitialDocument`, `IntermediateDocument`)
+  and the update parsers (`Update::from_json_string`, `from_json_value`)
+  return `Btcr2Error` too. `SidecarData::from_json_value` and
+  `json::first_repeats` still return `serde_json::Error`: they are serde
+  adapters, and each caller decides how to report the failure (the HTTP
+  binding answers `INVALID_OPTIONS` without echoing the body's text).
+- **Breaking:** `did-btcr2`: `Document::to_json_string` returns `String`;
+  serializing a JSON value cannot fail.
+- **Breaking:** `did-btcr2`: `Sha256Hash: TryFrom<Vec<u8>>` fails with
+  `std::array::TryFromSliceError`.
+- **Breaking:** `did-btcr2`: `key::Error`, `beacon::Error` and
+  `MemberNameError` hold a dependency's error only as a boxed `source()`,
+  never as a typed variant field (`key::Error::InvalidBytesForPublicKey` and
+  `InvalidBytesForSecretKey`, `beacon::Error::AddressParse` and
+  `MemberNameError::Syntax` carry a `Box<dyn Error + Send + Sync>`), and their
+  messages name only their own fault: `MemberNameError::Syntax` prints `the
+  text is not JSON`, and the serde_json message is its source.
+- **Breaking:** `did-btcr2`: `Update::check_patch_operations` returns
+  `PatchShapeError`.
+- **Breaking:** `#[non_exhaustive]` on `ErrorCode`, `Btcr2Error`,
+  `resolver::DriverError`, `AnnounceError`, `LimitBreach`, `EsploraUrlError`,
+  `MemberNameError`, `PatchShapeError`, `key::Error` and `beacon::Error`, and
+  on the HTTP binding's `Method` and `OptionsError`: a match outside the crate
+  needs a wildcard arm. `ResolutionOptions`, `ResolutionResult` and
+  `DocumentMetadata` are non-exhaustive too, so outside the crate a struct
+  literal or `..Default::default()` no longer compiles: build
+  `ResolutionOptions` with `Default::default()` and the other two with `new`,
+  then assign fields.
+- **Breaking:** `did-btcr2-client`: `Error` has one variant for every core
+  failure, `Btcr2(Btcr2Error)`; `Error::spec_code` and `spec_code_in_chain`
+  return `Option<ErrorCode>` (they returned the code's name as a `String`).
+- **Breaking:** `did-btcr2-resolver-http`: `status_for` takes an `ErrorCode`
+  (a method code answers the status of the DID Resolution code it refines; no
+  status changes), `problem_response` takes a `&Btcr2Error` and an optional
+  diagnostic, `map_client_error` returns `(Btcr2Error, Option<String>)`, and
+  every `OptionsError` variant holds a `Btcr2Error`.
+- Every error code's problem-details `type` and `title` strings are unchanged
+  by the move to `ErrorCode`. Some `detail` texts changed: messages start lowercase, and a cause that used
+  to be formatted into the detail is the error's `source()`, appended after
+  `": "` when the wire detail is rendered. For example, a DID that does not
+  parse reads `the DID is malformed: <reason>` (a checksum failure:
+  `the DID is malformed: the method-specific-id does not decode as Bech32:
+  <reason>`), an `esplora_url` refusal reads `esplora_url: <reason>` (was
+  `esplora_url <reason>`), and a genesis document member fault reads
+  `a member of the DID document is missing or malformed: <reason>`.
+- `did-btcr2`: failures that carried no error code now carry one. A malformed
+  DID document, a missing or malformed member, or a DID-valued member that is
+  not a valid DID is `INVALID_DID_DOCUMENT` from `Document::from_json_value`
+  and the other document parsers, with the identifier failure as `source()`;
+  `INVALID_DID` is kept for a DID string or DID components supplied as the
+  input. An update that does not parse (malformed JSON, a member of the wrong
+  type, a `targetVersionId` that is not a positive integer) is
+  `INVALID_DID_UPDATE`. Generating the initial document of a key-based DID on
+  a network without a Bitcoin network is `INTERNAL_ERROR`. The HTTP binding's
+  answers keep their `type` and
+  status: every such failure it can reach was already coded, and only the
+  `detail` changes.
+- `did-btcr2`: an update the parser refuses as not I-JSON, for a repeated
+  member name, or for a JSON Patch operation that is not an object now has the
+  detail `the update is invalid: <reason>` (was `<reason>`), and the update
+  parse failures that had no code are `INVALID_DID_UPDATE` in the same form
+  (`the update is invalid: the update's JSON is malformed: <reason>`). Sidecar
+  data holding a refused update fails to deserialize with that whole chain as
+  its message.
+- The messages of `did-btcr2`'s `AnnounceError` and of `did-btcr2-client`'s
+  `Error` and `TransportError` start lowercase and carry no trailing period; a
+  client variant that wraps another error no longer appends its text
+  (`Error::InvalidEsploraUrl` prints `invalid Esplora base URL`, the reason is
+  its source).
+- `did-btcr2-cli`: a driver precondition prints `Code: INTERNAL_ERROR` (it
+  printed no code); `create --intermediate-document` of a document that is not
+  a conformant DID document prints `Code: INVALID_DID_DOCUMENT` (it printed no
+  code); `--change` on a DID whose network has no Bitcoin network is refused as
+  `--change cannot be checked: ...` with no code (it printed `INVALID_DID`).
 
 ### Deprecated
 
 ### Removed
 
-- `identifier::Error::InvalidIdType` and `identifier::Error::Key`. No code
-  path constructed either: no identifier operation fails with an unknown
-  identifier type, and none converts a `key::Error`. A `match` that names
-  either no longer compiles.
-- `resolver::Error::UnconfirmedBeaconTx`.
+- `did-btcr2`: the variants of `Btcr2Error` (it is a struct; match on
+  `code()`), and `Btcr2Error::title()` (use `code().title()`).
+- `did-btcr2`: `resolver::Error`, with its `Btcr2Error` pass-through,
+  `UnconfirmedBeaconTx` and the two late-publishing sentinels
+  `UpdateHashMismatch` and `LatePublishingError`. Its driver preconditions are
+  `resolver::DriverError`.
+- `did-btcr2`: the `UpdateError` re-export and the public `document::Error`
+  and `identifier::Error`, with the JSON-member and canonicalization errors
+  their variants carried. They are internal; a `Btcr2Error` reaches them as
+  `source()`.
+- `did-btcr2`: the `ProblemDetails` trait (use `Btcr2Error::problem_details`).
+- `did-btcr2`: `from_file` and `to_file` on `Document`, `InitialDocument`,
+  `IntermediateDocument` and `Update`. The core does no file I/O: read the
+  file and parse the text.
+- `did-btcr2`: `TryFrom<Network> for esploda::bitcoin::Network` (use
+  `Network::bitcoin_network`), `TryFrom<&DecodedResult> for IdType`, and
+  `beacon::Error::IdentifierParse` (see `NoBitcoinNetwork`).
+- `did-btcr2-client`: the `Core`, `Resolver` and `Identifier` variants of
+  `Error`; every core failure is `Error::Btcr2`.
+- `did-btcr2-resolver-http`: `Problem` (the binding builds a `Btcr2Error` for
+  each of its own codes) and `OptionsError::details` (use `error()`).
 - The `smt-sim` benchmark crate (its history stays at the `archive/smt-sim`
   tag).
 - The conformance harness's stale-update-context and unanchored
@@ -398,12 +527,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 ### Fixed
 
 - `did-btcr2`: a `did:btcr2` whose method-specific-id carries a Bech32
-  (BIP173) checksum no longer parses; it fails with the new
-  `identifier::Error::NotBech32m`, which maps to `INVALID_DID`. Only Bech32m
+  (BIP173) checksum no longer parses; it fails as `INVALID_DID`. Only Bech32m
   (BIP350) is accepted (did-btcr2 algorithms.md:60). The decoder accepted both
   checksum constants, so one payload had two strings that parsed as the same
-  DID. `NotBech32m` is a new variant, so an exhaustive `match` on
-  `identifier::Error` needs an arm for it.
+  DID.
 - `did-btcr2-client`: `build_update_tx`, and through it `update` and
   `deactivate`, refuse a beacon that is not a Singleton beacon with the new
   `Error::UnsupportedBeacon`, which names the service id and the beacon type,
@@ -418,11 +545,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
-  (`UpdateError::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
+  (`INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
   instead of panicking when it is hashed.
 - `did-btcr2`: an update whose JSON Patch carries an operation that is not a
-  JSON object is refused as `UpdateError::PatchOperationNotObject`
-  (`INVALID_DID_UPDATE`), naming its index. The JSON Patch parser also read
+  JSON object is refused as `INVALID_DID_UPDATE`, whose source, a
+  `PatchShapeError`, names its index. The JSON Patch parser also read
   `["add", "/x", 1]` as an add, which RFC 6902 §3-§4 do not allow, so this
   resolver applied a signed update that a resolver following the RFC refuses.
 - `did-btcr2-cli`: a `--patch` file whose operation is not a JSON object (such
@@ -459,13 +586,23 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   re-serves pages; a history that never ends exhausts the request budget
   (`RESOURCE_LIMIT_EXCEEDED`).
 - `did-btcr2-client`: `spec_code_in_chain` stops at the first error it
-  recognizes, as the HTTP binding does, so a recognized error without a code
-  no longer reports the code of its source; it now also recognizes
-  `UpdateError` (`INVALID_DID_UPDATE` for an update over the operation limit
-  or not I-JSON).
+  recognizes (a client `Error` or a `Btcr2Error`), as the HTTP binding does,
+  so a recognized error without a code no longer reports the code of its
+  source.
 - `did-btcr2`: `limits::check_document` checks a container's size before
   it queues the container's elements, so refusing a huge in-memory value no
   longer costs memory in proportion to it, as its documentation promised.
+- `did-btcr2`: a skipped version (a gap in `targetVersionId`) is reported as
+  `LATE_PUBLISHING`, the same code as a conflicting duplicate, with both
+  version ids in the detail (`found targetVersionId 3 while the current
+  versionId is 1`, where it was `late publishing detected at update sort
+  step`); it was a separate `resolver::Error` value.
+- `did-btcr2`: a spec error raised from another error's failure keeps that
+  error as `source()`, where its text used to be flattened into the detail.
+- Eight error messages no longer print their cause twice, once in their own
+  text and again as `source()`: the identifier's Bech32 failure, the client's
+  `InvalidEsploraUrl`, the CLI's two I/O errors, and chain-capture's three I/O
+  errors and its sidecar error.
 
 ### Security
 
