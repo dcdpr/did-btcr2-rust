@@ -265,22 +265,24 @@ impl From<Network> for u8 {
     }
 }
 
-impl TryFrom<Network> for esploda::bitcoin::Network {
-    type Error = Error;
-
-    fn try_from(value: Network) -> Result<Self, Error> {
-        match value {
-            Network::Mainnet => Ok(Self::Bitcoin),
-            Network::TestnetV3 => Ok(Self::Testnet),
+impl Network {
+    /// The Bitcoin network whose addresses this DID network's beacons use,
+    /// or `None` for a custom network, which has none this implementation
+    /// knows.
+    pub fn bitcoin_network(self) -> Option<esploda::bitcoin::Network> {
+        use esploda::bitcoin::Network as BitcoinNetwork;
+        match self {
+            Network::Mainnet => Some(BitcoinNetwork::Bitcoin),
+            Network::TestnetV3 => Some(BitcoinNetwork::Testnet),
             // The bitcoin crate this workspace uses has no testnet4 variant.
             // testnet4 shares testnet3's address prefixes (`tb`, `m`/`n`,
             // `2`), so its addresses encode and validate under `Testnet`.
             // The DID keeps network value 4, so a testnet3 DID and a
             // testnet4 DID never share an identifier.
-            Network::TestnetV4 => Ok(Self::Testnet),
-            Network::Regtest => Ok(Self::Regtest),
-            Network::Signet | Network::Mutinynet => Ok(Self::Signet),
-            Network::Custom(n) => Err(Error::InvalidNetwork(n)),
+            Network::TestnetV4 => Some(BitcoinNetwork::Testnet),
+            Network::Regtest => Some(BitcoinNetwork::Regtest),
+            Network::Signet | Network::Mutinynet => Some(BitcoinNetwork::Signet),
+            Network::Custom(_) => None,
         }
     }
 }
@@ -743,9 +745,8 @@ mod tests {
         }
     }
 
-    /// Every named network converts to the bitcoin crate's address network
-    /// (testnet4 shares testnet3's `Testnet`), and every custom network is
-    /// rejected with its own network value.
+    /// Every named network maps to the bitcoin crate's address network
+    /// (testnet4 shares testnet3's `Testnet`), and no custom network has one.
     #[test]
     fn bitcoin_network_conversion_covers_every_network() {
         use esploda::bitcoin::Network as BitcoinNetwork;
@@ -760,19 +761,17 @@ mod tests {
         ];
         for (network, expected) in named {
             assert_eq!(
-                BitcoinNetwork::try_from(network).unwrap(),
-                expected,
-                "{network:?} converts to {expected:?}"
+                network.bitcoin_network(),
+                Some(expected),
+                "{network:?} maps to {expected:?}"
             );
         }
 
         for value in 12..=15u8 {
-            assert!(
-                matches!(
-                    BitcoinNetwork::try_from(Network::Custom(value)),
-                    Err(Error::InvalidNetwork(v)) if v == value
-                ),
-                "custom network {value} must be rejected as InvalidNetwork({value})"
+            assert_eq!(
+                Network::Custom(value).bitcoin_network(),
+                None,
+                "custom network {value} has no Bitcoin network"
             );
         }
     }

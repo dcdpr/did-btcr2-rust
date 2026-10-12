@@ -12,7 +12,11 @@ use std::{fmt, str::FromStr};
 
 /// Errors arising while parsing beacon types, BIP21 service endpoints, or
 /// Bitcoin addresses for a beacon descriptor.
-#[derive(Debug, Error)]
+///
+/// Non-exhaustive: new refusals are added as beacon parsing follows the
+/// specification, so a match outside this crate needs a wildcard arm.
+#[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Invalid beacon type
     InvalidBeaconType,
@@ -20,11 +24,35 @@ pub enum Error {
     /// Invalid BIP21 address.
     InvalidBip21,
 
-    /// Bitcoin Address Parse error
-    AddressParse(#[from] esploda::bitcoin::address::Error),
+    /// The address does not parse, or belongs to another network. The cause
+    /// is the [`source()`](std::error::Error::source).
+    AddressParse(Box<dyn std::error::Error + Send + Sync>),
 
-    /// Identifier Parse Error
-    IdentifierParse(#[from] crate::identifier::Error),
+    /// The DID's network has no Bitcoin network to check the address against
+    /// (a custom network).
+    NoBitcoinNetwork,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidBeaconType => "invalid beacon type",
+            Self::InvalidBip21 => "invalid BIP21 address",
+            Self::AddressParse(_) => "invalid Bitcoin address",
+            Self::NoBitcoinNetwork => {
+                "the DID's network has no Bitcoin network to check the beacon address against"
+            }
+        })
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AddressParse(e) => Some(&**e),
+            Self::InvalidBeaconType | Self::InvalidBip21 | Self::NoBitcoinNetwork => None,
+        }
+    }
 }
 
 /// Extension trait for [`Address`]. Allows parsing from [BIP21] URI.
@@ -68,9 +96,13 @@ impl AddressExt for Address {
             }
         }
 
-        Ok(address
-            .parse::<Address<_>>()?
-            .require_network(network.try_into()?)?)
+        let address = address
+            .parse::<Address<_>>()
+            .map_err(|e| Error::AddressParse(Box::new(e)))?;
+        let bitcoin_network = network.bitcoin_network().ok_or(Error::NoBitcoinNetwork)?;
+        address
+            .require_network(bitcoin_network)
+            .map_err(|e| Error::AddressParse(Box::new(e)))
     }
 }
 
@@ -773,6 +805,53 @@ mod tests {
             matches!(result, Err(Error::AddressParse(_))),
             "mainnet address parsed with Regtest must be AddressParse, got {result:?}"
         );
+    }
+
+    /// An address failure keeps the address error as its source and does
+    /// not repeat it in its own message. A valid address on a custom network
+    /// is refused for want of a Bitcoin network, with no source. Every
+    /// message is lowercase with no trailing period.
+    #[test]
+    fn beacon_errors_keep_their_cause_as_source() {
+        use std::error::Error as _;
+        let addr = "mh8h6FXkMzHaW4RKerGT33ZLqx52xL28dU";
+        for (uri, network) in [
+            ("bitcoin:not-an-address", Network::Mainnet),
+            (
+                "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+                Network::Regtest,
+            ),
+        ] {
+            let err = Address::from_bip21(uri, network).expect_err(uri);
+            assert!(matches!(err, Error::AddressParse(_)), "{uri}: {err:?}");
+            let source = err.source().expect("the address error is the source");
+            assert_eq!(err.to_string(), "invalid Bitcoin address");
+            assert!(
+                !err.to_string().contains(&source.to_string()),
+                "{uri}: {err} repeats {source}"
+            );
+        }
+
+        let custom = Address::from_bip21(&format!("bitcoin:{addr}"), Network::Custom(12))
+            .expect_err("a custom network has no Bitcoin network");
+        assert!(matches!(custom, Error::NoBitcoinNetwork), "{custom:?}");
+        assert!(custom.source().is_none());
+        Address::from_bip21(&format!("bitcoin:{addr}"), Network::Regtest)
+            .expect("the same address parses on regtest");
+
+        for (err, message) in [
+            (Error::InvalidBeaconType, "invalid beacon type"),
+            (Error::InvalidBip21, "invalid BIP21 address"),
+            (
+                Error::NoBitcoinNetwork,
+                "the DID's network has no Bitcoin network to check the beacon address against",
+            ),
+        ] {
+            assert!(err.source().is_none(), "{err:?}");
+            assert_eq!(err.to_string(), message);
+            assert!(message.starts_with(|c: char| c.is_lowercase()), "{message}");
+            assert!(!message.ends_with('.'), "{message}");
+        }
     }
 
     #[test]

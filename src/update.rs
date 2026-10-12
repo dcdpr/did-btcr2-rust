@@ -156,12 +156,9 @@ impl Update {
     }
 
     fn parse_json_string(json: &str) -> Result<Self, Error> {
-        crate::json::check_member_names(json.as_bytes()).map_err(|e| match e {
-            crate::json::MemberNameError::Duplicate { pointer } => {
-                Error::DuplicateMember { pointer }
-            }
-            crate::json::MemberNameError::Syntax(e) => Error::Json(e),
-        })?;
+        if let Some(pointer) = crate::json::first_repeat(json.as_bytes())? {
+            return Err(Error::DuplicateMember { pointer });
+        }
         let json = serde_json::from_str(json)?;
 
         Self::parse_json_value(json)

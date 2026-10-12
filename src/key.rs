@@ -2,7 +2,6 @@
 //! identifiers and Data Integrity proofs.
 
 use base58::ToBase58;
-use onlyerror::Error;
 pub use secp256k1::PublicKey;
 use secp256k1::SecretKey as Secp256k1SecretKey;
 use secp256k1::{Secp256k1, constants::PUBLIC_KEY_SIZE};
@@ -14,13 +13,19 @@ const MULTIKEY_PREFIX: [u8; 2] = [0xe7, 0x01];
 
 /// Errors arising while constructing keys from bytes or decoding BIP340
 /// Multikey strings.
-#[derive(Error, Debug)]
+///
+/// Non-exhaustive: new refusals are added as key decoding follows the
+/// specifications, so a match outside this crate needs a wildcard arm.
+#[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
-    /// Failed to create public key from bytes
-    InvalidBytesForPublicKey(#[source] secp256k1::Error),
+    /// The bytes are not a secp256k1 public key. The cause is the
+    /// [`source()`](std::error::Error::source).
+    InvalidBytesForPublicKey(Box<dyn std::error::Error + Send + Sync>),
 
-    /// Failed to create secret key from bytes
-    InvalidBytesForSecretKey(#[source] secp256k1::Error),
+    /// The bytes are not a secp256k1 secret key. The cause is the
+    /// [`source()`](std::error::Error::source).
+    InvalidBytesForSecretKey(Box<dyn std::error::Error + Send + Sync>),
 
     /// Multikey must start with 'z' (base58-btc)
     MultibasePrefix,
@@ -30,6 +35,29 @@ pub enum Error {
 
     /// Invalid Multikey prefix or length for a secp256k1 compressed public key
     MultikeyPrefix,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidBytesForPublicKey(_) => "failed to create a public key from bytes",
+            Self::InvalidBytesForSecretKey(_) => "failed to create a secret key from bytes",
+            Self::MultibasePrefix => "a Multikey must start with 'z' (base58-btc)",
+            Self::MultikeyBase58 => "failed to decode base58",
+            Self::MultikeyPrefix => {
+                "invalid Multikey prefix or length for a secp256k1 compressed public key"
+            }
+        })
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidBytesForPublicKey(e) | Self::InvalidBytesForSecretKey(e) => Some(&**e),
+            Self::MultibasePrefix | Self::MultikeyBase58 | Self::MultikeyPrefix => None,
+        }
+    }
 }
 
 /// Extension trait adding BIP340 Multikey encode/decode to [`PublicKey`].
@@ -68,7 +96,7 @@ impl PublicKeyExt for PublicKey {
         }
 
         // Extract key data (after the 2-byte prefix)
-        Self::from_slice(&data[2..]).map_err(Error::InvalidBytesForPublicKey)
+        Self::from_slice(&data[2..]).map_err(|e| Error::InvalidBytesForPublicKey(Box::new(e)))
     }
 
     fn to_multikey(&self) -> String {
@@ -158,7 +186,7 @@ impl TryFrom<Vec<u8>> for SecretKey {
     fn try_from(mut v: Vec<u8>) -> Result<Self, Error> {
         let parsed = Secp256k1SecretKey::from_slice(&v)
             .map(SecretKey)
-            .map_err(Error::InvalidBytesForSecretKey);
+            .map_err(|e| Error::InvalidBytesForSecretKey(Box::new(e)));
         // The caller's buffer holds the scalar too, and `Vec`'s destructor
         // frees it without touching the bytes. Overwrite it here, whether
         // the parse succeeded or not — an invalid scalar is still a secret
@@ -182,7 +210,7 @@ impl TryFrom<[u8; 32]> for SecretKey {
     fn try_from(arr: [u8; 32]) -> Result<Self, Error> {
         Secp256k1SecretKey::from_slice(&arr)
             .map(SecretKey)
-            .map_err(Error::InvalidBytesForSecretKey)
+            .map_err(|e| Error::InvalidBytesForSecretKey(Box::new(e)))
     }
 }
 
@@ -425,5 +453,70 @@ mod tests {
         let decoded =
             PublicKey::from_multikey(&pk.to_multikey()).expect("round-trip multikey must decode");
         assert_eq!(decoded, pk);
+    }
+
+    /// A byte-decoding failure keeps the secp256k1 error as its source and
+    /// does not repeat it in its own message; the other refusals have no
+    /// source. Every message is lowercase with no trailing period.
+    #[test]
+    fn key_errors_keep_their_cause_as_source() {
+        use std::error::Error as _;
+        let mut not_a_point = MULTIKEY_PREFIX.to_vec();
+        not_a_point.push(0x02);
+        not_a_point.extend_from_slice(&[0xffu8; 32]);
+        let with_source = [
+            (
+                SecretKey::try_from(vec![0u8; 32]).expect_err("zero is not a secret key"),
+                "failed to create a secret key from bytes",
+            ),
+            (
+                SecretKey::try_from([0u8; 32]).expect_err("zero is not a secret key"),
+                "failed to create a secret key from bytes",
+            ),
+            (
+                PublicKey::from_multikey(&format!("z{}", not_a_point.to_base58()))
+                    .expect_err("not a curve point"),
+                "failed to create a public key from bytes",
+            ),
+        ];
+        for (err, message) in &with_source {
+            let source = err.source().expect("the secp256k1 error is the source");
+            assert_eq!(err.to_string(), *message);
+            assert!(
+                !err.to_string().contains(&source.to_string()),
+                "{err} repeats {source}"
+            );
+        }
+        assert!(matches!(
+            with_source[0].0,
+            Error::InvalidBytesForSecretKey(_)
+        ));
+        assert!(matches!(
+            with_source[2].0,
+            Error::InvalidBytesForPublicKey(_)
+        ));
+
+        for (err, message) in [
+            (
+                Error::MultibasePrefix,
+                "a Multikey must start with 'z' (base58-btc)",
+            ),
+            (Error::MultikeyBase58, "failed to decode base58"),
+            (
+                Error::MultikeyPrefix,
+                "invalid Multikey prefix or length for a secp256k1 compressed public key",
+            ),
+        ] {
+            assert!(err.source().is_none(), "{err:?}");
+            assert_eq!(err.to_string(), message);
+        }
+        for message in with_source.iter().map(|(err, _)| err.to_string()).chain([
+            Error::MultibasePrefix.to_string(),
+            Error::MultikeyBase58.to_string(),
+            Error::MultikeyPrefix.to_string(),
+        ]) {
+            assert!(message.starts_with(|c: char| c.is_lowercase()), "{message}");
+            assert!(!message.ends_with('.'), "{message}");
+        }
     }
 }

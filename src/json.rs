@@ -32,19 +32,38 @@ use std::fmt;
 ///
 /// Non-exhaustive: new refusals are added as more I-JSON rules are checked in
 /// the text, so a match outside this crate needs a wildcard arm.
-#[derive(Debug, onlyerror::Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum MemberNameError {
     /// An object gives the same member name twice.
-    #[error("the member name at `{pointer}` is given more than once")]
     Duplicate {
         /// RFC 6901 JSON Pointer to the second occurrence.
         pointer: String,
     },
 
-    /// The text is not JSON, or nests deeper than serde_json parses.
-    #[error("the text is not JSON: {0}")]
-    Syntax(serde_json::Error),
+    /// The text is not JSON, or nests deeper than serde_json parses. The
+    /// parser's error is the [`source()`](std::error::Error::source).
+    Syntax(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl fmt::Display for MemberNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Duplicate { pointer } => {
+                write!(f, "the member name at `{pointer}` is given more than once")
+            }
+            Self::Syntax(_) => f.write_str("the text is not JSON"),
+        }
+    }
+}
+
+impl std::error::Error for MemberNameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Syntax(e) => Some(&**e),
+            Self::Duplicate { .. } => None,
+        }
+    }
 }
 
 /// Refuse JSON `text` in which an object repeats a member name.
@@ -62,15 +81,20 @@ pub enum MemberNameError {
 /// parsed [`serde_json::Value`] has already kept only the last of repeated
 /// names, so the check cannot be made on it.
 pub fn check_member_names(text: &[u8]) -> Result<(), MemberNameError> {
-    // Every repeat is inside the subtree at the root, so `inside` is the
-    // first repeat in the text.
-    match first_repeats(text, &[])
-        .map_err(MemberNameError::Syntax)?
-        .inside
-    {
+    match first_repeat(text).map_err(|e| MemberNameError::Syntax(Box::new(e)))? {
         Some(pointer) => Err(MemberNameError::Duplicate { pointer }),
         None => Ok(()),
     }
+}
+
+/// The RFC 6901 JSON Pointer of the first repeated member name in `text`, if
+/// any, or serde_json's error when the text is not JSON: the same check as
+/// [`check_member_names`], for callers in this crate that report a text that
+/// is not JSON with serde_json's error as the cause.
+pub(crate) fn first_repeat(text: &[u8]) -> Result<Option<String>, serde_json::Error> {
+    // Every repeat is inside the subtree at the root, so `inside` is the
+    // first repeat in the text.
+    Ok(first_repeats(text, &[])?.inside)
 }
 
 /// The first repeated member name inside one subtree of a JSON text and the
@@ -411,12 +435,43 @@ mod tests {
             too_deep.as_str(),
         ] {
             match check_member_names(text.as_bytes()) {
-                Err(MemberNameError::Syntax(e)) => {
-                    let message = MemberNameError::Syntax(e).to_string();
-                    assert!(message.starts_with("the text is not JSON: "), "{message}");
+                Err(err @ MemberNameError::Syntax(_)) => {
+                    assert_eq!(err.to_string(), "the text is not JSON", "{text}");
+                    assert!(std::error::Error::source(&err).is_some(), "{text}");
                 }
                 other => panic!("{text}: expected Syntax, got {other:?}"),
             }
+        }
+    }
+
+    /// A syntax refusal keeps serde_json's error as its source, and its own
+    /// message does not repeat it; a repeated member has no source. Both
+    /// messages are lowercase with no trailing period.
+    #[test]
+    fn member_name_syntax_keeps_its_cause_as_source() {
+        use std::error::Error as _;
+        let err = check_member_names(b"{").expect_err("not JSON");
+        assert!(matches!(err, MemberNameError::Syntax(_)), "{err:?}");
+        let source = err.source().expect("serde_json's error is the source");
+        assert!(
+            source.downcast_ref::<serde_json::Error>().is_some(),
+            "{source:?}"
+        );
+        assert_eq!(err.to_string(), "the text is not JSON");
+        assert!(
+            !err.to_string().contains(&source.to_string()),
+            "{err} repeats {source}"
+        );
+
+        let duplicate = check_member_names(br#"{"a":1,"a":2}"#).expect_err("a repeat");
+        assert!(duplicate.source().is_none(), "{duplicate:?}");
+        assert_eq!(
+            duplicate.to_string(),
+            "the member name at `/a` is given more than once"
+        );
+        for message in [err.to_string(), duplicate.to_string()] {
+            assert!(message.starts_with(|c: char| c.is_lowercase()), "{message}");
+            assert!(!message.ends_with('.'), "{message}");
         }
     }
 }
