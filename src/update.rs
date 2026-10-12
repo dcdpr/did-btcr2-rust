@@ -293,7 +293,7 @@ impl Update {
         })?;
 
         if historical_update_hash != update_hash {
-            Err(Btcr2Error::late_publishing(
+            Err(Btcr2Error::late_publishing_mismatch(
                 update_hash,
                 historical_update_hash,
             ))
