@@ -282,19 +282,21 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
             None,
         ));
     }
-    let did: Did = match decoded.parse() {
-        Ok(did) => did,
-        Err(did_btcr2::identifier::Error::DidUrl) => {
-            return Err(problem_response(
-                details_of(&Problem::FeatureNotSupported(
-                    "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment"
-                        .to_string(),
-                )),
-                None,
-            ));
-        }
-        Err(e) => return Err(problem_response(details_of(&Btcr2Error::from(e)), None)),
-    };
+    // The endpoint serves both resolution and dereferencing; a DID URL asks
+    // for dereferencing, which this binding does not perform. Routed before
+    // the DID parse, which answers a DID URL with `INVALID_DID`.
+    if did_btcr2::identifier::is_did_url(&decoded) {
+        return Err(problem_response(
+            details_of(&Problem::FeatureNotSupported(
+                "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment"
+                    .to_string(),
+            )),
+            None,
+        ));
+    }
+    let did: Did = decoded
+        .parse()
+        .map_err(|e| problem_response(details_of(&Btcr2Error::from(e)), None))?;
     let (opts, sidecar_updates) = match req.method {
         Method::Post => {
             // A POST carries its options in the body and nothing in the
