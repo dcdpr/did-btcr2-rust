@@ -832,9 +832,9 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::MissingUpdateData {
-                update_hash: Sha256Hash::from([0u8; 32]),
-            })
+            did_btcr2_client::Error::Btcr2(Btcr2Error::missing_update_data(Sha256Hash::from(
+                [0u8; 32],
+            )))
         }),
     );
     assert_eq!(resp.status, 404);
@@ -851,8 +851,8 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::InvalidDid(
-                "genesis document hash does not match the identifier".into(),
+            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did(
+                "genesis document hash does not match the identifier",
             ))
         }),
     );

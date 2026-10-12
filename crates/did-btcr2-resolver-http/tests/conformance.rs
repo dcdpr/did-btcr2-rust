@@ -647,9 +647,9 @@ fn method_not_supported_maps_to_501() {
 /// through every wrapping the facade emits for a `NotFound`:
 /// - `Error::Core(document::Error::Btcr2Error(NotFound))`: genesis-document
 ///   retrieval inside `InitialDocument::from_did` (`document.rs`, the
-///   `Btcr2Error::NotFound` return in `from_did`);
+///   `Btcr2Error::not_found` return in `from_did`);
 /// - `Error::Resolver(resolver::Error::Btcr2Error(NotFound))`: the resolver
-///   FSM (`resolver.rs`, the `Error::Btcr2Error(Btcr2Error::NotFound(..))`
+///   FSM (`resolver.rs`, the `Error::Btcr2Error(Btcr2Error::not_found(..))`
 ///   return while stepping);
 /// - bare `Error::Btcr2(NotFound)`: the facade's direct `From` conversion.
 ///
@@ -663,7 +663,7 @@ fn not_found_maps_to_404() {
             "Error::Core(document::Error::Btcr2Error(NotFound)) — genesis retrieval",
             failing(|| {
                 Error::Core(did_btcr2::document::Error::Btcr2Error(
-                    Btcr2Error::NotFound("no genesis document".into()),
+                    Btcr2Error::not_found("no genesis document"),
                 ))
             }),
         ),
@@ -671,13 +671,13 @@ fn not_found_maps_to_404() {
             "Error::Resolver(resolver::Error::Btcr2Error(NotFound)) — resolver step",
             failing(|| {
                 Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-                    Btcr2Error::NotFound("no genesis document".into()),
+                    Btcr2Error::not_found("no genesis document"),
                 ))
             }),
         ),
         (
             "Error::Btcr2(NotFound) — bare",
-            failing(|| Error::Btcr2(Btcr2Error::NotFound("no genesis document".into()))),
+            failing(|| Error::Btcr2(Btcr2Error::not_found("no genesis document"))),
         ),
     ];
     for (name, resolver) in rows {
@@ -1058,7 +1058,7 @@ fn committed_document_faults_are_500_invalid_did_document() {
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
             did_btcr2_client::Error::Core(did_btcr2::document::Error::Btcr2Error(
-                Btcr2Error::InvalidDidDocument("genesis service is not an array".into()),
+                Btcr2Error::invalid_did_document("genesis service is not an array"),
             ))
         }),
     );
@@ -1091,8 +1091,8 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::LatePublishingError(
-                "update 2 was published after update 3".into(),
+            did_btcr2_client::Error::Btcr2(Btcr2Error::late_publishing(
+                "update 2 was published after update 3",
             ))
         }),
     );
@@ -1150,9 +1150,7 @@ fn error_and_410_responses_carry_did_resolution_content_type() {
             handle(
                 &get(&resolve_path(VALID_DID), &bare),
                 &failing(|| {
-                    did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::NotFound(
-                        "g".into(),
-                    ))
+                    did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::not_found("g"))
                 }),
             ),
         ),

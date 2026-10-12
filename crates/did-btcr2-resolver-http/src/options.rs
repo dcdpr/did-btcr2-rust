@@ -102,7 +102,7 @@ impl OptionsError {
 }
 
 fn invalid(detail: String) -> OptionsError {
-    OptionsError::Invalid(Btcr2Error::InvalidOptions(detail))
+    OptionsError::Invalid(Btcr2Error::invalid_options(detail))
 }
 
 /// The most characters of a client-supplied name a rejection detail echoes.
@@ -506,7 +506,7 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     }
     if let Some(pointer) = repeats.inside {
         return Err(OptionsError::InvalidGenesisDocument(
-            Btcr2Error::InvalidDidDocument(format!(
+            Btcr2Error::invalid_did_document(format!(
                 "the sidecar genesis document is not I-JSON: the member name at `{}` is given more than once",
                 shown_pointer(&pointer)
             )),
@@ -540,6 +540,7 @@ fn positive_integer(value: &Value) -> Option<u64> {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+    use did_btcr2::error::ErrorCode;
     use serde_json::json;
 
     const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
@@ -920,8 +921,9 @@ mod tests {
         let err = parse_body_options(genesis.as_bytes()).expect_err("rejected");
         assert!(
             matches!(
-                err,
-                OptionsError::InvalidGenesisDocument(Btcr2Error::InvalidDidDocument(_))
+                &err,
+                OptionsError::InvalidGenesisDocument(e)
+                    if e.code() == ErrorCode::InvalidDidDocument
             ),
             "{err:?}"
         );
@@ -1242,8 +1244,9 @@ mod tests {
                 let err = parse_body_options(body.as_bytes()).expect_err(&body);
                 assert!(
                     matches!(
-                        err,
-                        OptionsError::InvalidGenesisDocument(Btcr2Error::InvalidDidDocument(_))
+                        &err,
+                        OptionsError::InvalidGenesisDocument(e)
+                            if e.code() == ErrorCode::InvalidDidDocument
                     ),
                     "{body}: {err:?}"
                 );

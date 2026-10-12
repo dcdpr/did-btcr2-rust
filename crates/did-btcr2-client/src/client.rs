@@ -208,7 +208,7 @@ impl<T: BtcTransport> Client<T> {
     /// beacon address's history, each block request — spends one request from
     /// the [request budget](Client::with_request_budget). The call that would
     /// exceed it is not made; the resolve fails with
-    /// [`Btcr2Error::ResourceLimitExceeded`](did_btcr2::error::Btcr2Error::ResourceLimitExceeded)
+    /// [`ErrorCode::ResourceLimitExceeded`](did_btcr2::error::ErrorCode::ResourceLimitExceeded)
     /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
     pub fn resolve(
         &self,
@@ -593,7 +593,7 @@ mod tests {
     use std::cell::RefCell;
 
     use did_btcr2::document::{Error as DocumentError, SidecarData};
-    use did_btcr2::error::{Btcr2Error, ProblemDetails as _};
+    use did_btcr2::error::{ErrorCode, ProblemDetails as _};
     use did_btcr2::identifier::Network;
     use did_btcr2::key::PublicKey;
     use secp256k1::{Secp256k1, SecretKey};
@@ -2001,7 +2001,9 @@ mod tests {
             "{details}"
         );
         match err {
-            Error::Btcr2(Btcr2Error::ResourceLimitExceeded(detail)) => detail,
+            Error::Btcr2(e) if e.code() == ErrorCode::ResourceLimitExceeded => {
+                e.detail().to_string()
+            }
             other => panic!("expected ResourceLimitExceeded, got {other:?}"),
         }
     }
@@ -2552,13 +2554,16 @@ mod tests {
             .expect_err("an update that expired before its announcing block is rejected");
 
         match err {
-            Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-                Btcr2Error::InvalidDidUpdate(msg),
-            )) => assert!(
-                msg.contains("expires is before the announcing block"),
-                "message must name the expires check, got: {msg}"
-            ),
-            other => panic!("expected Resolver(Btcr2Error(InvalidDidUpdate)), got {other:?}"),
+            Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(e))
+                if e.code() == ErrorCode::InvalidDidUpdate =>
+            {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("expires is before the announcing block"),
+                    "message must name the expires check, got: {msg}"
+                )
+            }
+            other => panic!("expected Resolver(Btcr2Error) with INVALID_DID_UPDATE, got {other:?}"),
         }
     }
 
@@ -2647,9 +2652,10 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("no genesis source");
 
-        let Error::Core(core @ DocumentError::Btcr2Error(Btcr2Error::NotFound(_))) = &err else {
-            panic!("expected Error::Core(Btcr2Error(NotFound)), got {err:?}");
+        let Error::Core(core @ DocumentError::Btcr2Error(inner)) = &err else {
+            panic!("expected Error::Core(Btcr2Error(_)), got {err:?}");
         };
+        assert_eq!(inner.code(), ErrorCode::NotFound, "{err:?}");
         let details = core.details().expect("NotFound yields problem details");
         assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
     }

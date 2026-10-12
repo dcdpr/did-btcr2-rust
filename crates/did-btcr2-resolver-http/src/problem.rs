@@ -220,8 +220,8 @@ mod tests {
     /// diagnostic, so the log shows which limit was hit; a 501 carries none.
     #[test]
     fn resource_limit_errors_are_503_with_a_diagnostic() {
-        let err = did_btcr2_client::Error::Btcr2(Btcr2Error::ResourceLimitExceeded(
-            "the document declares 33 beacons; this resolver scans at most 32".into(),
+        let err = did_btcr2_client::Error::Btcr2(Btcr2Error::resource_limit_exceeded(
+            "the document declares 33 beacons; this resolver scans at most 32",
         ));
         let (details, diagnostic) = map_client_error(err);
         assert_eq!(
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn problem_response_takes_status_from_type() {
-        let details = Btcr2Error::NotFound("g".into())
+        let details = Btcr2Error::not_found("g")
             .details()
             .expect("core errors carry details");
         let response = problem_response(details.clone(), None);

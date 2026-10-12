@@ -224,9 +224,9 @@ impl ProblemDetails for Error {
 fn identifier_details(err: &did_btcr2::identifier::Error) -> Option<serde_json::Value> {
     match err {
         did_btcr2::identifier::Error::MethodNotSupported(method) => {
-            Btcr2Error::MethodNotSupported(method.clone()).details()
+            Btcr2Error::method_not_supported(method.clone()).details()
         }
-        other => Btcr2Error::InvalidDid(other.to_string()).details(),
+        other => Btcr2Error::invalid_did(other.to_string()).details(),
     }
 }
 
@@ -293,9 +293,7 @@ mod tests {
 
     #[test]
     fn missing_update_data_has_its_code() {
-        let err = Error::Btcr2(Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        });
+        let err = Error::Btcr2(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
         assert_eq!(err.spec_code().as_deref(), Some("MISSING_UPDATE_DATA"));
     }
 
@@ -393,9 +391,9 @@ mod tests {
 
     #[test]
     fn chain_lookup_finds_a_wrapped_client_code() {
-        let wrapped = Wrapper(Error::Btcr2(Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        }));
+        let wrapped = Wrapper(Error::Btcr2(Btcr2Error::missing_update_data(
+            Sha256Hash::from([0u8; 32]),
+        )));
         assert_eq!(
             spec_code_in_chain(&wrapped).as_deref(),
             Some("MISSING_UPDATE_DATA")
@@ -432,7 +430,7 @@ mod tests {
             spec_code_in_chain(&late).as_deref(),
             Some("LATE_PUBLISHING")
         );
-        let btcr2 = Btcr2Error::InvalidDidUpdate("x".to_string());
+        let btcr2 = Btcr2Error::invalid_did_update("x".to_string());
         assert_eq!(
             spec_code_in_chain(&btcr2).as_deref(),
             Some("INVALID_DID_UPDATE")
