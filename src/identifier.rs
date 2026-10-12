@@ -497,7 +497,8 @@ pub(crate) enum DidSyntax<'a> {
 /// `idchar = ALPHA / DIGIT / "." / "-" / "_" / pct-encoded`, `pct-encoded = "%" HEXDIG HEXDIG`.
 /// The first `/`, `?` or `#` after at least one idchar starts a DID URL's
 /// path/query/fragment and ends the DID. This is the one DID-syntax parser in
-/// the crate; `json_tools::is_did_syntax` (controller validation) wraps it.
+/// the crate; `json_tools::is_did_syntax` (controller validation) and the
+/// public [`is_did_url`] (DID URL routing) wrap it.
 pub(crate) fn parse_did_syntax(s: &str) -> Result<DidSyntax<'_>, Error> {
     let rest = s
         .strip_prefix("did:")
@@ -546,6 +547,15 @@ pub(crate) fn parse_did_syntax(s: &str) -> Result<DidSyntax<'_>, Error> {
         method,
         method_specific_id,
     })
+}
+
+/// Whether `s` is a DID URL under DID Core 1.1 §3.2: a syntactically valid DID
+/// followed by a path, query or fragment. Built on the same parser as DID
+/// parsing, so the two cannot disagree. A DID URL is not a DID: parsing one as
+/// a [`Did`] fails with `INVALID_DID`. A binding that serves both resolution
+/// and dereferencing can use this to route a DID URL before parsing.
+pub fn is_did_url(s: &str) -> bool {
+    matches!(parse_did_syntax(s), Ok(DidSyntax::DidUrl))
 }
 
 /// Parse a DID:BTCR2 identifier string into its components
@@ -924,6 +934,45 @@ mod tests {
                 _ => panic!("{input}: expected {expected:?}, got {got:?}"),
             }
         }
+    }
+
+    /// `is_did_url` is true exactly when the syntax parser finds a DID URL: a
+    /// valid DID followed by a path, query or fragment. A bare DID, a string
+    /// that is not a DID, and a path after an invalid DID are not DID URLs.
+    #[test]
+    fn is_did_url_matches_the_did_syntax_parser() {
+        const K1: &str =
+            "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
+        let k1_with_path = format!("{K1}/x");
+        let rows: [(&str, bool); 11] = [
+            ("did:example:abc/path", true),
+            ("did:example:abc?service=files", true),
+            ("did:example:abc#key-0", true),
+            (&k1_with_path, true),
+            ("did:example:abc", false),
+            (K1, false),
+            ("did:BAD:x/y", false),
+            ("did:example:/path", false),
+            ("did:example:a:/path", false),
+            ("not a did", false),
+            ("", false),
+        ];
+        for (input, expected) in rows {
+            assert_eq!(is_did_url(input), expected, "{input}");
+            assert_eq!(
+                is_did_url(input),
+                matches!(parse_did_syntax(input), Ok(DidSyntax::DidUrl)),
+                "{input}: agrees with the parser"
+            );
+        }
+        assert!(
+            K1.parse::<Did>().is_ok(),
+            "the bare DID in the table parses as a DID"
+        );
+        assert!(
+            k1_with_path.parse::<Did>().is_err(),
+            "a DID URL never parses as a DID"
+        );
     }
 
     /// A well-formed DID whose method is not `btcr2` fails at the method

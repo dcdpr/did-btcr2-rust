@@ -804,6 +804,33 @@ fn did_url_segment_is_501_feature_not_supported() {
     }
 }
 
+/// Only a syntactically valid DID followed by a path, query or fragment is a
+/// DID URL: a path after an invalid DID (`did:BAD:x/y`, an upper-case method
+/// name; `did:example:/path`, an empty method-specific-id) is a 400
+/// `INVALID_DID`, while a DID of another method with a path is still a 501
+/// `FEATURE_NOT_SUPPORTED` naming DID URL dereferencing, before any method
+/// check.
+#[test]
+fn a_path_after_an_invalid_did_is_400_invalid_did_not_a_did_url() {
+    for segment in ["did:BAD:x%2Fy", "did:example:%2Fpath"] {
+        let resp = handle(&full(&resolve_path(segment)), &Untouchable);
+        assert_eq!(resp.status, 400, "{segment}");
+        assert_error_result(&resp, INVALID_DID);
+        assert!(
+            !error_detail(&resp).contains("DID URL"),
+            "{segment}: {}",
+            error_detail(&resp)
+        );
+    }
+    let resp = handle(&full(&resolve_path("did:example:abc%2Fpath")), &Untouchable);
+    assert_eq!(resp.status, 501);
+    assert_error_result(&resp, FEATURE_NOT_SUPPORTED);
+    assert_eq!(
+        error_detail(&resp),
+        "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment"
+    );
+}
+
 /// A raw `?` on the request-target is the query string, not part of the DID:
 /// the shell and this suite both split the request-target on the first `?`,
 /// so `{VALID_DID}?service=files` is a valid DID with an unknown option (400
