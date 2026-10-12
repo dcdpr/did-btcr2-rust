@@ -9,7 +9,7 @@
 //! an Esplora base URL request URIs cannot be formed from, or a `--network`
 //! that contradicts the DID).
 
-use did_btcr2::error::{Btcr2Error, ProblemDetails};
+use did_btcr2::error::{Btcr2Error, ErrorCode, ProblemDetails};
 use onlyerror::Error;
 
 /// An error crossing the HTTP transport seam.
@@ -205,48 +205,44 @@ pub enum Error {
 /// selection, funding).
 impl ProblemDetails for Error {
     fn details(&self) -> Option<serde_json::Value> {
-        match self {
-            Error::Btcr2(e) => e.details(),
-            _ => None,
-        }
+        self.spec_error().map(Btcr2Error::problem_details)
     }
 }
 
-/// The code fragment of a problem `type`, e.g. `NOT_FOUND` from
-/// `https://www.w3.org/ns/did#NOT_FOUND`.
-fn code_of(details: &serde_json::Value) -> Option<String> {
-    let (_, code) = details["type"].as_str()?.rsplit_once('#')?;
-    (!code.is_empty()).then(|| code.to_string())
-}
-
 impl Error {
+    /// The core error this wraps, or `None` for a facade failure that is not
+    /// a resolution outcome (transport, JSON, endpoint selection, funding).
+    pub fn spec_error(&self) -> Option<&Btcr2Error> {
+        match self {
+            Error::Btcr2(e) => Some(e),
+            _ => None,
+        }
+    }
+
     /// The specification error code this error carries, or `None` when it is
     /// not a resolution outcome.
-    pub fn spec_code(&self) -> Option<String> {
-        code_of(&self.details()?)
+    pub fn spec_code(&self) -> Option<ErrorCode> {
+        self.spec_error().map(Btcr2Error::code)
     }
 }
 
 /// The specification error code of the first error in `err`'s source chain
 /// (starting with `err` itself) whose type this function recognizes, or
 /// `None` when that error carries no code or no error is recognized. A
-/// recognized error without a code ends the walk, as `details()` does: its
-/// source is not consulted.
+/// recognized error without a code ends the walk: its source is not
+/// consulted, so a code further down the chain of a facade failure that is
+/// not a resolution outcome is never reported.
 ///
-/// Recognizes this crate's [`enum@Error`] and the core's `Btcr2Error`. A DID,
-/// a document or an update the core refuses to parse is a `Btcr2Error`.
-pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<String> {
+/// Recognizes this crate's [`enum@Error`] and the core's [`Btcr2Error`]. A
+/// DID, a document or an update the core refuses to parse is a
+/// `Btcr2Error`.
+pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<ErrorCode> {
     for e in std::iter::successors(Some(err), |e| e.source()) {
-        // `Some(details)` when this function recognizes the error's type
-        // (`details` is `None` when that error carries no code); `None` walks on.
-        let recognized: Option<Option<serde_json::Value>> =
-            if let Some(e) = e.downcast_ref::<Error>() {
-                Some(e.details())
-            } else {
-                e.downcast_ref::<Btcr2Error>().map(|e| e.details())
-            };
-        if let Some(details) = recognized {
-            return details.as_ref().and_then(code_of);
+        if let Some(e) = e.downcast_ref::<Error>() {
+            return e.spec_code();
+        }
+        if let Some(e) = e.downcast_ref::<Btcr2Error>() {
+            return Some(e.code());
         }
     }
     None
@@ -263,10 +259,27 @@ mod tests {
         Did::from_str(did).expect_err("not a did:btcr2 identifier")
     }
 
+    /// A core error is the client error's spec error, with its own code and
+    /// its own problem details; a facade failure has neither.
+    #[test]
+    fn a_core_error_is_the_spec_error_with_its_code() {
+        let err = Error::Btcr2(Btcr2Error::not_found("x"));
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound));
+        let spec = err.spec_error().expect("a core error is a spec error");
+        assert_eq!(spec.code(), ErrorCode::NotFound);
+        assert_eq!(spec.detail(), "x");
+        assert_eq!(err.details(), Some(spec.problem_details()));
+
+        let transport = Error::Transport(TransportError::Malformed("x".to_string()));
+        assert!(transport.spec_error().is_none(), "{transport:?}");
+        assert_eq!(transport.spec_code(), None);
+        assert_eq!(transport.details(), None);
+    }
+
     #[test]
     fn missing_update_data_has_its_code() {
         let err = Error::Btcr2(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
-        assert_eq!(err.spec_code().as_deref(), Some("MISSING_UPDATE_DATA"));
+        assert_eq!(err.spec_code(), Some(ErrorCode::MissingUpdateData));
     }
 
     /// A resolve failure reaches the caller as the core's own error, with
@@ -277,14 +290,14 @@ mod tests {
         let late = Error::from(Btcr2Error::late_publishing(
             "found targetVersionId 3 while the current versionId is 1",
         ));
-        assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
+        assert_eq!(late.spec_code(), Some(ErrorCode::LatePublishing));
 
         let driver = Error::from(Btcr2Error::from(
             did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
                 address: "bc1qexample".to_string(),
             },
         ));
-        assert_eq!(driver.spec_code().as_deref(), Some("INTERNAL_ERROR"));
+        assert_eq!(driver.spec_code(), Some(ErrorCode::InternalError));
         let Error::Btcr2(e) = &driver else {
             panic!("a resolve failure is the core's error: {driver:?}")
         };
@@ -304,13 +317,13 @@ mod tests {
     #[test]
     fn identifier_errors_are_invalid_did_or_method_not_supported() {
         for (did, code) in [
-            ("did:btcr2:notbech32", "INVALID_DID"),
-            ("not-a-did", "INVALID_DID"),
-            ("did:example:123", "METHOD_NOT_SUPPORTED"),
+            ("did:btcr2:notbech32", ErrorCode::InvalidDid),
+            ("not-a-did", ErrorCode::InvalidDid),
+            ("did:example:123", ErrorCode::MethodNotSupported),
         ] {
             let err = Error::from(parse_error(did));
             assert!(matches!(err, Error::Btcr2(_)), "{did}: {err:?}");
-            assert_eq!(err.spec_code().as_deref(), Some(code), "{did}");
+            assert_eq!(err.spec_code(), Some(code), "{did}");
         }
     }
 
@@ -380,8 +393,8 @@ mod tests {
             Sha256Hash::from([0u8; 32]),
         )));
         assert_eq!(
-            spec_code_in_chain(&wrapped).as_deref(),
-            Some("MISSING_UPDATE_DATA")
+            spec_code_in_chain(&wrapped),
+            Some(ErrorCode::MissingUpdateData)
         );
     }
 
@@ -399,12 +412,12 @@ mod tests {
     #[test]
     fn chain_lookup_reads_a_bare_identifier_error() {
         assert_eq!(
-            spec_code_in_chain(&parse_error("did:btcr2:notbech32")).as_deref(),
-            Some("INVALID_DID")
+            spec_code_in_chain(&parse_error("did:btcr2:notbech32")),
+            Some(ErrorCode::InvalidDid)
         );
         assert_eq!(
-            spec_code_in_chain(&parse_error("did:example:123")).as_deref(),
-            Some("METHOD_NOT_SUPPORTED")
+            spec_code_in_chain(&parse_error("did:example:123")),
+            Some(ErrorCode::MethodNotSupported)
         );
     }
 
@@ -416,14 +429,11 @@ mod tests {
         let driver = Btcr2Error::from(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
             address: "bc1qexample".to_string(),
         });
-        assert_eq!(
-            spec_code_in_chain(&driver).as_deref(),
-            Some("INTERNAL_ERROR")
-        );
+        assert_eq!(spec_code_in_chain(&driver), Some(ErrorCode::InternalError));
         let btcr2 = Btcr2Error::invalid_did_update("x".to_string());
         assert_eq!(
-            spec_code_in_chain(&btcr2).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&btcr2),
+            Some(ErrorCode::InvalidDidUpdate)
         );
     }
 
@@ -466,10 +476,10 @@ mod tests {
             did_btcr2::Document::from_json_value(document).expect_err("the id is not a DID"),
         );
         assert!(matches!(err, Error::Btcr2(_)), "{err:?}");
-        assert_eq!(err.spec_code().as_deref(), Some("INVALID_DID_DOCUMENT"));
+        assert_eq!(err.spec_code(), Some(ErrorCode::InvalidDidDocument));
         assert_eq!(
-            spec_code_in_chain(&Wrapper(err)).as_deref(),
-            Some("INVALID_DID_DOCUMENT")
+            spec_code_in_chain(&Wrapper(err)),
+            Some(ErrorCode::InvalidDidDocument)
         );
     }
 
@@ -489,6 +499,34 @@ mod tests {
         }
     }
 
+    /// A caller's error whose source is another caller's error.
+    #[derive(Debug)]
+    struct Outer(UpdateWrapper);
+
+    impl std::fmt::Display for Outer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the operation failed")
+        }
+    }
+
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// Errors the lookup does not recognize are walked past, however many
+    /// there are, until it reaches a core error.
+    #[test]
+    fn chain_lookup_walks_past_unrecognized_errors() {
+        let wrapped = Outer(UpdateWrapper(Btcr2Error::not_found("x")));
+        assert_eq!(spec_code_in_chain(&wrapped), Some(ErrorCode::NotFound));
+        assert_eq!(
+            spec_code_in_chain(&Outer(UpdateWrapper(Btcr2Error::internal_error("y")))),
+            Some(ErrorCode::InternalError)
+        );
+    }
+
     /// An update the core refuses to parse is `INVALID_DID_UPDATE` behind a
     /// caller's wrapper: over the operation limit, not I-JSON, or not JSON at
     /// all.
@@ -504,8 +542,8 @@ mod tests {
         }))
         .expect_err("over the operation limit");
         assert_eq!(
-            spec_code_in_chain(&UpdateWrapper(over_cap)).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&UpdateWrapper(over_cap)),
+            Some(ErrorCode::InvalidDidUpdate)
         );
 
         // The patch is empty, so the parser reaches the I-JSON check, which
@@ -525,14 +563,14 @@ mod tests {
             "{not_i_json:?}"
         );
         assert_eq!(
-            spec_code_in_chain(&UpdateWrapper(not_i_json)).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&UpdateWrapper(not_i_json)),
+            Some(ErrorCode::InvalidDidUpdate)
         );
 
         let syntax = did_btcr2::Update::from_json_string("{").expect_err("not JSON");
         assert_eq!(
-            spec_code_in_chain(&UpdateWrapper(syntax)).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&UpdateWrapper(syntax)),
+            Some(ErrorCode::InvalidDidUpdate)
         );
     }
 }
