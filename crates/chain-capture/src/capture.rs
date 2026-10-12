@@ -1711,9 +1711,9 @@ mod tests {
     }
 
     fn missing_update_data() -> did_btcr2_client::Error {
-        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0x11; 32]),
-        })
+        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::missing_update_data(
+            Sha256Hash::from([0x11; 32]),
+        ))
     }
 
     /// [`check_outcome`] with a recording that carries the announcement
@@ -1906,13 +1906,11 @@ mod tests {
             .expect_err("a failed resolve is not a resolution");
         assert!(
             matches!(
-                error,
+                &error,
                 CaptureError::ResolveFailed {
-                    source: did_btcr2_client::Error::Btcr2(
-                        did_btcr2::error::Btcr2Error::MissingUpdateData { .. }
-                    ),
+                    source: did_btcr2_client::Error::Btcr2(e),
                     ..
-                }
+                } if e.code() == did_btcr2::error::ErrorCode::MissingUpdateData
             ),
             "got: {error:?}"
         );
@@ -1945,7 +1943,7 @@ mod tests {
         // resolver, say LATE_PUBLISHING.
         let target = expecting(expected_error("LATE_PUBLISHING_ERROR"));
         let late = did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-            did_btcr2::error::Btcr2Error::LatePublishingError("late".to_string()),
+            did_btcr2::error::Btcr2Error::late_publishing("late".to_string()),
         ));
         assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
         assert!(

@@ -36,7 +36,7 @@
 
 use chrono::Utc;
 use did_btcr2::document::{Document, ResolutionOptions, ResolutionResult, SidecarData};
-use did_btcr2::error::Btcr2Error;
+use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::{Did, Network};
 use did_btcr2::key::PublicKey;
 use did_btcr2::{AnnounceError, SignedBeaconTx, Update};
@@ -1611,17 +1611,16 @@ fn require_distinct_heights(state: &MintState) -> Result<(), MintError> {
 
 /// Whether a facade failure is the spec's late-publishing error.
 ///
-/// Matched on the concrete variant path rather than on a formatted string: a
+/// Matched on the error code rather than on a formatted message: a
 /// message-substring check would pass on an unrelated failure that happened to
 /// mention the words, which is precisely the mistake a scenario existing to prove
 /// an anomaly must not make.
 fn is_late_publishing(error: &did_btcr2_client::Error) -> bool {
-    matches!(
-        error,
-        did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-            Btcr2Error::LatePublishingError(_)
-        )) | did_btcr2_client::Error::Btcr2(Btcr2Error::LatePublishingError(_))
-    )
+    match error {
+        did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(e))
+        | did_btcr2_client::Error::Btcr2(e) => e.code() == ErrorCode::LatePublishing,
+        _ => false,
+    }
 }
 
 /// Resolve the finished fork and require the late-publishing error.
@@ -1749,7 +1748,7 @@ fn clean_expected(document: &Value, version_id: u64) -> Value {
 ///
 /// `LATE_PUBLISHING` is the problem-details code this crate reports for the
 /// spec's late-publishing error, so a replay matches the code rather than a
-/// message — the same reason [`is_late_publishing`] matches a variant.
+/// message — the same reason [`is_late_publishing`] matches a code.
 fn fork_expected() -> Value {
     json!({ "error": "LATE_PUBLISHING" })
 }
@@ -2047,6 +2046,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, input_from};
+    use did_btcr2::error::Btcr2Error;
     use did_btcr2_client::TransportError;
     use serde_json::json;
     use std::cell::RefCell;
@@ -4005,24 +4005,29 @@ mod tests {
     }
 
     #[test]
-    fn the_anomaly_is_recognized_by_variant_and_not_by_wording() {
-        use did_btcr2::error::Btcr2Error;
+    fn the_anomaly_is_recognized_by_code_and_not_by_wording() {
         use did_btcr2::resolver::Error as ResolverError;
 
         assert!(is_late_publishing(&did_btcr2_client::Error::Resolver(
-            ResolverError::Btcr2Error(Btcr2Error::LatePublishingError(
-                "Found hash `aa`, expected `bb`".to_string()
+            ResolverError::Btcr2Error(Btcr2Error::late_publishing(
+                "Found hash `aa`, expected `bb`"
             ))
         )));
         assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(
-            Btcr2Error::LatePublishingError("Found hash `aa`, expected `bb`".to_string())
+            Btcr2Error::late_publishing("Found hash `aa`, expected `bb`")
         )));
+
+        // The code decides, whatever the detail says: a late-publishing error
+        // whose detail never mentions the anomaly is still the anomaly.
+        let terse = Btcr2Error::late_publishing("x");
+        assert_eq!(terse.code(), ErrorCode::LatePublishing);
+        assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(terse)));
 
         // A different failure that merely MENTIONS the anomaly is not the anomaly:
         // a substring check on the rendered message would accept this and let a
         // scenario be declared poisoned when it is only broken.
         assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
-            Btcr2Error::InvalidDidUpdate("late publishing was suspected".to_string())
+            Btcr2Error::invalid_did_update("late publishing was suspected".to_string())
         )));
         assert!(!is_late_publishing(&did_btcr2_client::Error::Resolver(
             ResolverError::UpdateHashMismatch
@@ -4038,7 +4043,7 @@ mod tests {
         // sentence, with the substance one level down. Flattening it into a
         // String field left `main`'s cause-chain walk nothing to walk, so the
         // actual failure never reached stderr.
-        let cause = did_btcr2_client::Error::Btcr2(Btcr2Error::InvalidDidUpdate(
+        let cause = did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did_update(
             "the update's targetHash does not match".to_string(),
         ));
         let buried = cause.to_string();

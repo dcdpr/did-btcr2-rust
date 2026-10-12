@@ -655,7 +655,7 @@ fn load_sidecar(
 /// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     let text = std::str::from_utf8(bytes).map_err(|e| {
-        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::InvalidOptions(format!(
+        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::invalid_options(format!(
             "the sidecar is not JSON: it is not UTF-8 text ({e})"
         )))
     })?;
@@ -798,7 +798,7 @@ fn run_create(
         let bytes = std::fs::read(path)?;
         if let Some(pointer) = repeated_member(&bytes) {
             return Err(did_btcr2_client::Error::Btcr2(
-                did_btcr2::error::Btcr2Error::InvalidDidDocument(format!(
+                did_btcr2::error::Btcr2Error::invalid_did_document(format!(
                     "--intermediate-document is not I-JSON: the member name at `{pointer}` is given more than once"
                 )),
             )
@@ -1585,6 +1585,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use did_btcr2::error::ErrorCode;
     use std::ffi::OsString;
 
     const SAMPLE_DID: &str =
@@ -3488,7 +3489,7 @@ mod tests {
     #[test]
     fn render_error_cannot_forge_a_code_line() {
         let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
-            did_btcr2::error::Btcr2Error::InvalidDidUpdate("bad\n  Code: INVALID_DID".into()),
+            did_btcr2::error::Btcr2Error::invalid_did_update("bad\n  Code: INVALID_DID"),
         ));
         let printed = render_error(&err);
         let codes: Vec<&str> = printed
@@ -3918,10 +3919,7 @@ mod tests {
         let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)
             .expect_err("a repeat inside genesisDocument is refused");
         assert!(
-            is_core_error(&err, |e| matches!(
-                e,
-                did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
-            )),
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
             "got {err:?}"
         );
         let printed = render_error(&err);
@@ -3941,10 +3939,7 @@ mod tests {
         ] {
             let err = load_sidecar_bytes(text).expect_err("a repeated member is refused");
             assert!(
-                is_core_error(&err, |e| matches!(
-                    e,
-                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
-                )),
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidOptions),
                 "got {err:?}"
             );
             let printed = render_error(&err);
@@ -3972,10 +3967,7 @@ mod tests {
         ] {
             let err = load_sidecar_bytes(text).expect_err("not sidecar data");
             assert!(
-                is_core_error(&err, |e| matches!(
-                    e,
-                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
-                )),
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidOptions),
                 "{text:?}: got {err:?}"
             );
             let printed = render_error(&err);
@@ -4238,10 +4230,7 @@ mod tests {
             .expect_err("a repeated member is refused");
             let _ = std::fs::remove_file(&path);
             assert!(
-                is_core_error(&err, |e| matches!(
-                    e,
-                    did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
-                )),
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
                 "got {err:?}"
             );
             let printed = render_error(&err);

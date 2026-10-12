@@ -49,7 +49,7 @@ impl RequestBudget {
     /// been spent; the caller must then not make the request.
     pub fn spend(&mut self) -> Result<(), Error> {
         if self.used >= self.limit {
-            return Err(Error::Btcr2(Btcr2Error::ResourceLimitExceeded(format!(
+            return Err(Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
                 "the resolve needed more than {} upstream requests (the request budget)",
                 self.limit
             ))));
