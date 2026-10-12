@@ -21,7 +21,7 @@ use did_btcr2::document::{
     Document, DocumentMetadata, InitialDocument, ResolutionMetadata, ResolutionOptions,
     ResolutionResult,
 };
-use did_btcr2::error::Btcr2Error;
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, Sha256Hash};
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
 use serde_json::{Value, json};
@@ -1055,10 +1055,7 @@ fn post_beacon_cap_is_503_before_any_history_request() {
         .create_external(intermediate, Network::Regtest)
         .map(|(did, _)| did.encode().to_owned())
         .expect_err("creation refuses a genesis past the beacon limit");
-    assert_eq!(
-        refused.spec_code().as_deref(),
-        Some("RESOURCE_LIMIT_EXCEEDED")
-    );
+    assert_eq!(refused.spec_code(), Some(ErrorCode::ResourceLimitExceeded));
     let details = did_btcr2::error::ProblemDetails::details(&refused).expect("a problem body");
     let message = details["detail"].as_str().expect("detail is a string");
     assert!(

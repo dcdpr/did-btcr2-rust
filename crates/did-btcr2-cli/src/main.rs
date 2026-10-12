@@ -1580,7 +1580,7 @@ fn render_error(error: &CliRunError) -> String {
         ));
     }
     if let Some(code) = did_btcr2_client::spec_code_in_chain(error) {
-        out.push_str(&format!("  Code: {code}\n"));
+        out.push_str(&format!("  Code: {}\n", code.name()));
     }
     out
 }
