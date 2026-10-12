@@ -29,9 +29,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs,
     num::{NonZeroU32, NonZeroU64},
-    path::Path,
     str::FromStr,
 };
 
@@ -74,9 +72,6 @@ mod version_id_serde {
 /// document.
 #[derive(Error, Debug)]
 pub enum Error {
-    /// Error during document I/O operations
-    DocumentIO(#[from] std::io::Error),
-
     /// Error parsing JSON document
     JsonParse(#[from] serde_json::Error),
 
@@ -1448,12 +1443,6 @@ impl Document {
 }
 
 impl Document {
-    /// Load a document from a file
-    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
-        let content = fs::read_to_string(path)?;
-        Self::from_json_string(&content)
-    }
-
     /// Create a document from a JSON string. Text that repeats a member name
     /// inside an object is refused as `INVALID_DID_DOCUMENT` (RFC 8785 §3.1).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
@@ -1467,17 +1456,13 @@ impl Document {
         Ok(Self { fields, json_data })
     }
 
-    /// Save the document to a file
-    pub fn to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), Error> {
-        let json = self.to_json_string()?;
-        fs::write(path, json)?;
-
-        Ok(())
-    }
-
-    /// Convert the document to a JSON string
-    pub fn to_json_string(&self) -> Result<String, Error> {
-        Ok(serde_json::to_string_pretty(&self.json_data)?)
+    /// Convert the document to a pretty-printed JSON string.
+    ///
+    /// Infallible: the document is held as a `serde_json::Value`, whose map
+    /// keys are always strings, so serializing it cannot fail.
+    pub fn to_json_string(&self) -> String {
+        serde_json::to_string_pretty(&self.json_data)
+            .expect("a serde_json::Value always serializes")
     }
 
     /// Iterate the beacon services declared on this document.
@@ -1540,12 +1525,6 @@ impl AnnouncingBlock {
 }
 
 impl InitialDocument {
-    /// Load an initial document from a file
-    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
-        let content = fs::read_to_string(path)?;
-        Self::from_json_string(&content)
-    }
-
     /// Create an initial document from a JSON string. Text that repeats a
     /// member name inside an object is refused as `INVALID_DID_DOCUMENT`
     /// (RFC 8785 §3.1).
@@ -1959,12 +1938,6 @@ impl AsRef<Value> for IntermediateDocument {
 impl CanonicalHash for IntermediateDocument {}
 
 impl IntermediateDocument {
-    /// Load an intermediate document from a file
-    pub fn from_file<P: AsRef<Path>>(path: P, network: Network) -> Result<Self, Error> {
-        let content = fs::read_to_string(path)?;
-        Self::from_json_string(&content, network)
-    }
-
     /// Create an intermediate document from a JSON string. Text that repeats
     /// a member name inside an object is refused as `INVALID_DID_DOCUMENT`
     /// (RFC 8785 §3.1).
@@ -3507,11 +3480,22 @@ mod tests {
         );
     }
 
+    /// The JSON text of a document parses back to the same document.
+    #[test]
+    fn to_json_string_round_trips_through_from_json_string() {
+        let (_did, _vm_id, _initial, document) = source_documents();
+
+        let text = document.to_json_string();
+        let reparsed = Document::from_json_string(&text).expect("the rendered text parses");
+        assert_eq!(reparsed.as_ref(), document.as_ref());
+    }
+
     #[test]
     fn test_document_validation_missing_elements() {
         let path = "./fixtures/initialDidDoc-missing-verificationMethod-id.json";
+        let text = std::fs::read_to_string(path).expect("the fixture reads");
         assert!(matches!(
-            InitialDocument::from_file(path),
+            InitialDocument::from_json_string(&text),
             Err(Error::JsonValue(json_tools::JsonError::JsonMissingKey(key))) if key == "id"
         ));
     }
