@@ -15,6 +15,33 @@ use std::{fmt, str::FromStr};
 ///
 /// Non-exhaustive: new refusals are added as beacon parsing follows the
 /// specification, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::beacon::Error;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &Error) -> u8 {
+///     match value {
+///         Error::InvalidBeaconType => 0,
+///         Error::InvalidBip21 => 1,
+///         Error::AddressParse(_) => 2,
+///         Error::NoBitcoinNetwork => 3,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::beacon::Error;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &Error) -> u8 {
+///     match value {
+///         Error::InvalidBeaconType => 0,
+///         Error::InvalidBip21 => 1,
+///         Error::AddressParse(_) => 2,
+///         Error::NoBitcoinNetwork => 3,
+///         _ => 4,
+///     }
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -464,6 +491,45 @@ pub enum Sig {
 ///
 /// Non-exhaustive: new refusals are added as the announcement rules follow the
 /// specification, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::beacon::AnnounceError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &AnnounceError) -> u8 {
+///     match value {
+///         AnnounceError::MissingOpReturnSignal => 0,
+///         AnnounceError::WrongSignalLength { .. } => 1,
+///         AnnounceError::NoPrevouts => 2,
+///         AnnounceError::NoBeaconInput => 3,
+///         AnnounceError::InsufficientFunds { .. } => 4,
+///         AnnounceError::UnsupportedScriptType => 5,
+///         AnnounceError::KeyDoesNotOwnPrevout { .. } => 6,
+///         AnnounceError::Signing(_) => 7,
+///         AnnounceError::SignatureSchemeMismatch { .. } => 8,
+///         AnnounceError::InvalidSighashLength { .. } => 9,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::beacon::AnnounceError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &AnnounceError) -> u8 {
+///     match value {
+///         AnnounceError::MissingOpReturnSignal => 0,
+///         AnnounceError::WrongSignalLength { .. } => 1,
+///         AnnounceError::NoPrevouts => 2,
+///         AnnounceError::NoBeaconInput => 3,
+///         AnnounceError::InsufficientFunds { .. } => 4,
+///         AnnounceError::UnsupportedScriptType => 5,
+///         AnnounceError::KeyDoesNotOwnPrevout { .. } => 6,
+///         AnnounceError::Signing(_) => 7,
+///         AnnounceError::SignatureSchemeMismatch { .. } => 8,
+///         AnnounceError::InvalidSighashLength { .. } => 9,
+///         _ => 10,
+///     }
+/// }
+/// ```
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AnnounceError {

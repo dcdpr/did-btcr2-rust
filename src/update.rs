@@ -89,6 +89,27 @@ pub(crate) fn update_cause(err: &Btcr2Error) -> &Error {
 ///
 /// Non-exhaustive: new refusals are added as the patch checks follow
 /// RFC 6902, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::PatchShapeError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &PatchShapeError) -> u8 {
+///     match value {
+///         PatchShapeError::OperationNotObject { .. } => 0,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::PatchShapeError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &PatchShapeError) -> u8 {
+///     match value {
+///         PatchShapeError::OperationNotObject { .. } => 0,
+///         _ => 1,
+///     }
+/// }
+/// ```
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PatchShapeError {

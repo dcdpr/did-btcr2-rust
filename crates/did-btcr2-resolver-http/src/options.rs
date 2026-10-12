@@ -77,6 +77,34 @@ use crate::path::percent_decode;
 /// problem body. Every variant carries the coded error the response reports;
 /// one the binding builds itself has no source, so its wire detail is
 /// exactly the text written here and never grows by a parser's message.
+///
+/// Non-exhaustive: variants are added as each new class of refused request
+/// is reported, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2_resolver_http::OptionsError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &OptionsError) -> u8 {
+///     match value {
+///         OptionsError::Invalid(_) => 0,
+///         OptionsError::Unsupported(_) => 1,
+///         OptionsError::InvalidGenesisDocument(_) => 2,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2_resolver_http::OptionsError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &OptionsError) -> u8 {
+///     match value {
+///         OptionsError::Invalid(_) => 0,
+///         OptionsError::Unsupported(_) => 1,
+///         OptionsError::InvalidGenesisDocument(_) => 2,
+///         _ => 3,
+///     }
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum OptionsError {

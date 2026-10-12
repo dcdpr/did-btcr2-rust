@@ -16,6 +16,35 @@ const MULTIKEY_PREFIX: [u8; 2] = [0xe7, 0x01];
 ///
 /// Non-exhaustive: new refusals are added as key decoding follows the
 /// specifications, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::key::Error;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &Error) -> u8 {
+///     match value {
+///         Error::InvalidBytesForPublicKey(_) => 0,
+///         Error::InvalidBytesForSecretKey(_) => 1,
+///         Error::MultibasePrefix => 2,
+///         Error::MultikeyBase58 => 3,
+///         Error::MultikeyPrefix => 4,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::key::Error;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &Error) -> u8 {
+///     match value {
+///         Error::InvalidBytesForPublicKey(_) => 0,
+///         Error::InvalidBytesForSecretKey(_) => 1,
+///         Error::MultibasePrefix => 2,
+///         Error::MultikeyBase58 => 3,
+///         Error::MultikeyPrefix => 4,
+///         _ => 5,
+///     }
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
