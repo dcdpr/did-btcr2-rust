@@ -171,11 +171,10 @@ pub fn resolution_options_for(
     sidecar: &Value,
     chain_tip_height: Option<u32>,
 ) -> Result<ResolutionOptions, CaptureError> {
-    Ok(ResolutionOptions {
-        sidecar_data: Some(SidecarData::from_json_value(sidecar.clone())?),
-        chain_tip_height,
-        ..Default::default()
-    })
+    let mut options = ResolutionOptions::default();
+    options.sidecar_data = Some(SidecarData::from_json_value(sidecar.clone())?);
+    options.chain_tip_height = chain_tip_height;
+    Ok(options)
 }
 
 /// How a captured row's `confirmations` came out.
@@ -1676,22 +1675,15 @@ mod tests {
     /// An offline resolution of the vendor DID: its generated
     /// genesis document with the given metadata.
     fn resolution(version: u64, deactivated: bool, confirmations: Option<u32>) -> ResolutionResult {
-        use did_btcr2::document::{
-            Document, DocumentMetadata, InitialDocument, ResolutionMetadata,
-        };
+        use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
         let did = Did::from_str(REGTEST_DID).expect("a vendor DID parses");
         let genesis = InitialDocument::from_did(&did, &ResolutionOptions::default())
             .expect("a key DID's genesis document generates offline");
-        ResolutionResult {
-            resolution_metadata: ResolutionMetadata::default(),
-            document: Document::from(genesis),
-            document_metadata: DocumentMetadata {
-                version_id: std::num::NonZeroU64::new(version).expect("versions start at 1"),
-                confirmations,
-                deactivated,
-                updated: None,
-            },
-        }
+        let mut document_metadata =
+            DocumentMetadata::new(std::num::NonZeroU64::new(version).expect("versions start at 1"));
+        document_metadata.confirmations = confirmations;
+        document_metadata.deactivated = deactivated;
+        ResolutionResult::new(Document::from(genesis), document_metadata)
     }
 
     /// A target expecting [`resolution`]'s document.

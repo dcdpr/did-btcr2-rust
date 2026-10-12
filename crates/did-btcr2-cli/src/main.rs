@@ -647,11 +647,10 @@ fn load_sidecar(
         Some(path) => Some(parse_sidecar(&std::fs::read(path)?)?),
         None => None,
     };
-    Ok(ResolutionOptions {
-        sidecar_data,
-        min_conf,
-        ..Default::default()
-    })
+    let mut options = ResolutionOptions::default();
+    options.sidecar_data = sidecar_data;
+    options.min_conf = min_conf;
+    Ok(options)
 }
 
 /// Read a `--sidecar` file through the core's checked text entry point,
@@ -1054,11 +1053,9 @@ fn execute_write<T: BtcTransport>(
     let announced = resolve_sidecar
         .as_ref()
         .and_then(SidecarData::highest_announced_update);
-    let opts = ResolutionOptions {
-        sidecar_data: resolve_sidecar,
-        min_conf: p.min_conf,
-        ..Default::default()
-    };
+    let mut opts = ResolutionOptions::default();
+    opts.sidecar_data = resolve_sidecar;
+    opts.min_conf = p.min_conf;
     let current = client.resolve(&p.did, opts)?;
     let current_version_id = current.document_metadata.version_id;
     // A fresh resolution skips signals that are unconfirmed or below
@@ -1637,7 +1634,7 @@ mod tests {
     /// (`contentType` records the media type of the DID document itself).
     #[test]
     fn build_resolution_json_carries_content_type() {
-        use did_btcr2::document::{DocumentMetadata, InitialDocument, ResolutionMetadata};
+        use did_btcr2::document::{DocumentMetadata, InitialDocument};
         use std::num::NonZeroU64;
         use std::str::FromStr as _;
 
@@ -1647,18 +1644,10 @@ mod tests {
             InitialDocument::from_did(&did, &ResolutionOptions::default())
                 .expect("k1 DID generates its initial document"),
         );
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        let result = ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated: false,
-                updated: None,
-            },
-        };
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
 
         let out = build_resolution_json(&result);
         assert_eq!(
@@ -3481,7 +3470,7 @@ mod tests {
     /// parses back to the resolution triple.
     #[test]
     fn resolution_output_escapes_terminal_controls_in_the_document() {
-        use did_btcr2::document::{DocumentMetadata, InitialDocument, ResolutionMetadata};
+        use did_btcr2::document::{DocumentMetadata, InitialDocument};
         use std::num::NonZeroU64;
         use std::str::FromStr as _;
 
@@ -3503,18 +3492,10 @@ mod tests {
                 "serviceEndpoint": format!("https://hub.example/{hostile}"),
             }));
         let document = did_btcr2::Document::from_json_value(json).expect("the document parses");
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        let result = ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated: false,
-                updated: None,
-            },
-        };
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
 
         let printed = resolution_output(&result).expect("serialises");
         for c in hostile.chars() {

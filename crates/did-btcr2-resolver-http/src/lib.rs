@@ -77,6 +77,7 @@ pub const BODY_LIMIT: usize = 1 << 20;
 /// // The token is private: `Other` cannot be built around `POST`.
 /// let _ = Method::Other(OtherMethod("POST".to_string()));
 /// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Method {
     /// `GET`.
@@ -1179,7 +1180,7 @@ mod tests {
     use std::num::NonZeroU64;
     use std::sync::Mutex;
 
-    use did_btcr2::document::{Document, DocumentMetadata, InitialDocument, ResolutionMetadata};
+    use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
 
     /// The initial document of a key-based DID as a resolution result.
     fn ok_result(did: &Did) -> ResolutionResult {
@@ -1187,18 +1188,11 @@ mod tests {
             InitialDocument::from_did(did, &ResolutionOptions::default())
                 .expect("a k1 DID generates its initial document"),
         );
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated: false,
-                updated: None,
-            },
-        }
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
+        result
     }
 
     /// A resolver that answers every DID with its initial document and

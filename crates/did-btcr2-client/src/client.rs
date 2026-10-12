@@ -1175,10 +1175,8 @@ mod tests {
             serde_json::json!({ "genesisDocument": intermediate_json }),
         )
         .expect("sidecar with genesisDocument deserializes");
-        let opts = ResolutionOptions {
-            sidecar_data: Some(sidecar),
-            ..ResolutionOptions::default()
-        };
+        let mut opts = ResolutionOptions::default();
+        opts.sidecar_data = Some(sidecar);
 
         let result = client
             .resolve(&did, opts)
@@ -1514,6 +1512,13 @@ mod tests {
         json
     }
 
+    /// Resolution options whose sidecar carries `updates` and nothing else.
+    fn options_with_updates(updates: Vec<Update>) -> ResolutionOptions {
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(SidecarData::new(None, updates, None, None));
+        options
+    }
+
     /// The fixture update, its DID, and a `/txs` body carrying one confirmed
     /// announcement of it. The client cannot compute the update hash itself
     /// (the hashing trait is crate-private in the core), so the announce
@@ -1607,13 +1612,7 @@ mod tests {
         );
 
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect("the expiring update applies against a block that precedes expires");
 
         assert_eq!(
@@ -1821,13 +1820,7 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect("the announcement on the second page applies");
 
         assert_eq!(
@@ -2080,10 +2073,7 @@ mod tests {
     #[test]
     fn resolve_fits_a_budget_equal_to_its_requests_and_fails_one_below() {
         let (did, update, txs) = announced_expiring_update();
-        let opts = || ResolutionOptions {
-            sidecar_data: Some(SidecarData::new(None, vec![update.clone()], None, None)),
-            ..Default::default()
-        };
+        let opts = || options_with_updates(vec![update.clone()]);
 
         let measured = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
         let result = measured.resolve(&did, opts()).expect("the update applies");
@@ -2337,13 +2327,7 @@ mod tests {
         );
 
         let err = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect_err("an announcement without prevouts cannot be judged");
         assert!(
             matches!(
@@ -2375,13 +2359,7 @@ mod tests {
             FakeTransport::new(&serde_json::Value::Array(page).to_string()),
         );
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect("a one-page history resolves");
         assert_eq!(result.document_metadata.version_id.get(), 2);
         assert!(
@@ -2407,19 +2385,11 @@ mod tests {
         for (version_time, expected_version) in [(1_699_996_401i64, 2u64), (1_699_996_399, 1)] {
             let client = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
             let result = client
-                .resolve(
-                    &did,
-                    ResolutionOptions {
-                        sidecar_data: Some(SidecarData::new(
-                            None,
-                            vec![update.clone()],
-                            None,
-                            None,
-                        )),
-                        version_time: chrono::DateTime::from_timestamp(version_time, 0),
-                        ..Default::default()
-                    },
-                )
+                .resolve(&did, {
+                    let mut options = options_with_updates(vec![update.clone()]);
+                    options.version_time = chrono::DateTime::from_timestamp(version_time, 0);
+                    options
+                })
                 .expect("a versionTime bound resolves");
             assert_eq!(
                 result.document_metadata.version_id.get(),
@@ -2452,16 +2422,13 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    // Announcement at height 100: ten confirmations against
-                    // this tip.
-                    chain_tip_height: Some(109),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, {
+                let mut options = options_with_updates(vec![update]);
+                // Announcement at height 100: ten confirmations against
+                // this tip.
+                options.chain_tip_height = Some(109);
+                options
+            })
             .expect("a pinned tip resolves without the tip endpoint");
 
         assert!(
@@ -2515,19 +2482,11 @@ mod tests {
             };
             let client = Client::new("http://fake".to_string(), transport);
             let result = client
-                .resolve(
-                    &did,
-                    ResolutionOptions {
-                        sidecar_data: Some(SidecarData::new(
-                            None,
-                            vec![update.clone()],
-                            None,
-                            None,
-                        )),
-                        min_conf,
-                        ..Default::default()
-                    },
-                )
+                .resolve(&did, {
+                    let mut options = options_with_updates(vec![update.clone()]);
+                    options.min_conf = min_conf;
+                    options
+                })
                 .expect("a signal short of minConf is skipped, not an error");
             assert_eq!(
                 result.document_metadata.version_id.get(),
@@ -2550,13 +2509,7 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let err = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect_err("an update that expired before its announcing block is rejected");
 
         match err {
@@ -2585,13 +2538,7 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let err = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect_err("a block body for the wrong block is rejected");
 
         match err {

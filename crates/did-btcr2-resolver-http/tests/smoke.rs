@@ -14,8 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use did_btcr2::document::{
-    Document, DocumentMetadata, InitialDocument, ResolutionMetadata, ResolutionOptions,
-    ResolutionResult,
+    Document, DocumentMetadata, InitialDocument, ResolutionOptions, ResolutionResult,
 };
 use did_btcr2::identifier::Did;
 use did_btcr2_resolver_http::{BODY_LIMIT, Resolve, serve};
@@ -44,18 +43,11 @@ fn ok_result(did: &Did) -> ResolutionResult {
         InitialDocument::from_did(did, &ResolutionOptions::default())
             .expect("a k1 DID generates its initial document"),
     );
-    let mut resolution_metadata = ResolutionMetadata::default();
-    resolution_metadata.content_type = Some("application/did".to_string());
-    ResolutionResult {
-        resolution_metadata,
-        document,
-        document_metadata: DocumentMetadata {
-            version_id: NonZeroU64::MIN,
-            confirmations: Some(0),
-            deactivated: false,
-            updated: None,
-        },
-    }
+    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+    document_metadata.confirmations = Some(0);
+    let mut result = ResolutionResult::new(document, document_metadata);
+    result.resolution_metadata.content_type = Some("application/did".to_string());
+    result
 }
 
 /// A resolver that panics on its first call and answers like `OkMock` after.

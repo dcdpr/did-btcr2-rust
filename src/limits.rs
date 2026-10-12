@@ -26,6 +26,7 @@ pub const MAX_DOCUMENT_DEPTH: usize = 64;
 pub const MAX_PATCH_OPERATIONS: usize = 1000;
 
 /// A document past one of the bounds.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, onlyerror::Error)]
 pub enum LimitBreach {
     /// The canonical serialization is longer than [`MAX_DOCUMENT_BYTES`].

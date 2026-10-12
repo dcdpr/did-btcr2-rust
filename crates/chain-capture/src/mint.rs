@@ -978,11 +978,10 @@ fn options_for(
     updates: &[Value],
     min_conf: Option<NonZeroU32>,
 ) -> Result<ResolutionOptions, MintError> {
-    Ok(ResolutionOptions {
-        sidecar_data: Some(SidecarData::from_json_value(json!({ "updates": updates }))?),
-        min_conf,
-        ..Default::default()
-    })
+    let mut options = ResolutionOptions::default();
+    options.sidecar_data = Some(SidecarData::from_json_value(json!({ "updates": updates }))?);
+    options.min_conf = min_conf;
+    Ok(options)
 }
 
 /// Every update the session has recorded, in order.
