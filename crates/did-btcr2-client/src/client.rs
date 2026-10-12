@@ -593,7 +593,7 @@ mod tests {
     use std::cell::RefCell;
 
     use did_btcr2::document::SidecarData;
-    use did_btcr2::error::{ErrorCode, ProblemDetails as _};
+    use did_btcr2::error::ErrorCode;
     use did_btcr2::identifier::Network;
     use did_btcr2::key::PublicKey;
     use secp256k1::{Secp256k1, SecretKey};
@@ -1995,7 +1995,10 @@ mod tests {
     /// Unwrap a resolve error as `RESOURCE_LIMIT_EXCEEDED` and return its
     /// detail.
     fn resource_limit_detail(err: Error) -> String {
-        let details = err.details().expect("a resource-limit error has details");
+        let details = err
+            .spec_error()
+            .expect("a resource-limit error is a spec error")
+            .problem_details();
         assert_eq!(
             details["type"], "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
             "{details}"
@@ -2656,7 +2659,7 @@ mod tests {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
         assert_eq!(inner.code(), ErrorCode::NotFound, "{err:?}");
-        let details = err.details().expect("NotFound yields problem details");
+        let details = inner.problem_details();
         assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
     }
 

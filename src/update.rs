@@ -662,7 +662,6 @@ mod tests {
     /// `InvalidDidUpdate` path asserted above.
     #[test]
     fn confirm_duplicate_in_range_mismatch_is_late_publishing() {
-        use crate::error::ProblemDetails as _;
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
         let value: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
         let first_update_json = value["updates"][0].clone();
@@ -679,8 +678,7 @@ mod tests {
             .expect_err("an in-range hash mismatch must raise LATE_PUBLISHING");
 
         assert_eq!(
-            err.details()
-                .expect("a duplicate-arm conflict has a problem-details body")["type"],
+            err.problem_details()["type"],
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "a conflicting update at the same version reports the late-publishing problem type"
         );

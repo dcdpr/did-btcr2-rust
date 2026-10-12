@@ -1,100 +1,44 @@
-//! Binding-originated errors, the error-type -> HTTP-status table, and the
-//! RFC 9457 resolution-result envelope. The status is a function of the
-//! emitted `type` URI only: the binding never inspects a core error variant,
-//! so a change to the core's vocabulary needs no change here.
+//! The error-code -> HTTP-status table, the mapping of a client failure to
+//! the coded error a response reports, and the RFC 9457 resolution-result
+//! envelope. The status is a function of the error's code only: the binding
+//! never inspects a core error's detail or source, so a change to the core's
+//! wording needs no change here. The problem-details JSON is built only when
+//! a response is rendered.
 
-use did_btcr2::error::{ErrorCode, ProblemDetails};
-use onlyerror::Error;
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use serde_json::{Value, json};
 
 use crate::Response;
-
-/// Errors the binding itself raises (the core raises `INVALID_DID`,
-/// `INVALID_OPTIONS`, `METHOD_NOT_SUPPORTED`, `NOT_FOUND` and its own
-/// method-specific set). Fixed title per type; the occurrence goes in the detail.
-#[derive(Debug, Error)]
-pub enum Problem {
-    /// `FEATURE_NOT_SUPPORTED`: DID URL dereferencing, an unimplemented
-    /// registered option, or a network with no configured endpoint.
-    #[error("A requested feature is not supported by this resolver: {0}")]
-    FeatureNotSupported(String),
-    /// `REPRESENTATION_NOT_SUPPORTED`: no `Accept` entry names a supported media type.
-    #[error("The requested DID document representation is not supported: {0}")]
-    RepresentationNotSupported(String),
-    /// `INTERNAL_ERROR`: a backend or resolver failure; the detail is a
-    /// category only — never a URL, a response body or an error chain.
-    #[error("An internal error occurred during DID Resolution: {0}")]
-    InternalError(String),
-}
-
-impl Problem {
-    /// Fixed, per-type title (RFC 9457 `title`).
-    pub fn title(&self) -> &'static str {
-        match self {
-            Self::FeatureNotSupported(_) => "A requested feature is not supported by this resolver",
-            Self::RepresentationNotSupported(_) => {
-                "The requested DID document representation is not supported"
-            }
-            Self::InternalError(_) => "An internal error occurred during DID Resolution",
-        }
-    }
-
-    /// The W3C error identifier URI (RFC 9457 `type`).
-    pub fn type_uri(&self) -> &'static str {
-        match self {
-            Self::FeatureNotSupported(_) => "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED",
-            Self::RepresentationNotSupported(_) => {
-                "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED"
-            }
-            Self::InternalError(_) => "https://www.w3.org/ns/did#INTERNAL_ERROR",
-        }
-    }
-}
-
-impl ProblemDetails for Problem {
-    fn details(&self) -> Option<Value> {
-        let detail = match self {
-            Self::FeatureNotSupported(d)
-            | Self::RepresentationNotSupported(d)
-            | Self::InternalError(d) => d.clone(),
-        };
-        Some(json!({ "type": self.type_uri(), "title": self.title(), "detail": detail }))
-    }
-}
 
 /// The `Content-Type` of every resolution-result body: full results, every
 /// error, and the 410. A bare document is served as `application/did` instead.
 pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 
-/// HTTP status for an error `type` URI. A DID Resolution error type gets the
-/// status of the table in DID Resolution §HTTP(S) Binding. A did:btcr2 error
-/// type gets the status of the DID Resolution error it refines, which a
-/// resolver SHOULD send in the HTTP(S) binding (errors.md:12, did-btcr2#381):
-/// `MISSING_UPDATE_DATA` refines `NOT_FOUND` (404, errors.md:37) and
-/// `INVALID_SIGNAL_DATA` refines `INVALID_OPTIONS` (400, errors.md:25);
-/// `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine `INVALID_DID_DOCUMENT`
-/// (errors.md:19, :31), which the table does not list, so they answer 500. A
-/// type that neither the table nor a refinement covers gets a status the
-/// implementation chooses (w3c/did-resolution#358): this binding answers 503
-/// for `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` — a limit of
-/// this service (the beacon cap or the per-resolution request budget), not a
-/// fault of the DID — and 500 for every other one. The URI is kept verbatim
-/// in the body either way.
-pub fn status_for(type_uri: &str) -> u16 {
-    match type_uri {
-        "https://www.w3.org/ns/did#INVALID_DID"
-        | "https://www.w3.org/ns/did#INVALID_DID_URL"
-        | "https://www.w3.org/ns/did#INVALID_OPTIONS" => 400,
-        "https://www.w3.org/ns/did#NOT_FOUND" => 404,
-        "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED" => 406,
-        "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED"
-        | "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED" => 501,
-        "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED" => 503,
-        // A did:btcr2 error gets the status of the DID Resolution error it
-        // refines (errors.md:12).
-        "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA" => 404, // refines NOT_FOUND
-        "https://btcr2.dev/context/v1#INVALID_SIGNAL_DATA" => 400, // refines INVALID_OPTIONS
-        _ => 500,
+/// HTTP status for an error code. A DID Resolution code gets the status of
+/// the table in DID Resolution §HTTP(S) Binding. A did:btcr2 code gets the
+/// status of the DID Resolution code it refines ([`ErrorCode::refines`]),
+/// which a resolver SHOULD send in the HTTP(S) binding (errors.md:12,
+/// did-btcr2#381): `MISSING_UPDATE_DATA` refines `NOT_FOUND` (404,
+/// errors.md:37) and `INVALID_SIGNAL_DATA` refines `INVALID_OPTIONS` (400,
+/// errors.md:25); `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
+/// `INVALID_DID_DOCUMENT` (errors.md:19, :31), which the table does not
+/// list, so they answer 500. A code that neither the table nor a refinement
+/// covers gets a status the implementation chooses (w3c/did-resolution#358):
+/// this binding answers 503 for `RESOURCE_LIMIT_EXCEEDED` — a limit of this
+/// service (the beacon cap or the per-resolution request budget), not a
+/// fault of the DID — and 500 for every other one. The code's `type` URI is
+/// kept verbatim in the body either way.
+pub fn status_for(code: ErrorCode) -> u16 {
+    match code {
+        ErrorCode::InvalidDid | ErrorCode::InvalidDidUrl | ErrorCode::InvalidOptions => 400,
+        ErrorCode::NotFound => 404,
+        ErrorCode::RepresentationNotSupported => 406,
+        ErrorCode::MethodNotSupported | ErrorCode::FeatureNotSupported => 501,
+        ErrorCode::ResourceLimitExceeded => 503,
+        // A did:btcr2 code gets the status of the DID Resolution code it
+        // refines (errors.md:12); every other code is 500. This arm is also
+        // the wildcard a code added to the core falls into.
+        other => other.refines().map_or(500, status_for),
     }
 }
 
@@ -108,37 +52,37 @@ pub fn error_body(details: &Value) -> Value {
     })
 }
 
-/// Build the complete error response from an RFC 9457 object: status from
-/// its `type`, `Content-Type: application/did-resolution`, the envelope as
-/// the body, and the operator-only diagnostic (stderr, never the wire).
-pub fn problem_response(details: Value, diagnostic: Option<String>) -> Response {
-    let status = status_for(details["type"].as_str().unwrap_or(""));
+/// Build the complete error response for `err`: status from its code,
+/// `Content-Type: application/did-resolution`, the envelope around its
+/// RFC 9457 object as the body, and the operator-only diagnostic (stderr,
+/// never the wire).
+pub fn problem_response(err: &Btcr2Error, diagnostic: Option<String>) -> Response {
     Response {
-        status,
+        status: status_for(err.code()),
         headers: vec![("Content-Type", RESOLUTION_RESULT.to_string())],
-        body: serde_json::to_vec(&error_body(&details)).expect("a JSON value serialises"),
+        body: serde_json::to_vec(&error_body(&err.problem_details()))
+            .expect("a JSON value serialises"),
         diagnostic,
     }
 }
 
-/// The RFC 9457 object for an `INTERNAL_ERROR` whose detail is `category`.
-pub(crate) fn internal(category: &str) -> Value {
-    Problem::InternalError(category.to_string())
-        .details()
-        .expect("InternalError carries details")
+/// An `INTERNAL_ERROR` whose detail is `category` only — never a URL, a
+/// response body or an error chain — and which has no source.
+pub(crate) fn internal(category: &str) -> Btcr2Error {
+    Btcr2Error::internal_error(category)
 }
 
-/// Map a facade error to its RFC 9457 object and, for a 500 or a 503, the
-/// full operator-facing chain (for a 503 it names the limit that was hit).
-/// Spec-shaped core errors already carry problem details and pick their own
+/// Map a facade error to the coded error the response reports and, for a
+/// 500 or a 503, the full operator-facing chain (for a 503 it names the
+/// limit that was hit). A core error is reported as itself and picks its own
 /// status through [`status_for`] (a `NotFound` raised at genesis retrieval
-/// arrives wrapped in `Core`, one raised while stepping the resolver as the
-/// core's `Btcr2Error`, and both delegate to it). A core `INTERNAL_ERROR`,
-/// such as a driver precondition the resolver refused, answers with the
-/// fixed category instead of its own detail, which names the driver's
-/// internals; that detail stays in the diagnostic. Everything else is
-/// categorised without leaking what the backend said.
-pub fn map_client_error(err: did_btcr2_client::Error) -> (Value, Option<String>) {
+/// and one raised while stepping the resolver both arrive as the core's
+/// error). A core `INTERNAL_ERROR`, such as a driver precondition the
+/// resolver refused, answers with the fixed category instead of its own
+/// detail, which names the driver's internals; that detail stays in the
+/// diagnostic. Everything else is categorised without leaking what the
+/// backend said.
+pub fn map_client_error(err: did_btcr2_client::Error) -> (Btcr2Error, Option<String>) {
     use did_btcr2_client::{Error, TransportError};
     use error_iter::ErrorIter as _;
 
@@ -150,82 +94,93 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Value, Option<String>)
         }
         s
     };
-    // The core's errors (and an invalid DID) map through the client's own
-    // problem details; the arms below cover the facade failures it leaves out.
-    // An INTERNAL_ERROR from the core keeps its type but not its detail: the
-    // body says only that the resolver failed, as for every internal fault.
-    let details = err
-        .details()
-        .map(|details| {
-            if details["type"] == ErrorCode::InternalError.type_uri() {
-                internal("the resolver failed internally")
-            } else {
-                details
-            }
-        })
-        .or_else(|| match &err {
-            Error::NoDefaultEndpoint(network) => Problem::FeatureNotSupported(format!(
-                "no Esplora endpoint is configured for network `{network}`; DIDs on this network cannot be resolved by this server"
-            ))
-            .details(),
-            Error::Transport(TransportError::Http(_) | TransportError::Io(_)) => {
-                Some(internal("the Bitcoin backend could not be reached"))
-            }
-            Error::Transport(TransportError::Status { .. }) => {
-                Some(internal("the Bitcoin backend returned an error response"))
-            }
-            Error::Transport(TransportError::Malformed(_)) | Error::Json(_) => {
-                Some(internal("the Bitcoin backend returned a malformed response"))
-            }
-            // The remaining variants (network selection, funding, signing) are
-            // not resolution outcomes; a `_` arm also keeps this compiling as the
-            // facade grows.
-            _ => None,
-        })
-        .unwrap_or_else(|| internal("the resolver failed internally"));
-    let diagnostic = matches!(
-        status_for(details["type"].as_str().unwrap_or("")),
-        500 | 503
-    )
-    .then_some(chain);
-    (details, diagnostic)
+    let mapped = match err {
+        // An INTERNAL_ERROR from the core keeps its code but not its detail:
+        // the body says only that the resolver failed, as for every internal
+        // fault.
+        Error::Btcr2(core) if core.code() == ErrorCode::InternalError => {
+            internal("the resolver failed internally")
+        }
+        Error::Btcr2(core) => core,
+        Error::NoDefaultEndpoint(network) => Btcr2Error::feature_not_supported(format!(
+            "no Esplora endpoint is configured for network `{network}`; DIDs on this network cannot be resolved by this server"
+        )),
+        Error::Transport(TransportError::Http(_) | TransportError::Io(_)) => {
+            internal("the Bitcoin backend could not be reached")
+        }
+        Error::Transport(TransportError::Status { .. }) => {
+            internal("the Bitcoin backend returned an error response")
+        }
+        Error::Transport(TransportError::Malformed(_)) | Error::Json(_) => {
+            internal("the Bitcoin backend returned a malformed response")
+        }
+        // The remaining variants (network selection, funding, signing) are
+        // not resolution outcomes; a `_` arm also keeps this compiling as the
+        // facade grows.
+        _ => internal("the resolver failed internally"),
+    };
+    let diagnostic = matches!(status_for(mapped.code()), 500 | 503).then_some(chain);
+    (mapped, diagnostic)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use did_btcr2::error::Btcr2Error;
 
+    /// Every code's status, as a literal: the DID Resolution table, a
+    /// did:btcr2 code at the status of the code it refines, 503 for this
+    /// service's resource limits and 500 for every other code. Every code in
+    /// `ErrorCode::ALL` has exactly one row.
     #[test]
     fn status_table_rows() {
-        let rows: &[(&str, u16)] = &[
-            ("https://www.w3.org/ns/did#INVALID_DID", 400),
-            ("https://www.w3.org/ns/did#INVALID_DID_URL", 400),
-            ("https://www.w3.org/ns/did#INVALID_OPTIONS", 400),
-            ("https://www.w3.org/ns/did#NOT_FOUND", 404),
-            (
-                "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED",
-                406,
-            ),
-            ("https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED", 501),
-            ("https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED", 501),
-            ("https://www.w3.org/ns/did#INVALID_DID_DOCUMENT", 500),
-            ("https://www.w3.org/ns/did#INTERNAL_ERROR", 500),
-            ("https://btcr2.dev/context/v1#MISSING_UPDATE_DATA", 404),
-            ("https://btcr2.dev/context/v1#INVALID_SIGNAL_DATA", 400),
-            ("https://btcr2.dev/context/v1#INVALID_DID_UPDATE", 500),
-            ("https://btcr2.dev/context/v1#LATE_PUBLISHING", 500),
-            ("https://www.w3.org/ns/did#MISSING_UPDATE_DATA", 500),
-            ("https://btcr2.dev/context/v1#INVALID_UPDATE_PROOF", 500),
-            ("https://btcr2.dev/context/v1#INVALID_DID", 500),
-            ("https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED", 503),
-            ("https://www.w3.org/ns/did#RESOURCE_LIMIT_EXCEEDED", 500),
-            ("https://www.w3.org/ns/did#invalid_did", 500),
-            ("", 500),
-            ("not a uri", 500),
+        let rows: &[(ErrorCode, u16)] = &[
+            (ErrorCode::InvalidDid, 400),
+            (ErrorCode::InvalidDidUrl, 400),
+            (ErrorCode::InvalidDidDocument, 500),
+            (ErrorCode::InvalidOptions, 400),
+            (ErrorCode::NotFound, 404),
+            (ErrorCode::MethodNotSupported, 501),
+            (ErrorCode::FeatureNotSupported, 501),
+            (ErrorCode::RepresentationNotSupported, 406),
+            (ErrorCode::InternalError, 500),
+            (ErrorCode::InvalidSidecarData, 500),
+            (ErrorCode::LatePublishing, 500),
+            (ErrorCode::MissingUpdateData, 404),
+            (ErrorCode::InvalidUpdateProof, 500),
+            (ErrorCode::InvalidDidUpdate, 500),
+            (ErrorCode::ProofVerificationError, 500),
+            (ErrorCode::ProofTransformationError, 500),
+            (ErrorCode::ProofGenerationError, 500),
+            (ErrorCode::UnsupportedBeacon, 500),
+            (ErrorCode::ResourceLimitExceeded, 503),
+            (ErrorCode::InvalidSignalData, 400),
         ];
-        for (uri, status) in rows {
-            assert_eq!(status_for(uri), *status, "{uri}");
+        for (code, status) in rows {
+            assert_eq!(status_for(*code), *status, "{code:?}");
+        }
+        for code in ErrorCode::ALL {
+            assert_eq!(
+                rows.iter().filter(|(c, _)| c == code).count(),
+                1,
+                "{code:?} has exactly one row"
+            );
+        }
+        assert_eq!(rows.len(), ErrorCode::ALL.len());
+    }
+
+    /// A did:btcr2 code that refines a DID Resolution code answers that
+    /// code's status, whatever it is.
+    #[test]
+    fn a_refining_code_answers_the_status_of_the_code_it_refines() {
+        let refining: Vec<ErrorCode> = ErrorCode::ALL
+            .iter()
+            .copied()
+            .filter(|code| code.refines().is_some())
+            .collect();
+        assert_eq!(refining.len(), 4, "{refining:?}");
+        for code in refining {
+            let parent = code.refines().expect("filtered on a refinement");
+            assert_eq!(status_for(code), status_for(parent), "{code:?}");
         }
     }
 
@@ -233,19 +188,20 @@ mod tests {
     /// diagnostic, so the log shows which limit was hit; a 501 carries none.
     #[test]
     fn resource_limit_errors_are_503_with_a_diagnostic() {
-        let err = did_btcr2_client::Error::Btcr2(Btcr2Error::resource_limit_exceeded(
-            "the document declares 33 beacons; this resolver scans at most 32",
-        ));
-        let (details, diagnostic) = map_client_error(err);
+        let message = "the document declares 33 beacons; this resolver scans at most 32";
+        let err = did_btcr2_client::Error::Btcr2(Btcr2Error::resource_limit_exceeded(message));
+        let (mapped, diagnostic) = map_client_error(err);
+        assert_eq!(mapped.code(), ErrorCode::ResourceLimitExceeded);
         assert_eq!(
-            details["type"],
-            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+            mapped.detail(),
+            message,
+            "a 503 keeps the core's own detail"
         );
-        assert_eq!(status_for(details["type"].as_str().unwrap()), 503);
+        assert_eq!(status_for(mapped.code()), 503);
         let diagnostic = diagnostic.expect("a 503 keeps the operator diagnostic");
         assert!(diagnostic.contains("33 beacons"), "{diagnostic}");
 
-        let response = problem_response(details, Some(diagnostic));
+        let response = problem_response(&mapped, Some(diagnostic));
         assert_eq!(response.status, 503);
         assert!(
             response
@@ -256,46 +212,142 @@ mod tests {
             response.headers
         );
 
-        let (details, diagnostic) =
+        let (mapped, diagnostic) =
             map_client_error(did_btcr2_client::Error::NoDefaultEndpoint("regtest"));
-        assert_eq!(status_for(details["type"].as_str().unwrap()), 501);
+        assert_eq!(mapped.code(), ErrorCode::FeatureNotSupported);
+        assert_eq!(status_for(mapped.code()), 501);
         assert_eq!(diagnostic, None);
     }
 
+    /// A core `INTERNAL_ERROR` (here a driver precondition the resolver
+    /// refused) answers only the fixed category: its own detail and its
+    /// cause, which name the driver's internals, go to the operator
+    /// diagnostic and never to the body.
     #[test]
-    fn binding_problem_details_shape() {
-        let rows: [(Problem, &str, &str); 3] = [
+    fn a_core_internal_error_answers_only_the_category() {
+        let err = did_btcr2_client::Error::Btcr2(Btcr2Error::from(
+            did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qsecretaddress".to_string(),
+            },
+        ));
+        let (mapped, diagnostic) = map_client_error(err);
+        assert_eq!(mapped.code(), ErrorCode::InternalError);
+        assert_eq!(mapped.detail(), "the resolver failed internally");
+        assert!(std::error::Error::source(&mapped).is_none(), "{mapped:?}");
+        assert_eq!(
+            mapped.problem_details()["detail"],
+            "the resolver failed internally"
+        );
+        let diagnostic = diagnostic.expect("a 500 keeps the operator diagnostic");
+        assert!(diagnostic.contains("request protocol"), "{diagnostic}");
+        assert!(diagnostic.contains("bc1qsecretaddress"), "{diagnostic}");
+
+        let response = problem_response(&mapped, Some(diagnostic));
+        assert_eq!(response.status, 500);
+        let body = String::from_utf8(response.body).expect("UTF-8");
+        assert!(!body.contains("bc1qsecretaddress"), "{body}");
+        assert!(!body.contains("request protocol"), "{body}");
+    }
+
+    /// A core error that is not internal is reported as itself, cause chain
+    /// included in its wire detail; a 4xx carries no diagnostic.
+    #[test]
+    fn a_core_error_is_reported_as_itself() {
+        let parse = "did:btcr2:notbech32"
+            .parse::<did_btcr2::identifier::Did>()
+            .expect_err("not a DID");
+        let expected = parse.problem_details();
+        let (mapped, diagnostic) = map_client_error(did_btcr2_client::Error::Btcr2(parse));
+        assert_eq!(mapped.code(), ErrorCode::InvalidDid);
+        assert_eq!(mapped.problem_details(), expected);
+        assert!(
+            expected["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("the DID is malformed: ")),
+            "{expected}"
+        );
+        assert_eq!(diagnostic, None);
+    }
+
+    /// The backend's failures, and a facade failure that is not a resolution
+    /// outcome, answer a fixed category with no source; what the backend
+    /// said goes to the diagnostic only.
+    #[test]
+    fn backend_failures_answer_a_fixed_category() {
+        use did_btcr2_client::{Error, TransportError};
+        let rows = [
             (
-                Problem::FeatureNotSupported("x".into()),
+                Error::Transport(TransportError::Io(std::io::Error::other(
+                    "connect ECONNREFUSED secret-host",
+                ))),
+                "the Bitcoin backend could not be reached",
+            ),
+            (
+                Error::Transport(TransportError::Status {
+                    status: 502,
+                    body: "secret-host upstream".to_string(),
+                }),
+                "the Bitcoin backend returned an error response",
+            ),
+            (
+                Error::Transport(TransportError::Malformed("secret-host value".to_string())),
+                "the Bitcoin backend returned a malformed response",
+            ),
+            (
+                Error::Json(serde_json::from_str::<Value>("secret-host").expect_err("not JSON")),
+                "the Bitcoin backend returned a malformed response",
+            ),
+            (
+                Error::UnknownNetwork("secret-host".to_string()),
+                "the resolver failed internally",
+            ),
+        ];
+        for (err, category) in rows {
+            let said = err.to_string();
+            let (mapped, diagnostic) = map_client_error(err);
+            assert_eq!(mapped.code(), ErrorCode::InternalError, "{category}");
+            assert_eq!(mapped.detail(), category);
+            assert!(std::error::Error::source(&mapped).is_none(), "{mapped:?}");
+            let body = String::from_utf8(problem_response(&mapped, None).body).expect("UTF-8");
+            assert!(!body.contains("secret-host"), "{body}");
+            assert!(
+                diagnostic.is_some_and(|d| d.starts_with(&said)),
+                "{category}: the diagnostic is the failure's chain"
+            );
+        }
+    }
+
+    /// The errors the binding builds itself render the DID Resolution `type`
+    /// and `title`, byte for byte, with the detail written here, and carry no
+    /// source.
+    #[test]
+    fn binding_built_errors_render_their_type_and_title() {
+        let rows: [(Btcr2Error, &str, &str); 3] = [
+            (
+                Btcr2Error::feature_not_supported("x"),
                 "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED",
                 "A requested feature is not supported by this resolver",
             ),
             (
-                Problem::RepresentationNotSupported("x".into()),
+                Btcr2Error::representation_not_supported("x"),
                 "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED",
                 "The requested DID document representation is not supported",
             ),
             (
-                Problem::InternalError("x".into()),
+                internal("x"),
                 "https://www.w3.org/ns/did#INTERNAL_ERROR",
                 "An internal error occurred during DID Resolution",
             ),
         ];
-        for (problem, type_uri, title) in rows {
-            let details = problem.details().expect("binding problems carry details");
+        for (err, type_uri, title) in rows {
             assert_eq!(
-                details,
+                err.problem_details(),
                 json!({ "type": type_uri, "title": title, "detail": "x" }),
-                "{problem:?}"
+                "{err:?}"
             );
-            assert_eq!(problem.title(), title);
-            assert_eq!(problem.type_uri(), type_uri);
-            assert_eq!(problem.to_string(), format!("{title}: x"));
+            assert!(std::error::Error::source(&err).is_none(), "{err:?}");
+            assert_eq!(err.to_string(), "x");
         }
-        assert_eq!(
-            Problem::FeatureNotSupported("x".into()).to_string(),
-            "A requested feature is not supported by this resolver: x"
-        );
     }
 
     #[test]
@@ -316,25 +368,38 @@ mod tests {
     }
 
     #[test]
-    fn problem_response_takes_status_from_type() {
-        let details = Btcr2Error::not_found("g")
-            .details()
-            .expect("core errors carry details");
-        let response = problem_response(details.clone(), None);
+    fn problem_response_takes_status_from_the_code() {
+        let err = Btcr2Error::not_found("g");
+        let response = problem_response(&err, None);
         assert_eq!(
             response,
             Response {
                 status: 404,
                 headers: vec![("Content-Type", "application/did-resolution".to_string())],
-                body: serde_json::to_vec(&error_body(&details)).unwrap(),
+                body: serde_json::to_vec(&error_body(&err.problem_details())).unwrap(),
                 diagnostic: None,
             }
         );
 
-        let details = Problem::InternalError("the Bitcoin backend could not be reached".into())
-            .details()
-            .unwrap();
-        let response = problem_response(details, Some("chain: connect ECONNREFUSED".into()));
+        // A refining code answers through its refinement; its own `type`
+        // stays in the body.
+        let missing = Btcr2Error::missing_update_data([0u8; 32].into());
+        let response = problem_response(&missing, None);
+        assert_eq!(response.status, 404);
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            body["didResolutionMetadata"]["error"]["type"],
+            "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA"
+        );
+        assert_eq!(
+            problem_response(&Btcr2Error::invalid_did_update("u"), None).status,
+            500
+        );
+
+        let response = problem_response(
+            &internal("the Bitcoin backend could not be reached"),
+            Some("chain: connect ECONNREFUSED".into()),
+        );
         assert_eq!(response.status, 500);
         assert_eq!(
             response.headers,
@@ -350,9 +415,6 @@ mod tests {
             body.contains("the Bitcoin backend could not be reached"),
             "{body}"
         );
-
-        // A details object with no `type` is still a 500, never a panic.
-        assert_eq!(problem_response(json!({}), None).status, 500);
     }
 
     #[test]
@@ -366,9 +428,6 @@ mod tests {
         );
         assert!(conformance.contains("RESOURCE_LIMIT_EXCEEDED"));
         assert!(conformance.contains("503"));
-        assert_eq!(
-            status_for("https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"),
-            503
-        );
+        assert_eq!(status_for(ErrorCode::ResourceLimitExceeded), 503);
     }
 }

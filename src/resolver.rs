@@ -5497,8 +5497,6 @@ mod tests {
     /// mutually exclusive).
     #[test]
     fn version_id_and_version_time_together_are_invalid_options() {
-        use crate::error::ProblemDetails as _;
-
         let (_did, initial) = chain_initial_document();
         let err = Resolver::new(
             initial.clone(),
@@ -5516,8 +5514,7 @@ mod tests {
             "the detail names both options: {detail}"
         );
         assert_eq!(
-            err.details()
-                .expect("InvalidOptions yields problem details")["type"],
+            err.problem_details()["type"],
             "https://www.w3.org/ns/did#INVALID_OPTIONS"
         );
 
@@ -7163,8 +7160,6 @@ mod tests {
     /// provided).
     #[test]
     fn version_id_beyond_the_history_is_not_found() {
-        use crate::error::ProblemDetails as _;
-
         let (initial, update1, update2) = chained_two_updates();
         let make = |version_id: u64| {
             let tx_v2 = confirmed_signal_tx(
@@ -7206,7 +7201,7 @@ mod tests {
             "the detail names the requested and the reached version: {detail}"
         );
         assert_eq!(
-            spec.details().expect("NotFound yields problem details")["type"],
+            spec.problem_details()["type"],
             "https://www.w3.org/ns/did#NOT_FOUND"
         );
     }
