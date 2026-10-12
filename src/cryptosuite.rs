@@ -309,6 +309,7 @@ fn multibase_decode(proof_value: &ProofValue) -> Result<Signature, Btcr2Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorCode;
 
     // Construct a deterministic PublicKey for tests where the signature path
     // is never reached (the context-binding check fires first, before
@@ -457,7 +458,7 @@ mod tests {
     #[test]
     fn create_proof_rejects_non_string_context_entry() {
         // A non-string `@context` entry (here a number) is a malformed
-        // update payload and must produce a typed `Btcr2Error::InvalidDidUpdate`
+        // update payload and must produce a typed `ErrorCode::InvalidDidUpdate`
         // at proof construction — NOT be silently dropped (the old
         // `flat_map(as_str)` vanished it, so the signed proof config could diverge
         // from the update's declared context).
@@ -473,7 +474,8 @@ mod tests {
             .create_proof(&update, proof_inner(), &test_secret_key())
             .expect_err("a non-string @context entry must be rejected");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => {
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
                 assert!(
                     msg.contains("@context"),
                     "message should name @context, got: {msg}"
@@ -524,7 +526,8 @@ mod tests {
             .verify_proof(dummy_public_key(), &update)
             .expect_err("prefix-context forgery must be rejected");
         match err {
-            Btcr2Error::InvalidUpdateProof(msg) => {
+            e if e.code() == ErrorCode::InvalidUpdateProof => {
+                let msg = e.detail();
                 assert!(
                     msg.contains("length"),
                     "expected length-mismatch message, got: {msg}"
@@ -562,10 +565,13 @@ mod tests {
         let err_base64 = multibase_decode(&ProofValue(base64url))
             .expect_err("non-base58-btc multibase must be rejected");
         match err_base64 {
-            Btcr2Error::ProofVerification(msg) => assert!(
-                msg.contains("base58-btc"),
-                "expected base58-btc requirement message, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::ProofVerificationError => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("base58-btc"),
+                    "expected base58-btc requirement message, got: {msg}"
+                )
+            }
             other => panic!("expected ProofVerification, got {other:?}"),
         }
     }
@@ -587,10 +593,13 @@ mod tests {
             .verify_proof(dummy_public_key(), &update)
             .expect_err("non-base58-btc proofValue must be rejected");
         match err {
-            Btcr2Error::ProofVerification(msg) => assert!(
-                msg.contains("base58-btc"),
-                "expected base58-btc requirement message, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::ProofVerificationError => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("base58-btc"),
+                    "expected base58-btc requirement message, got: {msg}"
+                )
+            }
             other => panic!("expected ProofVerification, got {other:?}"),
         }
     }
@@ -612,7 +621,7 @@ mod tests {
         let err = suite
             .verify_proof(dummy_public_key(), &update)
             .expect_err("proof with @context but update without must be rejected");
-        assert!(matches!(err, Btcr2Error::InvalidUpdateProof(_)));
+        assert_eq!(err.code(), ErrorCode::InvalidUpdateProof, "{err:?}");
     }
 
     // The BIP340 sign/verify core. `bip340_sign`/`bip340_verify` are
@@ -640,7 +649,7 @@ mod tests {
         // — so this is a VERIFY rejection, not a parse rejection.
         //
         // NOTE (deviation from plan): bip340_verify returns the CONCRETE variant
-        // Btcr2Error::InvalidUpdateProof on verify failure (cryptosuite.rs:228),
+        // ErrorCode::InvalidUpdateProof on verify failure (cryptosuite.rs:228),
         // not ProofVerification as the plan text stated. The behavior (rejection)
         // is what matters; we assert the variant the code actually returns.
         let sk = test_secret_key();
@@ -657,7 +666,7 @@ mod tests {
         let err = bip340_verify(msg, bad, &xonly)
             .expect_err("a flipped signature byte must fail verification");
         match err {
-            Btcr2Error::InvalidUpdateProof(_) => {}
+            e if e.code() == ErrorCode::InvalidUpdateProof => {}
             other => panic!("expected InvalidUpdateProof, got {other:?}"),
         }
     }
@@ -681,7 +690,7 @@ mod tests {
         let err = multibase_decode(&ProofValue(base58))
             .expect_err("a non-64-byte base58-btc body must be rejected");
         match err {
-            Btcr2Error::ProofVerification(_) => {}
+            e if e.code() == ErrorCode::ProofVerificationError => {}
             other => panic!("expected ProofVerification, got {other:?}"),
         }
     }
@@ -948,8 +957,9 @@ mod tests {
         let err = CryptoSuite
             .data_integrity_verify_proof(key, &tampered, &ProofPurpose::CapabilityInvocation)
             .expect_err("a proofValue with one flipped byte must not verify");
-        assert!(
-            matches!(err, Btcr2Error::InvalidUpdateProof(_)),
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidUpdateProof,
             "{ctx}: a flipped signature byte must fail the BIP340 check itself, not an earlier \
              structural check, got {err:?}"
         );
@@ -1088,7 +1098,7 @@ mod tests {
             .proof_verify(hash, flipped, key)
             .expect_err("a flipped signature byte must fail verification");
         match err {
-            Btcr2Error::InvalidUpdateProof(_) => {}
+            e if e.code() == ErrorCode::InvalidUpdateProof => {}
             other => panic!("expected InvalidUpdateProof, got {other:?}"),
         }
 
@@ -1101,7 +1111,7 @@ mod tests {
             .proof_verify(hash, sig, key)
             .expect_err("a changed document must fail verification");
         match err {
-            Btcr2Error::InvalidUpdateProof(_) => {}
+            e if e.code() == ErrorCode::InvalidUpdateProof => {}
             other => panic!("expected InvalidUpdateProof, got {other:?}"),
         }
     }

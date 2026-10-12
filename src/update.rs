@@ -559,6 +559,7 @@ impl CanonicalHash for UnsecuredUpdate {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorCode;
     use crate::json_tools::JsonError;
 
     /// `confirm_duplicate` must NOT panic when the
@@ -571,7 +572,7 @@ mod tests {
     ///
     /// The first update in `sidecar-two-updates.json` carries
     /// `targetVersionId: 2` → index 0; an EMPTY `hash_history` makes `0 >= 0`, the
-    /// out-of-range path. Must return `Err(Btcr2Error::InvalidDidUpdate(_))`, never
+    /// out-of-range path. Must return an `ErrorCode::InvalidDidUpdate` error, never
     /// a panic and never `LatePublishingError` (which is only reachable once the
     /// index is in range).
     #[test]
@@ -590,11 +591,14 @@ mod tests {
             .expect_err("out-of-range index must error, not panic");
 
         match err {
-            Btcr2Error::InvalidDidUpdate(message) => assert_eq!(
-                message,
-                "targetVersionId is 2, but the update hash history holds 0 entries, so it has \
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let message = e.detail();
+                assert_eq!(
+                    message,
+                    "targetVersionId is 2, but the update hash history holds 0 entries, so it has \
                  no update_hash_history[targetVersionId - 2] to compare with"
-            ),
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -617,11 +621,9 @@ mod tests {
         let err = update
             .confirm_duplicate(&[])
             .expect_err("a targetVersionId below 2 is refused");
-        let Btcr2Error::InvalidDidUpdate(message) = err else {
-            panic!("expected InvalidDidUpdate, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert_eq!(
-            message,
+            err.detail(),
             "targetVersionId is 1, but an update's targetVersionId must be at least 2"
         );
     }
@@ -637,7 +639,7 @@ mod tests {
     /// `targetVersionId: 2` → index 0. A `hash_history` of length 1 whose single
     /// entry is a DIFFERENT hash makes `0` in range AND mismatching, driving the
     /// `historical_update_hash != update_hash` branch. Must return
-    /// `Err(Btcr2Error::LatePublishingError(_))`, distinct from the out-of-range
+    /// an `ErrorCode::LatePublishing` error, distinct from the out-of-range
     /// `InvalidDidUpdate` path asserted above.
     #[test]
     fn confirm_duplicate_in_range_mismatch_is_late_publishing() {
@@ -664,7 +666,7 @@ mod tests {
             "a conflicting update at the same version reports the late-publishing problem type"
         );
         match err {
-            Btcr2Error::LatePublishingError(_) => {}
+            e if e.code() == ErrorCode::LatePublishing => {}
             other => panic!("expected LatePublishingError, got {other:?}"),
         }
     }
@@ -767,10 +769,13 @@ mod tests {
                 .ensure_pinned_context()
                 .expect_err("a non-pinned update @context must be rejected");
             match err {
-                Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                    msg.contains("update @context") && !msg.contains("proof @context"),
-                    "{label}: message must name the update @context, got: {msg}"
-                ),
+                e if e.code() == ErrorCode::InvalidDidUpdate => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains("update @context") && !msg.contains("proof @context"),
+                        "{label}: message must name the update @context, got: {msg}"
+                    )
+                }
                 other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
             }
         }
@@ -782,10 +787,13 @@ mod tests {
             .ensure_pinned_context()
             .expect_err("a proof @context that is not the pinned array must be rejected");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("proof @context"),
-                "message must name the proof @context, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("proof @context"),
+                    "message must name the proof @context, got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
 
@@ -798,7 +806,7 @@ mod tests {
         let update = Update::from_json_value(json).expect("an update without @context parses");
         assert!(matches!(
             update.ensure_pinned_context(),
-            Err(Btcr2Error::InvalidDidUpdate(_))
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate
         ));
     }
 
