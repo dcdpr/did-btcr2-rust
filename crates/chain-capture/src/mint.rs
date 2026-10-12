@@ -341,9 +341,6 @@ pub enum MintError {
     /// The minted sidecar could not be hashed into the announcements to look for.
     Validate(#[from] validate::ValidateError),
 
-    /// A DID string could not be read back as an identifier.
-    Identifier(#[from] did_btcr2::identifier::Error),
-
     /// A funding, mining or confirmation step failed.
     Chain(#[from] ChainError),
 

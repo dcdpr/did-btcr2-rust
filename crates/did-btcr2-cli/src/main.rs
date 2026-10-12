@@ -147,8 +147,10 @@ enum CliRunError {
     /// Argument parsing error.
     Cli(#[from] CliError),
 
-    /// Invalid DID identifier.
-    DidParse(#[from] did_btcr2::identifier::Error),
+    /// Invalid DID identifier: `INVALID_DID`, or `METHOD_NOT_SUPPORTED` for
+    /// another method. Built explicitly where a DID is parsed, with no
+    /// `From`, so no other core error can be reported as a DID parse.
+    DidParse(#[source] did_btcr2::error::Btcr2Error),
 
     /// An error from the `did-btcr2-client` facade (resolve/update/deactivate:
     /// transport, funding, broadcast, or a core composition error).
@@ -687,7 +689,7 @@ fn run_resolve(
     sidecar: Option<PathBuf>,
     min_conf: Option<NonZeroU32>,
 ) -> Result<(), CliRunError> {
-    let did: did_btcr2::identifier::Did = did_str.parse()?;
+    let did: did_btcr2::identifier::Did = did_str.parse().map_err(CliRunError::DidParse)?;
     let opts = load_sidecar(sidecar, min_conf)?;
     let client = Client::for_did(&did, network, esplora_url, UreqTransport::new())?;
     let result = client.resolve(&did, opts)?;
@@ -711,11 +713,11 @@ fn create_and_print<T: BtcTransport>(
 ) -> Result<did_btcr2::identifier::Did, CliRunError> {
     let doc = client.create(public_key, network)?;
     let id = doc.as_ref()["id"].as_str().ok_or_else(|| {
-        CliRunError::DidParse(did_btcr2::identifier::Error::InvalidDidFormat(
-            "genesis document has no string \"id\" field".to_string(),
+        CliRunError::DidParse(did_btcr2::error::Btcr2Error::invalid_did(
+            "genesis document has no string \"id\" field",
         ))
     })?;
-    let did: did_btcr2::identifier::Did = id.parse()?;
+    let did: did_btcr2::identifier::Did = id.parse().map_err(CliRunError::DidParse)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{id}").map_err(CliRunError::StdoutClosed)?;
     writeln!(stdout, "{}", stdout_json(doc.as_ref())?).map_err(CliRunError::StdoutClosed)?;
@@ -945,7 +947,7 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
     let update_sk = did_btcr2::key::SecretKey::try_from(loaded_update_sk.secret_bytes())
         .expect("bytes from a valid secp256k1::SecretKey are a valid secret key");
 
-    let did: did_btcr2::identifier::Did = d.did.parse()?;
+    let did: did_btcr2::identifier::Did = d.did.parse().map_err(CliRunError::DidParse)?;
     let vm_id = d
         .vm_id
         .unwrap_or_else(|| format!("{}#initialKey", did.encode()));

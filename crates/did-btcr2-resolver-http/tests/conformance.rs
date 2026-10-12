@@ -631,6 +631,26 @@ fn invalid_did_maps_to_400() {
     }
 }
 
+/// The handler's own DID parse: a malformed DID is 400 `INVALID_DID` whose
+/// detail names the parse failure after its own detail; a DID of another
+/// method is 501 `METHOD_NOT_SUPPORTED` whose detail is the bare method name.
+#[test]
+fn a_did_that_does_not_parse_answers_its_one_code() {
+    let resp = handle(&full(&resolve_path("did:btcr2:notbech32")), &Untouchable);
+    assert_eq!(resp.status, 400);
+    assert_error_result(&resp, INVALID_DID);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.starts_with("the DID is malformed: ") && detail.contains("Bech32"),
+        "{detail}"
+    );
+
+    let resp = handle(&full(&resolve_path("did:example:abc")), &Untouchable);
+    assert_eq!(resp.status, 501);
+    assert_error_result(&resp, METHOD_NOT_SUPPORTED);
+    assert_eq!(error_detail(&resp), "example");
+}
+
 /// 10-bindings.js:213 "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501".
 #[test]
 fn method_not_supported_maps_to_501() {
@@ -1293,26 +1313,26 @@ fn error_and_410_responses_carry_did_resolution_content_type() {
     }
 }
 
-/// An identifier error surfacing from the facade (`Error::Identifier`) is
-/// bridged into the resolution vocabulary exactly as the handler's own DID
-/// parse is: an unsupported method is 501 `METHOD_NOT_SUPPORTED`, any other
-/// parse failure is 400 `INVALID_DID`.
+/// A DID parse failure surfacing from the facade (the core's `Btcr2Error`
+/// in `Error::Btcr2`) answers exactly as the handler's own DID parse does:
+/// an unsupported method is 501 `METHOD_NOT_SUPPORTED`, any other parse
+/// failure is 400 `INVALID_DID`.
 #[test]
 fn facade_identifier_errors_bridge_to_the_resolution_vocabulary() {
-    use did_btcr2::identifier::Error as IdError;
+    use did_btcr2::identifier::Did;
     use did_btcr2_client::Error;
     let rows: [(&str, u16, &str, Scripted); 2] = [
         (
-            "MethodNotSupported",
+            "another method",
             501,
             METHOD_NOT_SUPPORTED,
-            failing(|| Error::Identifier(IdError::MethodNotSupported("other".into()))),
+            failing(|| Error::Btcr2("did:other:x".parse::<Did>().expect_err("another method"))),
         ),
         (
-            "InvalidDidFormat",
+            "malformed",
             400,
             INVALID_DID,
-            failing(|| Error::Identifier(IdError::InvalidDidFormat("bad".into()))),
+            failing(|| Error::Btcr2("did:btcr2:bad".parse::<Did>().expect_err("not Bech32m"))),
         ),
     ];
     for (name, status, kind, resolver) in rows {
