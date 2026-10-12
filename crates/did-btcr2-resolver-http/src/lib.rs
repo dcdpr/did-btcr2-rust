@@ -164,6 +164,12 @@ pub struct Response {
     pub diagnostic: Option<String>,
 }
 
+/// A DID path segment that does not percent-decode is `INVALID_DID`, the
+/// decoder's refusal kept as its source.
+fn undecodable_did(err: DecodeError) -> Btcr2Error {
+    Btcr2Error::invalid_did("the DID path segment is not valid percent-encoding").with_source(err)
+}
+
 /// Serve one request. Pure: no I/O, no clock, no logging — the shell owns
 /// those. Steps, in order: route (the liveness route answers here, for GET
 /// and HEAD), method (`GET` or `POST`; a `POST` with a non-JSON
@@ -264,14 +270,8 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         // exists for it.
         return Err(plain(415, vec![]));
     }
-    let decoded = percent_decode(encoded_did).map_err(|e| {
-        problem_response(
-            &Btcr2Error::invalid_did(format!(
-                "the DID path segment is not valid percent-encoding: {e}"
-            )),
-            None,
-        )
-    })?;
+    let decoded =
+        percent_decode(encoded_did).map_err(|e| problem_response(&undecodable_did(e), None))?;
     if decoded.is_empty() {
         return Err(problem_response(
             &Btcr2Error::invalid_did("the DID path segment is empty"),
@@ -1254,6 +1254,43 @@ mod tests {
     }
 
     const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
+
+    /// A DID path segment that does not percent-decode is `INVALID_DID` with
+    /// the decoder's refusal as the source; the wire detail names it once,
+    /// after the own detail.
+    #[test]
+    fn undecodable_did_keeps_its_cause() {
+        for cause in [
+            DecodeError::Truncated,
+            DecodeError::NotHex,
+            DecodeError::Utf8,
+        ] {
+            let err = undecodable_did(cause);
+            assert_eq!(
+                err.code(),
+                did_btcr2::error::ErrorCode::InvalidDid,
+                "{err:?}"
+            );
+            let source = std::error::Error::source(&err)
+                .and_then(|e| e.downcast_ref::<DecodeError>())
+                .unwrap_or_else(|| panic!("the decoder's refusal is the source: {err:?}"));
+            assert_eq!(source, &cause);
+            assert!(!err.to_string().contains(&cause.to_string()), "{err}");
+            assert_eq!(
+                err.problem_details()["detail"],
+                format!("the DID path segment is not valid percent-encoding: {cause}")
+            );
+        }
+        let resp = handle(
+            &request("GET", "/1.0/identifiers/did%3G", None),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, 400);
+        assert_eq!(
+            error_detail(&resp),
+            "the DID path segment is not valid percent-encoding: non-hexadecimal percent-escape"
+        );
+    }
 
     /// The method check precedes everything but the route: any method other
     /// than GET or POST on the resolver path is a bodiless 405 naming both,

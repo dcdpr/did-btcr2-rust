@@ -531,9 +531,8 @@ impl Resolver {
                 // Step 10.2.7 - 10.2.8.
                 self.update_hash_history
                     .push(unsecured_update.hash().map_err(|e| {
-                        Btcr2Error::invalid_did_update(format!(
-                            "the unsigned update is not I-JSON: {e}"
-                        ))
+                        Btcr2Error::invalid_did_update("the unsigned update is not I-JSON")
+                            .with_source(e)
                     })?);
 
                 // Step 10.2.9.
@@ -902,9 +901,10 @@ impl<T> Resolver<T> {
             .body(())
             .map_err(|e| {
                 Btcr2Error::invalid_options(format!(
-                    "esplora_url `{}` does not form a request URI for `{path}`: {e}",
+                    "esplora_url `{}` does not form a request URI for `{path}`",
                     self.rpc_host
                 ))
+                .with_source(e)
             })
     }
 
@@ -980,7 +980,7 @@ fn confirmations(tip: u32, height: u32) -> u32 {
 /// expected; it is reported, not assumed away.
 fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, Btcr2Error> {
     document.hash().map_err(|e| {
-        Btcr2Error::invalid_did_document(format!("the DID document is not I-JSON: {e}"))
+        Btcr2Error::invalid_did_document("the DID document is not I-JSON").with_source(e)
     })
 }
 
@@ -999,7 +999,7 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
              has no default endpoint",
         ));
     };
-    esplora_base_url(url).map_err(|e| Btcr2Error::invalid_options(format!("esplora_url {e}")))
+    esplora_base_url(url).map_err(|e| Btcr2Error::invalid_options("esplora_url").with_source(e))
 }
 
 /// Why an Esplora base URL was refused by [`esplora_base_url`].
@@ -5447,10 +5447,10 @@ mod tests {
             )
             .expect_err("an unusable esplora_url must be rejected");
             assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
-            let detail = err.detail();
+            let detail = err.rendered_detail();
             assert!(
                 detail.contains(url) && detail.contains(names),
-                "`{url}`: the detail names the URL and the reason: {detail}"
+                "`{url}`: the wire detail names the URL and the reason: {detail}"
             );
         }
 
@@ -5486,6 +5486,37 @@ mod tests {
             },
         )
         .expect("an upper-case https scheme is accepted");
+    }
+
+    /// A refused `esplora_url` is `INVALID_OPTIONS` naming the option, with
+    /// the URL rule's refusal as the source: the wire detail is
+    /// `esplora_url: ` followed by the refusal, `Display` is the option name
+    /// alone.
+    #[test]
+    fn esplora_url_refusal_keeps_its_cause() {
+        let (_did, initial) = chain_initial_document();
+        let err = Resolver::new(
+            initial,
+            ResolutionOptions {
+                esplora_url: Some("ftp://esplora.test/api".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect_err("an ftp esplora_url must be rejected");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(err.detail(), "esplora_url");
+        assert_eq!(err.to_string(), "esplora_url");
+        let cause = crate::error::assert_keeps_cause::<EsploraUrlError>(&err);
+        assert_eq!(
+            cause,
+            &EsploraUrlError::Scheme {
+                url: "ftp://esplora.test/api".into()
+            }
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            "esplora_url: `ftp://esplora.test/api` must use the http or https scheme"
+        );
     }
 
     /// `versionId` and `versionTime` together are `INVALID_OPTIONS`, raised

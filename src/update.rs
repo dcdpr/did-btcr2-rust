@@ -273,7 +273,7 @@ impl Update {
     // Spec section 7.2.2.4
     pub(crate) fn confirm_duplicate(&self, hash_history: &[Sha256Hash]) -> Result<(), Btcr2Error> {
         let update_hash = UnsecuredUpdate::from(self).hash().map_err(|e| {
-            Btcr2Error::invalid_did_update(format!("the unsigned update is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update("the unsigned update is not I-JSON").with_source(e)
         })?;
         // target_version_id is u64; on 32-bit hosts a sufficiently long update
         // history would overflow usize. Legitimately fallible -> Result.

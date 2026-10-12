@@ -485,6 +485,32 @@ impl From<crate::identifier::Error> for Btcr2Error {
     }
 }
 
+/// Assert that `err` keeps a `C` as its direct cause, and return it: the
+/// cause is [`source()`](std::error::Error::source), the wire detail is the
+/// own detail followed by `": "` and the cause's chain, and `Display` does
+/// not repeat the cause's text.
+#[cfg(test)]
+pub(crate) fn assert_keeps_cause<C: std::error::Error + 'static>(err: &Btcr2Error) -> &C {
+    let cause = std::error::Error::source(err)
+        .and_then(|source| source.downcast_ref::<C>())
+        .unwrap_or_else(|| {
+            panic!(
+                "the source is not a {}: {err:?}",
+                std::any::type_name::<C>()
+            )
+        });
+    let rendered = err.rendered_detail();
+    assert!(
+        rendered.starts_with(&format!("{}: {cause}", err.detail())),
+        "the wire detail is the own detail, then the cause: {rendered}"
+    );
+    assert!(
+        !err.to_string().contains(&cause.to_string()),
+        "Display repeats its source: {err}"
+    );
+    cause
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
