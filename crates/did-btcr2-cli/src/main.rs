@@ -204,6 +204,12 @@ enum CliRunError {
     #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
     PatchRefused(did_btcr2::PatchShapeError),
 
+    /// `--change` was given for a DID whose network has no Bitcoin network (a
+    /// custom network), so the change address cannot be checked against it.
+    /// An input refusal: it carries no specification code.
+    #[error("--change cannot be checked: the DID's network {0:?} has no Bitcoin network")]
+    ChangeWithoutBitcoinNetwork(did_btcr2::identifier::Network),
+
     /// The `--sidecar` input holds an update announced for a later version
     /// than a fresh resolution returns: its announcement is not processed yet
     /// (unconfirmed, or below `--min-conf`). A DID controller MUST NOT
@@ -948,8 +954,7 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
         Some(addr) => {
             // The change output is spent on the DID's network, so the --change
             // address must match it (nothing downstream re-checks this).
-            let btc_network = esploda::bitcoin::Network::try_from(did.components().network())
-                .map_err(did_btcr2_client::Error::from)?;
+            let btc_network = change_network(did.components().network())?;
             Some(parse_change_address(&addr, btc_network)?)
         }
         None => None,
@@ -1214,6 +1219,16 @@ fn write_sidecar_atomic(out: &Path, sc: &SidecarData) -> Result<(), CliRunError>
     std::fs::write(&tmp, body.as_bytes())?;
     std::fs::rename(&tmp, out)?;
     Ok(())
+}
+
+/// The Bitcoin network a `--change` address is checked against: the DID's,
+/// refused when the DID's network is a custom one with no Bitcoin network.
+fn change_network(
+    network: did_btcr2::identifier::Network,
+) -> Result<esploda::bitcoin::Network, CliRunError> {
+    network
+        .bitcoin_network()
+        .ok_or(CliRunError::ChangeWithoutBitcoinNetwork(network))
 }
 
 /// Parse a `--change` address string into a Bitcoin address checked against the
@@ -4432,6 +4447,29 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = result.expect_err("a truncated patch is refused");
         assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+    }
+
+    /// A `--change` address is checked against the DID's Bitcoin network. A
+    /// custom network has none, which is an input refusal naming `--change`
+    /// with no specification code; the DID itself parsed.
+    #[test]
+    fn change_network_refuses_a_network_without_a_bitcoin_network() {
+        use did_btcr2::identifier::Network;
+        assert!(matches!(
+            change_network(Network::Signet),
+            Ok(esploda::bitcoin::Network::Signet)
+        ));
+        let err = change_network(Network::Custom(12)).expect_err("no Bitcoin network");
+        assert!(
+            matches!(
+                err,
+                CliRunError::ChangeWithoutBitcoinNetwork(Network::Custom(12))
+            ),
+            "{err:?}"
+        );
+        let printed = render_error(&err);
+        assert!(printed.contains("--change"), "{printed}");
+        assert!(!printed.contains("Code:"), "{printed}");
     }
 
     // ── an earlier announcement that is not processed yet ───────────────────

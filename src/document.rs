@@ -2073,14 +2073,10 @@ fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error
             "document is not JSON after replacing `{from}` with `{to}`: {e}"
         ))
     };
-    match crate::json::check_member_names(replaced.as_bytes()) {
-        Ok(()) => {}
-        Err(crate::json::MemberNameError::Duplicate { pointer }) => {
-            return Err(Btcr2Error::invalid_did_document(format!(
-                "the document repeats the member name at `{pointer}` after replacing `{from}` with `{to}`"
-            )));
-        }
-        Err(crate::json::MemberNameError::Syntax(e)) => return Err(not_json(e)),
+    if let Some(pointer) = crate::json::first_repeat(replaced.as_bytes()).map_err(not_json)? {
+        return Err(Btcr2Error::invalid_did_document(format!(
+            "the document repeats the member name at `{pointer}` after replacing `{from}` with `{to}`"
+        )));
     }
     serde_json::from_str(&replaced).map_err(not_json)
 }
@@ -2090,15 +2086,11 @@ fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error
 /// so the document hashed and the document read would differ (RFC 8785 §3.1,
 /// §5). Text that is not JSON keeps its parse error.
 fn document_value(json: &str) -> Result<Value, Error> {
-    match crate::json::check_member_names(json.as_bytes()) {
-        Ok(()) => {}
-        Err(crate::json::MemberNameError::Duplicate { pointer }) => {
-            return Err(Btcr2Error::invalid_did_document(format!(
-                "the document is not I-JSON: the member name at `{pointer}` is given more than once"
-            ))
-            .into());
-        }
-        Err(crate::json::MemberNameError::Syntax(e)) => return Err(Error::JsonParse(e)),
+    if let Some(pointer) = crate::json::first_repeat(json.as_bytes()).map_err(Error::JsonParse)? {
+        return Err(Btcr2Error::invalid_did_document(format!(
+            "the document is not I-JSON: the member name at `{pointer}` is given more than once"
+        ))
+        .into());
     }
     Ok(serde_json::from_str(json)?)
 }
@@ -2204,7 +2196,18 @@ fn generate_beacons(
     _resolution_options: &ResolutionOptions,
 ) -> Result<Vec<Beacon>, Error> {
     let secp = secp256k1::Secp256k1::verification_only();
-    let network = did.components().network().try_into()?;
+    // A custom network is a valid DID network, but this implementation knows
+    // no Bitcoin network to derive its beacon addresses on: neither the
+    // document nor the DID is at fault.
+    let network = did
+        .components()
+        .network()
+        .bitcoin_network()
+        .ok_or_else(|| {
+            Btcr2Error::internal_error(
+                "the DID's network has no Bitcoin network to derive beacon addresses on",
+            )
+        })?;
     // TODO: After the `bitcoin` crate is updated, we can remove this extra public key constructor.
     let public_key =
         esploda::bitcoin::PublicKey::new(did.public_key().ok_or(Error::MissingGenesisKey)?);
@@ -2816,7 +2819,7 @@ mod tests {
                 genesis_with(|g| {
                     g["service"][0]["serviceEndpoint"] = json!("bitcoin:notanaddress")
                 }),
-                &["Bitcoin Address Parse error", "checksum"],
+                &["invalid Bitcoin address", "checksum"],
             ),
             (
                 "a mainnet address on a regtest DID",
@@ -2825,7 +2828,7 @@ mod tests {
                         json!("bitcoin:1BoatSLRHtKNngkdXEeobR76b53LETtpyT")
                 }),
                 &[
-                    "Bitcoin Address Parse error",
+                    "invalid Bitcoin address",
                     "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
                     "regtest",
                 ],
@@ -4215,7 +4218,7 @@ mod tests {
                 .expect("beacon address string is a valid Bitcoin address")
                 .require_network(
                     network
-                        .try_into()
+                        .bitcoin_network()
                         .expect("DID network maps to a bitcoin network"),
                 );
             assert!(
@@ -4283,6 +4286,35 @@ mod tests {
 
         let vm_id = format!("{}#initialKey", did.encode());
         (did, vm_id, initial, document)
+    }
+
+    /// A key-based DID on a custom network is a valid DID, but this
+    /// implementation knows no Bitcoin network to derive its beacon addresses
+    /// on, so generating its initial document is an `INTERNAL_ERROR`, not an
+    /// invalid DID or document.
+    #[test]
+    fn a_key_based_did_without_a_bitcoin_network_is_an_internal_error() {
+        let secp = Secp256k1::new();
+        let public_key = source_secret_key().as_inner().public_key(&secp);
+        let did: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Custom(12),
+            IdType::from(public_key),
+        )
+        .expect("12 is a custom network")
+        .try_into()
+        .expect("a key-based DID on a custom network encodes");
+        assert_eq!(did.components().network(), Network::Custom(12));
+
+        let result = InitialDocument::from_did(&did, &ResolutionOptions::default());
+        let Err(Error::Btcr2Error(e)) = result else {
+            panic!("expected a spec error, got {result:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::InternalError, "{e:?}");
+        assert_eq!(
+            e.detail(),
+            "the DID's network has no Bitcoin network to derive beacon addresses on"
+        );
     }
 
     /// A benign patch that keeps the document conformant and does not touch
