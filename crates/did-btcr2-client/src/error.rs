@@ -85,7 +85,7 @@ pub enum Error {
     /// from: not an absolute http or https URI, or carrying a query string, a
     /// fragment or user information. An operator configuration fault, not a
     /// resolution outcome, so it carries no specification code.
-    #[error("invalid Esplora base URL: {0}")]
+    #[error("invalid Esplora base URL")]
     InvalidEsploraUrl(#[from] did_btcr2::resolver::EsploraUrlError),
 
     /// `--network` named a chain other than the one the DID is anchored to.
@@ -346,6 +346,35 @@ mod tests {
         };
         assert_eq!(unsupported.spec_code(), None);
         assert_eq!(Error::NoBeacon.spec_code(), None);
+    }
+
+    /// An unusable Esplora base URL displays its own message only; the
+    /// reason the core refused the URL is the source, so a chain printer
+    /// shows it once.
+    #[test]
+    fn cause_is_printed_once() {
+        use std::error::Error as _;
+
+        let reason = did_btcr2::resolver::esplora_base_url("ftp://h/api").expect_err("not http");
+        let reason_text = reason.to_string();
+        let err = Error::from(reason);
+        assert_eq!(err.to_string(), "invalid Esplora base URL");
+        assert!(
+            err.source()
+                .is_some_and(|s| s.is::<did_btcr2::resolver::EsploraUrlError>()),
+            "{err:?}"
+        );
+        let chain: Vec<String> =
+            std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |&e| {
+                e.source()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            chain,
+            ["invalid Esplora base URL".to_string(), reason_text],
+            "the reason is printed once, as the source"
+        );
     }
 
     #[test]

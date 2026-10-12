@@ -94,7 +94,7 @@ pub enum FixtureError {
 
     /// I/O error creating the directory, writing the temporary file, or
     /// renaming it over the target.
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 }
 
