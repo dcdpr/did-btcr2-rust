@@ -2783,9 +2783,11 @@ mod tests {
         for (name, genesis, word) in rows {
             let did = x1_did_over(&genesis);
             let result = resolve_genesis(&did, genesis);
-            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+            let Err(Error::Btcr2Error(e)) = result else {
                 panic!("{name}: expected InvalidDidDocument, got {result:?}");
             };
+            assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+            let detail = e.detail();
             assert!(
                 detail != "DID:BTCR2 error" && detail != "DID Encoding error",
                 "{name}: the detail is the wrapper's summary: {detail}"
@@ -2894,20 +2896,24 @@ mod tests {
                 None,
                 Some(Network::Regtest),
             );
-            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+            let Err(Error::Btcr2Error(e)) = result else {
                 panic!(
                     "{other}: creation must refuse and return no DID, got {:?}",
                     result.map(|(did, _)| did)
                 );
             };
+            assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+            let detail = e.detail();
             assert!(detail.contains(other), "{other}: {detail}");
             assert!(detail.contains("not the DID"), "{other}: {detail}");
 
             let minted = x1_did_over(&named);
             let result = resolve_genesis(&minted, named);
-            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+            let Err(Error::Btcr2Error(e)) = result else {
                 panic!("{other}: resolution must refuse, got {result:?}");
             };
+            assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+            let detail = e.detail();
             assert!(detail.contains(other), "{other}: {detail}");
             assert!(detail.contains(minted.encode()), "{other}: {detail}");
         }
@@ -4920,7 +4926,7 @@ mod tests {
             .construct_signed_update(failing_test, version, &vm_id, source_secret_key())
             .expect_err("a patch whose `test` op fails must be rejected");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("JSON Patch")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("JSON Patch"),
             "got {err:?}"
         );
 
@@ -4932,7 +4938,7 @@ mod tests {
             .construct_signed_update(missing_path, version, &vm_id, source_secret_key())
             .expect_err("a patch that removes a missing path must be rejected");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("JSON Patch")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("JSON Patch"),
             "got {err:?}"
         );
     }
@@ -4980,11 +4986,14 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a proof VM absent from capabilityInvocation must be rejected on apply");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("capabilityInvocation"),
-                "rejection must be the capabilityInvocation-membership check, not an \
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("capabilityInvocation"),
+                    "rejection must be the capabilityInvocation-membership check, not an \
                  incidental hash/parse failure; got: {msg}"
-            ),
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -5034,12 +5043,10 @@ mod tests {
         Update::from_json_value(signed_json).expect("the hand-signed update parses")
     }
 
-    /// Extracts the detail of an `InvalidDidUpdate`, failing on any other variant.
+    /// The detail of an `INVALID_DID_UPDATE` error, failing on any other code.
     fn invalid_did_update_detail(err: Btcr2Error) -> String {
-        match err {
-            Btcr2Error::InvalidDidUpdate(detail) => detail,
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        err.detail().to_string()
     }
 
     /// resolve.md:231 — apply_update MUST reject an update whose patch changes the
@@ -5176,7 +5183,7 @@ mod tests {
         let err = document
             .construct_signed_update(patch, version, &vm_id, source_secret_key())
             .expect_err("a vm_id absent from capabilityInvocation must be rejected");
-        assert!(matches!(err, Btcr2Error::InvalidDidUpdate(_)));
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
     }
 
     /// A verification method object carrying a freshly generated key, for
@@ -5369,10 +5376,13 @@ mod tests {
                 .apply_update(&update, &AnnouncingBlock::fixed())
                 .expect_err("a dangling capabilityInvocation reference must be rejected on apply");
             match err {
-                Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                    msg.contains("not present in the document"),
-                    "{label}: rejection must be the dangling-reference check; got: {msg}"
-                ),
+                e if e.code() == ErrorCode::InvalidDidUpdate => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains("not present in the document"),
+                        "{label}: rejection must be the dangling-reference check; got: {msg}"
+                    )
+                }
                 other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
             }
         }
@@ -5412,10 +5422,13 @@ mod tests {
                 .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
                 .expect_err("a dangling capabilityInvocation reference must be rejected");
             match err {
-                Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                    msg.contains("not present in the document"),
-                    "{label}: rejection must be the dangling-reference check; got: {msg}"
-                ),
+                e if e.code() == ErrorCode::InvalidDidUpdate => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains("not present in the document"),
+                        "{label}: rejection must be the dangling-reference check; got: {msg}"
+                    )
+                }
                 other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
             }
         }
@@ -5504,10 +5517,13 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("an embedded object under a foreign id must not identify the proof");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("capabilityInvocation"),
-                "rejection must be the capabilityInvocation lookup; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("capabilityInvocation"),
+                    "rejection must be the capabilityInvocation lookup; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -6061,7 +6077,7 @@ mod tests {
             .construct_signed_update(retype_patch.clone(), version, &vm_id, source_secret_key())
             .expect_err("construction must refuse a patch that retypes the method");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if names_the_cause(m)),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.detail()),
             "got: {err:?}"
         );
 
@@ -6078,7 +6094,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that retypes a Multikey method must be rejected on apply");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if names_the_cause(m)),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.detail()),
             "got: {err:?}"
         );
         assert_eq!(
@@ -6117,7 +6133,7 @@ mod tests {
             .construct_signed_update(empty_patch.clone(), version, &vm_id, source_secret_key())
             .expect_err("construction must refuse a patch that empties capabilityInvocation");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("non-conformant")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("non-conformant"),
             "got: {err:?}"
         );
 
@@ -6134,7 +6150,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that empties capabilityInvocation must be rejected on apply");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("non-conformant")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("non-conformant"),
             "got: {err:?}"
         );
         assert_eq!(
@@ -7113,8 +7129,9 @@ mod tests {
         let err = target
             .apply_update(&bad_update, &AnnouncingBlock::fixed())
             .expect_err("an update whose proof fails verification must be rejected");
-        assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(_)),
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidDidUpdate,
             "resolve-path proof-verify failure must surface INVALID_DID_UPDATE, got: {err:?}"
         );
     }
@@ -7165,10 +7182,13 @@ mod tests {
             json["@context"] = context;
             let err = apply_mutated(&did, json);
             match err {
-                Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                    msg.contains("@context"),
-                    "{label}: message must name @context, got: {msg}"
-                ),
+                e if e.code() == ErrorCode::InvalidDidUpdate => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains("@context"),
+                        "{label}: message must name @context, got: {msg}"
+                    )
+                }
                 other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
             }
         }
@@ -7189,10 +7209,13 @@ mod tests {
         json["proof"]["@context"] = pre_pin_context();
         let err = apply_mutated(&did, json);
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("proof @context"),
-                "message must name the proof @context, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("proof @context"),
+                    "message must name the proof @context, got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -7254,7 +7277,7 @@ mod tests {
         json["proof"]["proofPurpose"] = Value::String("assertionMethod".into());
         let err = apply_mutated(&did, json);
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("proofPurpose")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("proofPurpose"),
             "expected the proofPurpose rejection, got {err:?}"
         );
     }
@@ -7272,7 +7295,7 @@ mod tests {
         json["proof"]["capabilityAction"] = Value::String("Read".into());
         let err = apply_mutated(&did, json);
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("capabilityAction")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("capabilityAction"),
             "expected the capabilityAction rejection, got {err:?}"
         );
     }
@@ -7295,7 +7318,8 @@ mod tests {
         );
         let err = apply_mutated(&did, json);
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("root capability URN")),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.detail().contains("root capability URN"),
             "expected the root-capability rejection, got {err:?}"
         );
     }
@@ -7428,7 +7452,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a validly signed update over the wrong target hash must be rejected");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("target hash")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("target hash"),
             "expected the target-hash rejection, got {err:?}"
         );
         assert_eq!(target, before);
@@ -7447,7 +7471,7 @@ mod tests {
             .apply_update(&bad_purpose, &AnnouncingBlock::fixed())
             .expect_err("a proof whose purpose is not capabilityInvocation must be rejected");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("proofPurpose")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("proofPurpose"),
             "expected the proofPurpose rejection, got {err:?}"
         );
         assert_eq!(target, before);

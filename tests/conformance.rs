@@ -366,9 +366,9 @@ fn cross_check_parent(parent_path: &str, snapshot_path: &str) -> ProbeOutcome {
 enum Rejection {
     /// The MUST is a refusal. Each pair in `errors` is a token and the tests
     /// that assert it. The token is the error in the form the tests assert at
-    /// the resolution boundary: a `Btcr2Error::Variant`, or the
+    /// the resolution boundary: an `ErrorCode::<Code>`, or the
     /// problem-details `type` URI literal when the crate reports the error as
-    /// more than one Rust value; or the crate's typed module error when the
+    /// more than one Rust value; or a crate-internal module error when the
     /// MUST names none. Each test is cited by the row and asserts its pair's
     /// token. A MUST enforced by more than one refusal lists each.
     Rejects {
@@ -451,7 +451,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDid",
+                    "ErrorCode::InvalidDid",
                     &[
                         "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
                     ],
@@ -556,7 +556,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDid",
+                    "ErrorCode::InvalidDid",
                     &[
                         "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
                         "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
@@ -818,7 +818,7 @@ const CURATED: &[ConformanceRow] = &[
                         ],
                     ),
                     (
-                        "Btcr2Error::MissingUpdateData",
+                        "ErrorCode::MissingUpdateData",
                         &[
                             "resolver::tests::unknown_signal_hash_raises_missing_update_data",
                             "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
@@ -842,7 +842,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::MissingUpdateData",
+                    "ErrorCode::MissingUpdateData",
                     &[
                         "resolver::tests::unknown_signal_hash_raises_missing_update_data",
                         "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
@@ -1096,7 +1096,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &["document::tests::apply_update_rejects_unpinned_context"],
                 )],
             },
@@ -1117,7 +1117,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
                         "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
@@ -1160,7 +1160,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
                 )],
             },
@@ -1180,7 +1180,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
                     ],
@@ -1213,7 +1213,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &["document::tests::apply_update_rejects_proof_context_mismatch"],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &["document::tests::apply_update_rejects_proof_context_mismatch"],
                 )],
             },
@@ -1231,7 +1231,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &["document::tests::apply_update_rejects_non_write_capability_action"],
                 )],
             },
@@ -1254,7 +1254,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
                         "document::tests::apply_update_rejects_foreign_root_capability",
@@ -1516,7 +1516,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDid",
+                    "ErrorCode::InvalidDid",
                     &[
                         "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
                         "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
@@ -1541,7 +1541,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidDocument",
+                    "ErrorCode::InvalidDidDocument",
                     &[
                         "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                         "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
@@ -1616,7 +1616,7 @@ const CURATED: &[ConformanceRow] = &[
                  CAS/SMT milestone",
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::MissingUpdateData",
+                    "ErrorCode::MissingUpdateData",
                     &[
                         "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                     ],
@@ -1661,7 +1661,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
                         "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
@@ -1687,7 +1687,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::construct_signed_update_rejects_failing_patch",
                         "document::tests::update_rejects_id_change",
@@ -1757,7 +1757,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &["document::tests::update_rejects_vm_not_in_capability_invocation"],
                 )],
             },
@@ -1777,7 +1777,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::InvalidDidUpdate",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
                         "document::tests::apply_update_rejects_reference_to_missing_verification_method",
@@ -1847,7 +1847,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "Btcr2Error::MissingUpdateData",
+                    "ErrorCode::MissingUpdateData",
                     &[
                         "resolver::tests::unknown_signal_hash_raises_missing_update_data",
                         "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
