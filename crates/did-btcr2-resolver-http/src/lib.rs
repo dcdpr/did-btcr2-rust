@@ -268,7 +268,7 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
     }
     let decoded = percent_decode(encoded_did).map_err(|e| {
         problem_response(
-            details_of(&Btcr2Error::InvalidDid(format!(
+            details_of(&Btcr2Error::invalid_did(format!(
                 "the DID path segment is not valid percent-encoding: {e}"
             ))),
             None,
@@ -276,7 +276,7 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
     })?;
     if decoded.is_empty() {
         return Err(problem_response(
-            details_of(&Btcr2Error::InvalidDid(
+            details_of(&Btcr2Error::invalid_did(
                 "the DID path segment is empty".to_string(),
             )),
             None,
@@ -306,7 +306,7 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
             // (unknown option), and a POST answers the same.
             if req.query.is_some() {
                 return Err(problem_response(
-                    details_of(&Btcr2Error::InvalidOptions(
+                    details_of(&Btcr2Error::invalid_options(
                         "a POST carries its resolution options in the request body, not in the query string"
                             .to_string(),
                     )),
