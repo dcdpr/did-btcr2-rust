@@ -32,6 +32,29 @@ use std::fmt;
 ///
 /// Non-exhaustive: new refusals are added as more I-JSON rules are checked in
 /// the text, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::json::MemberNameError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &MemberNameError) -> u8 {
+///     match value {
+///         MemberNameError::Duplicate { .. } => 0,
+///         MemberNameError::Syntax(_) => 1,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::json::MemberNameError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &MemberNameError) -> u8 {
+///     match value {
+///         MemberNameError::Duplicate { .. } => 0,
+///         MemberNameError::Syntax(_) => 1,
+///         _ => 2,
+///     }
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MemberNameError {

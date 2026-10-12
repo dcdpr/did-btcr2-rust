@@ -657,6 +657,45 @@ fn relationship_from_value(
 }
 
 /// DID document resolution options.
+///
+/// Non-exhaustive: options are added as resolution grows, such as CAS and
+/// SMT endpoints or a request budget, so outside the crate,
+/// build it with `Default::default()` and assign fields.
+///
+/// ```compile_fail
+/// use did_btcr2::document::ResolutionOptions;
+/// use std::num::NonZeroU32;
+/// // Every field, but a struct literal: refused outside this crate.
+/// let _ = ResolutionOptions {
+///     accept: None,
+///     expand_relative_urls: false,
+///     version_id: None,
+///     version_time: None,
+///     sidecar_data: None,
+///     chain_tip_height: None,
+///     min_conf: NonZeroU32::new(1),
+///     esplora_url: None,
+/// };
+/// ```
+///
+/// ```compile_fail
+/// use did_btcr2::document::ResolutionOptions;
+/// use std::num::NonZeroU32;
+/// // Functional record update is a struct literal too: refused outside this crate.
+/// let _ = ResolutionOptions {
+///     min_conf: NonZeroU32::new(1),
+///     ..Default::default()
+/// };
+/// ```
+///
+/// ```
+/// use did_btcr2::document::ResolutionOptions;
+/// use std::num::NonZeroU32;
+/// // Built from `Default`, then assigned.
+/// let mut options = ResolutionOptions::default();
+/// options.min_conf = NonZeroU32::new(1);
+/// assert!(options.sidecar_data.is_none());
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Default)]
 pub struct ResolutionOptions {
@@ -737,6 +776,36 @@ impl ResolutionOptions {
 /// Named struct — positional tuples invite swap bugs; most callers
 /// want only one or two of the three fields. The clean-break choice
 /// accepts that the crate is not yet published.
+///
+/// Non-exhaustive: members are added as the resolution result grows, so
+/// outside the crate, build it with `new` and assign fields.
+///
+/// ```compile_fail
+/// use did_btcr2::document::{
+///     Document, DocumentMetadata, ResolutionMetadata, ResolutionResult,
+/// };
+/// // Every field, but a struct literal: refused outside this crate.
+/// fn result(document: Document, document_metadata: DocumentMetadata) -> ResolutionResult {
+///     ResolutionResult {
+///         resolution_metadata: ResolutionMetadata::default(),
+///         document,
+///         document_metadata,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::document::{
+///     Document, DocumentMetadata, ResolutionMetadata, ResolutionResult,
+/// };
+/// // Built with `new`, then assigned.
+/// fn result(document: Document, document_metadata: DocumentMetadata) -> ResolutionResult {
+///     let mut result = ResolutionResult::new(document, document_metadata);
+///     result.resolution_metadata = ResolutionMetadata::default();
+///     result.resolution_metadata.content_type = Some("application/did".to_string());
+///     result
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ResolutionResult {
@@ -785,6 +854,30 @@ pub struct ResolutionMetadata {
 /// - `deactivated`: REQUIRED per both sources.
 /// - `updated`: OPTIONAL per data-structures.md; ABSENT in resolve.md.
 ///   Always emitted as a UNION.
+///
+/// Non-exhaustive: members are added as the document metadata grows, so
+/// outside the crate, build it with `new` and assign fields.
+///
+/// ```compile_fail
+/// use did_btcr2::document::DocumentMetadata;
+/// use std::num::NonZeroU64;
+/// // Every field, but a struct literal: refused outside this crate.
+/// let _ = DocumentMetadata {
+///     version_id: NonZeroU64::MIN,
+///     confirmations: None,
+///     deactivated: false,
+///     updated: None,
+/// };
+/// ```
+///
+/// ```
+/// use did_btcr2::document::DocumentMetadata;
+/// use std::num::NonZeroU64;
+/// // Built with `new`, then assigned.
+/// let mut metadata = DocumentMetadata::new(NonZeroU64::MIN);
+/// metadata.confirmations = Some(6);
+/// assert!(!metadata.deactivated);
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
