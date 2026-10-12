@@ -6002,7 +6002,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "signedUpdate.targetVersionId must be sourceVersionId + 1",
         ]),
-        cause: &["late publishing detected at update sort step"],
+        cause: &["while the current versionId is"],
         note: "the update skips a version; the version-linkage check refuses it before any \
                hash is derived",
     },

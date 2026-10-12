@@ -573,7 +573,7 @@ mod tests {
     /// The first update in `sidecar-two-updates.json` carries
     /// `targetVersionId: 2` → index 0; an EMPTY `hash_history` makes `0 >= 0`, the
     /// out-of-range path. Must return an `ErrorCode::InvalidDidUpdate` error, never
-    /// a panic and never `LatePublishingError` (which is only reachable once the
+    /// a panic and never `LATE_PUBLISHING` (which is only reachable once the
     /// index is in range).
     #[test]
     fn confirm_duplicate_index_past_end_returns_err() {
@@ -631,7 +631,7 @@ mod tests {
     /// resolve.md:220 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
     /// Confirm Duplicate Update index (`targetVersionId - 2`) is
     /// IN RANGE but the historical update hash at that index differs from this
-    /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
+    /// update's hash, `confirm_duplicate` MUST raise `LATE_PUBLISHING` (a
     /// previously-published, conflicting update at the same version height is the
     /// late-publishing condition the spec forbids resolving past).
     ///
@@ -657,7 +657,7 @@ mod tests {
         let hash_history: Vec<Sha256Hash> = vec![wrong_hash];
         let err = update
             .confirm_duplicate(&hash_history)
-            .expect_err("an in-range hash mismatch must raise LatePublishingError");
+            .expect_err("an in-range hash mismatch must raise LATE_PUBLISHING");
 
         assert_eq!(
             err.details()
@@ -667,7 +667,7 @@ mod tests {
         );
         match err {
             e if e.code() == ErrorCode::LatePublishing => {}
-            other => panic!("expected LatePublishingError, got {other:?}"),
+            other => panic!("expected LATE_PUBLISHING, got {other:?}"),
         }
     }
 

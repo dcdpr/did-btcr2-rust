@@ -1104,12 +1104,14 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     assert_eq!(error_detail(&resp), "update 2 was published after update 3");
     assert!(resp.diagnostic.is_some());
 
-    // The same through the resolver wrapping: a spec-shaped resolver
-    // variant carries its own method-specific details.
+    // The same through the resolver wrapping: a spec error the walk raises
+    // carries its own method-specific details.
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::UpdateHashMismatch)
+            did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::from(
+                Btcr2Error::invalid_did_update("the patch does not apply"),
+            ))
         }),
     );
     assert_eq!(resp.status, 500);
@@ -1117,6 +1119,7 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     assert!(kind.starts_with("https://btcr2.dev/"), "{kind}");
     assert!(kind.ends_with("#INVALID_DID_UPDATE"), "{kind}");
     assert_error_result(&resp, &kind);
+    assert_eq!(error_detail(&resp), "the patch does not apply");
     assert!(resp.diagnostic.is_some());
 }
 
