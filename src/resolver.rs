@@ -136,19 +136,19 @@ pub enum Error {
 ///
 /// Note: `MISSING_UPDATE_DATA` is NOT produced here. The sidecar-miss site in
 /// `Resolver::process_beacon_signals` raises
-/// `Btcr2Error::MissingUpdateData { update_hash }` directly, because only the
+/// `Btcr2Error::missing_update_data` (`MISSING_UPDATE_DATA`) directly, because only the
 /// call site has the missed `update_hash` (the beacon signal bytes) in scope.
 impl ProblemDetails for Error {
     fn details(&self) -> Option<serde_json::Value> {
         match self {
-            Error::UpdateHashMismatch => Btcr2Error::InvalidDidUpdate(
-                "update hash does not match the expected beacon-signal hash".into(),
+            Error::UpdateHashMismatch => Btcr2Error::invalid_did_update(
+                "update hash does not match the expected beacon-signal hash",
             )
             .details(),
-            Error::LatePublishingError => Btcr2Error::LatePublishingError(
-                "late publishing detected at update sort step".into(),
-            )
-            .details(),
+            Error::LatePublishingError => {
+                Btcr2Error::late_publishing("late publishing detected at update sort step")
+                    .details()
+            }
             // Pass-through: the inner spec error is already authoritative.
             Error::Btcr2Error(e) => e.details(),
             Error::MissingBlockMediantime { .. }
@@ -223,8 +223,8 @@ impl Resolver {
         resolution_options: ResolutionOptions,
     ) -> Result<Self, Btcr2Error> {
         if resolution_options.version_id.is_some() && resolution_options.version_time.is_some() {
-            return Err(Btcr2Error::InvalidOptions(
-                "versionId and versionTime are mutually exclusive; supply at most one".into(),
+            return Err(Btcr2Error::invalid_options(
+                "versionId and versionTime are mutually exclusive; supply at most one",
             ));
         }
         let target_condition = TargetCondition::from(&resolution_options);
@@ -546,7 +546,7 @@ impl Resolver {
                 // LATE_PUBLISHING (which is reserved for the two
                 // version-ordering cases in "Check update.targetVersionId").
                 if update.source_hash != contemporary_hash {
-                    return Err(Btcr2Error::InvalidDidUpdate(format!(
+                    return Err(Btcr2Error::invalid_did_update(format!(
                         "update sourceHash `{}` does not match the contemporary document hash `{}`",
                         hex::encode(update.source_hash.as_bytes()),
                         hex::encode(contemporary_hash.as_bytes()),
@@ -577,7 +577,7 @@ impl Resolver {
                 // Step 10.2.7 - 10.2.8.
                 self.update_hash_history
                     .push(unsecured_update.hash().map_err(|e| {
-                        Btcr2Error::InvalidDidUpdate(format!(
+                        Btcr2Error::invalid_did_update(format!(
                             "the unsigned update is not I-JSON: {e}"
                         ))
                     })?);
@@ -687,7 +687,7 @@ impl Resolver {
         if let TargetCondition::VersionId(version_id) = self.target_condition
             && version_id != self.current_version_id
         {
-            return Err(Error::Btcr2Error(Btcr2Error::NotFound(format!(
+            return Err(Error::Btcr2Error(Btcr2Error::not_found(format!(
                 "versionId {version_id} was requested but the DID's history ends at version {}{}",
                 self.current_version_id,
                 if self.contemporary_doc.fields.deactivated {
@@ -842,7 +842,7 @@ impl Resolver {
     fn next_signals_requests(mut self) -> Result<ResolverState, Error> {
         let declared = self.contemporary_doc.fields.service.len();
         if declared > MAX_BEACONS {
-            return Err(Error::Btcr2Error(Btcr2Error::ResourceLimitExceeded(
+            return Err(Error::Btcr2Error(Btcr2Error::resource_limit_exceeded(
                 format!(
                     "the DID document declares {declared} beacons; this resolver processes at most {MAX_BEACONS}"
                 ),
@@ -871,13 +871,13 @@ impl Resolver {
                     }
                 }
                 BeaconType::Cas => {
-                    return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                        "CAS Map beacon resolution is not yet implemented".into(),
+                    return Err(Error::Btcr2Error(Btcr2Error::unsupported_beacon(
+                        "CAS Map beacon resolution is not yet implemented",
                     )));
                 }
                 BeaconType::SparseMerkleTree => {
-                    return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                        "Sparse Merkle Tree beacon resolution is not yet implemented".into(),
+                    return Err(Error::Btcr2Error(Btcr2Error::unsupported_beacon(
+                        "Sparse Merkle Tree beacon resolution is not yet implemented",
                     )));
                 }
             }
@@ -907,18 +907,18 @@ impl Resolver {
                         self.update_lookup_table
                             .get(&beacon_signal.signal_bytes)
                             .cloned()
-                            .ok_or(Error::Btcr2Error(Btcr2Error::MissingUpdateData {
-                                update_hash: beacon_signal.signal_bytes,
-                            }))?
+                            .ok_or(Error::Btcr2Error(Btcr2Error::missing_update_data(
+                                beacon_signal.signal_bytes,
+                            )))?
                     }
                     BeaconType::Cas => {
-                        return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                            "CAS Map beacon resolution is not yet implemented".into(),
+                        return Err(Error::Btcr2Error(Btcr2Error::unsupported_beacon(
+                            "CAS Map beacon resolution is not yet implemented",
                         )));
                     }
                     BeaconType::SparseMerkleTree => {
-                        return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                            "Sparse Merkle Tree beacon resolution is not yet implemented".into(),
+                        return Err(Error::Btcr2Error(Btcr2Error::unsupported_beacon(
+                            "Sparse Merkle Tree beacon resolution is not yet implemented",
                         )));
                     }
                 };
@@ -946,7 +946,7 @@ impl<T> Resolver<T> {
             .uri(format!("{}{path}", self.rpc_host))
             .body(())
             .map_err(|e| {
-                Error::Btcr2Error(Btcr2Error::InvalidOptions(format!(
+                Error::Btcr2Error(Btcr2Error::invalid_options(format!(
                     "esplora_url `{}` does not form a request URI for `{path}`: {e}",
                     self.rpc_host
                 )))
@@ -1024,9 +1024,9 @@ fn confirmations(tip: u32, height: u32) -> u32 {
 /// resolver holds was parsed through the I-JSON check, so the failure is not
 /// expected; it is reported, not assumed away.
 fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, Btcr2Error> {
-    document
-        .hash()
-        .map_err(|e| Btcr2Error::InvalidDidDocument(format!("the DID document is not I-JSON: {e}")))
+    document.hash().map_err(|e| {
+        Btcr2Error::invalid_did_document(format!("the DID document is not I-JSON: {e}"))
+    })
 }
 
 /// Check the caller's Esplora base URL once, up front, so every request URI
@@ -1039,13 +1039,12 @@ fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, 
 /// `INVALID_OPTIONS`.
 fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
     let Some(url) = esplora_url else {
-        return Err(Btcr2Error::InvalidOptions(
+        return Err(Btcr2Error::invalid_options(
             "esplora_url is required: the resolver builds every beacon request from it and \
-             has no default endpoint"
-                .into(),
+             has no default endpoint",
         ));
     };
-    esplora_base_url(url).map_err(|e| Btcr2Error::InvalidOptions(format!("esplora_url {e}")))
+    esplora_base_url(url).map_err(|e| Btcr2Error::invalid_options(format!("esplora_url {e}")))
 }
 
 /// Why an Esplora base URL was refused by [`esplora_base_url`].
