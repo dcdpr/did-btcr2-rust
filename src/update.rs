@@ -68,14 +68,14 @@ pub enum Error {
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
-            Error::TooManyPatchOperations { count, limit } => Btcr2Error::InvalidDidUpdate(
+            Error::TooManyPatchOperations { count, limit } => Btcr2Error::invalid_did_update(
                 format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
             )
             .details(),
             Error::NotIJson(_)
             | Error::DuplicateMember { .. }
             | Error::PatchOperationNotObject { .. } => {
-                Btcr2Error::InvalidDidUpdate(self.to_string()).details()
+                Btcr2Error::invalid_did_update(self.to_string()).details()
             }
             Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
                 None
@@ -239,14 +239,13 @@ impl Update {
     pub(crate) fn ensure_pinned_context(&self) -> Result<(), Btcr2Error> {
         let pinned = serde_json::json!(UPDATE_CONTEXT);
         if self.json["@context"] != pinned {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "update @context is not the pinned BTCR2 Unsigned Update context array".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "update @context is not the pinned BTCR2 Unsigned Update context array",
             ));
         }
         if self.json["proof"]["@context"] != pinned {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "update proof @context is not the pinned BTCR2 Unsigned Update context array"
-                    .into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "update proof @context is not the pinned BTCR2 Unsigned Update context array",
             ));
         }
         Ok(())
@@ -255,12 +254,12 @@ impl Update {
     // Spec section 7.2.2.4
     pub(crate) fn confirm_duplicate(&self, hash_history: &[Sha256Hash]) -> Result<(), Btcr2Error> {
         let update_hash = UnsecuredUpdate::from(self).hash().map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("the unsigned update is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update(format!("the unsigned update is not I-JSON: {e}"))
         })?;
         // target_version_id is u64; on 32-bit hosts a sufficiently long update
         // history would overflow usize. Legitimately fallible -> Result.
-        // Btcr2Error::InvalidDidUpdate is the closest existing variant; we do
-        // not introduce a new error variant here.
+        // ErrorCode::InvalidDidUpdate is the closest existing code; we do
+        // not introduce a new error code here.
         //
         // checked_sub(2) also defends against the prior u64 underflow when
         // target_version_id == 1 (NonZeroU64 enforces non-zero, not >= 2);
@@ -273,18 +272,18 @@ impl Update {
         let update_hash_index = u64::from(self.target_version_id)
             .checked_sub(2)
             .ok_or_else(|| {
-                Btcr2Error::InvalidDidUpdate(format!(
+                Btcr2Error::invalid_did_update(format!(
                     "targetVersionId is {}, but an update's targetVersionId must be at least 2",
                     self.target_version_id
                 ))
             })?;
         let update_hash_index = usize::try_from(update_hash_index).map_err(|_| {
-            Btcr2Error::InvalidDidUpdate(
-                "target_version_id overflows usize on this host (32-bit limit)".into(),
+            Btcr2Error::invalid_did_update(
+                "target_version_id overflows usize on this host (32-bit limit)",
             )
         })?;
         let historical_update_hash = *hash_history.get(update_hash_index).ok_or_else(|| {
-            Btcr2Error::InvalidDidUpdate(format!(
+            Btcr2Error::invalid_did_update(format!(
                 "targetVersionId is {}, but the update hash history holds {} entries, so it has \
                  no update_hash_history[targetVersionId - 2] to compare with",
                 self.target_version_id,

@@ -6,7 +6,7 @@
 use crate::beacon::{AddressExt as _, Beacon, BeaconType};
 use crate::canonical_hash::CanonicalHash;
 use crate::cryptosuite::CryptoSuite;
-use crate::error::{Btcr2Error, ProblemDetails};
+use crate::error::{Btcr2Error, ErrorCode, ProblemDetails};
 use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network, Sha256Hash};
 use crate::key::{PublicKey, PublicKeyExt as _};
 use crate::verification::{
@@ -140,8 +140,8 @@ fn conformance_cause(err: &Error) -> String {
 /// `INVALID_DID_DOCUMENT` raised inside the parse is kept as it is.
 fn not_conformant(err: Error) -> Btcr2Error {
     match err {
-        Error::Btcr2Error(inner @ Btcr2Error::InvalidDidDocument(_)) => inner,
-        other => Btcr2Error::InvalidDidDocument(conformance_cause(&other)),
+        Error::Btcr2Error(inner) if inner.code() == ErrorCode::InvalidDidDocument => inner,
+        other => Btcr2Error::invalid_did_document(conformance_cause(&other)),
     }
 }
 
@@ -156,7 +156,7 @@ fn not_conformant(err: Error) -> Btcr2Error {
 /// included, runs this check. [`Did`] equality compares the encoded string.
 fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Error> {
     if initial.fields.id != *did {
-        return Err(Btcr2Error::InvalidDidDocument(format!(
+        return Err(Btcr2Error::invalid_did_document(format!(
             "the genesis document's id is `{}` after placeholder substitution, not the DID `{}`",
             initial.fields.id.encode(),
             did.encode()
@@ -180,8 +180,8 @@ fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Err
 /// the id change it is.
 fn check_id_unchanged(before: &Value, after: &Value) -> Result<(), Btcr2Error> {
     if after.get("id") != before.get("id") {
-        return Err(Btcr2Error::InvalidDidUpdate(
-            "update may not change the DID document id".into(),
+        return Err(Btcr2Error::invalid_did_update(
+            "update may not change the DID document id",
         ));
     }
     Ok(())
@@ -203,7 +203,7 @@ fn check_id_unchanged(before: &Value, after: &Value) -> Result<(), Btcr2Error> {
 /// same way).
 fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Btcr2Error> {
     if ops.len() > limits::MAX_PATCH_OPERATIONS {
-        return Err(Btcr2Error::InvalidDidUpdate(format!(
+        return Err(Btcr2Error::invalid_did_update(format!(
             "the update's JSON Patch has {} operations; the limit is {}",
             ops.len(),
             limits::MAX_PATCH_OPERATIONS
@@ -211,7 +211,7 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
     }
     for (i, op) in ops.iter().enumerate() {
         json_patch::patch(doc, std::slice::from_ref(op)).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!(
+            Btcr2Error::invalid_did_update(format!(
                 "Unable to apply JSON Patch: operation '/{i}' failed at path '{}': {}",
                 e.path, e.kind
             ))
@@ -219,7 +219,7 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
         // remove and test never grow a document, so the walk after them is skipped.
         if !matches!(op, PatchOperation::Remove(_) | PatchOperation::Test(_)) {
             limits::check_document(doc).map_err(|breach| {
-                Btcr2Error::InvalidDidUpdate(format!("JSON Patch operation {i}: {breach}"))
+                Btcr2Error::invalid_did_update(format!("JSON Patch operation {i}: {breach}"))
             })?;
         }
     }
@@ -232,7 +232,7 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
 /// away.
 fn genesis_hash(doc: &impl CanonicalHash) -> Result<Sha256Hash, Btcr2Error> {
     doc.hash().map_err(|e| {
-        Btcr2Error::InvalidDidDocument(format!("the genesis document is not I-JSON: {e}"))
+        Btcr2Error::invalid_did_document(format!("the genesis document is not I-JSON: {e}"))
     })
 }
 
@@ -242,7 +242,7 @@ fn genesis_hash(doc: &impl CanonicalHash) -> Result<Sha256Hash, Btcr2Error> {
 /// resolution rejects.
 fn check_genesis_bounds(initial: &InitialDocument) -> Result<(), Btcr2Error> {
     limits::check_document(&initial.json_data).map_err(|breach| {
-        Btcr2Error::InvalidDidDocument(format!(
+        Btcr2Error::invalid_did_document(format!(
             "the genesis document is past a document bound: {breach}"
         ))
     })
@@ -319,7 +319,7 @@ where
         field_name: &'static str,
     ) -> Result<NonEmpty<U>, Btcr2Error> {
         NonEmpty::from_vec(items).ok_or_else(|| {
-            Btcr2Error::InvalidDidDocument(format!(
+            Btcr2Error::invalid_did_document(format!(
                 "updatable DID document must contain at least one {field_name}"
             ))
         })
@@ -408,11 +408,11 @@ where
         // Every document this crate builds is parsed here first: a genesis
         // document from sidecar data, a generated one, and a patched one.
         crate::jcs::check_numbers(value)
-            .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))?;
+            .map_err(|e| Btcr2Error::invalid_did_document(e.to_string()))?;
 
         let id: T = string_from_object(value, "id")?.parse()?;
         let network = id.try_network().or(network).ok_or_else(|| {
-            Btcr2Error::InvalidDid("no network derivable from id and none provided".into())
+            Btcr2Error::invalid_did("no network derivable from id and none provided")
         })?;
 
         // TODO: Might want to abstract this null-check for required keys.
@@ -436,7 +436,7 @@ where
             .iter()
             .find(|method| method.public_key_multibase.is_some() && method.type_ != "Multikey")
         {
-            return Err(Btcr2Error::InvalidDidDocument(format!(
+            return Err(Btcr2Error::invalid_did_document(format!(
                 "verification method {} carries publicKeyMultibase but declares type {}, not Multikey",
                 method.id.0, method.type_
             ))
@@ -489,7 +489,7 @@ where
         }
 
         // parse-boundary conversion. For T = Did this enforces
-        // NonEmpty (returning Btcr2Error::InvalidDidDocument on empty);
+        // NonEmpty (returning ErrorCode::InvalidDidDocument on empty);
         // for T = String this is a no-op pass-through.
         let capability_invocation =
             <T as SequenceFromVec<VerificationRelationship>>::sequence_from_vec(
@@ -511,7 +511,7 @@ where
             Some(serde_json::Value::Bool(b)) => *b,
             Some(_) => {
                 return Err(
-                    Btcr2Error::InvalidDidDocument("deactivated must be a boolean".into()).into(),
+                    Btcr2Error::invalid_did_document("deactivated must be a boolean").into(),
                 );
             }
         };
@@ -1003,10 +1003,10 @@ impl SidecarData {
     /// (RFC 8785 §3.1, §5). The error follows where a repeat sits: anywhere
     /// outside `genesisDocument` (the envelope, an update, `casUpdates`,
     /// `smtProofs`) the sidecar is a malformed resolution option,
-    /// [`Btcr2Error::InvalidOptions`]; inside `genesisDocument` it is committed
-    /// document content, [`Btcr2Error::InvalidDidDocument`]. Text that is not
+    /// [`ErrorCode::InvalidOptions`]; inside `genesisDocument` it is committed
+    /// document content, [`ErrorCode::InvalidDidDocument`]. Text that is not
     /// JSON, or JSON that is not sidecar data (an array included), is
-    /// [`Btcr2Error::InvalidOptions`] too
+    /// [`ErrorCode::InvalidOptions`] too
     /// (did-btcr2/src/operations/resolve.md:76).
     ///
     /// When the text has more than one fault, a fault of the sidecar itself
@@ -1020,17 +1020,17 @@ impl SidecarData {
     /// as `did-btcr2-resolver-http` does for a POST body.
     pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
         let repeats = crate::json::first_repeats(text.as_bytes(), &["genesisDocument"])
-            .map_err(|e| Btcr2Error::InvalidOptions(format!("the sidecar is not JSON: {e}")))?;
+            .map_err(|e| Btcr2Error::invalid_options(format!("the sidecar is not JSON: {e}")))?;
         if let Some(pointer) = repeats.outside {
-            return Err(Btcr2Error::InvalidOptions(format!(
+            return Err(Btcr2Error::invalid_options(format!(
                 "the sidecar is not I-JSON: the member name at `{pointer}` is given more than once"
             )));
         }
         let data = serde_json::from_str::<Self>(text).map_err(|e| {
-            Btcr2Error::InvalidOptions(format!("the sidecar does not parse as sidecar data: {e}"))
+            Btcr2Error::invalid_options(format!("the sidecar does not parse as sidecar data: {e}"))
         })?;
         if let Some(pointer) = repeats.inside {
-            return Err(Btcr2Error::InvalidDidDocument(format!(
+            return Err(Btcr2Error::invalid_did_document(format!(
                 "the sidecar genesis document is not I-JSON: the member name at `{pointer}` is given more than once"
             )));
         }
@@ -1111,7 +1111,7 @@ impl DocumentFields<Did> {
     /// `publicKeyMultibase`).
     ///
     /// Rejected with the spec-literal INVALID_DID_UPDATE
-    /// (`Btcr2Error::InvalidDidUpdate`) when no entry identifies the id, or
+    /// (`ErrorCode::InvalidDidUpdate`) when no entry identifies the id, or
     /// when the referenced verification method does not exist — matching
     /// did-btcr2/src/operations/update.md (construction) and
     /// did-btcr2/src/operations/resolve.md (resolution), the same code on both
@@ -1133,8 +1133,8 @@ impl DocumentFields<Did> {
                 absolutize_did_url(id, &self.id) == target
             })
             .ok_or_else(|| {
-                Btcr2Error::InvalidDidUpdate(
-                    "verificationMethod id not present in the capabilityInvocation set".into(),
+                Btcr2Error::invalid_did_update(
+                    "verificationMethod id not present in the capabilityInvocation set",
                 )
             })?;
 
@@ -1147,10 +1147,9 @@ impl DocumentFields<Did> {
                 .iter()
                 .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)
                 .ok_or_else(|| {
-                    Btcr2Error::InvalidDidUpdate(
+                    Btcr2Error::invalid_did_update(
                         "capabilityInvocation references a verificationMethod id that is not \
-                         present in the document"
-                            .into(),
+                         present in the document",
                     )
                 })
                 .and_then(|method| {
@@ -1167,12 +1166,10 @@ impl DocumentFields<Did> {
 /// secp256k1 Multikey, is INVALID_DID_UPDATE.
 fn decode_invoking_multikey(public_key_multibase: Option<&str>) -> Result<PublicKey, Btcr2Error> {
     let multikey = public_key_multibase.ok_or_else(|| {
-        Btcr2Error::InvalidDidUpdate(
-            "the invoking verification method has no publicKeyMultibase".into(),
-        )
+        Btcr2Error::invalid_did_update("the invoking verification method has no publicKeyMultibase")
     })?;
     PublicKey::from_multikey(multikey).map_err(|e| {
-        Btcr2Error::InvalidDidUpdate(format!(
+        Btcr2Error::invalid_did_update(format!(
             "the invoking verification method's publicKeyMultibase is not a secp256k1 \
              Multikey: {e}"
         ))
@@ -1244,7 +1241,7 @@ impl Document {
         target_version_id: NonZeroU64,
     ) -> Result<(UnsecuredUpdate, Sha256Hash, Sha256Hash), Btcr2Error> {
         let source_hash = self.hash().map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("the source document is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update(format!("the source document is not I-JSON: {e}"))
         })?;
 
         // Apply the patch to a clone so `self` is left untouched. The resolver's
@@ -1259,7 +1256,7 @@ impl Document {
 
         // Re-validate conformance (mirrors apply_update's DocumentFields check).
         let target = Document::from_json_value(target_value).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!(
+            Btcr2Error::invalid_did_update(format!(
                 "patched document is non-conformant: {}",
                 conformance_cause(&e)
             ))
@@ -1272,7 +1269,7 @@ impl Document {
         // same field the resolver counts, so the two cannot disagree.
         let declared = target.fields.service.len();
         if declared > MAX_BEACONS {
-            return Err(Btcr2Error::ResourceLimitExceeded(format!(
+            return Err(Btcr2Error::resource_limit_exceeded(format!(
                 "the updated DID document would declare {declared} beacons; this implementation \
                  resolves at most {MAX_BEACONS}, so it does not construct the update"
             )));
@@ -1280,7 +1277,7 @@ impl Document {
 
         // Hash the patched document for the targetHash.
         let target_hash = target.hash().map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("the patched document is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update(format!("the patched document is not I-JSON: {e}"))
         })?;
 
         let unsigned =
@@ -1291,8 +1288,9 @@ impl Document {
         // the document was already refused when the patched document was
         // parsed above; this catches the rest, such as a targetVersionId above
         // 2^53.
-        crate::jcs::check_numbers(unsigned.as_ref())
-            .map_err(|e| Btcr2Error::InvalidDidUpdate(format!("the update is not I-JSON: {e}")))?;
+        crate::jcs::check_numbers(unsigned.as_ref()).map_err(|e| {
+            Btcr2Error::invalid_did_update(format!("the update is not I-JSON: {e}"))
+        })?;
 
         Ok((unsigned, source_hash, target_hash))
     }
@@ -1347,8 +1345,8 @@ impl Document {
         // FSM short-circuits on deactivation, but the construction primitive must
         // also refuse so it cannot mint a post-deactivation update on its own.
         if self.fields.deactivated {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "cannot update a deactivated DID document".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "cannot update a deactivated DID document",
             ));
         }
 
@@ -1363,8 +1361,8 @@ impl Document {
             .as_inner()
             .public_key(&secp256k1::Secp256k1::new());
         if derived != public_key {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "secret key does not match the verificationMethod public key".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "secret key does not match the verificationMethod public key",
             ));
         }
 
@@ -1406,14 +1404,13 @@ impl Document {
         if let Value::Object(map) = &mut signed_json {
             map.insert(
                 "proof".to_string(),
-                serde_json::to_value(&proof).map_err(|_| {
-                    Btcr2Error::InvalidDidUpdate("failed to serialize proof".into())
-                })?,
+                serde_json::to_value(&proof)
+                    .map_err(|_| Btcr2Error::invalid_did_update("failed to serialize proof"))?,
             );
         }
 
         Update::from_json_value(signed_json).map_err(|_| {
-            Btcr2Error::InvalidDidUpdate("constructed signed update failed to parse".into())
+            Btcr2Error::invalid_did_update("constructed signed update failed to parse")
         })
     }
 
@@ -1425,7 +1422,7 @@ impl Document {
     /// over [`Document::construct_signed_update`]. The deactivated-document
     /// guard (Guard 0 in `construct_signed_update`) is inherited for free, so
     /// deactivating an already-deactivated document returns a typed
-    /// `Btcr2Error::InvalidDidUpdate` before any signing.
+    /// `ErrorCode::InvalidDidUpdate` before any signing.
     ///
     /// `target_version_id` is taken explicitly (mirroring
     /// `construct_signed_update`): a sans-I/O method has no resolver state from
@@ -1607,7 +1604,7 @@ impl InitialDocument {
         // implementation never returns a DID its own resolver refuses.
         let declared = initial_document.fields.service.len();
         if declared > MAX_BEACONS {
-            return Err(Btcr2Error::ResourceLimitExceeded(format!(
+            return Err(Btcr2Error::resource_limit_exceeded(format!(
                 "the genesis document declares {declared} beacons; this implementation resolves \
                  at most {MAX_BEACONS}, so it does not create the DID"
             ))
@@ -1701,12 +1698,12 @@ impl InitialDocument {
             // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
             // could otherwise match the hash.
             crate::jcs::check_numbers(genesis)
-                .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))?;
+                .map_err(|e| Btcr2Error::invalid_did_document(e.to_string()))?;
             let shipped = crate::jcs::hash(genesis).map_err(|e| {
-                Btcr2Error::InvalidDidDocument(format!("the genesis document is not I-JSON: {e}"))
+                Btcr2Error::invalid_did_document(format!("the genesis document is not I-JSON: {e}"))
             })?;
             if shipped != hash {
-                return Err(Btcr2Error::InvalidDid(
+                return Err(Btcr2Error::invalid_did(
                     "sidecar genesisDocument does not match the DID's genesis hash: the \
                      document's JCS SHA-256 differs from the hash committed in the identifier"
                         .to_string(),
@@ -1725,10 +1722,9 @@ impl InitialDocument {
             // with the DID by a simple string replacement.
             intermediate.into_initial(did)?
         } else {
-            return Err(Btcr2Error::NotFound(
+            return Err(Btcr2Error::not_found(
                 "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher; \
-                 the Genesis Document cannot be retrieved"
-                    .into(),
+                 the Genesis Document cannot be retrieved",
             ))?;
         };
 
@@ -1758,7 +1754,7 @@ impl InitialDocument {
         let hash_bytes = genesis_hash(&intermediate_doc)?;
 
         if hash_bytes != hash {
-            return Err(Btcr2Error::InvalidDid(
+            return Err(Btcr2Error::invalid_did(
                 "sidecar initial DID document does not match the DID's genesis hash: \
                  the intermediate document's JCS SHA-256 differs from the hash committed \
                  in the identifier"
@@ -1795,8 +1791,8 @@ impl InitialDocument {
         // short-circuits on deactivation, but the application primitive must also
         // refuse so a post-deactivation update cannot be applied directly.
         if self.fields.deactivated {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "cannot apply an update to a deactivated DID document".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "cannot apply an update to a deactivated DID document",
             ));
         }
 
@@ -1812,19 +1808,19 @@ impl InitialDocument {
         // DID: the spec says the value equals the URN the config specifies.
         let proof = &update.proof.inner;
         if proof.proof_purpose != ProofPurpose::CapabilityInvocation {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "proof proofPurpose is not capabilityInvocation".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "proof proofPurpose is not capabilityInvocation",
             ));
         }
         if proof.capability_action != "Write" {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "proof capabilityAction is not \"Write\"".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "proof capabilityAction is not \"Write\"",
             ));
         }
         let expected_capability = derive_root_capability(self.fields.id.clone());
         if proof.capability != expected_capability {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "proof capability is not the root capability URN of this DID".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "proof capability is not the root capability URN of this DID",
             ));
         }
 
@@ -1846,21 +1842,21 @@ impl InitialDocument {
         if let Some(created) = proof.created
             && created > announcing_block.timestamp
         {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "proof created is after the announcing block's header timestamp".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "proof created is after the announcing block's header timestamp",
             ));
         }
         if let Some(expires) = proof.expires {
             match announcing_block.mediantime {
                 Some(mediantime) if expires < mediantime => {
-                    return Err(Btcr2Error::InvalidDidUpdate(
-                        "proof expires is before the announcing block's mediantime".into(),
+                    return Err(Btcr2Error::invalid_did_update(
+                        "proof expires is before the announcing block's mediantime",
                     ));
                 }
                 Some(_) => {}
                 None => {
-                    return Err(Btcr2Error::InvalidDidUpdate(
-                        "proof expires cannot be checked: the announcing block's mediantime is not available".into(),
+                    return Err(Btcr2Error::invalid_did_update(
+                        "proof expires cannot be checked: the announcing block's mediantime is not available",
                     ));
                 }
             }
@@ -1868,8 +1864,8 @@ impl InitialDocument {
         if let (Some(created), Some(expires)) = (proof.created, proof.expires)
             && expires < created
         {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "proof expires is before proof created".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "proof expires is before proof created",
             ));
         }
 
@@ -1882,7 +1878,7 @@ impl InitialDocument {
         CryptoSuite
             .data_integrity_verify_proof(public_key, update, &ProofPurpose::CapabilityInvocation)
             .map_err(|e| {
-                Btcr2Error::InvalidDidUpdate(format!("update proof failed verification: {e}"))
+                Btcr2Error::invalid_did_update(format!("update proof failed verification: {e}"))
             })?;
 
         // Apply the patch to a clone and commit only after every check below
@@ -1907,7 +1903,7 @@ impl InitialDocument {
         // parsed from the same raw `id` string just compared equal to this
         // document's, which itself parsed to `self.fields.id`, so it cannot differ.
         let fields = DocumentFields::try_from((&patched, None)).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!(
+            Btcr2Error::invalid_did_update(format!(
                 "Updated DID document is non-conformant: {}",
                 conformance_cause(&e)
             ))
@@ -1918,11 +1914,11 @@ impl InitialDocument {
             json_data: patched,
         };
         let candidate_hash = candidate.hash().map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("the updated document is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update(format!("the updated document is not I-JSON: {e}"))
         })?;
         if candidate_hash != update.target_hash {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "Hash of updated document does not match target hash".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "Hash of updated document does not match target hash",
             ));
         }
 
@@ -2017,7 +2013,7 @@ impl IntermediateDocument {
         // Refuse it before the serialized, substituted copy is built (each
         // placeholder grows about sixfold). The exact check runs on the result.
         limits::check_document(&self.json_data).map_err(|breach| {
-            Btcr2Error::InvalidDidDocument(format!(
+            Btcr2Error::invalid_did_document(format!(
                 "the genesis document is past a document bound before placeholder substitution: {breach}"
             ))
         })?;
@@ -2062,18 +2058,19 @@ impl IntermediateDocument {
 /// would collapse to the last; the substituted text is therefore checked for
 /// repeated names before it is parsed (RFC 8785 §3.1).
 fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error> {
-    let text = serde_json::to_string(value)
-        .map_err(|e| Btcr2Error::InvalidDidDocument(format!("document does not serialize: {e}")))?;
+    let text = serde_json::to_string(value).map_err(|e| {
+        Btcr2Error::invalid_did_document(format!("document does not serialize: {e}"))
+    })?;
     let replaced = text.replace(from, to);
     let not_json = |e: serde_json::Error| {
-        Btcr2Error::InvalidDidDocument(format!(
+        Btcr2Error::invalid_did_document(format!(
             "document is not JSON after replacing `{from}` with `{to}`: {e}"
         ))
     };
     match crate::json::check_member_names(replaced.as_bytes()) {
         Ok(()) => {}
         Err(crate::json::MemberNameError::Duplicate { pointer }) => {
-            return Err(Btcr2Error::InvalidDidDocument(format!(
+            return Err(Btcr2Error::invalid_did_document(format!(
                 "the document repeats the member name at `{pointer}` after replacing `{from}` with `{to}`"
             )));
         }
@@ -2090,7 +2087,7 @@ fn document_value(json: &str) -> Result<Value, Error> {
     match crate::json::check_member_names(json.as_bytes()) {
         Ok(()) => {}
         Err(crate::json::MemberNameError::Duplicate { pointer }) => {
-            return Err(Btcr2Error::InvalidDidDocument(format!(
+            return Err(Btcr2Error::invalid_did_document(format!(
                 "the document is not I-JSON: the member name at `{pointer}` is given more than once"
             ))
             .into());
