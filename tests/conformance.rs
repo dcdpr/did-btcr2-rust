@@ -364,14 +364,15 @@ fn cross_check_parent(parent_path: &str, snapshot_path: &str) -> ProbeOutcome {
     reason = "`NotARejection` reads as the negation of a rejection, which is what it means"
 )]
 enum Rejection {
-    /// The MUST is a refusal. `error` is the error it names, in the form the
-    /// tests assert at the resolution boundary: a `Btcr2Error::Variant`, or
-    /// the problem-details `type` URI when the crate reports the error as
-    /// more than one Rust value; or the crate's typed error when the MUST
-    /// names none. Each `by` test is cited by the row and asserts it.
+    /// The MUST is a refusal. Each pair in `errors` is a token and the tests
+    /// that assert it. The token is the error in the form the tests assert at
+    /// the resolution boundary: a `Btcr2Error::Variant`, or the
+    /// problem-details `type` URI literal when the crate reports the error as
+    /// more than one Rust value; or the crate's typed module error when the
+    /// MUST names none. Each test is cited by the row and asserts its pair's
+    /// token. A MUST enforced by more than one refusal lists each.
     Rejects {
-        error: &'static str,
-        by: &'static [&'static str],
+        errors: &'static [(&'static str, &'static [&'static str])],
     },
     /// The MUST reads as a refusal, but no input reaches it in this crate; the
     /// string says why.
@@ -449,10 +450,12 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDid",
-                by: &[
-                    "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDid",
+                    &[
+                        "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                    ],
+                )],
             },
         },
     },
@@ -496,11 +499,13 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidNetwork",
-                by: &[
-                    "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
-                    "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network",
-                ],
+                errors: &[(
+                    "InvalidNetwork",
+                    &[
+                        "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
+                        "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network",
+                    ],
+                )],
             },
         },
     },
@@ -530,8 +535,10 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::final_group_of_five_bits_is_rejected",
             ],
             rejection: Rejection::Rejects {
-                error: "NotBech32m",
-                by: &["identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted"],
+                errors: &[(
+                    "NotBech32m",
+                    &["identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted"],
+                )],
             },
         },
     },
@@ -548,11 +555,13 @@ const CURATED: &[ConformanceRow] = &[
                 "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDid",
-                by: &[
-                    "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
-                    "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDid",
+                    &[
+                        "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                        "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+                    ],
+                )],
             },
         },
     },
@@ -583,10 +592,12 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidDidFormat",
-                by: &[
-                    "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id",
-                ],
+                errors: &[(
+                    "InvalidDidFormat",
+                    &[
+                        "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id",
+                    ],
+                )],
             },
         },
     },
@@ -601,8 +612,10 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::test_id_type_rejects_invalid_version",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidVersion",
-                by: &["identifier::tests::test_id_type_rejects_invalid_version"],
+                errors: &[(
+                    "InvalidVersion",
+                    &["identifier::tests::test_id_type_rejects_invalid_version"],
+                )],
             },
         },
     },
@@ -632,11 +645,13 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidNetwork",
-                by: &[
-                    "identifier::tests::test_network_conversion",
-                    "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
-                ],
+                errors: &[(
+                    "InvalidNetwork",
+                    &[
+                        "identifier::tests::test_network_conversion",
+                        "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
+                    ],
+                )],
             },
         },
     },
@@ -651,11 +666,13 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidNetwork",
-                by: &[
-                    "identifier::tests::test_custom_network",
-                    "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
-                ],
+                errors: &[(
+                    "InvalidNetwork",
+                    &[
+                        "identifier::tests::test_custom_network",
+                        "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
+                    ],
+                )],
             },
         },
     },
@@ -667,8 +684,10 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &["identifier::tests::hrp_other_than_k_or_x_is_rejected"],
             rejection: Rejection::Rejects {
-                error: "InvalidHrp",
-                by: &["identifier::tests::hrp_other_than_k_or_x_is_rejected"],
+                errors: &[(
+                    "InvalidHrp",
+                    &["identifier::tests::hrp_other_than_k_or_x_is_rejected"],
+                )],
             },
         },
     },
@@ -688,8 +707,10 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidGenesisLength",
-                by: &["identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected"],
+                errors: &[(
+                    "InvalidGenesisLength",
+                    &["identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected"],
+                )],
             },
         },
     },
@@ -705,8 +726,10 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidGenesisLength",
-                by: &["identifier::tests::hrp_x_genesis_bytes_other_than_32_are_rejected"],
+                errors: &[(
+                    "InvalidGenesisLength",
+                    &["identifier::tests::hrp_x_genesis_bytes_other_than_32_are_rejected"],
+                )],
             },
         },
     },
@@ -776,7 +799,9 @@ const CURATED: &[ConformanceRow] = &[
         // and refusing to skip one: a signal without its update ends
         // resolution (also when the requested version is the genesis one and
         // when the sidecar's update hashes to something else), and a version
-        // gap is refused even after a key rotation.
+        // gap is refused even after a key rotation. The MUST is enforced by
+        // two refusals: an out-of-order or skipped version is LATE_PUBLISHING,
+        // and a signal without its update is MISSING_UPDATE_DATA.
         status: Status::Covered {
             tests: &[
                 "resolver::tests::unknown_signal_hash_raises_missing_update_data",
@@ -784,7 +809,24 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
             ],
-            rejection: Rejection::NotARejection,
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                        &[
+                            "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                        ],
+                    ),
+                    (
+                        "Btcr2Error::MissingUpdateData",
+                        &[
+                            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                            "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                        ],
+                    ),
+                ],
+            },
         },
     },
     ConformanceRow {
@@ -799,12 +841,14 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::MissingUpdateData",
-                by: &[
-                    "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                    "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                    "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                ],
+                errors: &[(
+                    "Btcr2Error::MissingUpdateData",
+                    &[
+                        "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                        "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                    ],
+                )],
             },
         },
     },
@@ -1002,11 +1046,13 @@ const CURATED: &[ConformanceRow] = &[
                  holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet \
                  implemented, tracked for a later release",
             rejection: Rejection::Rejects {
-                error: "JsonMissingKey",
-                by: &[
-                    "document::tests::missing_or_null_context_is_rejected",
-                    "document::tests::missing_top_level_id_is_rejected",
-                ],
+                errors: &[(
+                    "JsonMissingKey",
+                    &[
+                        "document::tests::missing_or_null_context_is_rejected",
+                        "document::tests::missing_top_level_id_is_rejected",
+                    ],
+                )],
             },
         },
     },
@@ -1049,8 +1095,10 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::unsigned_update_has_four_contexts",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &["document::tests::apply_update_rejects_unpinned_context"],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &["document::tests::apply_update_rejects_unpinned_context"],
+                )],
             },
         },
     },
@@ -1068,11 +1116,13 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &[
-                    "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
-                    "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &[
+                        "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                        "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
+                    ],
+                )],
             },
         },
     },
@@ -1091,11 +1141,13 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
-                error: "https://btcr2.dev/context/v1#LATE_PUBLISHING",
-                by: &[
-                    "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                    "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-                ],
+                errors: &[(
+                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    &[
+                        "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                        "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                    ],
+                )],
             },
         },
     },
@@ -1107,8 +1159,10 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+                )],
             },
         },
     },
@@ -1125,10 +1179,12 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &[
-                    "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &[
+                        "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+                    ],
+                )],
             },
         },
     },
@@ -1156,8 +1212,10 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &["document::tests::apply_update_rejects_proof_context_mismatch"],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &["document::tests::apply_update_rejects_proof_context_mismatch"],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &["document::tests::apply_update_rejects_proof_context_mismatch"],
+                )],
             },
         },
     },
@@ -1172,8 +1230,10 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_rejects_non_write_capability_action",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &["document::tests::apply_update_rejects_non_write_capability_action"],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &["document::tests::apply_update_rejects_non_write_capability_action"],
+                )],
             },
         },
     },
@@ -1193,12 +1253,14 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &[
-                    "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
-                    "document::tests::apply_update_rejects_foreign_root_capability",
-                    "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &[
+                        "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+                        "document::tests::apply_update_rejects_foreign_root_capability",
+                        "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+                    ],
+                )],
             },
         },
     },
@@ -1453,12 +1515,14 @@ const CURATED: &[ConformanceRow] = &[
                 "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDid",
-                by: &[
-                    "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
-                    "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
-                    "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDid",
+                    &[
+                        "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+                        "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+                        "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                    ],
+                )],
             },
         },
     },
@@ -1476,11 +1540,13 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidDocument",
-                by: &[
-                    "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
-                    "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidDocument",
+                    &[
+                        "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                        "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                    ],
+                )],
             },
         },
     },
@@ -1549,10 +1615,12 @@ const CURATED: &[ConformanceRow] = &[
                  signal: CAS retrieval returns `Unsupported`, so that arm is deferred to the future \
                  CAS/SMT milestone",
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::MissingUpdateData",
-                by: &[
-                    "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                ],
+                errors: &[(
+                    "Btcr2Error::MissingUpdateData",
+                    &[
+                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                    ],
+                )],
             },
         },
     },
@@ -1570,11 +1638,13 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
             ],
             rejection: Rejection::Rejects {
-                error: "https://btcr2.dev/context/v1#LATE_PUBLISHING",
-                by: &[
-                    "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
-                    "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
-                ],
+                errors: &[(
+                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    &[
+                        "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                        "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                    ],
+                )],
             },
         },
     },
@@ -1590,11 +1660,13 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &[
-                    "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
-                    "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &[
+                        "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
+                        "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+                    ],
+                )],
             },
         },
     },
@@ -1614,12 +1686,14 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &[
-                    "document::tests::construct_signed_update_rejects_failing_patch",
-                    "document::tests::update_rejects_id_change",
-                    "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &[
+                        "document::tests::construct_signed_update_rejects_failing_patch",
+                        "document::tests::update_rejects_id_change",
+                        "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                    ],
+                )],
             },
         },
     },
@@ -1682,8 +1756,10 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Covered {
             tests: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+                )],
             },
         },
     },
@@ -1700,11 +1776,13 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::apply_update_rejects_reference_to_missing_verification_method",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::InvalidDidUpdate",
-                by: &[
-                    "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-                    "document::tests::apply_update_rejects_reference_to_missing_verification_method",
-                ],
+                errors: &[(
+                    "Btcr2Error::InvalidDidUpdate",
+                    &[
+                        "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
+                        "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+                    ],
+                )],
             },
         },
     },
@@ -1749,8 +1827,10 @@ const CURATED: &[ConformanceRow] = &[
                 "beacon::tests::old_mapbeacon_string_rejected",
             ],
             rejection: Rejection::Rejects {
-                error: "InvalidBeaconType",
-                by: &["beacon::tests::old_mapbeacon_string_rejected"],
+                errors: &[(
+                    "InvalidBeaconType",
+                    &["beacon::tests::old_mapbeacon_string_rejected"],
+                )],
             },
         },
     },
@@ -1766,12 +1846,14 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
             ],
             rejection: Rejection::Rejects {
-                error: "Btcr2Error::MissingUpdateData",
-                by: &[
-                    "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-                    "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-                    "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                ],
+                errors: &[(
+                    "Btcr2Error::MissingUpdateData",
+                    &[
+                        "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                        "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                    ],
+                )],
             },
         },
     },
@@ -1793,12 +1875,14 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
-                error: "https://btcr2.dev/context/v1#LATE_PUBLISHING",
-                by: &[
-                    "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-                    "resolver::tests::minted_fork_raises_late_publishing",
-                    "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
-                ],
+                errors: &[(
+                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    &[
+                        "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
+                        "resolver::tests::minted_fork_raises_late_publishing",
+                        "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                    ],
+                )],
             },
         },
     },
@@ -1883,9 +1967,11 @@ fn rejection_cell(status: &Status) -> String {
         }
     };
     match rejection {
-        Rejection::Rejects { error, by } => {
-            format!("rejects `{error}`, asserted by {}", backticked(by))
-        }
+        Rejection::Rejects { errors } => errors
+            .iter()
+            .map(|(error, by)| format!("rejects `{error}`, asserted by {}", backticked(by)))
+            .collect::<Vec<_>>()
+            .join("; "),
         Rejection::PositiveOnly(reason) => format!("positive only: {reason}"),
         Rejection::NotARejection => String::from("—"),
     }
@@ -2722,10 +2808,11 @@ fn last_segment(path: &str) -> &str {
 /// One line per way a `Covered` or `Partial` row in `rows` declares a
 /// rejection it does not show, naming the row and, where there is one, the
 /// test or helper:
-/// - `Rejects` with a blank `error`, or with no `by` test;
+/// - `Rejects` with no `(error, by)` pair;
+/// - a pair with a blank `error`, or with no `by` test;
 /// - a `by` test the row does not cite;
-/// - a `by` test whose body does not name `error` (see [`names_token`]) and
-///   calls no helper in `helpers` that does;
+/// - a `by` test whose body does not name its pair's `error` (see
+///   [`names_token`]) and calls no helper in `helpers` that does;
 /// - `PositiveOnly` with a blank justification.
 ///
 /// A `by` citation that does not resolve is left to [`citation_problems`].
@@ -2749,52 +2836,58 @@ fn rejection_problems(rows: &[ConformanceRow], tree: &SourceTree, helpers: &[&st
                     ));
                 }
             }
-            Rejection::Rejects { error, by } => {
-                if error.trim().is_empty() {
-                    problems.push(format!("  row `{id}`: rejects but names no error"));
+            Rejection::Rejects { errors } => {
+                if errors.is_empty() {
+                    problems.push(format!("  row `{id}`: Rejects declares no error"));
                     continue;
                 }
-                if by.is_empty() {
-                    problems.push(format!(
-                        "  row `{id}`: rejects `{error}` but names neither a `by` test \
-                         nor a positive-only justification"
-                    ));
-                    continue;
-                }
-                for b in by {
-                    if !tests.contains(b) {
+                for &(error, by) in errors {
+                    if error.trim().is_empty() {
+                        problems.push(format!("  row `{id}`: rejects but names no error"));
+                        continue;
+                    }
+                    if by.is_empty() {
                         problems.push(format!(
-                            "  row `{id}` -> `{b}`: a `by` test the row does not cite"
+                            "  row `{id}`: rejects `{error}` but names neither a `by` test \
+                             nor a positive-only justification"
                         ));
                         continue;
                     }
-                    let Some(body) = fn_body(tree, b, find_test_in_source) else {
-                        continue;
-                    };
-                    if names_token(&body, error) {
-                        continue;
-                    }
-                    let called: Vec<&str> = helpers
-                        .iter()
-                        .copied()
-                        .filter(|h| names_token(&body, last_segment(h)))
-                        .collect();
-                    if called.is_empty() {
-                        problems.push(format!(
-                            "  row `{id}` -> `{b}`: its body does not name `{error}`"
-                        ));
-                        continue;
-                    }
-                    let helper_names = |h: &&str| {
-                        fn_body(tree, h, find_fn_in_source)
-                            .is_some_and(|helper_body| names_token(&helper_body, error))
-                    };
-                    if !called.iter().any(helper_names) {
-                        for h in called {
+                    for b in by {
+                        if !tests.contains(b) {
                             problems.push(format!(
-                                "  row `{id}` -> `{b}`: asserts through helper `{h}`, \
-                                 whose body does not name `{error}`"
+                                "  row `{id}` -> `{b}`: a `by` test the row does not cite"
                             ));
+                            continue;
+                        }
+                        let Some(body) = fn_body(tree, b, find_test_in_source) else {
+                            continue;
+                        };
+                        if names_token(&body, error) {
+                            continue;
+                        }
+                        let called: Vec<&str> = helpers
+                            .iter()
+                            .copied()
+                            .filter(|h| names_token(&body, last_segment(h)))
+                            .collect();
+                        if called.is_empty() {
+                            problems.push(format!(
+                                "  row `{id}` -> `{b}`: its body does not name `{error}`"
+                            ));
+                            continue;
+                        }
+                        let helper_names = |h: &&str| {
+                            fn_body(tree, h, find_fn_in_source)
+                                .is_some_and(|helper_body| names_token(&helper_body, error))
+                        };
+                        if !called.iter().any(helper_names) {
+                            for h in called {
+                                problems.push(format!(
+                                    "  row `{id}` -> `{b}`: asserts through helper `{h}`, \
+                                     whose body does not name `{error}`"
+                                ));
+                            }
                         }
                     }
                 }
@@ -3310,20 +3403,42 @@ fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
 }
 
 /// The Rejection column renders each kind: the error and the asserting tests
-/// for a refusal, the reason for a positive-only row, and a dash for a row
-/// that is not a refusal or that has no rejection kind.
+/// for a refusal (each pair in turn, joined by `; `, when the MUST is
+/// enforced by more than one refusal), the reason for a positive-only row,
+/// and a dash for a row that is not a refusal or that has no rejection kind.
 #[test]
 fn rejection_cell_renders_each_kind() {
     let rejects = Status::Covered {
         tests: &["document::tests::x"],
         rejection: Rejection::Rejects {
-            error: "Btcr2Error::InvalidDidUpdate",
-            by: &["document::tests::x"],
+            errors: &[("Btcr2Error::InvalidDidUpdate", &["document::tests::x"])],
         },
     };
     assert_eq!(
         rejection_cell(&rejects),
         "rejects `Btcr2Error::InvalidDidUpdate`, asserted by `document::tests::x`"
+    );
+    let rejects_two = Status::Covered {
+        tests: &[
+            "document::tests::x",
+            "document::tests::y",
+            "document::tests::z",
+        ],
+        rejection: Rejection::Rejects {
+            errors: &[
+                ("Btcr2Error::InvalidDidUpdate", &["document::tests::x"]),
+                (
+                    "Btcr2Error::MissingUpdateData",
+                    &["document::tests::y", "document::tests::z"],
+                ),
+            ],
+        },
+    };
+    assert_eq!(
+        rejection_cell(&rejects_two),
+        "rejects `Btcr2Error::InvalidDidUpdate`, asserted by `document::tests::x`; \
+         rejects `Btcr2Error::MissingUpdateData`, asserted by `document::tests::y`, \
+         `document::tests::z`"
     );
     let positive_only = Status::Covered {
         tests: &["document::tests::x"],
@@ -3364,13 +3479,13 @@ fn every_rejection_row_is_asserted_by_a_cited_test_naming_its_error() {
         .iter()
         .filter_map(|row| match row.status {
             Status::Covered {
-                rejection: Rejection::Rejects { by, .. },
+                rejection: Rejection::Rejects { errors },
                 ..
             }
             | Status::Partial {
-                rejection: Rejection::Rejects { by, .. },
+                rejection: Rejection::Rejects { errors },
                 ..
-            } => Some(by.len()),
+            } => Some(errors.iter().map(|(_, by)| by.len()).sum()),
             _ => None,
         })
         .collect();
@@ -3512,12 +3627,11 @@ fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
     assert!(names("let c = INVALID_DID;", "INVALID_DID"));
 }
 
-/// A synthetic `Covered` row rejecting `error`, asserted by `by`.
+/// A synthetic `Covered` row rejecting each `(error, by)` pair in `errors`.
 fn rejects_row(
     id: &'static str,
     tests: &'static [&'static str],
-    error: &'static str,
-    by: &'static [&'static str],
+    errors: &'static [(&'static str, &'static [&'static str])],
 ) -> ConformanceRow {
     ConformanceRow {
         id,
@@ -3526,7 +3640,7 @@ fn rejects_row(
         prefix: "",
         status: Status::Covered {
             tests,
-            rejection: Rejection::Rejects { error, by },
+            rejection: Rejection::Rejects { errors },
         },
     }
 }
@@ -3552,14 +3666,12 @@ fn rejection_problems_flag_a_rejection_with_no_by_test_or_justification() {
         rejects_row(
             "synthetic.md:no-by",
             &["m::tests::t"],
-            "Btcr2Error::InvalidDidUpdate",
-            &[],
+            &[("Btcr2Error::InvalidDidUpdate", &[])],
         ),
         rejects_row(
             "synthetic.md:blank-error",
             &["m::tests::t"],
-            " ",
-            &["m::tests::t"],
+            &[(" ", &["m::tests::t"])],
         ),
         positive_only("synthetic.md:blank-justification", ""),
         positive_only("synthetic.md:justified", "no input reaches it"),
@@ -3608,8 +3720,10 @@ fn rejection_problems_flag_a_by_test_the_row_does_not_cite() {
     let rows = [rejects_row(
         "synthetic.md:uncited-by",
         &["m::tests::names_it"],
-        "Btcr2Error::InvalidDidUpdate",
-        &["m::tests::names_it", "m::tests::uncited"],
+        &[(
+            "Btcr2Error::InvalidDidUpdate",
+            &["m::tests::names_it", "m::tests::uncited"],
+        )],
     )];
     let problems = rejection_problems(&rows, &tree, &[]);
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -3656,26 +3770,22 @@ fn rejection_problems_flag_a_by_test_whose_body_lacks_the_token() {
         rejects_row(
             "synthetic.md:names-it",
             &["m::tests::names_it"],
-            T,
-            &["m::tests::names_it"],
+            &[(T, &["m::tests::names_it"])],
         ),
         rejects_row(
             "synthetic.md:lacks-it",
             &["m::tests::lacks_it"],
-            T,
-            &["m::tests::lacks_it"],
+            &[(T, &["m::tests::lacks_it"])],
         ),
         rejects_row(
             "synthetic.md:near-miss",
             &["m::tests::near_miss"],
-            T,
-            &["m::tests::near_miss"],
+            &[(T, &["m::tests::near_miss"])],
         ),
         rejects_row(
             "synthetic.md:comment-only",
             &["m::tests::comment_only"],
-            T,
-            &["m::tests::comment_only"],
+            &[(T, &["m::tests::comment_only"])],
         ),
     ];
     let problems = rejection_problems(&rows, &tree, &[]);
@@ -3694,6 +3804,105 @@ fn rejection_problems_flag_a_by_test_whose_body_lacks_the_token() {
     }
     assert!(
         problems.iter().all(|p| !p.contains("names_it")),
+        "{problems:?}"
+    );
+}
+
+/// Each pair of a row that declares several rejections is checked on its
+/// own: a second pair whose `by` test does not name its token is reported,
+/// naming that token and that test, while the first pair, which holds, is
+/// not; a row whose pairs all hold yields nothing.
+#[test]
+fn rejection_problems_flag_a_failing_second_pair() {
+    const SRC: &str = r#"mod tests {
+    #[test]
+    fn first() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+
+    #[test]
+    fn second() {
+        assert!(run().is_err());
+    }
+
+    #[test]
+    fn third() {
+        assert!(matches!(run(), Err(Btcr2Error::MissingUpdateData { .. })));
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let rows = [
+        rejects_row(
+            "synthetic.md:second-pair-fails",
+            &["m::tests::first", "m::tests::second"],
+            &[
+                ("Btcr2Error::InvalidDidUpdate", &["m::tests::first"]),
+                ("Btcr2Error::MissingUpdateData", &["m::tests::second"]),
+            ],
+        ),
+        rejects_row(
+            "synthetic.md:both-pairs-hold",
+            &["m::tests::first", "m::tests::third"],
+            &[
+                ("Btcr2Error::InvalidDidUpdate", &["m::tests::first"]),
+                ("Btcr2Error::MissingUpdateData", &["m::tests::third"]),
+            ],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:second-pair-fails")
+            && problems[0].contains("m::tests::second")
+            && problems[0].contains("does not name `Btcr2Error::MissingUpdateData`"),
+        "{problems:?}"
+    );
+    assert!(!problems[0].contains("m::tests::first"), "{problems:?}");
+}
+
+/// A row that declares a rejection with no `(error, by)` pair at all is
+/// reported by row; a blank token or an empty `by` list in a later pair is
+/// reported even when the first pair holds.
+#[test]
+fn rejection_problems_flag_an_empty_errors_list() {
+    const SRC: &str = "mod tests {\n    #[test]\n    fn t() {\n        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));\n    }\n}\n";
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let rows = [
+        rejects_row("synthetic.md:no-pairs", &["m::tests::t"], &[]),
+        rejects_row(
+            "synthetic.md:blank-second-token",
+            &["m::tests::t"],
+            &[
+                ("Btcr2Error::InvalidDidUpdate", &["m::tests::t"]),
+                (" ", &["m::tests::t"]),
+            ],
+        ),
+        rejects_row(
+            "synthetic.md:empty-second-by",
+            &["m::tests::t"],
+            &[
+                ("Btcr2Error::InvalidDidUpdate", &["m::tests::t"]),
+                ("Btcr2Error::MissingUpdateData", &[]),
+            ],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:no-pairs")
+            && problems[0].contains("Rejects declares no error"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:blank-second-token")
+            && problems[1].contains("names no error"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[2].contains("synthetic.md:empty-second-by")
+            && problems[2].contains("Btcr2Error::MissingUpdateData")
+            && problems[2].contains("neither a `by` test"),
         "{problems:?}"
     );
 }
@@ -3753,32 +3962,27 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
         rejects_row(
             "synthetic.md:message-only",
             &["m::tests::message_only"],
-            T,
-            &["m::tests::message_only"],
+            &[(T, &["m::tests::message_only"])],
         ),
         rejects_row(
             "synthetic.md:panic-only",
             &["m::tests::panic_only"],
-            T,
-            &["m::tests::panic_only"],
+            &[(T, &["m::tests::panic_only"])],
         ),
         rejects_row(
             "synthetic.md:trailing-comment",
             &["m::tests::trailing_comment"],
-            T,
-            &["m::tests::trailing_comment"],
+            &[(T, &["m::tests::trailing_comment"])],
         ),
         rejects_row(
             "synthetic.md:block-comment",
             &["m::tests::block_comment"],
-            T,
-            &["m::tests::block_comment"],
+            &[(T, &["m::tests::block_comment"])],
         ),
         rejects_row(
             "synthetic.md:in-code",
             &["m::tests::in_code"],
-            T,
-            &["m::tests::in_code"],
+            &[(T, &["m::tests::in_code"])],
         ),
     ];
     let problems = rejection_problems(&rows, &tree, &[]);
@@ -3807,14 +4011,12 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
         rejects_row(
             "synthetic.md:uri-literal",
             &["m::tests::uri_literal"],
-            URI,
-            &["m::tests::uri_literal"],
+            &[(URI, &["m::tests::uri_literal"])],
         ),
         rejects_row(
             "synthetic.md:uri-in-message",
             &["m::tests::uri_in_message"],
-            URI,
-            &["m::tests::uri_in_message"],
+            &[(URI, &["m::tests::uri_in_message"])],
         ),
     ];
     let problems = rejection_problems(&rows, &tree, &[]);
@@ -3872,20 +4074,17 @@ fn rejection_problems_flag_an_allowlisted_helper_that_lacks_the_token() {
         rejects_row(
             "synthetic.md:calls-good",
             &["m::tests::calls_good"],
-            T,
-            &["m::tests::calls_good"],
+            &[(T, &["m::tests::calls_good"])],
         ),
         rejects_row(
             "synthetic.md:calls-bad",
             &["m::tests::calls_bad"],
-            T,
-            &["m::tests::calls_bad"],
+            &[(T, &["m::tests::calls_bad"])],
         ),
         rejects_row(
             "synthetic.md:calls-unlisted",
             &["m::tests::calls_unlisted"],
-            T,
-            &["m::tests::calls_unlisted"],
+            &[(T, &["m::tests::calls_unlisted"])],
         ),
     ];
     assert!(helper_problems(&tree, &helpers).is_empty());
