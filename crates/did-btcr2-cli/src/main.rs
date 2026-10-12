@@ -171,7 +171,7 @@ enum CliRunError {
     },
 
     /// I/O error (opening the sidecar/patch file, prompting on stdin).
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 
     /// A write/flush to stdout failed (e.g. the downstream reader closed the
@@ -3286,6 +3286,38 @@ mod tests {
                 "{printed}"
             );
             assert!(!printed.contains("Code:"), "{err:?} printed: {printed}");
+        }
+    }
+
+    /// An I/O failure, opening an input file or reading the secret key,
+    /// displays its own message only: the operating system's reason is the
+    /// source, printed once, as its own `Caused by:` line.
+    #[test]
+    fn cause_is_printed_once() {
+        const REASON: &str = "the disk went away";
+        for (err, own) in [
+            (
+                CliRunError::Io(std::io::Error::other(REASON)),
+                "Error: I/O error\n",
+            ),
+            (
+                CliRunError::Key(keyload::KeyError::Io(std::io::Error::other(REASON))),
+                "  Caused by: I/O error reading the secret key\n",
+            ),
+        ] {
+            assert!(!err.to_string().contains(REASON), "{err}");
+            let printed = render_error(&err);
+            assert!(printed.contains(own), "{printed}");
+            assert_eq!(printed.matches(REASON).count(), 1, "{printed}");
+            assert!(
+                printed.contains(&format!("  Caused by: {REASON}\n")),
+                "{printed}"
+            );
+            assert_eq!(
+                caused_by_lines(&printed),
+                err.sources().skip(1).count(),
+                "{printed}"
+            );
         }
     }
 

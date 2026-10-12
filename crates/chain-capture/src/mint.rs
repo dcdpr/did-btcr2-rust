@@ -361,7 +361,7 @@ pub enum MintError {
     Json(#[from] serde_json::Error),
 
     /// I/O error reading the key file or writing the state file.
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 }
 

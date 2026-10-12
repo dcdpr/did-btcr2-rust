@@ -5874,13 +5874,13 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
     NegativeSetExpectation {
         scenario: "n01",
         update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
-        cause: &["Bech32 error:", "invalid checksum"],
+        cause: &["does not decode as Bech32", "invalid checksum"],
         note: "",
     },
     NegativeSetExpectation {
         scenario: "n02",
         update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
-        cause: &["Bech32 error:", "failed to convert bits"],
+        cause: &["does not decode as Bech32", "failed to convert bits"],
         note: "the bech32 decoder reports bad padding as a failed 5-to-8-bit conversion; \
                that is the only failure of the conversion on decode",
     },

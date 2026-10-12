@@ -85,8 +85,9 @@ pub(crate) enum Error {
     #[error("Invalid genesis bytes length: {0} (expected {1})")]
     InvalidGenesisLength(usize, usize),
 
-    /// Bech32 encoding/decoding error
-    #[error("Bech32 error: {0}")]
+    /// The method-specific-id does not decode as Bech32; the decoder's
+    /// reason is the source.
+    #[error("the method-specific-id does not decode as Bech32")]
     Bech32(#[from] Bech32Error),
 
     /// The method-specific-id carries a valid Bech32 (BIP173, checksum
@@ -2349,5 +2350,52 @@ mod invalid_did_boundary_tests {
         )
         .expect("valid components encode");
         assert_eq!(did.encode(), KEY_BASED_DID);
+    }
+
+    /// A method-specific-id that fails the Bech32 decode displays its own
+    /// message only; the decoder's reason is its source, so a chain printer
+    /// and the wire detail each carry that reason exactly once.
+    #[test]
+    fn bech32_failure_prints_its_cause_once() {
+        use std::error::Error as StdError;
+
+        // One substituted character always breaks a Bech32 checksum.
+        let mut did = KEY_BASED_DID.to_string();
+        let last = did.pop().expect("a DID is not empty");
+        did.push(if last == 'q' { 'p' } else { 'q' });
+        let err = did
+            .parse::<Did>()
+            .expect_err("the checksum no longer matches");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+
+        let cause = identifier_cause(&err);
+        assert!(
+            matches!(cause, Error::Bech32(Bech32Error::InvalidChecksum)),
+            "{err:?}"
+        );
+        let reason = Bech32Error::InvalidChecksum.to_string();
+        assert_eq!(
+            cause.to_string(),
+            "the method-specific-id does not decode as Bech32"
+        );
+        assert!(
+            cause.source().is_some_and(|s| s.is::<Bech32Error>()),
+            "the decoder's reason is the source: {cause:?}"
+        );
+
+        let chain: Vec<String> =
+            std::iter::successors(Some(&err as &(dyn StdError + 'static)), |&e| e.source())
+                .map(ToString::to_string)
+                .collect();
+        assert_eq!(
+            chain.iter().filter(|m| m.contains(&reason)).count(),
+            1,
+            "{chain:?}"
+        );
+        assert_eq!(chain.last(), Some(&reason), "{chain:?}");
+
+        let detail = err.rendered_detail();
+        assert_eq!(detail.matches(reason.as_str()).count(), 1, "{detail}");
+        assert!(detail.contains("does not decode as Bech32"), "{detail}");
     }
 }
