@@ -199,10 +199,10 @@ enum CliRunError {
 
     /// The `--patch` file is not an RFC 6902 JSON Patch: an operation in it is
     /// not a JSON object (RFC 6902 §3). An input-file failure, so it carries
-    /// no specification code: the `UpdateError` is deliberately not a source,
-    /// so the code walk never reaches it.
+    /// no specification code: the `PatchShapeError` is deliberately not a
+    /// source, so the code walk never reaches it.
     #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
-    PatchRefused(did_btcr2::UpdateError),
+    PatchRefused(did_btcr2::PatchShapeError),
 
     /// The `--sidecar` input holds an update announced for a later version
     /// than a fresh resolution returns: its announcement is not processed yet
@@ -4399,7 +4399,7 @@ mod tests {
                     matches!(
                         err,
                         CliRunError::PatchRefused(
-                            did_btcr2::UpdateError::PatchOperationNotObject { index: i }
+                            did_btcr2::PatchShapeError::OperationNotObject { index: i }
                         ) if i == index
                     ),
                     "{patch}: got {err:?}"

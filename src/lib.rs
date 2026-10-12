@@ -51,4 +51,4 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
-pub use update::{Error as UpdateError, UPDATE_CONTEXT, Update};
+pub use update::{PatchShapeError, UPDATE_CONTEXT, Update};
