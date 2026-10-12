@@ -677,8 +677,9 @@ pub struct ResolutionOptions {
     /// [`ResolutionOptions::min_conf`]) and `DocumentMetadata.confirmations`.
     /// `None` means the caller did not supply the tip: a walk that meets no
     /// confirmed signal still resolves (with `confirmations: None`, fail-closed
-    /// rather than misleadingly `0`), but the first confirmed signal is a
-    /// typed [`resolver::Error::MissingChainTip`](crate::resolver::Error::MissingChainTip),
+    /// rather than misleadingly `0`), but the first confirmed signal is an
+    /// `INTERNAL_ERROR` whose driver error is
+    /// [`DriverError::MissingChainTip`](crate::resolver::DriverError::MissingChainTip),
     /// because its confirmations cannot be counted.
     ///
     /// Sans-I/O: the resolver does NOT fetch the tip. The

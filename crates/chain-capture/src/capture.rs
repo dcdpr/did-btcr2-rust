@@ -13,6 +13,7 @@
 
 use chrono::Utc;
 use did_btcr2::document::{ResolutionOptions, ResolutionResult, SidecarData};
+use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::Network;
 use did_btcr2_client::{BtcTransport, Client, TransportError, UreqTransport};
 use error_iter::ErrorIter as _;
@@ -477,9 +478,11 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
 /// resolve fail with a specification error. Which code is right is the test
 /// harness's judgement, made through its single pinned divergence table on the
 /// run that follows the capture — a second table here would have to gain the
-/// same entries, and nothing could check that the two agree. A success, or a
-/// failure with no specification code (a transport or endpoint fault), is
-/// refused.
+/// same entries, and nothing could check that the two agree. A success, a
+/// failure with no specification code (a transport or endpoint fault), or a
+/// failure coded `INTERNAL_ERROR` (a driver precondition or another internal
+/// fault: the recording did not give the resolver what it asked for, which
+/// says nothing about the DID) is refused.
 ///
 /// Returns the resolution for a resolved expectation and `None` for a
 /// reproduced error.
@@ -501,7 +504,12 @@ fn check_outcome(
 
     match &target.expected {
         ExpectedOutcome::Error { code } => match resolved {
-            Err(e) if e.spec_code().is_some() => Ok(None),
+            Err(e)
+                if e.spec_code()
+                    .is_some_and(|code| code != ErrorCode::InternalError.name()) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(failed(e)),
             Ok(result) => Err(mismatch(
                 "error",
@@ -1942,8 +1950,8 @@ mod tests {
         // The set spells LATE_PUBLISHING_ERROR; the specification, and this
         // resolver, say LATE_PUBLISHING.
         let target = expecting(expected_error("LATE_PUBLISHING_ERROR"));
-        let late = did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-            did_btcr2::error::Btcr2Error::late_publishing("late".to_string()),
+        let late = did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::late_publishing(
+            "late".to_string(),
         ));
         assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
         assert!(
@@ -2001,6 +2009,32 @@ mod tests {
                     source: did_btcr2_client::Error::NoDefaultEndpoint(_),
                     ..
                 }
+            ),
+            "got: {error:?}"
+        );
+    }
+
+    /// A driver precondition is coded `INTERNAL_ERROR`, but it says the
+    /// recording did not give the resolver what it asked for, not that the
+    /// chain makes the DID fail: it is refused like an uncoded failure.
+    #[test]
+    fn outcome_expected_error_refuses_a_driver_precondition() {
+        let target = expecting(expected_error("MISSING_UPDATE_DATA"));
+        let driver = did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::from(
+            did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".to_string(),
+            },
+        ));
+        assert_eq!(driver.spec_code().as_deref(), Some("INTERNAL_ERROR"));
+        let error = judge(&target, Err(driver))
+            .expect_err("a driver precondition is not a reproduced error");
+        assert!(
+            matches!(
+                &error,
+                CaptureError::ResolveFailed {
+                    source: did_btcr2_client::Error::Btcr2(e),
+                    ..
+                } if e.driver_error().is_some()
             ),
             "got: {error:?}"
         );
@@ -2782,11 +2816,13 @@ mod tests {
                         matches!(
                             &capture,
                             CaptureError::ResolveFailed {
-                                source: did_btcr2_client::Error::Resolver(
-                                    did_btcr2::resolver::Error::MissingPrevout { txid: t, .. }
-                                ),
+                                source: did_btcr2_client::Error::Btcr2(e),
                                 ..
-                            } if t.to_string() == txid(1)
+                            } if matches!(
+                                e.driver_error(),
+                                Some(did_btcr2::resolver::DriverError::MissingPrevout { txid: t, .. })
+                                    if t.to_string() == txid(1)
+                            )
                         ),
                         "{case}: got {capture:?}"
                     );
@@ -2794,6 +2830,45 @@ mod tests {
                 }
                 set.cleanup();
             }
+        }
+
+        /// A set that expects an error is not reproduced by a driver
+        /// precondition: a beacon input recorded without its prevout makes
+        /// the resolve fail with `INTERNAL_ERROR`, which says the recording
+        /// is incomplete, not that the chain makes the DID fail. The capture
+        /// refuses it and writes nothing.
+        #[test]
+        fn an_expected_error_set_refuses_a_driver_precondition() {
+            let set = ScratchSet::new(Network::Signet, "signet", "prevout-expected-error");
+            let mut body = tx(
+                &txid(1),
+                op_return(set.update_hash),
+                ANNOUNCED_AT,
+                &set.beacon,
+            );
+            body["vin"][0]["prevout"] = Value::Null;
+            set.indexer.history(&set.beacon, vec![body]);
+            set.make_negative();
+
+            let capture = set
+                .capture()
+                .expect_err("a driver precondition does not reproduce an expected error");
+            assert!(
+                matches!(
+                    &capture,
+                    CaptureError::ResolveFailed {
+                        source: did_btcr2_client::Error::Btcr2(e),
+                        ..
+                    } if matches!(
+                        e.driver_error(),
+                        Some(did_btcr2::resolver::DriverError::MissingPrevout { txid: t, .. })
+                            if t.to_string() == txid(1)
+                    )
+                ),
+                "got {capture:?}"
+            );
+            assert!(set.files_written().is_empty(), "nothing is written");
+            set.cleanup();
         }
 
         /// A resolve that returns a document other than the stated one, with a

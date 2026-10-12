@@ -648,17 +648,16 @@ fn method_not_supported_maps_to_501() {
 /// - `Error::Core(document::Error::Btcr2Error(NotFound))`: genesis-document
 ///   retrieval inside `InitialDocument::from_did` (`document.rs`, the
 ///   `Btcr2Error::not_found` return in `from_did`);
-/// - `Error::Resolver(resolver::Error::Btcr2Error(NotFound))`: the resolver
-///   FSM (`resolver.rs`, the `Error::Btcr2Error(Btcr2Error::not_found(..))`
-///   return while stepping);
-/// - bare `Error::Btcr2(NotFound)`: the facade's direct `From` conversion.
+/// - bare `Error::Btcr2(NotFound)`: the resolver FSM (`resolver.rs`, the
+///   `Btcr2Error::not_found(..)` return while stepping), which the facade
+///   converts directly.
 ///
 /// Each row is a 404 with `#NOT_FOUND` and the error-result shape.
 #[test]
 fn not_found_maps_to_404() {
     use did_btcr2::error::Btcr2Error;
     use did_btcr2_client::Error;
-    let rows: [(&str, Scripted); 3] = [
+    let rows: [(&str, Scripted); 2] = [
         (
             "Error::Core(document::Error::Btcr2Error(NotFound)) — genesis retrieval",
             failing(|| {
@@ -668,15 +667,7 @@ fn not_found_maps_to_404() {
             }),
         ),
         (
-            "Error::Resolver(resolver::Error::Btcr2Error(NotFound)) — resolver step",
-            failing(|| {
-                Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-                    Btcr2Error::not_found("no genesis document"),
-                ))
-            }),
-        ),
-        (
-            "Error::Btcr2(NotFound) — bare",
+            "Error::Btcr2(NotFound) — resolver step, bare",
             failing(|| Error::Btcr2(Btcr2Error::not_found("no genesis document"))),
         ),
     ];
@@ -1104,13 +1095,13 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     assert_eq!(error_detail(&resp), "update 2 was published after update 3");
     assert!(resp.diagnostic.is_some());
 
-    // The same through the resolver wrapping: a spec error the walk raises
-    // carries its own method-specific details.
+    // A spec error the walk raises is the same core error, carrying its own
+    // method-specific details.
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::from(
-                Btcr2Error::invalid_did_update("the patch does not apply"),
+            did_btcr2_client::Error::from(Btcr2Error::invalid_did_update(
+                "the patch does not apply",
             ))
         }),
     );
@@ -1235,27 +1226,42 @@ fn facade_identifier_errors_bridge_to_the_resolution_vocabulary() {
     }
 }
 
-/// A `Core` or `Resolver` error that is not a spec-shaped `Btcr2Error` has no
-/// problem details of its own, so it is a 500 `INTERNAL_ERROR` with the
-/// generic category and its chain in the diagnostic — never a panic.
+/// A `Core` error that is not a spec-shaped `Btcr2Error` has no problem
+/// details of its own, and a driver precondition is an `INTERNAL_ERROR`
+/// whose own detail names the driver's internals: each is a 500
+/// `INTERNAL_ERROR` with the generic category and its chain in the
+/// diagnostic — never a panic, and never the driver error's text on the
+/// wire.
 #[test]
-fn non_spec_core_and_resolver_errors_are_500_internal_error() {
+fn non_spec_core_errors_and_driver_preconditions_are_500_internal_error() {
+    use did_btcr2::error::Btcr2Error;
+    use did_btcr2::resolver::DriverError;
     use did_btcr2_client::Error;
-    let rows: [(&str, Scripted); 2] = [
+    let driver = || {
+        Error::Btcr2(Btcr2Error::from(DriverError::UnrequestedBeaconHistory {
+            address: "bcrt1qexample".into(),
+        }))
+    };
+    let Error::Btcr2(e) = driver() else {
+        unreachable!("built as a core error")
+    };
+    let driver_text = e
+        .driver_error()
+        .expect("a driver precondition carries its driver error")
+        .to_string();
+    let rows: [(&str, Scripted, Option<&str>); 2] = [
         (
             "Core(MissingGenesisKey)",
             failing(|| Error::Core(did_btcr2::document::Error::MissingGenesisKey)),
+            None,
         ),
         (
-            "Resolver(UnrequestedBeaconHistory) — a driver precondition",
-            failing(|| {
-                Error::Resolver(did_btcr2::resolver::Error::UnrequestedBeaconHistory {
-                    address: "bcrt1qexample".into(),
-                })
-            }),
+            "Btcr2(INTERNAL_ERROR from UnrequestedBeaconHistory) — a driver precondition",
+            failing(driver),
+            Some(driver_text.as_str()),
         ),
     ];
-    for (name, resolver) in rows {
+    for (name, resolver, driver_text) in rows {
         let resp = handle(&full(&resolve_path(VALID_DID)), &resolver);
         assert_eq!(resp.status, 500, "{name}");
         assert_error_result(&resp, INTERNAL_ERROR);
@@ -1264,6 +1270,14 @@ fn non_spec_core_and_resolver_errors_are_500_internal_error() {
             "the resolver failed internally",
             "{name}"
         );
-        assert!(resp.diagnostic.is_some(), "{name}");
+        let diagnostic = resp.diagnostic.as_deref().expect("a 500 carries its chain");
+        if let Some(text) = driver_text {
+            assert!(diagnostic.contains(text), "{name}: {diagnostic}");
+            let wire = String::from_utf8_lossy(&resp.body);
+            assert!(
+                !wire.contains("bcrt1qexample"),
+                "{name}: the driver error stays off the wire: {wire}"
+            );
+        }
     }
 }

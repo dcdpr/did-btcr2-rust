@@ -3,7 +3,7 @@
 //! emitted `type` URI only: the binding never inspects a core error variant,
 //! so a change to the core's vocabulary needs no change here.
 
-use did_btcr2::error::ProblemDetails;
+use did_btcr2::error::{ErrorCode, ProblemDetails};
 use onlyerror::Error;
 use serde_json::{Value, json};
 
@@ -129,11 +129,15 @@ pub(crate) fn internal(category: &str) -> Value {
 }
 
 /// Map a facade error to its RFC 9457 object and, for a 500 or a 503, the
-/// full operator-facing chain (for a 503 it names the limit that was hit). Spec-shaped core errors already carry problem
-/// details and pick their own status through [`status_for`] (a `NotFound`
-/// raised at genesis retrieval arrives wrapped in `Core`, one raised while
-/// stepping the resolver in `Resolver`, and both delegate to it); everything
-/// else is categorised without leaking what the backend said.
+/// full operator-facing chain (for a 503 it names the limit that was hit).
+/// Spec-shaped core errors already carry problem details and pick their own
+/// status through [`status_for`] (a `NotFound` raised at genesis retrieval
+/// arrives wrapped in `Core`, one raised while stepping the resolver as the
+/// core's `Btcr2Error`, and both delegate to it). A core `INTERNAL_ERROR`,
+/// such as a driver precondition the resolver refused, answers with the
+/// fixed category instead of its own detail, which names the driver's
+/// internals; that detail stays in the diagnostic. Everything else is
+/// categorised without leaking what the backend said.
 pub fn map_client_error(err: did_btcr2_client::Error) -> (Value, Option<String>) {
     use did_btcr2_client::{Error, TransportError};
     use error_iter::ErrorIter as _;
@@ -148,8 +152,17 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Value, Option<String>)
     };
     // The core's errors (and an invalid DID) map through the client's own
     // problem details; the arms below cover the facade failures it leaves out.
+    // An INTERNAL_ERROR from the core keeps its type but not its detail: the
+    // body says only that the resolver failed, as for every internal fault.
     let details = err
         .details()
+        .map(|details| {
+            if details["type"] == ErrorCode::InternalError.type_uri() {
+                internal("the resolver failed internally")
+            } else {
+                details
+            }
+        })
         .or_else(|| match &err {
             Error::NoDefaultEndpoint(network) => Problem::FeatureNotSupported(format!(
                 "no Esplora endpoint is configured for network `{network}`; DIDs on this network cannot be resolved by this server"

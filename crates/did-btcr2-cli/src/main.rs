@@ -1548,6 +1548,8 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// it that is not a JSON object, prints no `Code:` line. Neither does the
 /// refusal to announce while the `--sidecar` input holds an unprocessed
 /// update: that is a rule for the DID controller, not a resolution outcome.
+/// A driver precondition (the resolver was not given what it asked for)
+/// prints `INTERNAL_ERROR`.
 /// Control characters and Unicode bidi controls in the messages are printed
 /// as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
@@ -3263,6 +3265,38 @@ mod tests {
             );
             assert!(!printed.contains("Code:"), "{err:?} printed: {printed}");
         }
+    }
+
+    /// A driver precondition the resolver refused is an `INTERNAL_ERROR`:
+    /// the rendered error ends with that code, after a `Caused by:` line
+    /// carrying the driver error's own message.
+    #[test]
+    fn render_error_prints_internal_error_for_a_driver_precondition() {
+        let driver = did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+            address: "bc1qexample".to_string(),
+        };
+        let message = driver.to_string();
+        let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
+            did_btcr2::error::Btcr2Error::from(driver),
+        ));
+        let printed = render_error(&err);
+        assert!(printed.starts_with("Error: "), "{printed}");
+        assert_eq!(
+            caused_by_lines(&printed),
+            err.sources().skip(1).count(),
+            "{printed}"
+        );
+        assert!(
+            printed
+                .lines()
+                .any(|l| l.starts_with("  Caused by: ") && l.contains(&message)),
+            "a Caused by: line carries the driver error: {printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INTERNAL_ERROR"),
+            "the code follows the cause chain: {printed}"
+        );
     }
 
     /// Control characters and the Unicode bidi controls are escaped; every

@@ -291,6 +291,15 @@ impl Btcr2Error {
         self
     }
 
+    /// The typed driver precondition behind an `INTERNAL_ERROR`: the
+    /// [`DriverError`](crate::resolver::DriverError) this error's source is,
+    /// when it is one, as [`std::io::Error::get_ref`] exposes an I/O error's
+    /// inner error. `None` for every other error, including every spec
+    /// failure about the DID.
+    pub fn driver_error(&self) -> Option<&crate::resolver::DriverError> {
+        self.source.as_deref()?.downcast_ref()
+    }
+
     /// The own detail followed by `": "` and each source's `Display` down
     /// the chain: the wire `detail`, and the text an adapter that can only
     /// carry a message reports.
@@ -461,6 +470,17 @@ impl std::error::Error for Btcr2Error {
 impl ProblemDetails for Btcr2Error {
     fn details(&self) -> Option<Value> {
         Some(self.problem_details())
+    }
+}
+
+/// A driver precondition is an `INTERNAL_ERROR` whose source is the typed
+/// [`DriverError`](crate::resolver::DriverError): the caller driving the
+/// resolver did not follow its request protocol, which says nothing about
+/// the DID. [`Btcr2Error::driver_error`] gives the typed value back.
+impl From<crate::resolver::DriverError> for Btcr2Error {
+    fn from(err: crate::resolver::DriverError) -> Self {
+        Self::internal_error("the driver did not follow the resolver's request protocol")
+            .with_source(err)
     }
 }
 
