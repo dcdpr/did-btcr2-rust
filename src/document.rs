@@ -6,7 +6,7 @@
 use crate::beacon::{AddressExt as _, Beacon, BeaconType};
 use crate::canonical_hash::CanonicalHash;
 use crate::cryptosuite::CryptoSuite;
-use crate::error::{Btcr2Error, ErrorCode, ProblemDetails};
+use crate::error::{Btcr2Error, ErrorCode};
 use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network, Sha256Hash};
 use crate::key::{PublicKey, PublicKeyExt as _};
 use crate::verification::{
@@ -68,31 +68,26 @@ mod version_id_serde {
     }
 }
 
-/// Errors arising while reading, parsing, generating, or updating a DID
-/// document.
+/// Why a DID document failed to parse or to be generated, inside the crate.
+/// Callers see a [`Btcr2Error`]: the one `From` below gives each variant its
+/// code, and the variant stays reachable as the error's source.
 #[derive(Error, Debug)]
-pub enum Error {
-    /// Error parsing JSON document
+pub(crate) enum Error {
+    /// The document text is not JSON.
+    #[error("the DID document is not JSON")]
     JsonParse(#[from] serde_json::Error),
 
-    /// Error parsing JSON value
+    /// A member of the document is missing or has the wrong shape.
+    #[error("a member of the DID document is missing or malformed")]
     JsonValue(#[from] json_tools::JsonError),
 
-    /// DID Encoding error
+    /// A DID-valued member of the document is not a valid DID.
+    #[error("a DID-valued member of the document is not a valid DID")]
     DidEncoding(#[from] crate::identifier::Error),
 
-    /// DID:BTCR2 error
-    Btcr2Error(#[from] Btcr2Error),
-
-    /// This should not happen: Only needed to satisfy `String: FromStr` trait bound
-    Infallible(#[from] std::convert::Infallible),
-
-    /// Bitcoin address parse error
-    AddressParse(#[from] esploda::bitcoin::address::Error),
-
-    /// Unexpected DID
-    #[error("Expected `{0}` but found `{1}`")]
-    UnexpectedDid(String, String),
+    /// A check inside the parse raised a spec error itself.
+    #[error("the DID document is invalid")]
+    Spec(#[from] Btcr2Error),
 
     /// A key-based DID unexpectedly yielded no genesis public key.
     ///
@@ -104,39 +99,55 @@ pub enum Error {
     MissingGenesisKey,
 }
 
-impl ProblemDetails for Error {
-    fn details(&self) -> Option<Value> {
-        match self {
-            Self::Btcr2Error(err) => err.details(),
-            _ => None,
+/// Lets the generic document parser require `Error: From<T::Err>` for a
+/// member type whose parse cannot fail (`String`).
+impl From<std::convert::Infallible> for Error {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
+}
+
+/// The one classification of a document failure. The input is a document,
+/// so a failure inside it is `INVALID_DID_DOCUMENT`, with the reason kept as
+/// the source; a spec error raised inside the parse passes through as it is.
+/// A DID inside the document that does not parse makes the document
+/// malformed: it is not the DID an operation was asked to resolve, so it is
+/// never `INVALID_DID` or `METHOD_NOT_SUPPORTED`, and the identifier failure
+/// stays reachable as the source. A key-based DID without a genesis key is
+/// this crate's own invariant failing, `INTERNAL_ERROR`.
+impl From<Error> for Btcr2Error {
+    fn from(err: Error) -> Self {
+        match err {
+            Error::Spec(e) => e,
+            Error::DidEncoding(e) | Error::JsonValue(json_tools::JsonError::DidEncoding(e)) => {
+                Btcr2Error::invalid_did_document(
+                    "a DID-valued member of the document is not a valid DID",
+                )
+                .with_source(e)
+            }
+            Error::JsonValue(e) => Btcr2Error::invalid_did_document(
+                "a member of the DID document is missing or malformed",
+            )
+            .with_source(e),
+            Error::JsonParse(e) => {
+                Btcr2Error::invalid_did_document("the DID document is not JSON").with_source(e)
+            }
+            Error::MissingGenesisKey => {
+                Btcr2Error::internal_error("a key-based DID has no genesis public key")
+            }
         }
     }
 }
 
-/// The reason a document failed to parse, for an update rejection message.
-///
-/// The spec-level reason is the useful part: a `Btcr2Error` wrapped by this
-/// enum displays only as the wrapper's summary, so it is unwrapped, and any
-/// other variant is rendered with its source chain.
-fn conformance_cause(err: &Error) -> String {
-    match err {
-        Error::Btcr2Error(inner) => inner.to_string(),
-        other => std::iter::successors(Some(other as &(dyn std::error::Error + 'static)), |e| {
-            e.source()
-        })
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": "),
-    }
-}
-
 /// A genesis document that fails the DID Core structure checks, as
-/// `INVALID_DID_DOCUMENT` with the reason (resolve.md:96); an
-/// `INVALID_DID_DOCUMENT` raised inside the parse is kept as it is.
-fn not_conformant(err: Error) -> Btcr2Error {
-    match err {
-        Error::Btcr2Error(inner) if inner.code() == ErrorCode::InvalidDidDocument => inner,
-        other => Btcr2Error::invalid_did_document(conformance_cause(&other)),
+/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:96). A
+/// parse failure is already `INVALID_DID_DOCUMENT` and is kept as it is.
+fn not_conformant(err: Btcr2Error) -> Btcr2Error {
+    if err.code() == ErrorCode::InvalidDidDocument {
+        err
+    } else {
+        Btcr2Error::invalid_did_document("the genesis document is not a conformant DID document")
+            .with_source(err)
     }
 }
 
@@ -1193,8 +1204,10 @@ impl Document {
     pub fn from_did_components(
         did_components: DidComponents,
         resolution_options: ResolutionOptions,
-    ) -> Result<(Did, Resolver), Error> {
-        let did = Did::try_from(did_components)?;
+    ) -> Result<(Did, Resolver), Btcr2Error> {
+        // The components are the DID this operation is asked to resolve, not
+        // a member of a document: their failure keeps the identifier's code.
+        let did = Did::try_from(did_components).map_err(Btcr2Error::from)?;
         let resolver = Self::resolve(&did, resolution_options)?;
 
         Ok((did, resolver))
@@ -1211,10 +1224,13 @@ impl Document {
     /// Named to match the spec verb (`fn resolve(did, resolutionOptions)`,
     /// did-btcr2/src/operations/resolve.md:16-17). The
     /// `Document::<verb>` convention now matches every other operation.
-    pub fn resolve(did: &Did, resolution_options: ResolutionOptions) -> Result<Resolver, Error> {
+    pub fn resolve(
+        did: &Did,
+        resolution_options: ResolutionOptions,
+    ) -> Result<Resolver, Btcr2Error> {
         let initial_document = InitialDocument::from_did(did, &resolution_options)?;
 
-        Ok(Resolver::new(initial_document, resolution_options)?)
+        Resolver::new(initial_document, resolution_options)
     }
 
     /// Build the unsigned BTCR2 update for `patch` against this document,
@@ -1257,10 +1273,7 @@ impl Document {
 
         // Re-validate conformance (mirrors apply_update's DocumentFields check).
         let target = Document::from_json_value(target_value).map_err(|e| {
-            Btcr2Error::invalid_did_update(format!(
-                "patched document is non-conformant: {}",
-                conformance_cause(&e)
-            ))
+            Btcr2Error::invalid_did_update("patched document is non-conformant").with_source(e)
         })?;
 
         // The method allows any number of beacons, but this implementation's
@@ -1445,12 +1458,14 @@ impl Document {
 impl Document {
     /// Create a document from a JSON string. Text that repeats a member name
     /// inside an object is refused as `INVALID_DID_DOCUMENT` (RFC 8785 §3.1).
-    pub fn from_json_string(json: &str) -> Result<Self, Error> {
+    pub fn from_json_string(json: &str) -> Result<Self, Btcr2Error> {
         Self::from_json_value(document_value(json)?)
     }
 
-    /// Create a document from a JSON Value
-    pub fn from_json_value(json_data: Value) -> Result<Self, Error> {
+    /// Create a document from a JSON Value. A document that does not parse
+    /// is `INVALID_DID_DOCUMENT`, with the reason as the error's source; that
+    /// includes an `id` or another DID-valued member that is not a valid DID.
+    pub fn from_json_value(json_data: Value) -> Result<Self, Btcr2Error> {
         let fields = DocumentFields::try_from((&json_data, None))?;
 
         Ok(Self { fields, json_data })
@@ -1528,12 +1543,13 @@ impl InitialDocument {
     /// Create an initial document from a JSON string. Text that repeats a
     /// member name inside an object is refused as `INVALID_DID_DOCUMENT`
     /// (RFC 8785 §3.1).
-    pub fn from_json_string(json: &str) -> Result<Self, Error> {
+    pub fn from_json_string(json: &str) -> Result<Self, Btcr2Error> {
         Self::from_json_value(document_value(json)?)
     }
 
-    /// Create an initial document from a JSON Value
-    pub fn from_json_value(value: Value) -> Result<Self, Error> {
+    /// Create an initial document from a JSON Value, with the same errors as
+    /// [`Document::from_json_value`].
+    pub fn from_json_value(value: Value) -> Result<Self, Btcr2Error> {
         let doc = Document::from_json_value(value)?;
 
         Ok(Self {
@@ -1557,19 +1573,22 @@ impl InitialDocument {
         doc: IntermediateDocument,
         version: Option<DidVersion>,
         network: Option<Network>,
-    ) -> Result<(Did, Self), Error> {
+    ) -> Result<(Did, Self), Btcr2Error> {
         let hash = genesis_hash(&doc)?;
 
         let id_type = IdType::External(hash);
 
         // The DID encode is a genuine structural invariant: default DidVersion,
         // default Network, and a 32-byte External hash payload always encode to a
-        // valid did:btcr2 string, so `.expect()` is correct here.
+        // valid did:btcr2 string, so `.expect()` is correct here. The
+        // components are the DID being created, so a failure to form them keeps
+        // the identifier's code.
         let did: Did = DidComponents::new(
             version.unwrap_or_default(),
             network.unwrap_or_default(),
             id_type,
-        )?
+        )
+        .map_err(Btcr2Error::from)?
         .try_into()
         .expect("default DidVersion + default Network + 32-byte External hash payload always encode to a valid did:btcr2 string");
 
@@ -1592,8 +1611,7 @@ impl InitialDocument {
             return Err(Btcr2Error::resource_limit_exceeded(format!(
                 "the genesis document declares {declared} beacons; this implementation resolves \
                  at most {MAX_BEACONS}, so it does not create the DID"
-            ))
-            .into());
+            )));
         }
 
         // Step 9 is unimplemented (this is the caller's responsibility)
@@ -1609,7 +1627,7 @@ impl InitialDocument {
     /// The initial document, generated (k1) or supplied by the sidecar (x1),
     /// must be within the bounds in [`crate::limits`]; past either one it is
     /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first.
-    pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Error> {
+    pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Btcr2Error> {
         let initial = match did.components().id_type() {
             IdType::Key(_) => Self::deterministically_generate(did, resolution_options)?,
             IdType::External(hash) => Self::resolve_external(did, hash, resolution_options)?,
@@ -1622,10 +1640,11 @@ impl InitialDocument {
     fn deterministically_generate(
         did: &Did,
         resolution_options: &ResolutionOptions,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Btcr2Error> {
         let verification_method_id = format!("{}#initialKey", did.encode());
         let verification_method_ids = json!([verification_method_id]);
         let beacon = generate_beacons(did, resolution_options)?;
+        let public_key = did.public_key().ok_or(Error::MissingGenesisKey)?;
 
         Self::from_json_value(json!({
             "id": did.encode(),
@@ -1634,7 +1653,7 @@ impl InitialDocument {
                 "id": verification_method_id,
                 "type": "Multikey",
                 "controller": did.encode(),
-                "publicKeyMultibase": did.public_key().ok_or(Error::MissingGenesisKey)?.to_multikey(),
+                "publicKeyMultibase": public_key.to_multikey(),
             }],
             "authentication": verification_method_ids,
             "assertionMethod": verification_method_ids,
@@ -1649,7 +1668,7 @@ impl InitialDocument {
         did: &Did,
         hash: Sha256Hash,
         resolution_options: &ResolutionOptions,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Btcr2Error> {
         let sidecar = resolution_options.sidecar_data.as_ref();
 
         // Step 1: obtain the initial document. Precedence:
@@ -1692,8 +1711,7 @@ impl InitialDocument {
                     "sidecar genesisDocument does not match the DID's genesis hash: the \
                      document's JCS SHA-256 differs from the hash committed in the identifier"
                         .to_string(),
-                )
-                .into());
+                ));
             }
             // resolve.md:96 and :130: the committed document must be a
             // conformant DID document whose beacon endpoints are Beacon
@@ -1710,7 +1728,7 @@ impl InitialDocument {
             return Err(Btcr2Error::not_found(
                 "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher; \
                  the Genesis Document cannot be retrieved",
-            ))?;
+            ));
         };
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
@@ -1732,7 +1750,7 @@ impl InitialDocument {
     /// DID passes the hash check and is refused by the second. The spec-form
     /// `genesisDocument` path hashes the shipped document itself in
     /// `resolve_external`.
-    fn sidecar_initial_validation(&self, did: &Did, hash: Sha256Hash) -> Result<Self, Error> {
+    fn sidecar_initial_validation(&self, did: &Did, hash: Sha256Hash) -> Result<Self, Btcr2Error> {
         let intermediate_doc = IntermediateDocument::from_initial(self)?;
 
         // Canonicalize the JSON doc to get a hash
@@ -1744,8 +1762,7 @@ impl InitialDocument {
                  the intermediate document's JCS SHA-256 differs from the hash committed \
                  in the identifier"
                     .to_string(),
-            )
-            .into());
+            ));
         }
         check_genesis_id(self, did)?;
         Ok(self.clone())
@@ -1888,10 +1905,8 @@ impl InitialDocument {
         // parsed from the same raw `id` string just compared equal to this
         // document's, which itself parsed to `self.fields.id`, so it cannot differ.
         let fields = DocumentFields::try_from((&patched, None)).map_err(|e| {
-            Btcr2Error::invalid_did_update(format!(
-                "Updated DID document is non-conformant: {}",
-                conformance_cause(&e)
-            ))
+            Btcr2Error::invalid_did_update("Updated DID document is non-conformant")
+                .with_source(Btcr2Error::from(e))
         })?;
 
         let candidate = InitialDocument {
@@ -1941,12 +1956,14 @@ impl IntermediateDocument {
     /// Create an intermediate document from a JSON string. Text that repeats
     /// a member name inside an object is refused as `INVALID_DID_DOCUMENT`
     /// (RFC 8785 §3.1).
-    pub fn from_json_string(json: &str, network: Network) -> Result<Self, Error> {
+    pub fn from_json_string(json: &str, network: Network) -> Result<Self, Btcr2Error> {
         Self::from_json_value(document_value(json)?, network)
     }
 
-    /// Create an intermediate document from a JSON Value
-    pub fn from_json_value(value: Value, network: Network) -> Result<Self, Error> {
+    /// Create an intermediate document from a JSON Value. A document that
+    /// does not parse is `INVALID_DID_DOCUMENT`, with the reason as the
+    /// error's source.
+    pub fn from_json_value(value: Value, network: Network) -> Result<Self, Btcr2Error> {
         // validate structural integrity
         let fields = DocumentFields::<String>::try_from((&value, Some(network)))?;
 
@@ -2057,15 +2074,15 @@ fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error
 /// Parse document text, refusing it as `INVALID_DID_DOCUMENT` when an object
 /// in it repeats a member name: a parsed value keeps only the last occurrence,
 /// so the document hashed and the document read would differ (RFC 8785 §3.1,
-/// §5). Text that is not JSON keeps its parse error.
-fn document_value(json: &str) -> Result<Value, Error> {
+/// §5). Text that is not JSON is `INVALID_DID_DOCUMENT` too, with the parse
+/// error as its source.
+fn document_value(json: &str) -> Result<Value, Btcr2Error> {
     if let Some(pointer) = crate::json::first_repeat(json.as_bytes()).map_err(Error::JsonParse)? {
         return Err(Btcr2Error::invalid_did_document(format!(
             "the document is not I-JSON: the member name at `{pointer}` is given more than once"
-        ))
-        .into());
+        )));
     }
-    Ok(serde_json::from_str(json)?)
+    Ok(serde_json::from_str(json).map_err(Error::JsonParse)?)
 }
 
 /// Resolve a DID URL reference against the document's DID.
@@ -2167,7 +2184,7 @@ fn pop_last_segment(output: &mut String) {
 fn generate_beacons(
     did: &Did,
     _resolution_options: &ResolutionOptions,
-) -> Result<Vec<Beacon>, Error> {
+) -> Result<Vec<Beacon>, Btcr2Error> {
     let secp = secp256k1::Secp256k1::verification_only();
     // A custom network is a valid DID network, but this implementation knows
     // no Bitcoin network to derive its beacon addresses on: neither the
@@ -2190,7 +2207,11 @@ fn generate_beacons(
     let p2tr_id = format!("{}#initialP2TR", did.encode());
 
     let p2pkh_beacon = Address::p2pkh(&public_key, network);
-    let p2wpkh_beacon = Address::p2wpkh(&public_key, network)?;
+    // A k1 genesis key is a compressed secp256k1 key, which always has a
+    // P2WPKH address; a failure here is this crate's invariant breaking.
+    let p2wpkh_beacon = Address::p2wpkh(&public_key, network).map_err(|e| {
+        Btcr2Error::internal_error("the genesis key has no P2WPKH address").with_source(e)
+    })?;
     let p2tr_beacon = Address::p2tr(&secp, public_key.inner.into(), None, network);
 
     // TODO: Allow overriding the default minimum confirmations required in `ResolutionOptions`?
@@ -2204,6 +2225,7 @@ fn generate_beacons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ProblemDetails;
     use crate::test_vectors::read_vendor_copy;
     use crate::zcap::dereference_root_capability;
 
@@ -2214,6 +2236,26 @@ mod tests {
                 IdType::External(hash) => hash,
             }
         }
+    }
+
+    /// The first error of type `E` in `err`'s source chain, for a test that
+    /// checks which check refused a document.
+    fn cause_of<E: std::error::Error + 'static>(err: &Btcr2Error) -> Option<&E> {
+        std::iter::successors(std::error::Error::source(err), |e| e.source())
+            .find_map(|e| e.downcast_ref::<E>())
+    }
+
+    /// The member error behind a document parser's error. Panics when the
+    /// chain holds none: the document failed some other way.
+    fn json_cause(err: &Btcr2Error) -> &json_tools::JsonError {
+        cause_of(err).unwrap_or_else(|| panic!("no member error behind {err:?}"))
+    }
+
+    /// The member error behind an `INVALID_DID_DOCUMENT` a document parser
+    /// returned. Panics on any other code.
+    fn document_cause(err: &Btcr2Error) -> &json_tools::JsonError {
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        json_cause(err)
     }
 
     /// The spec's "simple string replacement": every occurrence of the
@@ -2286,7 +2328,7 @@ mod tests {
         };
         let (resolved_repeat, genesis_repeat) = (repeat_id(&resolved), repeat_id(&genesis));
 
-        type Parse<'a> = &'a dyn Fn(&str) -> Result<(), Error>;
+        type Parse<'a> = &'a dyn Fn(&str) -> Result<(), Btcr2Error>;
         let parsers: [(&str, &str, &str, Parse); 3] = [
             ("Document", &resolved, &resolved_repeat, &|t| {
                 Document::from_json_string(t).map(drop)
@@ -2301,22 +2343,19 @@ mod tests {
         for (label, valid, repeated, parse) in parsers {
             parse(valid).unwrap_or_else(|e| panic!("{label}: the control parses: {e}"));
             let err = parse(repeated).expect_err(label);
-            let details = err.details().expect("problem details");
+            let details = err.problem_details();
             assert_eq!(
                 details["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
                 "{label}"
             );
-            match &err {
-                Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                    let detail = e.detail();
-                    assert!(detail.contains("`/id`"), "{label}: {detail}");
-                }
-                other => panic!("{label}: expected INVALID_DID_DOCUMENT, got {other:?}"),
-            }
-            match parse("{") {
-                Err(Error::JsonParse(_)) => {}
-                other => panic!("{label}: expected JsonParse, got {other:?}"),
-            }
+            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{label}");
+            assert!(err.detail().contains("`/id`"), "{label}: {err:?}");
+            let not_json = parse("{").expect_err(label);
+            assert_eq!(not_json.code(), ErrorCode::InvalidDidDocument, "{label}");
+            assert!(
+                cause_of::<serde_json::Error>(&not_json).is_some(),
+                "{label}: the JSON parse error is the source: {not_json:?}"
+            );
         }
     }
 
@@ -2611,7 +2650,7 @@ mod tests {
         };
         let result =
             InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options);
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!(
                 "a genesis document the DID did not commit to must be InvalidDid, got {result:?}"
             );
@@ -2648,7 +2687,7 @@ mod tests {
             "2^53 + 1 canonicalizes as 2^53, so the relayed copy matches the genesis bytes"
         );
         match IntermediateDocument::from_json_value(relayed.clone(), Network::Regtest) {
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let detail = e.detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
@@ -2662,7 +2701,7 @@ mod tests {
             ..Default::default()
         };
         match InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options) {
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let detail = e.detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
@@ -2765,16 +2804,27 @@ mod tests {
         for (name, genesis, word) in rows {
             let did = x1_did_over(&genesis);
             let result = resolve_genesis(&did, genesis);
-            let Err(Error::Btcr2Error(e)) = result else {
+            let Err(e) = result else {
                 panic!("{name}: expected InvalidDidDocument, got {result:?}");
             };
             assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
-            let detail = e.detail();
-            assert!(
-                detail != "DID:BTCR2 error" && detail != "DID Encoding error",
-                "{name}: the detail is the wrapper's summary: {detail}"
+            let detail = e.rendered_detail();
+            for summary in [
+                "DID:BTCR2 error",
+                "DID Encoding error",
+                "Error parsing JSON value",
+                "Error parsing JSON document",
+            ] {
+                assert!(
+                    !detail.contains(summary),
+                    "{name}: the detail carries a wrapper's summary: {detail}"
+                );
+            }
+            assert_eq!(
+                detail.matches(word).count(),
+                1,
+                "{name}: the cause appears once: {detail}"
             );
-            assert!(detail.contains(word), "{name}: {detail}");
         }
     }
 
@@ -2810,11 +2860,11 @@ mod tests {
         for (name, genesis, words) in rows {
             let did = x1_did_over(&genesis);
             let result = resolve_genesis(&did, genesis);
-            let Err(Error::Btcr2Error(e)) = result else {
+            let Err(e) = result else {
                 panic!("{name}: expected InvalidDidDocument, got {result:?}");
             };
             assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
-            let detail = e.detail();
+            let detail = e.rendered_detail();
             for word in words {
                 assert!(detail.contains(word), "{name}: {word} in {detail}");
             }
@@ -2840,7 +2890,7 @@ mod tests {
         );
         for (name, relayed) in [("not an object", json!(5)), ("no @context", broken)] {
             let result = resolve_genesis(&did, relayed);
-            let Err(Error::Btcr2Error(e)) = result else {
+            let Err(e) = result else {
                 panic!("{name}: expected InvalidDid, got {result:?}");
             };
             assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
@@ -2878,7 +2928,7 @@ mod tests {
                 None,
                 Some(Network::Regtest),
             );
-            let Err(Error::Btcr2Error(e)) = result else {
+            let Err(e) = result else {
                 panic!(
                     "{other}: creation must refuse and return no DID, got {:?}",
                     result.map(|(did, _)| did)
@@ -2891,7 +2941,7 @@ mod tests {
 
             let minted = x1_did_over(&named);
             let result = resolve_genesis(&minted, named);
-            let Err(Error::Btcr2Error(e)) = result else {
+            let Err(e) = result else {
                 panic!("{other}: resolution must refuse, got {result:?}");
             };
             assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
@@ -2944,7 +2994,7 @@ mod tests {
             "the reversal recovers the genesis document this DID commits to"
         );
         let result = shortcut(substituted);
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!("expected InvalidDidDocument, got {result:?}");
         };
         assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
@@ -2982,7 +3032,7 @@ mod tests {
 
         let result = initial_doc.sidecar_initial_validation(&did, wrong);
         assert!(
-            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDid),
+            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidDid),
             "hash mismatch must error InvalidDid, got: {result:?}"
         );
     }
@@ -3009,7 +3059,7 @@ mod tests {
         let wrong = Sha256Hash::from(wrong_bytes);
 
         let result = initial.sidecar_initial_validation(&did, wrong);
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!("hash mismatch must error InvalidDid, got: {result:?}");
         };
         assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
@@ -3102,7 +3152,7 @@ mod tests {
         let hash = did.hash_unchecked();
         let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
         assert!(
-            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::NotFound),
+            matches!(&result, Err(e) if e.code() == ErrorCode::NotFound),
             "an x1 DID with no genesis source must error NOT_FOUND, got: {result:?}"
         );
     }
@@ -3158,7 +3208,7 @@ mod tests {
         let hash = did.hash_unchecked();
         let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
         assert!(
-            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument),
+            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidDidDocument),
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {result:?}"
         );
     }
@@ -3194,7 +3244,7 @@ mod tests {
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
         assert!(
-            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument),
+            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidDidDocument),
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {:?}",
             result.map(|(did, _)| did)
         );
@@ -3239,7 +3289,7 @@ mod tests {
         .expect("an External hash encodes to a valid DID")
     }
 
-    fn resolve_genesis(did: &Did, genesis: Value) -> Result<InitialDocument, Error> {
+    fn resolve_genesis(did: &Did, genesis: Value) -> Result<InitialDocument, Btcr2Error> {
         let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": genesis }))
             .expect("the sidecar deserializes");
         let resolution_options = ResolutionOptions {
@@ -3249,7 +3299,7 @@ mod tests {
         InitialDocument::from_did(did, &resolution_options)
     }
 
-    fn expect_invalid_did_document(result: Result<InitialDocument, Error>) -> String {
+    fn expect_invalid_did_document(result: Result<InitialDocument, Btcr2Error>) -> String {
         let err = result.expect_err("the genesis is past a document bound");
         let details = err.details().expect("the error has a spec code");
         assert_eq!(
@@ -3304,7 +3354,7 @@ mod tests {
         let (_, intermediate) = oversized_intermediate();
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!(
                 "expected InvalidDidDocument and no DID, got {:?}",
                 result.map(|(did, _)| did)
@@ -3320,7 +3370,7 @@ mod tests {
         let (_, intermediate) = substitution_pushed_intermediate();
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!(
                 "expected InvalidDidDocument and no DID, got {:?}",
                 result.map(|(did, _)| did)
@@ -3342,7 +3392,7 @@ mod tests {
         let (_, intermediate) = padded_intermediate(nested);
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!(
                 "expected InvalidDidDocument and no DID, got {:?}",
                 result.map(|(did, _)| did)
@@ -3378,12 +3428,14 @@ mod tests {
 
         let err = with_controller(json!("alice")).expect_err("not a DID");
         assert!(
-            matches!(&err, Error::JsonValue(json_tools::JsonError::InvalidControllerDid(s)) if s == "alice"),
+            err.code() == ErrorCode::InvalidDidDocument
+                && matches!(json_cause(&err), json_tools::JsonError::InvalidControllerDid(s) if s == "alice"),
             "got {err:?}"
         );
         let err = with_controller(json!([did.encode(), 7])).expect_err("not a string");
         assert!(
-            matches!(&err, Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(f, _)) if f == "controller"),
+            err.code() == ErrorCode::InvalidDidDocument
+                && matches!(json_cause(&err), json_tools::JsonError::UnexpectedJsonType(f, _) if f == "controller"),
             "got {err:?}"
         );
     }
@@ -3429,7 +3481,8 @@ mod tests {
         json["@context"] = json!("https://www.w3.org/ns/did/v1.1");
         let err = Document::from_json_value(json).expect_err("a string @context is rejected");
         assert!(
-            matches!(&err, Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(f, _)) if f == "@context"),
+            err.code() == ErrorCode::InvalidDidDocument
+                && matches!(json_cause(&err), json_tools::JsonError::UnexpectedJsonType(f, _) if f == "@context"),
             "got {err:?}"
         );
     }
@@ -3448,7 +3501,8 @@ mod tests {
             .expect("the source document carries @context");
         let err = Document::from_json_value(absent).expect_err("a missing @context is rejected");
         assert!(
-            matches!(&err, Error::JsonValue(json_tools::JsonError::JsonMissingKey(k)) if k == "@context"),
+            err.code() == ErrorCode::InvalidDidDocument
+                && matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "@context"),
             "got {err:?}"
         );
 
@@ -3456,7 +3510,8 @@ mod tests {
         null["@context"] = Value::Null;
         let err = Document::from_json_value(null).expect_err("a null @context is rejected");
         assert!(
-            matches!(&err, Error::JsonValue(json_tools::JsonError::JsonMissingKey(k)) if k == "@context"),
+            err.code() == ErrorCode::InvalidDidDocument
+                && matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "@context"),
             "got {err:?}"
         );
     }
@@ -3475,9 +3530,167 @@ mod tests {
             .expect("the source document carries id");
         let err = Document::from_json_value(absent).expect_err("a document without id is rejected");
         assert!(
-            matches!(&err, Error::JsonValue(json_tools::JsonError::JsonMissingKey(k)) if k == "id"),
+            err.code() == ErrorCode::InvalidDidDocument
+                && matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "id"),
             "got {err:?}"
         );
+    }
+
+    /// A document failure has one code per cause, whichever parser raised it,
+    /// and keeps its reason as the source. The input is a document, so a DID
+    /// inside it that does not parse is `INVALID_DID_DOCUMENT` (as resolution
+    /// of the same document answers), never `INVALID_DID` or
+    /// `METHOD_NOT_SUPPORTED`; those stay for the DID an operation is given.
+    #[test]
+    fn document_failures_have_one_code_per_cause() {
+        /// A raw JSON value hashed through the crate's canonical hash, for a
+        /// target document that cannot parse as a `Document`.
+        struct RawDocument(Value);
+        impl AsRef<Value> for RawDocument {
+            fn as_ref(&self) -> &Value {
+                &self.0
+            }
+        }
+        impl CanonicalHash for RawDocument {}
+
+        let (_did, vm_id, initial, document) = source_documents();
+        let with_id = |id: &str| {
+            let mut json = document.as_ref().clone();
+            json["id"] = json!(id);
+            json
+        };
+
+        // An id that is not a did:btcr2 identifier, at each parser that reads
+        // the id as a DID: the identifier failure is in the source chain.
+        let parsers: [(&str, Result<(), Btcr2Error>); 2] = [
+            (
+                "Document",
+                Document::from_json_value(with_id("did:btcr2:notbech32")).map(drop),
+            ),
+            (
+                "InitialDocument",
+                InitialDocument::from_json_value(with_id("did:btcr2:notbech32")).map(drop),
+            ),
+        ];
+        for (parser, result) in parsers {
+            let err = result.expect_err(parser);
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidDidDocument,
+                "{parser}: {err:?}"
+            );
+            assert!(std::error::Error::source(&err).is_some(), "{parser}");
+            assert!(
+                cause_of::<crate::identifier::Error>(&err).is_some(),
+                "{parser}: the identifier failure is the source: {err:?}"
+            );
+        }
+
+        // An id of another method is the document's fault too; the detail
+        // names the method.
+        let err =
+            Document::from_json_value(with_id("did:example:abc")).expect_err("another method");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert!(std::error::Error::source(&err).is_some());
+        let details = err.problem_details();
+        let detail = details["detail"].as_str().expect("detail is a string");
+        assert!(detail.contains("example"), "{detail}");
+
+        // A missing member.
+        let mut absent = document.as_ref().clone();
+        absent
+            .as_object_mut()
+            .expect("a DID document is a JSON object")
+            .remove("id");
+        let err = Document::from_json_value(absent).expect_err("a document without id");
+        assert!(std::error::Error::source(&err).is_some());
+        assert!(
+            matches!(document_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "id"),
+            "{err:?}"
+        );
+
+        // Text that is not JSON.
+        let err = Document::from_json_string("{").expect_err("not JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert!(cause_of::<serde_json::Error>(&err).is_some(), "{err:?}");
+
+        // A committed genesis document that fails a member check on resolve:
+        // the cause appears once in the wire detail, under no wrapper summary.
+        let genesis = genesis_with(|g| {
+            g.as_object_mut().expect("an object").remove("@context");
+        });
+        let did = x1_did_over(&genesis);
+        let err = resolve_genesis(&did, genesis).expect_err("a genesis without @context");
+        assert!(
+            matches!(document_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "@context"),
+            "{err:?}"
+        );
+        let detail = err.rendered_detail();
+        assert_eq!(
+            detail.matches("`@context` does not exist").count(),
+            1,
+            "{detail}"
+        );
+        for summary in ["DID:BTCR2 error", "Error parsing JSON value"] {
+            assert!(!detail.contains(summary), "{detail}");
+        }
+
+        // A patched document that fails the same check: the update is
+        // refused as INVALID_DID_UPDATE, on construction and on apply, and
+        // the document's failure is its source.
+        let patch: Patch = serde_json::from_value(json!([{ "op": "remove", "path": "/@context" }]))
+            .expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let constructed = document
+            .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+            .expect_err("construction refuses the patch");
+        let mut target_value = initial.as_ref().clone();
+        json_patch::patch(&mut target_value, &patch).expect("the patch applies");
+        let update = hand_signed_update(
+            &initial,
+            &vm_id,
+            &patch,
+            RawDocument(target_value).hash().unwrap(),
+            version,
+        );
+        let applied = initial
+            .clone()
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("apply refuses the patch");
+        for (path, err) in [("construct", constructed), ("apply", applied)] {
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{path}: {err:?}");
+            assert!(err.detail().contains("non-conformant"), "{path}: {err:?}");
+            let source = cause_of::<Btcr2Error>(&err).expect("the document's failure");
+            assert_eq!(source.code(), ErrorCode::InvalidDidDocument, "{path}");
+            assert!(
+                matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "@context"),
+                "{path}: {err:?}"
+            );
+        }
+
+        // The DID an operation is given keeps the identifier's code: a
+        // custom network outside the custom range is INVALID_DID on create.
+        let intermediate = IntermediateDocument::from_json_value(
+            genesis_with_placeholder_in_an_endpoint(),
+            Network::Regtest,
+        )
+        .expect("the genesis document is structurally valid");
+        let err = InitialDocument::from_external_intermediate(
+            intermediate,
+            None,
+            Some(Network::Custom(3)),
+        )
+        .map(drop)
+        .expect_err("network nibble 3 is not a custom network");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+
+        // The classifier's other arms: a spec error passes through as it is,
+        // and a missing genesis key is this crate's invariant failing.
+        let spec = Btcr2Error::from(Error::Spec(Btcr2Error::not_found("x")));
+        assert_eq!((spec.code(), spec.detail()), (ErrorCode::NotFound, "x"));
+        assert!(std::error::Error::source(&spec).is_none());
+        let missing = Btcr2Error::from(Error::MissingGenesisKey);
+        assert_eq!(missing.code(), ErrorCode::InternalError);
     }
 
     /// The JSON text of a document parses back to the same document.
@@ -3494,10 +3707,12 @@ mod tests {
     fn test_document_validation_missing_elements() {
         let path = "./fixtures/initialDidDoc-missing-verificationMethod-id.json";
         let text = std::fs::read_to_string(path).expect("the fixture reads");
-        assert!(matches!(
-            InitialDocument::from_json_string(&text),
-            Err(Error::JsonValue(json_tools::JsonError::JsonMissingKey(key))) if key == "id"
-        ));
+        let err = InitialDocument::from_json_string(&text).expect_err("a method without id");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert!(
+            matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(key) if key == "id"),
+            "{err:?}"
+        );
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -3528,14 +3743,12 @@ mod tests {
         // §did-document. Type-level guarantee via DocumentMode::Sequence<U> = NonEmpty<U>.
         //
         // The error must surface as ErrorCode::InvalidDidDocument with the
-        // field name in the detail string (the outer Error variant prints
-        // only "DID:BTCR2 error" — Btcr2Error doc comments are the Display form
-        // so the test pattern-matches the inner variant directly).
+        // field name in the detail string.
         let mut json = valid_resolved_doc_json();
         json["capabilityInvocation"] = serde_json::json!([]);
-        let result = DocumentFields::<Did>::try_from((&json, None));
+        let result = DocumentFields::<Did>::try_from((&json, None)).map_err(Btcr2Error::from);
         match result {
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let detail = e.detail();
                 assert!(
                     detail.contains("capabilityInvocation"),
@@ -3553,9 +3766,9 @@ mod tests {
         // beacon service. Spec: did-btcr2/src/data-structures.md §did-document.
         let mut json = valid_resolved_doc_json();
         json["service"] = serde_json::json!([]);
-        let result = DocumentFields::<Did>::try_from((&json, None));
+        let result = DocumentFields::<Did>::try_from((&json, None)).map_err(Btcr2Error::from);
         match result {
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let detail = e.detail();
                 assert!(
                     detail.contains("beacon") || detail.contains("service"),
@@ -4291,7 +4504,7 @@ mod tests {
         assert_eq!(did.components().network(), Network::Custom(12));
 
         let result = InitialDocument::from_did(&did, &ResolutionOptions::default());
-        let Err(Error::Btcr2Error(e)) = result else {
+        let Err(e) = result else {
             panic!("expected a spec error, got {result:?}");
         };
         assert_eq!(e.code(), ErrorCode::InternalError, "{e:?}");
@@ -5327,11 +5540,11 @@ mod tests {
         json["authentication"] = serde_json::json!([42]);
         let err = InitialDocument::from_json_value(json)
             .expect_err("a numeric relationship entry must be rejected");
-        match err {
-            Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(
+        match document_cause(&err) {
+            json_tools::JsonError::UnexpectedJsonType(
                 field,
                 json_tools::ExpectedType::StringOrObject,
-            )) => assert_eq!(field, "authentication"),
+            ) => assert_eq!(field, "authentication"),
             other => panic!("expected UnexpectedJsonType(_, StringOrObject), got {other:?}"),
         }
 
@@ -5339,11 +5552,11 @@ mod tests {
         json["capabilityInvocation"] = serde_json::json!([true]);
         let err = InitialDocument::from_json_value(json)
             .expect_err("a boolean relationship entry must be rejected");
-        match err {
-            Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(
+        match document_cause(&err) {
+            json_tools::JsonError::UnexpectedJsonType(
                 field,
                 json_tools::ExpectedType::StringOrObject,
-            )) => assert_eq!(field, "capabilityInvocation"),
+            ) => assert_eq!(field, "capabilityInvocation"),
             other => panic!("expected UnexpectedJsonType(_, StringOrObject), got {other:?}"),
         }
     }
@@ -5839,8 +6052,9 @@ mod tests {
         let mut json = document_json(&did, &vm_id);
         json["authentication"] =
             serde_json::json!([{"id": 42, "publicKeyMultibase": ED25519_MULTIKEY}]);
-        match InitialDocument::from_json_value(json) {
-            Err(Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(field, expected))) => {
+        let err = InitialDocument::from_json_value(json).expect_err("a numeric id");
+        match document_cause(&err) {
+            json_tools::JsonError::UnexpectedJsonType(field, expected) => {
                 assert_eq!(field, "authentication.id");
                 assert!(matches!(expected, json_tools::ExpectedType::String));
             }
@@ -5849,8 +6063,9 @@ mod tests {
 
         let mut json = document_json(&did, &vm_id);
         json["assertionMethod"] = serde_json::json!([{"publicKeyMultibase": ED25519_MULTIKEY}]);
-        match InitialDocument::from_json_value(json) {
-            Err(Error::JsonValue(json_tools::JsonError::JsonMissingKey(key))) => {
+        let err = InitialDocument::from_json_value(json).expect_err("an entry without id");
+        match document_cause(&err) {
+            json_tools::JsonError::JsonMissingKey(key) => {
                 assert_eq!(key, "assertionMethod.id");
             }
             other => panic!("expected JsonMissingKey(assertionMethod.id), got {other:?}"),
@@ -5969,7 +6184,7 @@ mod tests {
         let err = Document::from_json_value(json.clone())
             .expect_err("a publicKeyMultibase entry typed other than Multikey must be rejected");
         match err {
-            Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidDocument => {
+            e if e.code() == ErrorCode::InvalidDidDocument => {
                 let msg = e.detail();
                 assert!(msg.contains("Multikey"), "got: {msg}");
                 assert!(msg.contains(&vm_id), "must name the entry; got: {msg}");
@@ -5982,7 +6197,7 @@ mod tests {
         }
         assert!(matches!(
             InitialDocument::from_json_value(json),
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument
         ));
     }
 
@@ -6025,7 +6240,7 @@ mod tests {
             serde_json::json!([secp256k1_entry, ed25519_method_json(&did)]);
 
         match InitialDocument::from_json_value(json) {
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let msg = e.detail();
                 assert!(msg.contains("Multikey"), "got: {msg}");
                 assert!(msg.contains(&format!("{}#ed", did.encode())), "got: {msg}");
@@ -6133,7 +6348,7 @@ mod tests {
             .construct_signed_update(retype_patch.clone(), version, &vm_id, source_secret_key())
             .expect_err("construction must refuse a patch that retypes the method");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(err.detail()),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.rendered_detail()),
             "got: {err:?}"
         );
 
@@ -6150,7 +6365,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that retypes a Multikey method must be rejected on apply");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(err.detail()),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.rendered_detail()),
             "got: {err:?}"
         );
         assert_eq!(
@@ -6263,19 +6478,6 @@ mod tests {
         );
     }
 
-    /// A spec-level error is unwrapped to its own detail, without its
-    /// code's title; any other parse error is rendered with its source, not
-    /// only the wrapper's summary.
-    #[test]
-    fn conformance_cause_renders_the_source_of_a_non_spec_error() {
-        let json_err = serde_json::from_str::<Value>("{").expect_err("truncated JSON fails");
-        let cause = conformance_cause(&Error::from(json_err));
-        assert!(cause.contains("EOF"), "got: {cause}");
-
-        let spec = Error::Btcr2Error(Btcr2Error::invalid_did_document("x"));
-        assert_eq!(conformance_cause(&spec), "x");
-    }
-
     /// An embedded relationship object whose `publicKeyMultibase` is present
     /// but not a string is a typed JSON error, never a panic (only `id` and
     /// `publicKeyMultibase` are read from the object).
@@ -6289,11 +6491,10 @@ mod tests {
         }]);
         let err = InitialDocument::from_json_value(json)
             .expect_err("a numeric publicKeyMultibase must be rejected");
-        match err {
-            Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(
-                field,
-                json_tools::ExpectedType::String,
-            )) => assert_eq!(field, "authentication.publicKeyMultibase"),
+        match document_cause(&err) {
+            json_tools::JsonError::UnexpectedJsonType(field, json_tools::ExpectedType::String) => {
+                assert_eq!(field, "authentication.publicKeyMultibase")
+            }
             other => panic!("expected UnexpectedJsonType(_, String), got {other:?}"),
         }
     }
@@ -6453,7 +6654,7 @@ mod tests {
             let err = Document::from_json_value(json)
                 .expect_err("a present-but-non-boolean deactivated field must be rejected");
             match err {
-                Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidDocument => {
+                e if e.code() == ErrorCode::InvalidDidDocument => {
                     let msg = e.detail();
                     assert!(
                         msg.contains("deactivated"),
@@ -6834,7 +7035,7 @@ mod tests {
             source_secret_key(),
         ) {
             Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
-                let detail = e.detail();
+                let detail = e.rendered_detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidUpdate for 2^53 + 1, got {other:?}"),
@@ -6922,7 +7123,7 @@ mod tests {
             let mut json = valid_resolved_doc_json();
             json["service"][0]["extra"] = json!({ "nested": [n.clone()] });
             match Document::from_json_value(json.clone()) {
-                Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                     let detail = e.detail();
                     assert!(detail.contains(&n.to_string()), "{label}: {detail}");
                 }
@@ -6931,7 +7132,7 @@ mod tests {
             assert!(
                 matches!(
                     InitialDocument::from_json_value(json),
-                    Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument
+                    Err(e) if e.code() == ErrorCode::InvalidDidDocument
                 ),
                 "{label}: the initial-document parse refuses it too"
             );
@@ -6956,10 +7157,11 @@ mod tests {
             .expect("a document serializes")
             .replace("\"@@VALUE@@\"", "1e400");
         match Document::from_json_string(&text) {
-            Err(Error::JsonParse(e)) => {
-                assert!(e.to_string().contains("number out of range"), "{e}");
+            Err(e) if cause_of::<serde_json::Error>(&e).is_some() => {
+                assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+                assert!(e.rendered_detail().contains("number out of range"), "{e:?}");
             }
-            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let detail = e.detail();
                 assert!(detail.contains("no finite IEEE 754 double"), "{detail}");
             }
@@ -7817,7 +8019,7 @@ mod tests {
             None,
             Some(Network::Regtest),
         );
-        let Err(Error::Btcr2Error(err)) = result else {
+        let Err(err) = result else {
             panic!(
                 "expected a beacon-limit refusal and no DID, got {:?}",
                 result.map(|(did, _)| did)

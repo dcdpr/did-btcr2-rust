@@ -18,6 +18,7 @@
 //! parsed identifiers, and [`Resolver`](resolver::Resolver) for resolution.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![deny(unnameable_types)]
 
 pub mod beacon;
 pub mod document;
