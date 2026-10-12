@@ -2976,7 +2976,7 @@ mod tests {
 
         let result: Result<ResolutionResult, (String, String)> =
             match field_str(&input, "did", &ctx).parse::<Did>() {
-                Err(e) => Err(emitted_code_and_detail(&Btcr2Error::from(e), &ctx)),
+                Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                 Ok(did) => match Document::resolve(&did, case_options(&input, fixture, &ctx)) {
                     Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                     Ok(resolver) => match fixture {

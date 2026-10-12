@@ -58,15 +58,13 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 
     /// An error from the core, which always carries an error code: a
-    /// spec-level (`did:btcr2`) failure, a document that does not parse, or
-    /// any failure starting or stepping the resolver. A driver precondition
+    /// spec-level (`did:btcr2`) failure, a DID or a document that does not
+    /// parse, or any failure starting or stepping the resolver. A driver
+    /// precondition
     /// the resolver refused is an `INTERNAL_ERROR` whose typed cause is
     /// [`Btcr2Error::driver_error`].
     #[error("A spec-level (`did:btcr2`) error from the core.")]
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
-
-    /// An invalid DID identifier.
-    Identifier(#[from] did_btcr2::identifier::Error),
 
     /// An unrecognized `--network` value.
     #[error(
@@ -209,21 +207,8 @@ impl ProblemDetails for Error {
     fn details(&self) -> Option<serde_json::Value> {
         match self {
             Error::Btcr2(e) => e.details(),
-            Error::Identifier(e) => identifier_details(e),
             _ => None,
         }
-    }
-}
-
-/// The core's identifier-to-resolution conversion (`Btcr2Error::from`),
-/// restated by reference because the parse error is not `Clone`.
-/// `identifier_codes_follow_the_core_conversion` fails if the two drift apart.
-fn identifier_details(err: &did_btcr2::identifier::Error) -> Option<serde_json::Value> {
-    match err {
-        did_btcr2::identifier::Error::MethodNotSupported(method) => {
-            Btcr2Error::method_not_supported(method.clone()).details()
-        }
-        other => Btcr2Error::invalid_did(other.to_string()).details(),
     }
 }
 
@@ -248,9 +233,8 @@ impl Error {
 /// recognized error without a code ends the walk, as `details()` does: its
 /// source is not consulted.
 ///
-/// Recognizes this crate's [`enum@Error`], the core's `Btcr2Error`, and an
-/// identifier parse error (an invalid DID or an unsupported method). A
-/// document or an update the core refuses to parse is a `Btcr2Error`.
+/// Recognizes this crate's [`enum@Error`] and the core's `Btcr2Error`. A DID,
+/// a document or an update the core refuses to parse is a `Btcr2Error`.
 pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<String> {
     for e in std::iter::successors(Some(err), |e| e.source()) {
         // `Some(details)` when this function recognizes the error's type
@@ -258,11 +242,8 @@ pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<Str
         let recognized: Option<Option<serde_json::Value>> =
             if let Some(e) = e.downcast_ref::<Error>() {
                 Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<Btcr2Error>() {
-                Some(e.details())
             } else {
-                e.downcast_ref::<did_btcr2::identifier::Error>()
-                    .map(identifier_details)
+                e.downcast_ref::<Btcr2Error>().map(|e| e.details())
             };
         if let Some(details) = recognized {
             return details.as_ref().and_then(code_of);
@@ -278,7 +259,7 @@ mod tests {
     use did_btcr2::identifier::{Did, Sha256Hash};
     use std::str::FromStr;
 
-    fn parse_error(did: &str) -> did_btcr2::identifier::Error {
+    fn parse_error(did: &str) -> Btcr2Error {
         Did::from_str(did).expect_err("not a did:btcr2 identifier")
     }
 
@@ -317,27 +298,19 @@ mod tests {
         );
     }
 
+    /// A DID that does not parse reaches the caller as the core's error
+    /// with its code: malformed is `INVALID_DID`, another method is
+    /// `METHOD_NOT_SUPPORTED`.
     #[test]
     fn identifier_errors_are_invalid_did_or_method_not_supported() {
-        let malformed = Error::Identifier(parse_error("did:btcr2:notbech32"));
-        assert_eq!(malformed.spec_code().as_deref(), Some("INVALID_DID"));
-        let other_method = Error::Identifier(parse_error("did:example:123"));
-        assert_eq!(
-            other_method.spec_code().as_deref(),
-            Some("METHOD_NOT_SUPPORTED")
-        );
-    }
-
-    #[test]
-    fn identifier_codes_follow_the_core_conversion() {
-        // Each identifier error, parsed twice: one copy goes through the core's
-        // own conversion, the other through this crate's restatement of it.
-        for did in ["did:btcr2:notbech32", "did:example:123", "not-a-did"] {
-            let owned = parse_error(did);
-            let borrowed = parse_error(did);
-            let core = code_of(&Btcr2Error::from(owned).details().expect("details"));
-            assert!(core.is_some(), "{did}");
-            assert_eq!(Error::Identifier(borrowed).spec_code(), core, "{did}");
+        for (did, code) in [
+            ("did:btcr2:notbech32", "INVALID_DID"),
+            ("not-a-did", "INVALID_DID"),
+            ("did:example:123", "METHOD_NOT_SUPPORTED"),
+        ] {
+            let err = Error::from(parse_error(did));
+            assert!(matches!(err, Error::Btcr2(_)), "{did}: {err:?}");
+            assert_eq!(err.spec_code().as_deref(), Some(code), "{did}");
         }
     }
 

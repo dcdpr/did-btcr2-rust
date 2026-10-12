@@ -81,10 +81,6 @@ pub(crate) enum Error {
     #[error("a member of the DID document is missing or malformed")]
     JsonValue(#[from] json_tools::JsonError),
 
-    /// A DID-valued member of the document is not a valid DID.
-    #[error("a DID-valued member of the document is not a valid DID")]
-    DidEncoding(#[from] crate::identifier::Error),
-
     /// A check inside the parse raised a spec error itself.
     #[error("the DID document is invalid")]
     Spec(#[from] Btcr2Error),
@@ -99,27 +95,21 @@ pub(crate) enum Error {
     MissingGenesisKey,
 }
 
-/// Lets the generic document parser require `Error: From<T::Err>` for a
-/// member type whose parse cannot fail (`String`).
-impl From<std::convert::Infallible> for Error {
-    fn from(never: std::convert::Infallible) -> Self {
-        match never {}
-    }
-}
-
 /// The one classification of a document failure. The input is a document,
 /// so a failure inside it is `INVALID_DID_DOCUMENT`, with the reason kept as
 /// the source; a spec error raised inside the parse passes through as it is.
 /// A DID inside the document that does not parse makes the document
 /// malformed: it is not the DID an operation was asked to resolve, so it is
-/// never `INVALID_DID` or `METHOD_NOT_SUPPORTED`, and the identifier failure
-/// stays reachable as the source. A key-based DID without a genesis key is
-/// this crate's own invariant failing, `INTERNAL_ERROR`.
+/// never `INVALID_DID` or `METHOD_NOT_SUPPORTED` itself; the classified
+/// identifier failure (that `INVALID_DID` or `METHOD_NOT_SUPPORTED`) is the
+/// source. It arrives only as `JsonError::DidMember`, never through the
+/// `Spec` pass-through. A key-based DID without a genesis key is this
+/// crate's own invariant failing, `INTERNAL_ERROR`.
 impl From<Error> for Btcr2Error {
     fn from(err: Error) -> Self {
         match err {
             Error::Spec(e) => e,
-            Error::DidEncoding(e) | Error::JsonValue(json_tools::JsonError::DidEncoding(e)) => {
+            Error::JsonValue(json_tools::JsonError::DidMember(e)) => {
                 Btcr2Error::invalid_did_document(
                     "a DID-valued member of the document is not a valid DID",
                 )
@@ -287,6 +277,11 @@ pub(crate) trait DocumentMode:
     type Sequence<U>: Clone + std::fmt::Debug + PartialEq + Eq
     where
         U: Clone + std::fmt::Debug + PartialEq + Eq;
+
+    /// Read the document's `id` member. A resolved document's `id` must
+    /// parse as a did:btcr2 DID; a failure is a member error of the document
+    /// (`JsonError::DidMember`), never the `INVALID_DID` of the DID itself.
+    fn parse_id(s: &str) -> Result<Self, json_tools::JsonError>;
 }
 
 impl DocumentMode for crate::identifier::Did {
@@ -294,6 +289,10 @@ impl DocumentMode for crate::identifier::Did {
         = NonEmpty<U>
     where
         U: Clone + std::fmt::Debug + PartialEq + Eq;
+
+    fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
+        s.parse::<Did>().map_err(json_tools::JsonError::DidMember)
+    }
 }
 
 impl DocumentMode for String {
@@ -301,6 +300,11 @@ impl DocumentMode for String {
         = Vec<U>
     where
         U: Clone + std::fmt::Debug + PartialEq + Eq;
+
+    /// An intermediate document's `id` is a placeholder, kept as text.
+    fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
+        Ok(s.to_owned())
+    }
 }
 
 /// Convert a parsed `Vec<U>` into the variant-specific `Sequence<U>`,
@@ -394,13 +398,11 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
 // TODO: Can we replace this with serde?
 impl<T> TryFrom<(&Value, Option<Network>)> for DocumentFields<T>
 where
-    T: FromStr
-        + TryNetworkExt
+    T: TryNetworkExt
         + DocumentMode
         + SequenceFromVec<VerificationRelationship>
         + SequenceFromVec<Beacon>,
-    Error: From<<T as FromStr>::Err>,
-    json_tools::JsonError: From<<T as FromStr>::Err> + From<<VerificationMethodId as FromStr>::Err>,
+    json_tools::JsonError: From<<VerificationMethodId as FromStr>::Err>,
 {
     type Error = Error;
 
@@ -416,7 +418,7 @@ where
         crate::jcs::check_numbers(value)
             .map_err(|e| Btcr2Error::invalid_did_document(e.to_string()))?;
 
-        let id: T = string_from_object(value, "id")?.parse()?;
+        let id = T::parse_id(string_from_object(value, "id")?)?;
         let network = id.try_network().or(network).ok_or_else(|| {
             Btcr2Error::invalid_did("no network derivable from id and none provided")
         })?;
@@ -1207,7 +1209,7 @@ impl Document {
     ) -> Result<(Did, Resolver), Btcr2Error> {
         // The components are the DID this operation is asked to resolve, not
         // a member of a document: their failure keeps the identifier's code.
-        let did = Did::try_from(did_components).map_err(Btcr2Error::from)?;
+        let did = Did::try_from(did_components)?;
         let resolver = Self::resolve(&did, resolution_options)?;
 
         Ok((did, resolver))
@@ -1587,8 +1589,7 @@ impl InitialDocument {
             version.unwrap_or_default(),
             network.unwrap_or_default(),
             id_type,
-        )
-        .map_err(Btcr2Error::from)?
+        )?
         .try_into()
         .expect("default DidVersion + default Network + 32-byte External hash payload always encode to a valid did:btcr2 string");
 
@@ -3561,40 +3562,64 @@ mod tests {
         };
 
         // An id that is not a did:btcr2 identifier, at each parser that reads
-        // the id as a DID: the identifier failure is in the source chain.
-        let parsers: [(&str, Result<(), Btcr2Error>); 2] = [
-            (
-                "Document",
-                Document::from_json_value(with_id("did:btcr2:notbech32")).map(drop),
-            ),
-            (
-                "InitialDocument",
-                InitialDocument::from_json_value(with_id("did:btcr2:notbech32")).map(drop),
-            ),
+        // the id as a DID. The source is the classified identifier failure:
+        // a malformed DID is an INVALID_DID whose own source is the parser's
+        // failure; another method is a METHOD_NOT_SUPPORTED that carries the
+        // method name and nothing further.
+        type Parser = fn(Value) -> Result<(), Btcr2Error>;
+        let parsers: [(&str, Parser); 2] = [
+            ("Document", |json| Document::from_json_value(json).map(drop)),
+            ("InitialDocument", |json| {
+                InitialDocument::from_json_value(json).map(drop)
+            }),
         ];
-        for (parser, result) in parsers {
-            let err = result.expect_err(parser);
+        for (parser, parse) in parsers {
+            let err = parse(with_id("did:btcr2:notbech32")).expect_err(parser);
             assert_eq!(
                 err.code(),
                 ErrorCode::InvalidDidDocument,
                 "{parser}: {err:?}"
             );
-            assert!(std::error::Error::source(&err).is_some(), "{parser}");
+            assert_eq!(
+                err.detail(),
+                "a DID-valued member of the document is not a valid DID",
+                "{parser}"
+            );
+            let member = std::error::Error::source(&err)
+                .and_then(|s| s.downcast_ref::<Btcr2Error>())
+                .unwrap_or_else(|| panic!("{parser}: the classified id failure: {err:?}"));
+            assert_eq!(member.code(), ErrorCode::InvalidDid, "{parser}: {err:?}");
             assert!(
-                cause_of::<crate::identifier::Error>(&err).is_some(),
-                "{parser}: the identifier failure is the source: {err:?}"
+                std::error::Error::source(member)
+                    .and_then(|s| s.downcast_ref::<crate::identifier::Error>())
+                    .is_some(),
+                "{parser}: the identifier failure is the source of the INVALID_DID: {err:?}"
+            );
+
+            let err = parse(with_id("did:example:abc")).expect_err(parser);
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidDidDocument,
+                "{parser}: {err:?}"
+            );
+            let member = std::error::Error::source(&err)
+                .and_then(|s| s.downcast_ref::<Btcr2Error>())
+                .unwrap_or_else(|| panic!("{parser}: the classified id failure: {err:?}"));
+            assert_eq!(
+                (member.code(), member.detail()),
+                (ErrorCode::MethodNotSupported, "example"),
+                "{parser}: {err:?}"
+            );
+            assert!(
+                std::error::Error::source(member).is_none(),
+                "{parser}: the method name is the whole cause: {err:?}"
+            );
+            assert_eq!(
+                err.problem_details()["detail"],
+                "a DID-valued member of the document is not a valid DID: example",
+                "{parser}"
             );
         }
-
-        // An id of another method is the document's fault too; the detail
-        // names the method.
-        let err =
-            Document::from_json_value(with_id("did:example:abc")).expect_err("another method");
-        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
-        assert!(std::error::Error::source(&err).is_some());
-        let details = err.problem_details();
-        let detail = details["detail"].as_str().expect("detail is a string");
-        assert!(detail.contains("example"), "{detail}");
 
         // A missing member.
         let mut absent = document.as_ref().clone();

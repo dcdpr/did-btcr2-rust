@@ -2044,7 +2044,7 @@ mod tests {
     fn outcome_client_error_code_maps_identifier_and_transport() {
         let identifier = Did::from_str("did:btcr2:notbech32").expect_err("not a DID");
         assert_eq!(
-            did_btcr2_client::Error::Identifier(identifier)
+            did_btcr2_client::Error::from(identifier)
                 .spec_code()
                 .as_deref(),
             Some("INVALID_DID")

@@ -1,3 +1,4 @@
+use crate::error::Btcr2Error;
 use crate::identifier::{DidSyntax, Sha256Hash, parse_did_syntax};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -35,9 +36,11 @@ pub(crate) enum JsonError {
     #[error("a key in the document is malformed")]
     Key(#[from] crate::key::Error),
 
-    /// A DID-valued member is not a valid DID.
+    /// A DID-valued member is not a valid DID. Only for a DID-valued member
+    /// that fails the identifier parse: built explicitly at that parse, with
+    /// no `From` impl, so no other spec error can become a member error.
     #[error("a DID-valued member is not a valid DID")]
-    DidEncoding(#[from] crate::identifier::Error),
+    DidMember(#[source] Btcr2Error),
 
     /// A beacon service is malformed (for example, its endpoint is not a
     /// Bitcoin address on the DID's network).
@@ -45,8 +48,8 @@ pub(crate) enum JsonError {
     Beacon(#[from] crate::beacon::Error),
 }
 
-/// Lets the generic document parser require `JsonError: From<T::Err>` for a
-/// member type whose parse cannot fail (`String`, `VerificationMethodId`).
+/// Lets the document parser convert the parse error of a member type whose
+/// parse cannot fail (`VerificationMethodId`).
 impl From<std::convert::Infallible> for JsonError {
     fn from(never: std::convert::Infallible) -> Self {
         match never {}
@@ -279,7 +282,7 @@ mod tests {
                 true,
             ),
             (
-                JsonError::from(did),
+                JsonError::DidMember(did),
                 "a DID-valued member is not a valid DID",
                 true,
             ),

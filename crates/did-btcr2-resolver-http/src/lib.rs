@@ -296,7 +296,7 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
     }
     let did: Did = decoded
         .parse()
-        .map_err(|e| problem_response(details_of(&Btcr2Error::from(e)), None))?;
+        .map_err(|e| problem_response(details_of(&e), None))?;
     let (opts, sidecar_updates) = match req.method {
         Method::Post => {
             // A POST carries its options in the body and nothing in the
