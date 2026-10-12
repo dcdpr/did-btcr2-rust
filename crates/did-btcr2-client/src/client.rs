@@ -1079,7 +1079,7 @@ mod tests {
         let err = client
             .create_external(intermediate, Network::Regtest)
             .expect_err("an oversized genesis must not mint a DID");
-        assert_eq!(err.spec_code().as_deref(), Some("INVALID_DID_DOCUMENT"));
+        assert_eq!(err.spec_code(), Some(ErrorCode::InvalidDidDocument));
         assert_eq!(client.transport.call_count(), 0);
     }
 

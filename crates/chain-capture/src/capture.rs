@@ -506,7 +506,7 @@ fn check_outcome(
         ExpectedOutcome::Error { code } => match resolved {
             Err(e)
                 if e.spec_code()
-                    .is_some_and(|code| code != ErrorCode::InternalError.name()) =>
+                    .is_some_and(|code| code != ErrorCode::InternalError) =>
             {
                 Ok(None)
             }
@@ -1953,7 +1953,7 @@ mod tests {
         let late = did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::late_publishing(
             "late".to_string(),
         ));
-        assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
+        assert_eq!(late.spec_code(), Some(ErrorCode::LatePublishing));
         assert!(
             judge(&target, Err(late))
                 .expect("a coded failure satisfies an expected error")
@@ -2025,7 +2025,7 @@ mod tests {
                 address: "bc1qexample".to_string(),
             },
         ));
-        assert_eq!(driver.spec_code().as_deref(), Some("INTERNAL_ERROR"));
+        assert_eq!(driver.spec_code(), Some(ErrorCode::InternalError));
         let error = judge(&target, Err(driver))
             .expect_err("a driver precondition is not a reproduced error");
         assert!(
@@ -2044,10 +2044,8 @@ mod tests {
     fn outcome_client_error_code_maps_identifier_and_transport() {
         let identifier = Did::from_str("did:btcr2:notbech32").expect_err("not a DID");
         assert_eq!(
-            did_btcr2_client::Error::from(identifier)
-                .spec_code()
-                .as_deref(),
-            Some("INVALID_DID")
+            did_btcr2_client::Error::from(identifier).spec_code(),
+            Some(ErrorCode::InvalidDid)
         );
         let transport = did_btcr2_client::Error::Transport(
             did_btcr2_client::TransportError::Malformed("x".to_string()),
@@ -2745,7 +2743,7 @@ mod tests {
                 matches!(
                     error,
                     CaptureError::ResolveFailed { ref source, .. }
-                        if source.spec_code().as_deref() == Some("MISSING_UPDATE_DATA")
+                        if source.spec_code() == Some(ErrorCode::MissingUpdateData)
                 ),
                 "got: {error:?}"
             );
