@@ -833,7 +833,7 @@ impl Resolver {
                 }
                 BeaconType::SparseMerkleTree => {
                     return Err(Btcr2Error::unsupported_beacon(
-                        "Sparse Merkle Tree beacon resolution is not yet implemented",
+                        "sparse Merkle tree beacon resolution is not yet implemented",
                     ));
                 }
             }
@@ -872,7 +872,7 @@ impl Resolver {
                     }
                     BeaconType::SparseMerkleTree => {
                         return Err(Btcr2Error::unsupported_beacon(
-                            "Sparse Merkle Tree beacon resolution is not yet implemented",
+                            "sparse Merkle tree beacon resolution is not yet implemented",
                         ));
                     }
                 };

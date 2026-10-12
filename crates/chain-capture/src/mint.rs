@@ -4030,7 +4030,7 @@ mod tests {
     #[test]
     fn the_anomaly_is_recognized_by_code_and_not_by_wording() {
         assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(
-            Btcr2Error::late_publishing("Found hash `aa`, expected `bb`")
+            Btcr2Error::late_publishing("found hash `aa`, expected `bb`")
         )));
         // The skipped-version arm is the same spec error, and is accepted too.
         assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(

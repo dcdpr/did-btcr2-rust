@@ -5887,7 +5887,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
     NegativeSetExpectation {
         scenario: "n03",
         update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
-        cause: &["Invalid network identifier"],
+        cause: &["invalid network identifier"],
         note: "",
     },
     NegativeSetExpectation {
@@ -5907,7 +5907,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         scenario: "n10",
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "the vendor signedUpdate proof must verify",
-            "Proof context does not match update context",
+            "proof context does not match update context",
         ]),
         cause: &["update @context is not the pinned BTCR2 Unsigned Update context array"],
         note: "",
@@ -5916,7 +5916,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         scenario: "n11",
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "the vendor signedUpdate proof must verify",
-            "Proof context does not match update context",
+            "proof context does not match update context",
         ]),
         cause: &["update @context is not the pinned BTCR2 Unsigned Update context array"],
         note: "",
@@ -5925,7 +5925,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         scenario: "n12",
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "the vendor signedUpdate proof must verify",
-            "Proof context does not match update context",
+            "proof context does not match update context",
         ]),
         cause: &["update proof @context is not the pinned BTCR2 Unsigned Update context array"],
         note: "",
@@ -5948,7 +5948,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         scenario: "n15",
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "the vendor signedUpdate proof must verify",
-            "Proof purpose was expected to be capabilityInvocation",
+            "proof purpose was expected to be capabilityInvocation",
         ]),
         cause: &["proof proofPurpose is not capabilityInvocation"],
         note: "",
@@ -5975,9 +5975,9 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         scenario: "n18",
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "the vendor signedUpdate proof must verify",
-            "Verification failed",
+            "verification failed",
         ]),
-        cause: &["update proof failed verification", "Verification failed"],
+        cause: &["update proof failed verification", "verification failed"],
         note: "",
     },
     NegativeSetExpectation {
@@ -5993,7 +5993,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
     NegativeSetExpectation {
         scenario: "n20",
         update_crypto: UpdateCryptoExpectation::FailsAt(&["update targetHash"]),
-        cause: &["Hash of updated document does not match target hash"],
+        cause: &["hash of updated document does not match target hash"],
         note: "the re-derived targetHash differs from the stated one; the check names only \
                the field",
     },
@@ -6010,10 +6010,10 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
         scenario: "n22",
         update_crypto: UpdateCryptoExpectation::FailsAt(&[
             "construct_signed_update must succeed",
-            "Unable to apply JSON Patch",
+            "unable to apply JSON Patch",
             "'/service/9'",
         ]),
-        cause: &["Unable to apply JSON Patch"],
+        cause: &["unable to apply JSON Patch"],
         note: "the patch replaces a service entry that does not exist, so the update cannot \
                be built",
     },
@@ -6033,7 +6033,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
             "patched document is non-conformant",
             "not Multikey",
         ]),
-        cause: &["Updated DID document is non-conformant", "not Multikey"],
+        cause: &["updated DID document is non-conformant", "not Multikey"],
         note: "the patch leaves a non-conformant verification method, so the update cannot be \
                built",
     },
@@ -6063,7 +6063,7 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
     NegativeSetExpectation {
         scenario: "n28",
         update_crypto: UpdateCryptoExpectation::FailsAt(&["must be update number 2 in the chain"]),
-        cause: &["Found hash", ", expected"],
+        cause: &["found hash", ", expected"],
         note: "the second update is a conflicting update for version 2; the version-linkage \
                check refuses it, and both proofs verify",
     },

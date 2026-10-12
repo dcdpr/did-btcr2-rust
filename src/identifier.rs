@@ -66,7 +66,7 @@ pub const SHA256_HASH_LEN: usize = 32;
 #[derive(Debug, Error)]
 pub(crate) enum Error {
     /// Invalid DID format - missing or incorrect prefix
-    #[error("Invalid DID format: {0}")]
+    #[error("invalid DID format: {0}")]
     InvalidDidFormat(String),
 
     /// Invalid version number
@@ -74,15 +74,15 @@ pub(crate) enum Error {
     InvalidVersion(u8),
 
     /// Invalid network identifier
-    #[error("Invalid network identifier: {0}")]
+    #[error("invalid network identifier: {0}")]
     InvalidNetwork(u8),
 
     /// Invalid human-readable part
-    #[error("Invalid HRP: {0} (must be 'k' or 'x')")]
+    #[error("invalid HRP: {0} (must be 'k' or 'x')")]
     InvalidHrp(String),
 
     /// Invalid genesis bytes length
-    #[error("Invalid genesis bytes length: {0} (expected {1})")]
+    #[error("invalid genesis bytes length: {0} (expected {1})")]
     InvalidGenesisLength(usize, usize),
 
     /// The method-specific-id does not decode as Bech32; the decoder's
@@ -101,10 +101,11 @@ pub(crate) enum Error {
     NotBech32m,
 
     /// Invalid secp256k1 public key (length-correct but not a valid curve point)
-    #[error("Invalid secp256k1 public key point: {0}")]
+    #[error("invalid secp256k1 public key point: {0}")]
     InvalidPublicKeyPoint(secp256k1::Error),
 
     /// Invalid hash length
+    #[error("invalid hash length")]
     InvalidHashLength,
 
     /// The DID is well-formed under DID Core §3.1 but names a method other than

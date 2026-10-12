@@ -81,7 +81,7 @@ impl CryptoSuite {
         // Step 5
         if &update.proof.inner.proof_purpose != expected_proof_purpose {
             return Err(Btcr2Error::proof_verification_error(format!(
-                "Proof purpose was expected to be {expected_proof_purpose}"
+                "proof purpose was expected to be {expected_proof_purpose}"
             )));
         }
 
@@ -105,7 +105,7 @@ impl CryptoSuite {
             Some(context) => {
                 if context.len() != update.proof.inner.context.len() {
                     return Err(Btcr2Error::invalid_update_proof(
-                        "Proof context length does not match update context length",
+                        "proof context length does not match update context length",
                     ));
                 }
                 let contexts_are_equal = context.iter().zip(update.proof.inner.context.iter()).all(
@@ -119,14 +119,14 @@ impl CryptoSuite {
 
                 if !contexts_are_equal {
                     return Err(Btcr2Error::invalid_update_proof(
-                        "Proof context does not match update context",
+                        "proof context does not match update context",
                     ));
                 }
             }
             None => {
                 if !update.proof.inner.context.is_empty() {
                     return Err(Btcr2Error::invalid_update_proof(
-                        "Update has no @context but proof carries a non-empty @context",
+                        "update has no @context but proof carries a non-empty @context",
                     ));
                 }
             }
@@ -284,7 +284,7 @@ fn bip340_verify(
     // verify_schnorr reports every failure as InvalidSignature ("malformed signature"), including a
     // valid signature under another key, so its error is dropped rather than shown.
     secp.verify_schnorr(&signature, &message, public_key)
-        .map_err(|_| Btcr2Error::invalid_update_proof("Verification failed"))
+        .map_err(|_| Btcr2Error::invalid_update_proof("verification failed"))
 }
 
 /// Encode binary data using Multibase (base58-btc)
@@ -300,7 +300,7 @@ fn multibase_decode(proof_value: &ProofValue) -> Result<Signature, Btcr2Error> {
     // a different base (e.g. base64url `u…`, base16 `f…`); accepting those would
     // weaken canonicalization of the signed artifact.
     let (base, decoded) = decode(&proof_value.0)
-        .map_err(|_| Btcr2Error::proof_verification_error("Invalid proofValue encoding"))?;
+        .map_err(|_| Btcr2Error::proof_verification_error("invalid proofValue encoding"))?;
 
     if base != Base::Base58Btc {
         return Err(Btcr2Error::proof_verification_error(
@@ -309,7 +309,7 @@ fn multibase_decode(proof_value: &ProofValue) -> Result<Signature, Btcr2Error> {
     }
 
     Signature::from_slice(&decoded)
-        .map_err(|_| Btcr2Error::proof_verification_error("Invalid proofValue encoding"))
+        .map_err(|_| Btcr2Error::proof_verification_error("invalid proofValue encoding"))
 }
 
 #[cfg(test)]
