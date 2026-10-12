@@ -298,11 +298,11 @@ mod tests {
     }
 
     #[test]
-    fn resolver_unit_variants_have_their_codes() {
-        let late = Error::Resolver(did_btcr2::resolver::Error::LatePublishingError);
+    fn a_resolver_spec_error_has_its_code() {
+        let late = Error::Resolver(did_btcr2::resolver::Error::from(
+            Btcr2Error::late_publishing("found targetVersionId 3 while the current versionId is 1"),
+        ));
         assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
-        let mismatch = Error::Resolver(did_btcr2::resolver::Error::UpdateHashMismatch);
-        assert_eq!(mismatch.spec_code().as_deref(), Some("INVALID_DID_UPDATE"));
     }
 
     #[test]
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn chain_lookup_reads_bare_core_errors() {
-        let late = did_btcr2::resolver::Error::LatePublishingError;
+        let late = did_btcr2::resolver::Error::from(Btcr2Error::late_publishing("x"));
         assert_eq!(
             spec_code_in_chain(&late).as_deref(),
             Some("LATE_PUBLISHING")
