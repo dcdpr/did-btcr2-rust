@@ -41,9 +41,8 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 /// Errors raised while the resolver FSM walks beacon signals and applies
 /// updates.
 ///
-/// Two kinds live here. Spec errors — the [`Btcr2Error`] pass-through and the
-/// two sentinels the walk raises itself — carry a problem-details body via
-/// [`ProblemDetails`]. Driver preconditions (`MissingBlockMediantime`,
+/// Two kinds live here. Spec errors, the [`Btcr2Error`] pass-through, carry
+/// a problem-details body via [`ProblemDetails`]. Driver preconditions (`MissingBlockMediantime`,
 /// `MissingChainTip`, `UnrequestedBeaconHistory`, `MissingPrevout`) do not:
 /// they mean the caller driving the sans-I/O loop did not supply what a
 /// request asked for (or supplied something no request asked for), which is
@@ -55,12 +54,6 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// Update hash does not match
-    UpdateHashMismatch,
-
-    /// Late Publishing Error
-    LatePublishingError,
-
     /// DID:BTCR2 error
     Btcr2Error(#[from] crate::error::Btcr2Error),
 
@@ -141,14 +134,6 @@ pub enum Error {
 impl ProblemDetails for Error {
     fn details(&self) -> Option<serde_json::Value> {
         match self {
-            Error::UpdateHashMismatch => Btcr2Error::invalid_did_update(
-                "update hash does not match the expected beacon-signal hash",
-            )
-            .details(),
-            Error::LatePublishingError => {
-                Btcr2Error::late_publishing("late publishing detected at update sort step")
-                    .details()
-            }
             // Pass-through: the inner spec error is already authoritative.
             Error::Btcr2Error(e) => e.details(),
             Error::MissingBlockMediantime { .. }
@@ -621,7 +606,11 @@ impl Resolver {
                     .checked_add(1)
                     .expect("version_id overflow requires 2^64 updates to a single DID")
             {
-                return Err(Error::LatePublishingError);
+                return Err(Btcr2Error::late_publishing(format!(
+                    "found targetVersionId {} while the current versionId is {}",
+                    update.target_version_id, self.current_version_id
+                ))
+                .into());
             }
         }
 
@@ -6453,26 +6442,27 @@ mod tests {
         );
     }
 
-    /// The spec-level outcomes of a walk keep their problem-details bodies:
-    /// the pass-through and the late-publishing sentinel both render the
-    /// registered `LATE_PUBLISHING` type.
+    /// The spec-level outcomes of a walk keep their code and their
+    /// problem-details body through the pass-through: a late publishing and
+    /// a missing update each report their own code.
     #[test]
     fn walk_errors_carry_their_spec_problem_details() {
-        let sentinel = Error::LatePublishingError;
-        assert_eq!(
-            sentinel.details().expect("late publishing has a body")["type"]
-                .as_str()
-                .and_then(|t| t.rsplit('#').next()),
-            Some("LATE_PUBLISHING")
-        );
+        let late = Error::Btcr2Error(Btcr2Error::late_publishing(
+            "found targetVersionId 3 while the current versionId is 1",
+        ));
+        let Error::Btcr2Error(e) = &late else {
+            panic!("expected a spec error, got {late:?}")
+        };
+        assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
+        assert_eq!(late.details(), Some(e.problem_details()));
+
         let passthrough =
             Error::Btcr2Error(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
-        assert_eq!(
-            passthrough.details().expect("a spec error has a body")["type"]
-                .as_str()
-                .and_then(|t| t.rsplit('#').next()),
-            Some("MISSING_UPDATE_DATA")
-        );
+        let Error::Btcr2Error(e) = &passthrough else {
+            panic!("expected a spec error, got {passthrough:?}")
+        };
+        assert_eq!(e.code(), ErrorCode::MissingUpdateData, "{e:?}");
+        assert_eq!(passthrough.details(), Some(e.problem_details()));
     }
 
     /// Updates whose proofs carry no `expires` never trigger a block request:
@@ -7102,12 +7092,67 @@ mod tests {
         let (result, _) = try_drive_serving_blocks(resolver, vec![tx_v3], &mediantimes);
 
         let err = result.expect_err("a version gap within versionTime is late publishing");
-        assert!(matches!(err, Error::LatePublishingError), "got {err:?}");
+        let Error::Btcr2Error(e) = &err else {
+            panic!("expected a spec error, got {err:?}")
+        };
+        assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
-            err.details()
-                .expect("the version gap has a problem-details body")["type"],
+            e.code().type_uri(),
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
+        );
+    }
+
+    /// A skipped version and a conflicting duplicate are the same spec
+    /// failure: both arms report `LATE_PUBLISHING`, so a caller matching the
+    /// code cannot miss either. The skipped-version detail names the
+    /// `targetVersionId` found and the current `versionId`.
+    #[test]
+    fn a_skipped_version_and_a_conflicting_duplicate_share_the_late_publishing_code() {
+        let (initial, update1, update2) = chained_two_updates();
+        let mediantime_cc = 1_700_000_100i64;
+
+        // v3 announced alone: v2 is announced nowhere.
+        let tx_v3 = confirmed_signal_tx_in_block(
+            update2.json_document_hash(),
+            300,
+            1_700_000_050,
+            &"cc".repeat(32),
+            0xc3,
+            &chain_first_beacon(&initial),
+        );
+        let mediantimes = HashMap::from([(block_hash_of(0xcc), ts(mediantime_cc))]);
+        let sidecar = SidecarData::new(None, vec![update2.clone()], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (result, _) = try_drive_serving_blocks(resolver, vec![tx_v3], &mediantimes);
+        let err = result.expect_err("a skipped version is late publishing");
+        let Error::Btcr2Error(gap) = &err else {
+            panic!("expected a spec error, got {err:?}")
+        };
+        assert_eq!(gap.code(), ErrorCode::LatePublishing, "{gap:?}");
+        assert_eq!(
+            gap.detail(),
+            "found targetVersionId 3 while the current versionId is 1"
+        );
+
+        // The duplicate arm: v2 again, against a history whose v2 hash
+        // differs from this update's.
+        assert_eq!(u64::from(update1.target_version_id), 2);
+        let duplicate = update1
+            .confirm_duplicate(&[Sha256Hash::from([0xab; 32])])
+            .expect_err("a conflicting duplicate is late publishing");
+        assert_eq!(duplicate.code(), gap.code(), "{duplicate:?} vs {gap:?}");
+        assert_eq!(
+            duplicate.problem_details()["type"],
+            gap.problem_details()["type"]
+        );
+        assert_eq!(
+            gap.problem_details()["type"],
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING"
         );
     }
 
@@ -10211,13 +10256,12 @@ mod tests {
         let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/version-gap");
 
         let err = result.expect_err("version 3 was never announced anywhere");
-        assert!(
-            matches!(err, Error::LatePublishingError),
-            "expected LatePublishingError, got {err:?}"
-        );
+        let Error::Btcr2Error(e) = &err else {
+            panic!("expected a spec error, got {err:?}")
+        };
+        assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
-            err.details()
-                .expect("the version gap has a problem-details body")["type"],
+            e.code().type_uri(),
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
         );
