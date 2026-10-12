@@ -803,7 +803,12 @@ fn key_from_hash_seed(
     mut bytes: [u8; 32],
     network: Network,
 ) -> Result<(secp256k1::SecretKey, Address), MintError> {
-    let btc_network = esploda::bitcoin::Network::try_from(network)?;
+    let btc_network = network
+        .bitcoin_network()
+        .ok_or_else(|| MintError::ExtraBeaconAddress {
+            network: format!("{network:?}"),
+            reason: "the network has no Bitcoin network to derive an address on".to_string(),
+        })?;
     for _ in 0..KEY_DERIVATION_ATTEMPTS {
         if let Ok(secret) = secp256k1::SecretKey::from_slice(&bytes) {
             let public_key =
@@ -3408,6 +3413,20 @@ mod tests {
                 .1,
             "the retry advanced to the next hash rather than returning something else"
         );
+    }
+
+    /// A custom network has no Bitcoin network, so no extra beacon address
+    /// can be derived on it; the scenario reports that as an address it could
+    /// not derive, not as a malformed DID.
+    #[test]
+    fn an_extra_beacon_key_on_a_custom_network_is_refused() {
+        let err = key_from_hash_seed([0x11; 32], Network::Custom(12))
+            .expect_err("a custom network has no Bitcoin network");
+        assert!(
+            matches!(&err, MintError::ExtraBeaconAddress { network, .. } if network == "Custom(12)"),
+            "{err:?}"
+        );
+        key_from_hash_seed([0x11; 32], Network::Regtest).expect("regtest derives");
     }
 
     #[test]
