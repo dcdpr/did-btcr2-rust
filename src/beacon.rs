@@ -468,9 +468,11 @@ pub enum Sig {
 #[non_exhaustive]
 pub enum AnnounceError {
     /// The transaction's last output is not `OP_RETURN`, or it has no outputs.
+    #[error("the transaction's last output is not OP_RETURN, or it has no outputs")]
     MissingOpReturnSignal,
 
     /// The `OP_RETURN` push is present but is not exactly 32 bytes.
+    #[error("the OP_RETURN push is {len} bytes, not 32")]
     WrongSignalLength {
         /// The actual push length found.
         len: usize,
@@ -478,15 +480,20 @@ pub enum AnnounceError {
 
     /// The prevouts slice was empty (would yield a consensus-invalid zero-input
     /// transaction).
+    #[error("no prevouts were supplied, so the transaction would have no inputs")]
     NoPrevouts,
 
     /// No prevout is locked to the beacon address, so the transaction would not
     /// spend from it and resolvers would not count it as a Beacon Signal
     /// (did-btcr2/src/operations/update.md:162, resolve.md:136).
+    #[error(
+        "no prevout is locked to the beacon address, so the transaction would not spend from it"
+    )]
     NoBeaconInput,
 
     /// `sum(prevout.value)` is less than the requested fee (would underflow
     /// change).
+    #[error("the prevouts sum to {inputs} sats, less than the fee of {fee} sats")]
     InsufficientFunds {
         /// Sum of the supplied prevout values, in satoshis.
         inputs: u64,
@@ -495,6 +502,7 @@ pub enum AnnounceError {
     },
 
     /// A prevout scriptPubKey is not one of P2PKH / P2WPKH / P2TR.
+    #[error("a prevout's scriptPubKey is not P2PKH, P2WPKH or P2TR")]
     UnsupportedScriptType,
 
     /// A prevout's scriptPubKey is not spendable by `beacon_secret_key`: the
@@ -502,12 +510,14 @@ pub enum AnnounceError {
     /// output key) does not match `prevout.script_pubkey`. Signing it would
     /// produce a silently invalid, fund-committing transaction, so it is
     /// rejected before signing.
+    #[error("prevout {index} is not spendable by the beacon key")]
     KeyDoesNotOwnPrevout {
         /// Index of the offending prevout within the supplied slice.
         index: usize,
     },
 
     /// Sighash computation or signing failed.
+    #[error("sighash computation or signing failed: {0}")]
     Signing(String),
 
     /// A caller-supplied signature's scheme does not match the input's script
@@ -515,12 +525,14 @@ pub enum AnnounceError {
     /// [`UnsignedBeaconTx::finalize`] — distinct from
     /// [`UnsupportedScriptType`](AnnounceError::UnsupportedScriptType), which
     /// would misdiagnose this caller-triggerable mismatch.
+    #[error("the signature for input {index} does not match the input's script type")]
     SignatureSchemeMismatch {
         /// Index of the offending input within the handback.
         index: usize,
     },
 
     /// A byte slice offered as a `Sighash` was not exactly 32 bytes.
+    #[error("a sighash must be 32 bytes, not {len}")]
     InvalidSighashLength {
         /// The actual byte length supplied.
         len: usize,

@@ -208,7 +208,7 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
     for (i, op) in ops.iter().enumerate() {
         json_patch::patch(doc, std::slice::from_ref(op)).map_err(|e| {
             Btcr2Error::invalid_did_update(format!(
-                "Unable to apply JSON Patch: operation '/{i}' failed at path '{}': {}",
+                "unable to apply JSON Patch: operation '/{i}' failed at path '{}': {}",
                 e.path, e.kind
             ))
         })?;
@@ -1910,7 +1910,7 @@ impl InitialDocument {
         // parsed from the same raw `id` string just compared equal to this
         // document's, which itself parsed to `self.fields.id`, so it cannot differ.
         let fields = DocumentFields::try_from((&patched, None)).map_err(|e| {
-            Btcr2Error::invalid_did_update("Updated DID document is non-conformant")
+            Btcr2Error::invalid_did_update("updated DID document is non-conformant")
                 .with_source(Btcr2Error::from(e))
         })?;
 
@@ -1923,7 +1923,7 @@ impl InitialDocument {
         })?;
         if candidate_hash != update.target_hash {
             return Err(Btcr2Error::invalid_did_update(
-                "Hash of updated document does not match target hash",
+                "hash of updated document does not match target hash",
             ));
         }
 
@@ -6507,7 +6507,7 @@ mod tests {
         .expect("remove patch is a valid RFC 6902 op array");
         let version = NonZeroU64::new(2).expect("2 is non-zero");
         let names_the_path =
-            |m: &str| m.contains("Unable to apply JSON Patch") && m.contains("/doesNotExist");
+            |m: &str| m.contains("unable to apply JSON Patch") && m.contains("/doesNotExist");
 
         // Construct path.
         let err = document
@@ -8238,7 +8238,7 @@ mod tests {
             err.code() == ErrorCode::InvalidDidUpdate
                 && err
                     .detail()
-                    .contains("Unable to apply JSON Patch: operation '/2'")
+                    .contains("unable to apply JSON Patch: operation '/2'")
                 && err.detail().contains("/doesNotExist"),
             "got {err:?}"
         );

@@ -435,7 +435,7 @@ impl Btcr2Error {
         expected_hash: Sha256Hash,
     ) -> Self {
         Self::late_publishing(format!(
-            "Found hash `{}`, expected `{}`",
+            "found hash `{}`, expected `{}`",
             hex::encode(found_hash.as_bytes()),
             hex::encode(expected_hash.as_bytes()),
         ))
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(
             err.detail(),
             format!(
-                "Found hash `{}`, expected `{}`",
+                "found hash `{}`, expected `{}`",
                 "01".repeat(32),
                 "02".repeat(32)
             )
@@ -871,7 +871,7 @@ mod tests {
         assert_eq!(details["type"], "https://www.w3.org/ns/did#INVALID_DID");
         assert_eq!(
             details["detail"],
-            "the DID is malformed: Invalid DID format: x"
+            "the DID is malformed: invalid DID format: x"
         );
 
         let err = Btcr2Error::from(IdError::DidUrl);
@@ -1225,5 +1225,204 @@ mod tests {
         assert_eq!(names.len(), 20, "wire names are pairwise distinct");
         let codes: std::collections::HashSet<ErrorCode> = ErrorCode::ALL.iter().copied().collect();
         assert_eq!(codes.len(), 20, "codes are pairwise distinct");
+    }
+
+    /// The Rust convention for an error message: it does not start with a
+    /// capitalized word (an acronym such as `DID` or `JSON` keeps its case)
+    /// and does not end with a period.
+    fn follows_the_message_convention(s: &str) -> bool {
+        let mut chars = s.chars();
+        let capitalized = matches!(
+            (chars.next(), chars.next()),
+            (Some(a), Some(b)) if a.is_ascii_uppercase() && b.is_ascii_lowercase()
+        );
+        !capitalized && !s.ends_with('.')
+    }
+
+    #[test]
+    fn the_message_convention_refuses_a_capital_and_a_period() {
+        for ok in [
+            "invalid DID",
+            "DID method",
+            "JSON Patch",
+            "I/O error",
+            "`url` is bad",
+            "x",
+        ] {
+            assert!(follows_the_message_convention(ok), "{ok:?}");
+        }
+        for bad in [
+            "Invalid DID",
+            "Verification failed",
+            "the update is invalid.",
+            "An error crossing the HTTP transport seam.",
+        ] {
+            assert!(!follows_the_message_convention(bad), "{bad:?}");
+        }
+    }
+
+    /// One value of every variant of the crate's error enums displays a
+    /// message that follows the Rust convention. A message derived from a
+    /// doc comment would start with a capital and end with a period, so this
+    /// also catches a variant that lost its explicit message.
+    #[test]
+    fn error_messages_follow_the_rust_convention() {
+        use crate::beacon::AnnounceError;
+        use crate::json::MemberNameError;
+        use crate::json_tools::{ExpectedType, JsonError};
+        use crate::limits::LimitBreach;
+        use crate::resolver::{DriverError, EsploraUrlError, esplora_base_url};
+        use crate::update::PatchShapeError;
+        use esploda::bitcoin::hashes::Hash as _;
+        use esploda::bitcoin::{BlockHash, Txid};
+
+        let json_error = || serde_json::from_str::<Value>("{").expect_err("truncated JSON");
+        let number = || serde_json::Number::from(9_007_199_254_740_993_u64);
+        let boxed = || -> Box<dyn std::error::Error + Send + Sync> {
+            Box::new(secp256k1::Error::InvalidPublicKey)
+        };
+
+        let identifier = [
+            crate::identifier::Error::InvalidDidFormat("x".into()),
+            crate::identifier::Error::InvalidVersion(2),
+            crate::identifier::Error::InvalidNetwork(7),
+            crate::identifier::Error::InvalidHrp("q".into()),
+            crate::identifier::Error::InvalidGenesisLength(31, 32),
+            crate::identifier::Error::Bech32(bech32_rust::Bech32Error::InvalidChecksum),
+            crate::identifier::Error::NotBech32m,
+            crate::identifier::Error::InvalidPublicKeyPoint(secp256k1::Error::InvalidPublicKey),
+            crate::identifier::Error::InvalidHashLength,
+            crate::identifier::Error::MethodNotSupported("example".into()),
+            crate::identifier::Error::DidUrl,
+        ];
+        let json = || {
+            [
+                JsonError::UnexpectedJsonType("id".into(), ExpectedType::Number),
+                JsonError::JsonMissingKey("id".into()),
+                JsonError::InvalidHash("sourceHash".into()),
+                JsonError::ExpectedJsonStr,
+                JsonError::InvalidControllerDid("x".into()),
+                JsonError::Key(crate::key::Error::MultikeyBase58),
+                JsonError::DidMember(Btcr2Error::invalid_did("x")),
+                JsonError::Beacon(crate::beacon::Error::InvalidBip21),
+            ]
+        };
+        let document = [
+            crate::document::Error::JsonParse(json_error()),
+            crate::document::Error::JsonValue(JsonError::ExpectedJsonStr),
+            crate::document::Error::Spec(Btcr2Error::invalid_did_document("x")),
+            crate::document::Error::MissingGenesisKey,
+        ];
+        let jcs = || {
+            [
+                crate::jcs::Error::InexactInteger(number()),
+                crate::jcs::Error::NotFinite(number()),
+                crate::jcs::Error::Canonicalize(json_error()),
+            ]
+        };
+        let key = [
+            crate::key::Error::InvalidBytesForPublicKey(boxed()),
+            crate::key::Error::InvalidBytesForSecretKey(boxed()),
+            crate::key::Error::MultibasePrefix,
+            crate::key::Error::MultikeyBase58,
+            crate::key::Error::MultikeyPrefix,
+        ];
+        let beacon = [
+            crate::beacon::Error::InvalidBeaconType,
+            crate::beacon::Error::InvalidBip21,
+            crate::beacon::Error::AddressParse(boxed()),
+            crate::beacon::Error::NoBitcoinNetwork,
+        ];
+        let announce = [
+            AnnounceError::MissingOpReturnSignal,
+            AnnounceError::WrongSignalLength { len: 31 },
+            AnnounceError::NoPrevouts,
+            AnnounceError::NoBeaconInput,
+            AnnounceError::InsufficientFunds { inputs: 1, fee: 2 },
+            AnnounceError::UnsupportedScriptType,
+            AnnounceError::KeyDoesNotOwnPrevout { index: 0 },
+            AnnounceError::Signing("expected 2 signatures, got 1".into()),
+            AnnounceError::SignatureSchemeMismatch { index: 0 },
+            AnnounceError::InvalidSighashLength { len: 31 },
+        ];
+        let update = [
+            crate::update::Error::Json(json_error()),
+            crate::update::Error::JsonValue(JsonError::ExpectedJsonStr),
+            crate::update::Error::InvalidTargetVersionId,
+            crate::update::Error::TooManyPatchOperations {
+                count: 1001,
+                limit: 1000,
+            },
+            crate::update::Error::NotIJson(crate::jcs::Error::NotFinite(number())),
+            crate::update::Error::DuplicateMember {
+                pointer: "/patch".into(),
+            },
+            crate::update::Error::PatchShape(PatchShapeError::OperationNotObject { index: 0 }),
+        ];
+        let driver = [
+            DriverError::MissingBlockMediantime {
+                block_hash: BlockHash::all_zeros(),
+            },
+            DriverError::MissingChainTip {
+                txid: Txid::all_zeros(),
+                block_height: 1,
+            },
+            DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".into(),
+            },
+            DriverError::MissingPrevout {
+                txid: Txid::all_zeros(),
+                address: "bc1qexample".into(),
+            },
+        ];
+        let member_name = [
+            MemberNameError::Duplicate {
+                pointer: "/a".into(),
+            },
+            MemberNameError::Syntax(Box::new(json_error())),
+        ];
+        let limits = [
+            LimitBreach::Size { limit: 1 },
+            LimitBreach::Depth { limit: 1 },
+        ];
+        let esplora_url: Vec<EsploraUrlError> = [
+            "http://h/a b",
+            "/api",
+            "ftp://h/api",
+            "http://h/api?x=1",
+            "http://h/api#f",
+            "http://u:p@h/api",
+        ]
+        .into_iter()
+        .map(|url| esplora_base_url(url).expect_err("an unusable Esplora base URL"))
+        .collect();
+
+        let messages: Vec<String> = identifier
+            .iter()
+            .map(ToString::to_string)
+            .chain(json().iter().map(ToString::to_string))
+            .chain(document.iter().map(ToString::to_string))
+            .chain(jcs().iter().map(ToString::to_string))
+            .chain(key.iter().map(ToString::to_string))
+            .chain(beacon.iter().map(ToString::to_string))
+            .chain(announce.iter().map(ToString::to_string))
+            .chain(update.iter().map(ToString::to_string))
+            .chain(std::iter::once(
+                PatchShapeError::OperationNotObject { index: 0 }.to_string(),
+            ))
+            .chain(driver.iter().map(ToString::to_string))
+            .chain(member_name.iter().map(ToString::to_string))
+            .chain(limits.iter().map(ToString::to_string))
+            .chain(esplora_url.iter().map(ToString::to_string))
+            .collect();
+        let breaking: Vec<&String> = messages
+            .iter()
+            .filter(|m| !follows_the_message_convention(m))
+            .collect();
+        assert!(breaking.is_empty(), "{breaking:#?}");
+        assert!(
+            messages.iter().all(|m| !m.is_empty()),
+            "every variant has a message: {messages:#?}"
+        );
     }
 }
