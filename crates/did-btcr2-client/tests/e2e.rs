@@ -387,10 +387,8 @@ fn e2e_four_operations_roundtrip() {
     // 4. Mid-sequence re-resolve → the version-2 document (via re-resolution, not
     //    in-crate update application). /txs now serves [update1]; the sidecar
     //    carries update1.
-    let mid_opts = ResolutionOptions {
-        sidecar_data: Some(SidecarData::new(None, vec![update.clone()], None, None)),
-        ..Default::default()
-    };
+    let mut mid_opts = ResolutionOptions::default();
+    mid_opts.sidecar_data = Some(SidecarData::new(None, vec![update.clone()], None, None));
     let mid = client
         .resolve(&did, mid_opts)
         .expect("the mid-sequence re-resolve succeeds");
@@ -422,10 +420,8 @@ fn e2e_four_operations_roundtrip() {
     // 5. Final re-resolve with BOTH updates in the sidecar → version 3,
     //    deactivated. /txs now serves [update1, deactivate].
     let sidecar = SidecarData::new(None, vec![update, deactivate], None, None);
-    let opts = ResolutionOptions {
-        sidecar_data: Some(sidecar),
-        ..Default::default()
-    };
+    let mut opts = ResolutionOptions::default();
+    opts.sidecar_data = Some(sidecar);
     let result = client
         .resolve(&did, opts)
         .expect("the final re-resolve succeeds");

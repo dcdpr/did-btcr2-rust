@@ -657,6 +657,7 @@ fn relationship_from_value(
 }
 
 /// DID document resolution options.
+#[non_exhaustive]
 #[derive(Debug, Default)]
 pub struct ResolutionOptions {
     /// The DID Resolution `accept` option: the caller's preferred media type,
@@ -736,6 +737,7 @@ impl ResolutionOptions {
 /// Named struct — positional tuples invite swap bugs; most callers
 /// want only one or two of the three fields. The clean-break choice
 /// accepts that the crate is not yet published.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ResolutionResult {
     /// The `didResolutionMetadata` describing the resolution process.
@@ -744,6 +746,18 @@ pub struct ResolutionResult {
     pub document: Document,
     /// The `didDocumentMetadata` describing the resolved document.
     pub document_metadata: DocumentMetadata,
+}
+
+impl ResolutionResult {
+    /// A result for `document` with `document_metadata` and default
+    /// resolution metadata (no `contentType`).
+    pub fn new(document: Document, document_metadata: DocumentMetadata) -> Self {
+        Self {
+            resolution_metadata: ResolutionMetadata::default(),
+            document,
+            document_metadata,
+        }
+    }
 }
 
 /// `didResolutionMetadata` per resolve.md:53 and data-structures.md
@@ -771,6 +785,7 @@ pub struct ResolutionMetadata {
 /// - `deactivated`: REQUIRED per both sources.
 /// - `updated`: OPTIONAL per data-structures.md; ABSENT in resolve.md.
 ///   Always emitted as a UNION.
+#[non_exhaustive]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
     /// Spec wire shape: ASCII string per data-structures.md:402.
@@ -792,6 +807,19 @@ pub struct DocumentMetadata {
     /// ISO-8601 timestamp of the most recent applied update (UNION).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub updated: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl DocumentMetadata {
+    /// Metadata for version `version_id`: no confirmation count, not
+    /// deactivated, no `updated` time.
+    pub fn new(version_id: NonZeroU64) -> Self {
+        Self {
+            version_id,
+            confirmations: None,
+            deactivated: false,
+            updated: None,
+        }
+    }
 }
 
 /// Serde adapter for [`SidecarData::updates`].
@@ -4431,6 +4459,37 @@ mod tests {
             result.is_err(),
             "expected deserialization failure for numeric versionId, got: {result:?}"
         );
+    }
+
+    /// The constructors outside callers use in place of a struct literal:
+    /// `DocumentMetadata::new` leaves every optional member unset and the
+    /// DID active; `ResolutionResult::new` keeps the document and metadata it
+    /// is given and starts from default resolution metadata.
+    #[test]
+    fn resolution_constructors_start_from_the_unset_values() {
+        use std::num::NonZeroU64;
+        let metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        assert_eq!(metadata.version_id, NonZeroU64::MIN);
+        assert_eq!(metadata.confirmations, None);
+        assert!(!metadata.deactivated);
+        assert_eq!(metadata.updated, None);
+
+        let did: Did = "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6"
+            .parse()
+            .expect("a regtest key-based DID");
+        let document = Document::from(
+            InitialDocument::from_did(&did, &ResolutionOptions::default())
+                .expect("a k1 DID generates its initial document"),
+        );
+        let mut metadata = DocumentMetadata::new(NonZeroU64::new(3).expect("3 is non-zero"));
+        metadata.confirmations = Some(2);
+        metadata.deactivated = true;
+        let result = ResolutionResult::new(document.clone(), metadata);
+        assert_eq!(result.resolution_metadata.content_type, None);
+        assert_eq!(result.document, document);
+        assert_eq!(result.document_metadata.version_id.get(), 3);
+        assert_eq!(result.document_metadata.confirmations, Some(2));
+        assert!(result.document_metadata.deactivated);
     }
 
     /// A deterministically-generated key-based document exposes its three

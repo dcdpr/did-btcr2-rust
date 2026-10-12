@@ -463,7 +463,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use chrono::Utc;
-    use did_btcr2::document::{Document, DocumentMetadata, InitialDocument, ResolutionMetadata};
+    use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
     use serde_json::Value;
 
     use crate::{Request, handle};
@@ -524,18 +524,12 @@ mod tests {
             InitialDocument::from_did(did, &ResolutionOptions::default())
                 .expect("a k1 DID generates its initial document"),
         );
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated,
-                updated: None,
-            },
-        }
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        document_metadata.deactivated = deactivated;
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
+        result
     }
 
     fn ok_counting() -> (Scripted, Arc<AtomicUsize>) {
@@ -552,28 +546,25 @@ mod tests {
     }
 
     fn with_version_id(n: u64) -> ResolutionOptions {
-        ResolutionOptions {
-            version_id: Some(NonZeroU64::new(n).expect("non-zero")),
-            ..Default::default()
-        }
+        let mut options = ResolutionOptions::default();
+        options.version_id = Some(NonZeroU64::new(n).expect("non-zero"));
+        options
     }
 
     fn with_version_time(rfc3339: &str) -> ResolutionOptions {
-        ResolutionOptions {
-            version_time: Some(
-                chrono::DateTime::parse_from_rfc3339(rfc3339)
-                    .expect("a valid timestamp")
-                    .with_timezone(&Utc),
-            ),
-            ..Default::default()
-        }
+        let mut options = ResolutionOptions::default();
+        options.version_time = Some(
+            chrono::DateTime::parse_from_rfc3339(rfc3339)
+                .expect("a valid timestamp")
+                .with_timezone(&Utc),
+        );
+        options
     }
 
     fn with_min_conf(n: u32) -> ResolutionOptions {
-        ResolutionOptions {
-            min_conf: Some(NonZeroU32::new(n).expect("non-zero")),
-            ..Default::default()
-        }
+        let mut options = ResolutionOptions::default();
+        options.min_conf = Some(NonZeroU32::new(n).expect("non-zero"));
+        options
     }
 
     fn get(did: &Did, accept: Option<&str>) -> Request {
@@ -818,34 +809,26 @@ mod tests {
         let did = did_on(Network::Mainnet);
 
         let offending = [
-            (
-                "sidecar_data",
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::default()),
-                    ..Default::default()
-                },
-            ),
-            (
-                "chain_tip_height",
-                ResolutionOptions {
-                    chain_tip_height: Some(1),
-                    ..Default::default()
-                },
-            ),
-            (
-                "expand_relative_urls",
-                ResolutionOptions {
-                    expand_relative_urls: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                "esplora_url",
-                ResolutionOptions {
-                    esplora_url: Some("http://h:1".to_string()),
-                    ..Default::default()
-                },
-            ),
+            ("sidecar_data", {
+                let mut options = ResolutionOptions::default();
+                options.sidecar_data = Some(SidecarData::default());
+                options
+            }),
+            ("chain_tip_height", {
+                let mut options = ResolutionOptions::default();
+                options.chain_tip_height = Some(1);
+                options
+            }),
+            ("expand_relative_urls", {
+                let mut options = ResolutionOptions::default();
+                options.expand_relative_urls = true;
+                options
+            }),
+            ("esplora_url", {
+                let mut options = ResolutionOptions::default();
+                options.esplora_url = Some("http://h:1".to_string());
+                options
+            }),
         ];
         for (name, opts) in offending {
             let tripped = catch_unwind(AssertUnwindSafe(|| resolver.resolve_traced(&did, opts)));
@@ -893,9 +876,10 @@ mod tests {
         let (inner, calls) = ok_counting();
         let resolver = cache(inner, &clock);
         let did = did_on(Network::Mainnet);
-        let with_sidecar = || ResolutionOptions {
-            sidecar_data: Some(SidecarData::default()),
-            ..Default::default()
+        let with_sidecar = || {
+            let mut options = ResolutionOptions::default();
+            options.sidecar_data = Some(SidecarData::default());
+            options
         };
 
         resolver

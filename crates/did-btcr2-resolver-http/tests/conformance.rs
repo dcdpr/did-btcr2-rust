@@ -17,8 +17,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
-    Document, DocumentMetadata, InitialDocument, ResolutionMetadata, ResolutionOptions,
-    ResolutionResult,
+    Document, DocumentMetadata, InitialDocument, ResolutionOptions, ResolutionResult,
 };
 use did_btcr2::identifier::Did;
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
@@ -77,18 +76,12 @@ fn ok_result(did: &Did, deactivated: bool) -> ResolutionResult {
         InitialDocument::from_did(did, &ResolutionOptions::default())
             .expect("a k1 DID generates its initial document"),
     );
-    let mut resolution_metadata = ResolutionMetadata::default();
-    resolution_metadata.content_type = Some("application/did".to_string());
-    ResolutionResult {
-        resolution_metadata,
-        document,
-        document_metadata: DocumentMetadata {
-            version_id: NonZeroU64::MIN,
-            confirmations: Some(0),
-            deactivated,
-            updated: None,
-        },
-    }
+    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+    document_metadata.confirmations = Some(0);
+    document_metadata.deactivated = deactivated;
+    let mut result = ResolutionResult::new(document, document_metadata);
+    result.resolution_metadata.content_type = Some("application/did".to_string());
+    result
 }
 
 fn ok() -> Scripted {
@@ -1148,15 +1141,11 @@ const GENESIS_WITHOUT_CONTEXT_DID: &str =
 fn a_genesis_document_failing_a_non_spec_structure_check_answers_invalid_did_document() {
     use did_btcr2::document::SidecarData;
     let resolver = Scripted(Arc::new(|did, _| {
-        let options = ResolutionOptions {
-            sidecar_data: Some(
-                SidecarData::from_json_value(
-                    json!({ "genesisDocument": genesis_without_context() }),
-                )
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(
+            SidecarData::from_json_value(json!({ "genesisDocument": genesis_without_context() }))
                 .expect("the sidecar carries the genesis document unparsed"),
-            ),
-            ..ResolutionOptions::default()
-        };
+        );
         InitialDocument::from_did(did, &options).map_err(did_btcr2_client::Error::from)?;
         panic!("a genesis document without @context is refused")
     }));

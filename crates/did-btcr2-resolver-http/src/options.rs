@@ -77,6 +77,7 @@ use crate::path::percent_decode;
 /// problem body. Every variant carries the coded error the response reports;
 /// one the binding builds itself has no source, so its wire detail is
 /// exactly the text written here and never grows by a parser's message.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum OptionsError {
     /// `INVALID_OPTIONS` — a malformed value, an unknown or duplicated name,
@@ -1045,10 +1046,9 @@ mod tests {
         let parsed = parse_body_options(&wrapped).expect("the fixture's sidecar parses");
         assert!(parsed.opts.sidecar_data.is_some());
         assert_eq!(parsed.sidecar_updates, Some(updates));
-        assert_all_unset(&ResolutionOptions {
-            sidecar_data: None,
-            ..parsed.opts
-        });
+        let mut rest = parsed.opts;
+        rest.sidecar_data = None;
+        assert_all_unset(&rest);
 
         // INVALID_OPTIONS, each naming the offending member (or the shape).
         for (body, names) in [
