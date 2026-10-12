@@ -2036,7 +2036,7 @@ mod invalid_did_boundary_tests {
     use super::identifier_test_support::*;
     use super::pinned_key_based_spec_example_tests::{GENERATOR_POINT, KEY_BASED_DID};
     use super::*;
-    use crate::error::{Btcr2Error, ErrorCode, ProblemDetails as _};
+    use crate::error::{Btcr2Error, ErrorCode};
     use std::collections::BTreeSet;
 
     /// Every `Error` variant, by name, kept by hand: Rust cannot enumerate an
@@ -2247,7 +2247,7 @@ mod invalid_did_boundary_tests {
             assert_eq!(err.code(), ErrorCode::InvalidDid, "{label}: got {err:?}");
             assert_eq!(err.detail(), "the DID is malformed", "{label}");
             assert_eq!(err.to_string(), "the DID is malformed", "{label}");
-            let details = err.details().expect("InvalidDid details");
+            let details = err.problem_details();
             assert_eq!(
                 details["type"], "https://www.w3.org/ns/did#INVALID_DID",
                 "{label}"
