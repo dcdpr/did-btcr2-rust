@@ -118,7 +118,7 @@ enum CaptureRunError {
     Json(#[from] serde_json::Error),
 
     /// I/O error (reading a key/state file, writing a fixture).
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 
     /// An error from the `did-btcr2-client` facade (transport, funding,
@@ -1088,5 +1088,56 @@ mod tests {
             .expect_err("an unknown flag is rejected"),
             CliError::Unknown(_)
         ));
+    }
+
+    /// The messages `main` prints for an error and its chain.
+    fn printed_chain(error: &CaptureRunError) -> Vec<String> {
+        error.sources().map(ToString::to_string).collect()
+    }
+
+    /// An I/O failure at any layer, and a vector sidecar that is not sidecar
+    /// data, display their own message only: the underlying reason is the
+    /// source, so `main` prints it once, as the last `Caused by:` line.
+    #[test]
+    fn cause_is_printed_once() {
+        const REASON: &str = "the disk went away";
+        let io = || std::io::Error::other(REASON);
+        for (error, own) in [
+            (CaptureRunError::Io(io()), "I/O error"),
+            (
+                CaptureRunError::Capture(capture::CaptureError::Fixture(
+                    fixture::FixtureError::Io(io()),
+                )),
+                "I/O error",
+            ),
+            (
+                CaptureRunError::Mint(mint::MintError::Io(io())),
+                "I/O error",
+            ),
+        ] {
+            let chain = printed_chain(&error);
+            assert_eq!(
+                chain.iter().filter(|m| m.contains(REASON)).count(),
+                1,
+                "{chain:?}"
+            );
+            assert_eq!(chain.last().map(String::as_str), Some(REASON), "{chain:?}");
+            assert_eq!(chain[chain.len() - 2], own, "{chain:?}");
+        }
+
+        let not_sidecar = serde_json::from_str::<serde_json::Value>("{").expect_err("truncated");
+        let reason = not_sidecar.to_string();
+        let error = CaptureRunError::Capture(capture::CaptureError::Sidecar(not_sidecar));
+        let chain = printed_chain(&error);
+        assert_eq!(
+            chain.iter().filter(|m| m.contains(&reason)).count(),
+            1,
+            "{chain:?}"
+        );
+        assert_eq!(
+            chain[chain.len() - 2],
+            "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts",
+            "{chain:?}"
+        );
     }
 }

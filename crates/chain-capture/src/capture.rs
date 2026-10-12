@@ -45,9 +45,7 @@ pub enum CaptureError {
     Fixture(#[from] fixture::FixtureError),
 
     /// The vector's sidecar object is not resolution sidecar data.
-    #[error(
-        "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts: {0}"
-    )]
+    #[error("the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts")]
     Sidecar(#[from] serde_json::Error),
 
     /// `--vector` names a vector filed under a different chain than `--network`.
