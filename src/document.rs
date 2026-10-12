@@ -790,14 +790,19 @@ pub struct DocumentMetadata {
 /// `Update` is parsed via the hand-rolled `Update::from_json_value`
 /// (update.rs) rather than a `Deserialize` derive, so this bridges serde's
 /// `Deserialize` to that parser: each element is deserialized as a raw
-/// [`Value`] and then handed to `Update::from_json_value`.
+/// [`Value`] and then handed to `Update::from_json_value`. A serde error
+/// carries only a message, so a refusal is rendered with its cause chain:
+/// the parser's own detail names no reason.
 fn deserialize_updates<'de, D>(deserializer: D) -> Result<Vec<Update>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let raw: Vec<Value> = Vec::deserialize(deserializer)?;
     raw.into_iter()
-        .map(|value| Update::from_json_value(value).map_err(serde::de::Error::custom))
+        .map(|value| {
+            Update::from_json_value(value)
+                .map_err(|e| serde::de::Error::custom(e.rendered_detail()))
+        })
         .collect()
 }
 
@@ -3709,6 +3714,40 @@ mod tests {
                 .contains_key(&data.updates[0].json_document_hash()),
             "a beacon-signal lookup on a supplied update must hit"
         );
+    }
+
+    /// A sidecar update the update parser refuses fails the sidecar parse
+    /// with the parser's reason in the message, not only its own detail: a
+    /// serde error carries a message alone, so the refusal's cause chain is
+    /// rendered into it.
+    #[test]
+    fn sidecar_update_refusal_keeps_its_reason() {
+        let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
+        let valid: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
+        SidecarData::from_json_value(valid.clone()).expect("the fixture parses");
+
+        let mut array_operation = valid.clone();
+        array_operation["updates"][1]["patch"] = json!([["remove", "/x"]]);
+        let mut inexact = valid;
+        inexact["updates"][1]["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
+
+        for (label, sidecar, reason) in [
+            (
+                "array-form operation",
+                array_operation,
+                "the update is invalid: the update's JSON Patch operation at index 0 is not a JSON object",
+            ),
+            (
+                "integer above 2^53",
+                inexact,
+                "the update is invalid: the update is not I-JSON: the integer 9007199254740993",
+            ),
+        ] {
+            let message = SidecarData::from_json_value(sidecar)
+                .expect_err(label)
+                .to_string();
+            assert!(message.contains(reason), "{label}: {message}");
+        }
     }
 
     /// Forward-compat: populated `casUpdates` / `smtProofs` arrays
@@ -6806,8 +6845,11 @@ mod tests {
 
         let committed_text = std::fs::read_to_string(golden_path)
             .unwrap_or_else(|e| panic!("read golden {golden_path}: {e}"));
-        match Update::from_json_string(&committed_text) {
-            Err(crate::update::Error::NotIJson(e)) => {
+        let refused = Update::from_json_string(&committed_text)
+            .expect_err("the committed bytes are not I-JSON");
+        assert_eq!(refused.code(), ErrorCode::InvalidDidUpdate, "{refused:?}");
+        match crate::update::update_cause(&refused) {
+            crate::update::Error::NotIJson(e) => {
                 assert!(e.to_string().contains("9007199254740993"), "{e}");
             }
             other => panic!("the committed bytes are not I-JSON, got {other:?}"),
