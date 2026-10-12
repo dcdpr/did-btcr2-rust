@@ -1450,6 +1450,7 @@ pub(crate) fn history_under_first_request(
 mod tests {
     use super::*;
     use crate::document::Document;
+    use crate::error::ErrorCode;
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, ChainFixture, CodeDivergence, Corpus, DRIVEN_FLOOR,
         ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS, NegativeSetExpectation,
@@ -4309,7 +4310,9 @@ mod tests {
             });
 
         match source_doc.construct_signed_update(patch.clone(), target_version_id, vm_id, secret) {
-            Err(Btcr2Error::InvalidDidUpdate(msg)) if msg.contains("deactivated") => {}
+            Err(e)
+                if e.code() == ErrorCode::InvalidDidUpdate
+                    && e.detail().contains("deactivated") => {}
             other => panic!(
                 "{ctx}: construct_signed_update must refuse an update over a deactivated \
                  sourceDocument, got {other:?}"
@@ -5387,9 +5390,8 @@ mod tests {
             },
         )
         .expect_err("a missing esplora_url must be rejected");
-        let Btcr2Error::InvalidOptions(detail) = &err else {
-            panic!("expected InvalidOptions, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
         assert!(
             detail.contains("esplora_url is required"),
             "the detail names the missing option: {detail}"
@@ -5490,9 +5492,8 @@ mod tests {
                 },
             )
             .expect_err("an unusable esplora_url must be rejected");
-            let Btcr2Error::InvalidOptions(detail) = &err else {
-                panic!("expected InvalidOptions for `{url}`, got {err:?}");
-            };
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+            let detail = err.detail();
             assert!(
                 detail.contains(url) && detail.contains(names),
                 "`{url}`: the detail names the URL and the reason: {detail}"
@@ -5554,9 +5555,8 @@ mod tests {
             },
         )
         .expect_err("versionId and versionTime together must be rejected");
-        let Btcr2Error::InvalidOptions(detail) = &err else {
-            panic!("expected InvalidOptions, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
         assert!(
             detail.contains("versionId") && detail.contains("versionTime"),
             "the detail names both options: {detail}"
@@ -5638,10 +5638,7 @@ mod tests {
         )
         .expect_err("versionId and versionTime together must be rejected");
         assert!(
-            matches!(
-                err,
-                crate::document::Error::Btcr2Error(Btcr2Error::InvalidOptions(_))
-            ),
+            matches!(&err, crate::document::Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidOptions),
             "expected InvalidOptions, got {err:?}"
         );
     }
@@ -6416,10 +6413,13 @@ mod tests {
         let err = drive_after_block_times(next.process_block_times(mediantimes))
             .expect_err("expires before the mediantime must be rejected");
         match err {
-            Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg)) => assert!(
-                msg.contains("expires is before the announcing block"),
-                "unexpected rejection message: {msg}"
-            ),
+            Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("expires is before the announcing block"),
+                    "unexpected rejection message: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -6465,9 +6465,8 @@ mod tests {
                 .and_then(|t| t.rsplit('#').next()),
             Some("LATE_PUBLISHING")
         );
-        let passthrough = Error::Btcr2Error(Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        });
+        let passthrough =
+            Error::Btcr2Error(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
         assert_eq!(
             passthrough.details().expect("a spec error has a body")["type"]
                 .as_str()
@@ -7199,9 +7198,11 @@ mod tests {
         }
 
         let err = make(5).expect_err("a version the history never reaches is NOT_FOUND");
-        let Error::Btcr2Error(spec @ Btcr2Error::NotFound(detail)) = &err else {
-            panic!("expected NotFound, got {err:?}");
+        let Error::Btcr2Error(spec) = &err else {
+            panic!("expected NOT_FOUND, got {err:?}");
         };
+        assert_eq!(spec.code(), ErrorCode::NotFound, "{spec:?}");
+        let detail = spec.detail();
         assert!(
             detail.contains("versionId 5") && detail.contains("version 3"),
             "the detail names the requested and the reached version: {detail}"
@@ -7255,10 +7256,13 @@ mod tests {
 
         let err = make(3).expect_err("no version follows a deactivation");
         match &err {
-            Error::Btcr2Error(Btcr2Error::NotFound(detail)) => assert!(
-                detail.contains("versionId 3") && detail.contains("deactivated"),
-                "the detail says the history ended deactivated: {detail}"
-            ),
+            Error::Btcr2Error(e) if e.code() == ErrorCode::NotFound => {
+                let detail = e.detail();
+                assert!(
+                    detail.contains("versionId 3") && detail.contains("deactivated"),
+                    "the detail says the history ended deactivated: {detail}"
+                )
+            }
             other => panic!("expected NotFound, got {other:?}"),
         }
 
@@ -8011,7 +8015,6 @@ mod tests {
     /// `LATE_PUBLISHING` when the hashes differ).
     #[test]
     fn minted_fork_raises_late_publishing() {
-        use crate::error::ProblemDetails as _;
         use crate::identifier::Did;
 
         let id = "minted/late-publishing-fork";
@@ -8103,35 +8106,33 @@ mod tests {
                 resolved.document_metadata.version_id.get()
             ),
         };
-        // Matched on the VARIANT, not on a formatted string: the outer error's
-        // Display is a fixed sentence, so a message comparison would pass for
-        // any FSM error at all. The lower-height branch applies (signals are
-        // sorted ascending by (targetVersionId, block_height)) and the
-        // higher-height one reaches `confirm_duplicate`, whose hash mismatch
-        // raises this.
-        let Error::Btcr2Error(btcr2_error @ Btcr2Error::LatePublishingError(_)) = &error else {
+        // Matched on the error CODE, not on a formatted string: the outer
+        // error's Display is a fixed sentence, so a message comparison would
+        // pass for any FSM error at all. The lower-height branch applies
+        // (signals are sorted ascending by (targetVersionId, block_height)) and
+        // the higher-height one reaches `confirm_duplicate`, whose hash
+        // mismatch raises this.
+        let Error::Btcr2Error(btcr2_error) = &error else {
             panic!("{id}: a forked history must raise a late-publishing error, got {error:?}");
         };
-
-        // The fixture's recorded expectation IS the crate's problem-details code
-        // for the variant just matched — the two are tied here rather than both
-        // being spelled out as a literal in two places.
-        let details = btcr2_error
-            .details()
-            .unwrap_or_else(|| panic!("{id}: the late-publishing error must carry a details body"));
         assert_eq!(
-            details["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            btcr2_error.code(),
+            ErrorCode::LatePublishing,
+            "{id}: a forked history must raise a late-publishing error, got {btcr2_error:?}"
+        );
+        assert_eq!(
+            btcr2_error.code().type_uri(),
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "{id}: the forked history reports the late-publishing problem type"
         );
-        let code = details["type"]
-            .as_str()
-            .and_then(|ty| ty.rsplit('#').next())
-            .unwrap_or_else(|| panic!("{id}: the details body must carry a `type` URL"));
+
+        // The fixture's recorded expectation IS the crate's code for the
+        // error just matched — the two are tied here rather than both being
+        // spelled out as a literal in two places.
         assert_eq!(
             expected["error"].as_str(),
-            Some(code),
-            "{id}: the fixture's expected error must be the problem-details code this variant \
-             reports"
+            Some(btcr2_error.code().name()),
+            "{id}: the fixture's expected error must be the code this error reports"
         );
     }
 
@@ -8225,7 +8226,7 @@ mod tests {
     }
 
     /// a beacon signal whose `signal_bytes` is NOT present in
-    /// `update_lookup_table` raises `Btcr2Error::MissingUpdateData { update_hash }`
+    /// `update_lookup_table` raises `ErrorCode::MissingUpdateData`
     /// directly — not a sidecar-not-found sentinel and not a panic.
     ///
     /// Spec: did-btcr2/src/errors.md:33-35 (MISSING_UPDATE_DATA: data needed to
@@ -8266,7 +8267,7 @@ mod tests {
     }
 
     /// a `CASBeacon` signal reaching `process_beacon_signals` (a
-    /// subject-controlled beacon type) returns the typed `Btcr2Error::Unsupported`
+    /// subject-controlled beacon type) returns the typed `ErrorCode::UnsupportedBeacon`
     /// instead of panicking — no remote DoS.
     #[test]
     fn cas_signal_returns_unsupported() {
@@ -8286,13 +8287,13 @@ mod tests {
             .process_beacon_signals(vec![signal])
             .expect_err("CAS beacon must error, not panic");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+            matches!(&err, Error::Btcr2Error(e) if e.code() == ErrorCode::UnsupportedBeacon),
             "expected Unsupported, got {err:?}"
         );
     }
 
     /// an `SMTBeacon` signal reaching `process_beacon_signals` returns
-    /// the typed `Btcr2Error::Unsupported` instead of panicking.
+    /// the typed `ErrorCode::UnsupportedBeacon` instead of panicking.
     #[test]
     fn smt_signal_returns_unsupported() {
         let resolver = resolver_with(SidecarData::default(), None);
@@ -8311,7 +8312,7 @@ mod tests {
             .process_beacon_signals(vec![signal])
             .expect_err("SMT beacon must error, not panic");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+            matches!(&err, Error::Btcr2Error(e) if e.code() == ErrorCode::UnsupportedBeacon),
             "expected Unsupported, got {err:?}"
         );
     }
@@ -8320,7 +8321,7 @@ mod tests {
     /// to `ty` (subject-controlled: the document names the beacon type), once
     /// with no requested version and once at `versionId=1`. Both fail at the
     /// Init step's request build (`next_signals_requests`) with the typed
-    /// `Btcr2Error::Unsupported`, not a panic. `versionId=1` scans the
+    /// `ErrorCode::UnsupportedBeacon`, not a panic. `versionId=1` scans the
     /// genesis beacons too: a beacon this crate cannot scan cannot be shown to
     /// be empty, so even the genesis version cannot be returned.
     ///
@@ -8337,7 +8338,7 @@ mod tests {
                 .resolve()
                 .expect_err("an unscannable beacon's request build must error, not panic");
             assert!(
-                matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+                matches!(&err, Error::Btcr2Error(e) if e.code() == ErrorCode::UnsupportedBeacon),
                 "{ty:?} beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
             );
         }
@@ -8661,10 +8662,14 @@ mod tests {
         let (result, rounds) =
             drive_capture_rounds(resolver, &fixture, "test/deactivate-add-unknown");
         match result {
-            Err(Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash })) => {
-                assert_eq!(update_hash, unknown, "the error carries the announced hash");
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::MissingUpdateData => {
+                assert_eq!(
+                    e.detail(),
+                    format!("update_hash={}", hex::encode(unknown.as_bytes())),
+                    "the error carries the announced hash"
+                );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
         assert_eq!(rounds.len(), 2, "the added beacon was scanned: {rounds:?}");
     }
@@ -8772,7 +8777,7 @@ mod tests {
     /// problem type and that the detail names the declared count and the limit.
     fn assert_beacon_limit_exceeded<T: std::fmt::Debug>(result: Result<T, Error>, declared: usize) {
         match result {
-            Err(Error::Btcr2Error(err @ Btcr2Error::ResourceLimitExceeded(_))) => {
+            Err(Error::Btcr2Error(err)) if err.code() == ErrorCode::ResourceLimitExceeded => {
                 let details = err.details().expect("ResourceLimitExceeded has a body");
                 assert_eq!(
                     details["type"],
@@ -9609,7 +9614,7 @@ mod tests {
 
         let err = result.expect_err("a conflicting announcement at the height is found");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::LatePublishingError(_))),
+            matches!(&err, Error::Btcr2Error(e) if e.code() == ErrorCode::LatePublishing),
             "expected LATE_PUBLISHING from Confirm Duplicate Update, got {err:?}"
         );
         assert_eq!(
@@ -11443,8 +11448,8 @@ mod tests {
 
         let err = result.expect_err("an announcement with no update data must error");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::MissingUpdateData { .. })),
-            "expected MissingUpdateData, got {err:?}"
+            matches!(&err, Error::Btcr2Error(e) if e.code() == ErrorCode::MissingUpdateData),
+            "expected MISSING_UPDATE_DATA, got {err:?}"
         );
         assert_eq!(
             rounds.len(),
@@ -11544,10 +11549,13 @@ mod tests {
 
         let resolver = chain_resolver(initial, vec![update]);
         match try_drive_to_resolved(resolver, vec![tx]) {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg))) => assert!(
-                msg.contains("targetVersionId must be at least 2"),
-                "unexpected rejection message: {msg}"
-            ),
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("targetVersionId must be at least 2"),
+                    "unexpected rejection message: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -11690,7 +11698,8 @@ mod tests {
         resolver.rpc_host = "http://bad host".to_string();
 
         match resolver.resolve() {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidOptions(detail))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidOptions => {
+                let detail = e.detail();
                 assert!(
                     detail.contains("does not form a request URI"),
                     "unexpected detail: {detail}"

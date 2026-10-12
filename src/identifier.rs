@@ -1747,7 +1747,7 @@ mod decoding_round_trip_tests {
     use super::pinned_key_based_spec_example_tests::KEY_BASED_DID;
     use super::pinned_mutinynet_vector_tests::MUTINYNET_DID;
     use super::*;
-    use crate::error::Btcr2Error;
+    use crate::error::{Btcr2Error, ErrorCode};
     use std::iter::once;
     use std::path::Path;
 
@@ -1897,8 +1897,9 @@ mod decoding_round_trip_tests {
                 if expects_invalid_did && did != create_did {
                     let err = did.parse::<Did>().expect_err(&ctx);
                     let converted = Btcr2Error::from(err);
-                    assert!(
-                        matches!(converted, Btcr2Error::InvalidDid(_)),
+                    assert_eq!(
+                        converted.code(),
+                        ErrorCode::InvalidDid,
                         "{ctx}: expected InvalidDid, got {converted:?}"
                     );
                     rejected += 1;

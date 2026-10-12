@@ -2279,10 +2279,11 @@ mod tests {
     fn placeholder_substitution_that_repeats_a_member_is_invalid_did_document() {
         let v = json!({"a": {"did:btcr2:_": 1, "did:btcr2:k1x": 2}});
         match replace_text(&v, "did:btcr2:_", "did:btcr2:k1x") {
-            Err(Btcr2Error::InvalidDidDocument(detail)) => {
+            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
+                let detail = e.detail();
                 assert!(detail.contains("`/a/did:btcr2:k1x`"), "{detail}");
             }
-            other => panic!("expected InvalidDidDocument, got {other:?}"),
+            other => panic!("expected INVALID_DID_DOCUMENT, got {other:?}"),
         }
         let out = replace_text(&v, "did:btcr2:_", "did:btcr2:k1y").expect("no names collide");
         assert_eq!(out, json!({"a": {"did:btcr2:k1y": 1, "did:btcr2:k1x": 2}}));
@@ -2324,10 +2325,11 @@ mod tests {
                 "{label}"
             );
             match &err {
-                Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail)) => {
+                Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidDocument => {
+                    let detail = e.detail();
                     assert!(detail.contains("`/id`"), "{label}: {detail}");
                 }
-                other => panic!("{label}: expected InvalidDidDocument, got {other:?}"),
+                other => panic!("{label}: expected INVALID_DID_DOCUMENT, got {other:?}"),
             }
             match parse("{") {
                 Err(Error::JsonParse(_)) => {}
@@ -2627,11 +2629,13 @@ mod tests {
         };
         let result =
             InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options);
-        let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
+        let Err(Error::Btcr2Error(e)) = result else {
             panic!(
                 "a genesis document the DID did not commit to must be InvalidDid, got {result:?}"
             );
         };
+        assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
+        let detail = e.detail();
         assert!(
             detail.contains("genesisDocument"),
             "the detail names the sidecar field: {detail}"
@@ -2662,7 +2666,8 @@ mod tests {
             "2^53 + 1 canonicalizes as 2^53, so the relayed copy matches the genesis bytes"
         );
         match IntermediateDocument::from_json_value(relayed.clone(), Network::Regtest) {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                let detail = e.detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidDocument, got {other:?}"),
@@ -2675,7 +2680,8 @@ mod tests {
             ..Default::default()
         };
         match InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options) {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                let detail = e.detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidDocument, got {other:?}"),
@@ -2820,9 +2826,11 @@ mod tests {
         for (name, genesis, words) in rows {
             let did = x1_did_over(&genesis);
             let result = resolve_genesis(&did, genesis);
-            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+            let Err(Error::Btcr2Error(e)) = result else {
                 panic!("{name}: expected InvalidDidDocument, got {result:?}");
             };
+            assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+            let detail = e.detail();
             for word in words {
                 assert!(detail.contains(word), "{name}: {word} in {detail}");
             }
@@ -2848,9 +2856,11 @@ mod tests {
         );
         for (name, relayed) in [("not an object", json!(5)), ("no @context", broken)] {
             let result = resolve_genesis(&did, relayed);
-            let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
+            let Err(Error::Btcr2Error(e)) = result else {
                 panic!("{name}: expected InvalidDid, got {result:?}");
             };
+            assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
+            let detail = e.detail();
             assert!(detail.contains("genesisDocument"), "{name}: {detail}");
         }
     }
@@ -2946,9 +2956,11 @@ mod tests {
             "the reversal recovers the genesis document this DID commits to"
         );
         let result = shortcut(substituted);
-        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+        let Err(Error::Btcr2Error(e)) = result else {
             panic!("expected InvalidDidDocument, got {result:?}");
         };
+        assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+        let detail = e.detail();
         assert!(detail.contains(OTHER_X1_DID), "{detail}");
         assert!(detail.contains(did.encode()), "{detail}");
     }
@@ -2982,7 +2994,7 @@ mod tests {
 
         let result = initial_doc.sidecar_initial_validation(&did, wrong);
         assert!(
-            matches!(result, Err(Error::Btcr2Error(Btcr2Error::InvalidDid(_)))),
+            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDid),
             "hash mismatch must error InvalidDid, got: {result:?}"
         );
     }
@@ -3009,9 +3021,11 @@ mod tests {
         let wrong = Sha256Hash::from(wrong_bytes);
 
         let result = initial.sidecar_initial_validation(&did, wrong);
-        let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
+        let Err(Error::Btcr2Error(e)) = result else {
             panic!("hash mismatch must error InvalidDid, got: {result:?}");
         };
+        assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
+        let detail = e.detail();
         assert!(
             !detail.is_empty(),
             "the sidecar mismatch detail must be non-empty"
@@ -3085,7 +3099,7 @@ mod tests {
     // When `resolve_external` is given no sidecar genesis source at all, the
     // Genesis Document cannot be retrieved (this crate has no CAS fetcher) and
     // the resolve algorithm names that outcome NOT_FOUND. It must return the
-    // typed `Btcr2Error::NotFound` rather than panicking — a remote-published
+    // typed `ErrorCode::NotFound` rather than panicking — a remote-published
     // External DID with no sidecar genesis cannot crash the resolver.
     #[test]
     fn external_genesis_without_sidecar_is_not_found() {
@@ -3100,7 +3114,7 @@ mod tests {
         let hash = did.hash_unchecked();
         let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
         assert!(
-            matches!(result, Err(Error::Btcr2Error(Btcr2Error::NotFound(_)))),
+            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::NotFound),
             "an x1 DID with no genesis source must error NOT_FOUND, got: {result:?}"
         );
     }
@@ -3111,7 +3125,7 @@ mod tests {
     // NonEmpty invariant of an INITIAL document (DocumentFields<Did>). Before the
     // fix, `into_initial` `.expect()`ed that fallible parse — so this input reached
     // a reachable PANIC (a DoS on attacker-supplied sidecar data). It must now
-    // surface a typed `Btcr2Error::InvalidDidDocument` propagated through
+    // surface a typed `ErrorCode::InvalidDidDocument` propagated through
     // `resolve_external`, never a panic.
     #[test]
     fn resolve_external_empty_service_genesis_returns_typed_error_not_panic() {
@@ -3156,10 +3170,7 @@ mod tests {
         let hash = did.hash_unchecked();
         let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
         assert!(
-            matches!(
-                result,
-                Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(_)))
-            ),
+            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument),
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {result:?}"
         );
     }
@@ -3195,10 +3206,7 @@ mod tests {
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
         assert!(
-            matches!(
-                result,
-                Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(_)))
-            ),
+            matches!(&result, Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument),
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {:?}",
             result.map(|(did, _)| did)
         );
@@ -3308,12 +3316,14 @@ mod tests {
         let (_, intermediate) = oversized_intermediate();
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+        let Err(Error::Btcr2Error(e)) = result else {
             panic!(
                 "expected InvalidDidDocument and no DID, got {:?}",
                 result.map(|(did, _)| did)
             );
         };
+        assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+        let msg = e.detail();
         assert!(msg.contains("before placeholder substitution"), "{msg}");
     }
 
@@ -3322,12 +3332,14 @@ mod tests {
         let (_, intermediate) = substitution_pushed_intermediate();
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+        let Err(Error::Btcr2Error(e)) = result else {
             panic!(
                 "expected InvalidDidDocument and no DID, got {:?}",
                 result.map(|(did, _)| did)
             );
         };
+        assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+        let msg = e.detail();
         assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
     }
 
@@ -3342,12 +3354,14 @@ mod tests {
         let (_, intermediate) = padded_intermediate(nested);
         let result =
             InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+        let Err(Error::Btcr2Error(e)) = result else {
             panic!(
                 "expected InvalidDidDocument and no DID, got {:?}",
                 result.map(|(did, _)| did)
             );
         };
+        assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{e:?}");
+        let msg = e.detail();
         assert!(msg.contains("deeper than 64"), "{msg}");
     }
 
@@ -3514,7 +3528,7 @@ mod tests {
         // capabilityInvocation entry. Spec: did-btcr2/src/data-structures.md
         // §did-document. Type-level guarantee via DocumentMode::Sequence<U> = NonEmpty<U>.
         //
-        // The error must surface as Btcr2Error::InvalidDidDocument with the
+        // The error must surface as ErrorCode::InvalidDidDocument with the
         // field name in the detail string (the outer Error variant prints
         // only "DID:BTCR2 error" — Btcr2Error doc comments are the Display form
         // so the test pattern-matches the inner variant directly).
@@ -3522,13 +3536,14 @@ mod tests {
         json["capabilityInvocation"] = serde_json::json!([]);
         let result = DocumentFields::<Did>::try_from((&json, None));
         match result {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                let detail = e.detail();
                 assert!(
                     detail.contains("capabilityInvocation"),
                     "expected detail mentioning capabilityInvocation, got: {detail}"
                 );
             }
-            Err(other) => panic!("expected Btcr2Error::InvalidDidDocument, got: {other:?}"),
+            Err(other) => panic!("expected INVALID_DID_DOCUMENT, got: {other:?}"),
             Ok(_) => panic!("expected Err for empty capabilityInvocation, got Ok"),
         }
     }
@@ -3541,13 +3556,14 @@ mod tests {
         json["service"] = serde_json::json!([]);
         let result = DocumentFields::<Did>::try_from((&json, None));
         match result {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                let detail = e.detail();
                 assert!(
                     detail.contains("beacon") || detail.contains("service"),
                     "expected detail mentioning beacon/service, got: {detail}"
                 );
             }
-            Err(other) => panic!("expected Btcr2Error::InvalidDidDocument, got: {other:?}"),
+            Err(other) => panic!("expected INVALID_DID_DOCUMENT, got: {other:?}"),
             Ok(_) => panic!("expected Err for empty service, got Ok"),
         }
     }
@@ -3754,10 +3770,7 @@ mod tests {
             ),
         ] {
             let (err, uri, detail) = sidecar_refusal(text);
-            assert!(
-                matches!(err, Btcr2Error::InvalidDidDocument(_)),
-                "{text}: {err:?}"
-            );
+            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{text}: {err:?}");
             assert_eq!(
                 uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
                 "{text}"
@@ -3779,10 +3792,7 @@ mod tests {
             ),
         ] {
             let (err, uri, detail) = sidecar_refusal(text);
-            assert!(
-                matches!(err, Btcr2Error::InvalidOptions(_)),
-                "{text}: {err:?}"
-            );
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{text}: {err:?}");
             assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
             assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
         }
@@ -3815,10 +3825,7 @@ mod tests {
                 format!("{{{GENESIS_REPEAT}, {other_member}}}"),
             ] {
                 let (err, uri, detail) = sidecar_refusal(&text);
-                assert!(
-                    matches!(err, Btcr2Error::InvalidOptions(_)),
-                    "{text}: {err:?}"
-                );
+                assert_eq!(err.code(), ErrorCode::InvalidOptions, "{text}: {err:?}");
                 assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
                 assert!(detail.starts_with(start), "{text}: {detail}");
             }
@@ -3827,7 +3834,7 @@ mod tests {
         // Text that is not JSON is that, also after a genesis repeat.
         let truncated = format!("{{{GENESIS_REPEAT}, ");
         let (err, _, detail) = sidecar_refusal(&truncated);
-        assert!(matches!(err, Btcr2Error::InvalidOptions(_)), "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
         assert!(detail.starts_with("the sidecar is not JSON"), "{detail}");
 
         // With nothing else wrong, the genesis repeat is reported, in either
@@ -3837,10 +3844,7 @@ mod tests {
             format!(r#"{{{GENESIS_REPEAT}, "updates": []}}"#),
         ] {
             let (err, uri, detail) = sidecar_refusal(&text);
-            assert!(
-                matches!(err, Btcr2Error::InvalidDidDocument(_)),
-                "{text}: {err:?}"
-            );
+            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{text}: {err:?}");
             assert_eq!(
                 uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
                 "{text}"
@@ -3862,7 +3866,7 @@ mod tests {
 
         let not_json = r#"{"updates": ["#;
         let (err, uri, detail) = sidecar_refusal(not_json);
-        assert!(matches!(err, Btcr2Error::InvalidOptions(_)), "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
         assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS");
         assert!(detail.starts_with("the sidecar is not JSON"), "{detail}");
 
@@ -3874,10 +3878,7 @@ mod tests {
             positional.as_str(),
         ] {
             let (err, uri, detail) = sidecar_refusal(text);
-            assert!(
-                matches!(err, Btcr2Error::InvalidOptions(_)),
-                "{text}: {err:?}"
-            );
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{text}: {err:?}");
             assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
             assert!(
                 detail.starts_with("the sidecar does not parse as sidecar data"),
@@ -4330,7 +4331,7 @@ mod tests {
 
     /// Criterion 3a (deactivate-path twin of `construct_rejects_deactivated_document`):
     /// calling `Document::deactivate` on an already-deactivated document returns
-    /// `Btcr2Error::InvalidDidUpdate` whose message mentions "deactivated" BEFORE
+    /// `ErrorCode::InvalidDidUpdate` whose message mentions "deactivated" BEFORE
     /// any signing — the construct-time Guard 0 is inherited for free (the
     /// typed error originates at construct time, not the resolver).
     ///
@@ -4351,10 +4352,13 @@ mod tests {
             .deactivate(&vm_id, source_secret_key(), version)
             .expect_err("a deactivated document must not produce a deactivate update");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("deactivated"),
-                "expected a deactivated-document message, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("deactivated"),
+                    "expected a deactivated-document message, got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -4892,7 +4896,7 @@ mod tests {
         let err = document
             .construct_signed_update(patch, version, &unknown, source_secret_key())
             .expect_err("an unknown verificationMethod id must be rejected");
-        assert!(matches!(err, Btcr2Error::InvalidDidUpdate(_)));
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
     }
 
     /// update.md — an `INVALID_DID_UPDATE` error MUST be raised if the JSON
@@ -4938,7 +4942,7 @@ mod tests {
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
     /// is enforced on the resolve path via a shared helper, mapped to the
-    /// spec-literal INVALID_DID_UPDATE (`Btcr2Error::InvalidDidUpdate`).
+    /// spec-literal INVALID_DID_UPDATE (`ErrorCode::InvalidDidUpdate`).
     #[test]
     fn apply_update_rejects_vm_not_in_capability_invocation() {
         let (did, vm_id, _initial, document) = source_documents();
@@ -5041,7 +5045,7 @@ mod tests {
     /// resolve.md:231 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
-    /// (`Btcr2Error::InvalidDidUpdate`).
+    /// (`ErrorCode::InvalidDidUpdate`).
     ///
     /// The update is signed by hand against the genesis VM; its targetHash is
     /// the hash of the re-identified document, so the id check is the gate. A
@@ -5696,10 +5700,13 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &ed_id, source_secret_key())
             .expect_err("an Ed25519 invoker must be rejected before signing");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("not a secp256k1 Multikey"),
-                "rejection must be the invoker key decode; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("not a secp256k1 Multikey"),
+                    "rejection must be the invoker key decode; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
 
@@ -5708,10 +5715,13 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &jwk_id, source_secret_key())
             .expect_err("a keyless invoker must be rejected before signing");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("has no publicKeyMultibase"),
-                "rejection must be the missing-key check; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("has no publicKeyMultibase"),
+                    "rejection must be the missing-key check; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
 
@@ -5734,10 +5744,13 @@ mod tests {
                 .apply_update(&repointed, &AnnouncingBlock::fixed())
                 .expect_err("a foreign invoker must be rejected on apply");
             match err {
-                Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                    msg.contains(expected),
-                    "rejection for {invoker} must be the invoker key decode; got: {msg}"
-                ),
+                e if e.code() == ErrorCode::InvalidDidUpdate => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains(expected),
+                        "rejection for {invoker} must be the invoker key decode; got: {msg}"
+                    )
+                }
                 other => panic!("expected InvalidDidUpdate for {invoker}, got {other:?}"),
             }
         }
@@ -5795,10 +5808,13 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &ed_id, source_secret_key())
             .expect_err("an Ed25519 invoker must be rejected before signing");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("not a secp256k1 Multikey"),
-                "rejection must be the invoker key decode; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("not a secp256k1 Multikey"),
+                    "rejection must be the invoker key decode; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
 
@@ -5817,10 +5833,13 @@ mod tests {
             .apply_update(&repointed, &AnnouncingBlock::fixed())
             .expect_err("an Ed25519 invoker must be rejected on apply");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("not a secp256k1 Multikey"),
-                "rejection must be the invoker key decode; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("not a secp256k1 Multikey"),
+                    "rejection must be the invoker key decode; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
 
@@ -5833,10 +5852,13 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &jwk_id, source_secret_key())
             .expect_err("a keyless invoker must be rejected before signing");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("has no publicKeyMultibase"),
-                "rejection must be the missing-key check; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("has no publicKeyMultibase"),
+                    "rejection must be the missing-key check; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
         let mut update_json = update.as_ref().clone();
@@ -5849,10 +5871,13 @@ mod tests {
             .apply_update(&repointed, &AnnouncingBlock::fixed())
             .expect_err("a keyless invoker must be rejected on apply");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("has no publicKeyMultibase"),
-                "rejection must be the missing-key check; got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("has no publicKeyMultibase"),
+                    "rejection must be the missing-key check; got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -5872,7 +5897,8 @@ mod tests {
         let err = Document::from_json_value(json.clone())
             .expect_err("a publicKeyMultibase entry typed other than Multikey must be rejected");
         match err {
-            Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg)) => {
+            Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidDocument => {
+                let msg = e.detail();
                 assert!(msg.contains("Multikey"), "got: {msg}");
                 assert!(msg.contains(&vm_id), "must name the entry; got: {msg}");
                 assert!(
@@ -5884,7 +5910,7 @@ mod tests {
         }
         assert!(matches!(
             InitialDocument::from_json_value(json),
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(_)))
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument
         ));
     }
 
@@ -5927,7 +5953,8 @@ mod tests {
             serde_json::json!([secp256k1_entry, ed25519_method_json(&did)]);
 
         match InitialDocument::from_json_value(json) {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                let msg = e.detail();
                 assert!(msg.contains("Multikey"), "got: {msg}");
                 assert!(msg.contains(&format!("{}#ed", did.encode())), "got: {msg}");
             }
@@ -6136,7 +6163,7 @@ mod tests {
             .construct_signed_update(remove_patch.clone(), version, &vm_id, source_secret_key())
             .expect_err("construction must refuse a patch that cannot apply");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if names_the_path(m)),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_path(&err.detail()),
             "got: {err:?}"
         );
 
@@ -6154,7 +6181,7 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that cannot apply must be rejected on apply");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if names_the_path(m)),
+            err.code() == ErrorCode::InvalidDidUpdate && names_the_path(&err.detail()),
             "got: {err:?}"
         );
         assert_eq!(
@@ -6173,7 +6200,7 @@ mod tests {
         let cause = conformance_cause(&Error::from(json_err));
         assert!(cause.contains("EOF"), "got: {cause}");
 
-        let spec = Error::Btcr2Error(Btcr2Error::InvalidDidDocument("x".into()));
+        let spec = Error::Btcr2Error(Btcr2Error::invalid_did_document("x"));
         assert_eq!(
             conformance_cause(&spec),
             "The DID document was malformed: x"
@@ -6218,7 +6245,8 @@ mod tests {
             .construct_signed_update(patch, version, &vm_id, wrong_key)
             .expect_err("a key not matching the method public key must be rejected");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => {
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
                 assert!(
                     msg.contains("secret key"),
                     "expected a key-mismatch message, got: {msg}"
@@ -6249,10 +6277,13 @@ mod tests {
             .construct_signed_update(patch, version, &vm_id, source_secret_key())
             .expect_err("a deactivated document must not produce a signed update");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("deactivated"),
-                "expected a deactivated-document message, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("deactivated"),
+                    "expected a deactivated-document message, got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -6285,10 +6316,13 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("an update must not apply to a deactivated document");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("deactivated"),
-                "expected a deactivated-document message, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("deactivated"),
+                    "expected a deactivated-document message, got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -6350,10 +6384,13 @@ mod tests {
             let err = Document::from_json_value(json)
                 .expect_err("a present-but-non-boolean deactivated field must be rejected");
             match err {
-                Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg)) => assert!(
-                    msg.contains("deactivated"),
-                    "expected a deactivated type message, got: {msg}"
-                ),
+                Error::Btcr2Error(e) if e.code() == ErrorCode::InvalidDidDocument => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains("deactivated"),
+                        "expected a deactivated type message, got: {msg}"
+                    )
+                }
                 other => panic!(
                     "expected InvalidDidDocument for deactivated = {non_bool}, got {other:?}"
                 ),
@@ -6589,7 +6626,7 @@ mod tests {
         let err = update
             .confirm_duplicate(&[])
             .expect_err("targetVersionId 1 must fail the resolver duplicate-check");
-        assert!(matches!(err, Btcr2Error::InvalidDidUpdate(_)));
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
     }
 
     /// Deterministic golden vector: the produced signed-update JSON matches a
@@ -6727,7 +6764,8 @@ mod tests {
             &vm_id,
             source_secret_key(),
         ) {
-            Err(Btcr2Error::InvalidDidUpdate(detail)) => {
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let detail = e.detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
             other => panic!("expected InvalidDidUpdate for 2^53 + 1, got {other:?}"),
@@ -6794,7 +6832,7 @@ mod tests {
             .clone()
             .apply_update(&tampered, &AnnouncingBlock::fixed())
         {
-            Err(Btcr2Error::InvalidDidUpdate(_)) => {}
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {}
             other => panic!("expected InvalidDidUpdate for a changed proofValue, got {other:?}"),
         }
     }
@@ -6812,7 +6850,8 @@ mod tests {
             let mut json = valid_resolved_doc_json();
             json["service"][0]["extra"] = json!({ "nested": [n.clone()] });
             match Document::from_json_value(json.clone()) {
-                Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+                Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                    let detail = e.detail();
                     assert!(detail.contains(&n.to_string()), "{label}: {detail}");
                 }
                 other => panic!("{label}: expected InvalidDidDocument, got {other:?}"),
@@ -6820,7 +6859,7 @@ mod tests {
             assert!(
                 matches!(
                     InitialDocument::from_json_value(json),
-                    Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(_)))
+                    Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument
                 ),
                 "{label}: the initial-document parse refuses it too"
             );
@@ -6848,7 +6887,8 @@ mod tests {
             Err(Error::JsonParse(e)) => {
                 assert!(e.to_string().contains("number out of range"), "{e}");
             }
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) => {
+            Err(Error::Btcr2Error(e)) if e.code() == ErrorCode::InvalidDidDocument => {
+                let detail = e.detail();
                 assert!(detail.contains("no finite IEEE 754 double"), "{detail}");
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -6869,7 +6909,8 @@ mod tests {
             &vm_id,
             source_secret_key(),
         ) {
-            Err(Btcr2Error::InvalidDidUpdate(detail)) => {
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let detail = e.detail();
                 assert!(
                     detail.contains("not I-JSON") && detail.contains("9007199254740993"),
                     "{detail}"
@@ -7033,7 +7074,7 @@ mod tests {
             .apply_update(&corrupted, &AnnouncingBlock::fixed())
             .expect_err("a corrupted-proofValue update must be rejected");
         match err {
-            Btcr2Error::InvalidDidUpdate(_) => {}
+            e if e.code() == ErrorCode::InvalidDidUpdate => {}
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -7266,7 +7307,7 @@ mod tests {
         let err = apply_with_times(Some(ts(1_700_000_001)), None, &AnnouncingBlock::fixed())
             .expect_err("a proof created after the block header time must be rejected");
         assert!(
-            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("created is after")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("created is after"),
             "expected the created rejection, got {err:?}"
         );
     }
@@ -7278,11 +7319,10 @@ mod tests {
         let err = apply_with_times(None, Some(ts(1_699_996_399)), &AnnouncingBlock::fixed())
             .expect_err("a proof expired before the block mediantime must be rejected");
         assert!(
-            matches!(
-                err,
-                Btcr2Error::InvalidDidUpdate(ref msg)
-                    if msg.contains("expires is before the announcing block")
-            ),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err
+                    .detail()
+                    .contains("expires is before the announcing block"),
             "expected the expires-before-mediantime rejection, got {err:?}"
         );
     }
@@ -7298,11 +7338,8 @@ mod tests {
         )
         .expect_err("a proof that expires before it was created must be rejected");
         assert!(
-            matches!(
-                err,
-                Btcr2Error::InvalidDidUpdate(ref msg)
-                    if msg.contains("expires is before proof created")
-            ),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.detail().contains("expires is before proof created"),
             "expected the expires-before-created rejection, got {err:?}"
         );
     }
@@ -7319,10 +7356,8 @@ mod tests {
         let err = apply_with_times(None, Some(ts(1_700_003_600)), &block)
             .expect_err("a proof carrying expires must be rejected without a mediantime");
         assert!(
-            matches!(
-                err,
-                Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("mediantime is not available")
-            ),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.detail().contains("mediantime is not available"),
             "expected the fail-closed rejection, got {err:?}"
         );
     }
@@ -7479,9 +7514,8 @@ mod tests {
         let err = target
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("the doubling patch must be rejected");
-        let Btcr2Error::InvalidDidUpdate(msg) = &err else {
-            panic!("expected INVALID_DID_UPDATE, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        let msg = err.detail();
         assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
         assert!(!msg.contains("target hash"), "{msg}");
         let index: usize = msg
@@ -7503,8 +7537,9 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("the nesting patch must be rejected");
         assert!(
-            matches!(&err, Btcr2Error::InvalidDidUpdate(msg)
-                if msg.contains("deeper than 64") && !msg.contains("target hash")),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.detail().contains("deeper than 64")
+                && !err.detail().contains("target hash"),
             "got {err:?}"
         );
         assert_eq!(target, before);
@@ -7554,14 +7589,15 @@ mod tests {
             )
             .expect_err("the doubling patch must be refused");
         assert!(
-            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("exceeds 262144 bytes")),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.detail().contains("exceeds 262144 bytes"),
             "got {err:?}"
         );
         let err = document
             .construct_signed_update(move_nesting_patch(), version, &vm_id, source_secret_key())
             .expect_err("the nesting patch must be refused");
         assert!(
-            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("deeper than 64")),
+            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("deeper than 64"),
             "got {err:?}"
         );
     }
@@ -7577,7 +7613,9 @@ mod tests {
             .construct_signed_update(patch, version, &vm_id, source_secret_key())
             .expect_err("1001 operations must be refused");
         assert!(
-            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("1001") && msg.contains("1000")),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err.detail().contains("1001")
+                && err.detail().contains("1000"),
             "got {err:?}"
         );
     }
@@ -7622,9 +7660,8 @@ mod tests {
 
     /// Assert a beacon-limit refusal naming the declared count and the limit.
     fn assert_beacon_limit_refusal(err: &Btcr2Error, declared: usize) {
-        let Btcr2Error::ResourceLimitExceeded(detail) = err else {
-            panic!("expected ResourceLimitExceeded, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
+        let detail = err.detail();
         assert!(
             detail.contains(&declared.to_string())
                 && detail.contains(&crate::resolver::MAX_BEACONS.to_string()),
@@ -7735,9 +7772,11 @@ mod tests {
             .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("the third operation fails");
         assert!(
-            matches!(&err, Btcr2Error::InvalidDidUpdate(msg)
-                if msg.contains("Unable to apply JSON Patch: operation '/2'")
-                    && msg.contains("/doesNotExist")),
+            err.code() == ErrorCode::InvalidDidUpdate
+                && err
+                    .detail()
+                    .contains("Unable to apply JSON Patch: operation '/2'")
+                && err.detail().contains("/doesNotExist"),
             "got {err:?}"
         );
         assert_eq!(target, before);
