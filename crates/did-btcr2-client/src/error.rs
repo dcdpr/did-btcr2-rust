@@ -22,9 +22,11 @@ use onlyerror::Error;
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// A genuine ureq transport failure (DNS, connect, timeout, TLS).
+    #[error("the HTTP request did not complete")]
     Http(#[from] ureq::Error),
 
     /// An I/O error reading the response body.
+    #[error("I/O error reading the response body")]
     Io(#[from] std::io::Error),
 
     /// A well-formed HTTP response whose body does not have the shape the
@@ -52,9 +54,11 @@ pub enum TransportError {
 #[derive(Debug, Error)]
 pub enum Error {
     /// An error crossing the HTTP transport seam.
+    #[error("an Esplora request failed")]
     Transport(#[from] TransportError),
 
     /// A JSON (de)serialization error (response body parsing).
+    #[error("JSON (de)serialization failed")]
     Json(#[from] serde_json::Error),
 
     /// An error from the core, which always carries an error code: a
@@ -63,12 +67,12 @@ pub enum Error {
     /// precondition
     /// the resolver refused is an `INTERNAL_ERROR` whose typed cause is
     /// [`Btcr2Error::driver_error`].
-    #[error("A spec-level (`did:btcr2`) error from the core.")]
+    #[error("a spec-level (`did:btcr2`) error from the core")]
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
 
     /// An unrecognized `--network` value.
     #[error(
-        "unknown network '{0}'. Expected testnet, testnet4, signet, mainnet, mutinynet, or regtest"
+        "unknown network '{0}'; expected testnet, testnet4, signet, mainnet, mutinynet, or regtest"
     )]
     UnknownNetwork(String),
 
@@ -141,6 +145,7 @@ pub enum Error {
     },
 
     /// The resolved document has no beacon at the requested index.
+    #[error("the resolved document has no beacon at the requested index")]
     NoBeacon,
 
     /// The core issued a beacon-signal request whose path is not
@@ -149,12 +154,12 @@ pub enum Error {
     /// history fed back under that address. A mismatch between the two crates,
     /// not a network fault.
     #[error(
-        "the resolver requested `{0}`, which is not an /address/<address>/txs endpoint; the \
-         client keys each history by the address in that path"
+        "the resolver requested `{0}`, which is not an /address/<address>/txs endpoint; the client keys each history by the address in that path"
     )]
     UnroutableRequest(String),
 
     /// Building or signing the beacon announcement transaction failed.
+    #[error("building or signing the beacon announcement transaction failed")]
     Announce(#[from] did_btcr2::beacon::AnnounceError),
 
     /// The `/fee-estimates` endpoint did not return a rate for the requested
@@ -168,6 +173,9 @@ pub enum Error {
     /// A rate fee was requested but funding would need more than one input, which
     /// is unsupported. Multi-input under a rate fee is deferred to a later phase;
     /// the single-input bound keeps the measured-vsize fee exact.
+    #[error(
+        "a rate fee was requested but funding would need more than one input, which is unsupported"
+    )]
     MultiInputRateFeeUnsupported,
 
     /// A fee rate was not a usable sat/vB value: it was negative, zero, `NaN`,
@@ -374,6 +382,102 @@ mod tests {
             chain,
             ["invalid Esplora base URL".to_string(), reason_text],
             "the reason is printed once, as the source"
+        );
+    }
+
+    /// The Rust convention for an error message: it does not start with a
+    /// capitalized word (an acronym such as `DID` or `JSON` keeps its case)
+    /// and does not end with a period.
+    fn follows_the_message_convention(s: &str) -> bool {
+        let mut chars = s.chars();
+        let capitalized = matches!(
+            (chars.next(), chars.next()),
+            (Some(a), Some(b)) if a.is_ascii_uppercase() && b.is_ascii_lowercase()
+        );
+        !capitalized && !s.ends_with('.')
+    }
+
+    /// One value of every variant of the client's error types displays a
+    /// message that follows the Rust convention. A message derived from a
+    /// doc comment would start with a capital and end with a period, so this
+    /// also catches a variant that lost its explicit message.
+    #[test]
+    fn client_error_messages_follow_the_rust_convention() {
+        assert!(!follows_the_message_convention("A spec-level error."));
+        assert!(!follows_the_message_convention("Unknown network"));
+        assert!(follows_the_message_convention(
+            "JSON (de)serialization failed"
+        ));
+
+        let transport = || {
+            [
+                TransportError::Http(ureq::Error::HostNotFound),
+                TransportError::Io(std::io::Error::other("x")),
+                TransportError::Malformed("x".to_string()),
+                TransportError::Status {
+                    status: 500,
+                    body: "x".to_string(),
+                },
+            ]
+        };
+        let errors = [
+            Error::Transport(TransportError::Malformed("x".to_string())),
+            Error::Json(serde_json::from_str::<serde_json::Value>("{").expect_err("truncated")),
+            Error::Btcr2(Btcr2Error::not_found("x")),
+            Error::UnknownNetwork("x".to_string()),
+            Error::NoDefaultEndpoint("regtest"),
+            Error::from(
+                did_btcr2::resolver::esplora_base_url("ftp://h/api").expect_err("not http"),
+            ),
+            Error::NetworkMismatch {
+                flag: "signet".to_string(),
+                did_network: "mainnet".to_string(),
+            },
+            Error::UnknownBeaconType("x".to_string()),
+            Error::UnsupportedBeacon {
+                id: "did:btcr2:k1x#initialCAS".to_string(),
+                beacon_type: BeaconType::Cas,
+            },
+            Error::VersionIdOverflow,
+            Error::NoSpendableUtxo {
+                address: "bc1qexample".to_string(),
+                required_fee_sats: 2,
+                found_confirmed_sats: 1,
+            },
+            Error::NoBeacon,
+            Error::UnroutableRequest("/blocks/tip/height".to_string()),
+            Error::Announce(did_btcr2::beacon::AnnounceError::NoPrevouts),
+            Error::FeeEstimateUnavailable { target: 6 },
+            Error::MultiInputRateFeeUnsupported,
+            Error::InvalidFeeRate { rate: -1.0 },
+            Error::BroadcastRejected {
+                body: "x".to_string(),
+            },
+            Error::InvalidUtxoTxid {
+                txid: "x".to_string(),
+            },
+        ];
+        let messages: Vec<String> = transport()
+            .iter()
+            .map(ToString::to_string)
+            .chain(errors.iter().map(ToString::to_string))
+            .collect();
+        let breaking: Vec<&String> = messages
+            .iter()
+            .filter(|m| !follows_the_message_convention(m))
+            .collect();
+        assert!(breaking.is_empty(), "{breaking:#?}");
+    }
+
+    /// The unroutable-request message is one line: no backslash, newline or
+    /// indentation from a wrapped literal reaches the text.
+    #[test]
+    fn unroutable_request_is_one_line() {
+        assert_eq!(
+            Error::UnroutableRequest("/blocks/tip/height".to_string()).to_string(),
+            "the resolver requested `/blocks/tip/height`, which is not an \
+             /address/<address>/txs endpoint; the client keys each history by the \
+             address in that path"
         );
     }
 
