@@ -232,8 +232,14 @@ impl CryptoSuite {
 /// The RFC 8785 canonical form `transform` and `configure_proof` produce, its
 /// failure reported as a proof transformation error.
 fn canonical_form(value: &Value) -> Result<String, Btcr2Error> {
-    crate::jcs::canonicalize(value)
-        .map_err(|e| Btcr2Error::proof_transformation_error(e.to_string()))
+    crate::jcs::canonicalize(value).map_err(not_canonicalized)
+}
+
+/// A canonicalization failure as a proof transformation error, the
+/// canonicalizer's refusal kept as its source.
+fn not_canonicalized(err: crate::jcs::Error) -> Btcr2Error {
+    Btcr2Error::proof_transformation_error("the document could not be canonicalized")
+        .with_source(err)
 }
 
 /// Sign data using BIP340 Schnorr signatures
@@ -310,6 +316,29 @@ fn multibase_decode(proof_value: &ProofValue) -> Result<Signature, Btcr2Error> {
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+
+    /// A canonicalization failure is `PROOF_TRANSFORMATION_ERROR` with the
+    /// canonicalizer's refusal as its source. No `Value` this crate builds
+    /// makes the canonicalizer fail (it refuses only what the parse
+    /// boundaries refuse first), so the refusal is built here.
+    #[test]
+    fn canonicalization_failure_keeps_its_cause() {
+        let json_error =
+            serde_json::from_str::<serde_json::Value>("{").expect_err("truncated JSON");
+        let err = not_canonicalized(crate::jcs::Error::Canonicalize(json_error));
+        assert_eq!(err.code(), ErrorCode::ProofTransformationError, "{err:?}");
+        assert_eq!(err.detail(), "the document could not be canonicalized");
+        let cause = crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+        assert!(
+            matches!(cause, crate::jcs::Error::Canonicalize(_)),
+            "{cause:?}"
+        );
+        assert!(
+            err.rendered_detail().ends_with(&cause.to_string()),
+            "{}",
+            err.rendered_detail()
+        );
+    }
 
     // Construct a deterministic PublicKey for tests where the signature path
     // is never reached (the context-binding check fires first, before
