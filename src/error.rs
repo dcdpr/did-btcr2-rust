@@ -1515,6 +1515,10 @@ mod tests {
         .into_iter()
         .map(|url| esplora_base_url(url).expect_err("an unusable Esplora base URL"))
         .collect();
+        let uri_refusal = esplora_base_url("http://h/a b").expect_err("a space is not a URI");
+        let uri_error = std::error::Error::source(&uri_refusal)
+            .and_then(|s| s.downcast_ref::<crate::resolver::UriError>())
+            .expect("the parser's failure is the source");
 
         let messages: Vec<String> = identifier
             .iter()
@@ -1534,6 +1538,7 @@ mod tests {
             .chain(member_name.iter().map(ToString::to_string))
             .chain(limits.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
+            .chain(std::iter::once(uri_error.to_string()))
             .collect();
         let breaking: Vec<&String> = messages
             .iter()

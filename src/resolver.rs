@@ -1064,16 +1064,17 @@ fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
 ///     }
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, onlyerror::Error)]
+#[derive(Debug, onlyerror::Error)]
 #[non_exhaustive]
 pub enum EsploraUrlError {
-    /// The URL does not parse as a URI.
-    #[error("`{url}` is not a valid URI: {reason}")]
+    /// The URL does not parse as a URI. The parser's reason is the source.
+    #[error("`{url}` is not a valid URI")]
     NotAUri {
         /// The URL as given.
         url: String,
-        /// The parser's reason.
-        reason: String,
+        /// The parser's refusal.
+        #[source]
+        source: UriError,
     },
 
     /// The URL has no scheme or no host.
@@ -1112,6 +1113,23 @@ pub enum EsploraUrlError {
     },
 }
 
+/// Why the URI parser refused an Esplora URL: the parser's own message.
+///
+/// Opaque on purpose. The parser exposes nothing about its error beyond
+/// that message, and keeping its type out of this crate's API lets this
+/// crate change parsers without changing its own types.
+#[derive(Debug)]
+pub struct UriError(esploda::http::uri::InvalidUri);
+
+impl std::fmt::Display for UriError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+// No `source()`: the parser's type is not reachable through this error.
+impl std::error::Error for UriError {}
+
 /// Check an Esplora base URL and return it normalized, the one rule every
 /// consumer of such a URL in this workspace applies.
 ///
@@ -1128,7 +1146,7 @@ pub fn esplora_base_url(url: &str) -> Result<String, EsploraUrlError> {
     let base = url.trim_end_matches('/');
     let uri: esploda::http::Uri = base.parse().map_err(|e| EsploraUrlError::NotAUri {
         url: url.to_owned(),
-        reason: format!("{e}"),
+        source: UriError(e),
     })?;
     if uri.scheme().is_none() || uri.authority().is_none() {
         return Err(EsploraUrlError::NotAbsolute {
@@ -5425,48 +5443,44 @@ mod tests {
             )
         };
         assert!(not_a_uri("http://bad host/api"));
-        for (url, expected) in [
-            ("/api", EsploraUrlError::NotAbsolute { url: "/api".into() }),
-            (
-                "ftp://h/api",
-                EsploraUrlError::Scheme {
-                    url: "ftp://h/api".into(),
-                },
-            ),
-            (
-                "ws://h/api",
-                EsploraUrlError::Scheme {
-                    url: "ws://h/api".into(),
-                },
-            ),
-            (
-                "http://h/api?x=1",
-                EsploraUrlError::Query {
-                    url: "http://h/api?x=1".into(),
-                },
-            ),
-            (
-                "http://h/api#x",
-                EsploraUrlError::Fragment {
-                    url: "http://h/api#x".into(),
-                },
-            ),
-            (
-                "http://u:p@h/api",
-                EsploraUrlError::UserInfo {
-                    url: "http://u:p@h/api".into(),
-                },
-            ),
-        ] {
-            assert_eq!(esplora_base_url(url), Err(expected), "{url}");
+        let url = "/api";
+        let refusal = esplora_base_url(url);
+        assert!(
+            matches!(&refusal, Err(EsploraUrlError::NotAbsolute { url: u }) if u == url),
+            "{refusal:?}"
+        );
+        for url in ["ftp://h/api", "ws://h/api"] {
+            let refusal = esplora_base_url(url);
+            assert!(
+                matches!(&refusal, Err(EsploraUrlError::Scheme { url: u }) if u == url),
+                "{refusal:?}"
+            );
         }
+        let url = "http://h/api?x=1";
+        let refusal = esplora_base_url(url);
+        assert!(
+            matches!(&refusal, Err(EsploraUrlError::Query { url: u }) if u == url),
+            "{refusal:?}"
+        );
+        let url = "http://h/api#x";
+        let refusal = esplora_base_url(url);
+        assert!(
+            matches!(&refusal, Err(EsploraUrlError::Fragment { url: u }) if u == url),
+            "{refusal:?}"
+        );
+        let url = "http://u:p@h/api";
+        let refusal = esplora_base_url(url);
+        assert!(
+            matches!(&refusal, Err(EsploraUrlError::UserInfo { url: u }) if u == url),
+            "{refusal:?}"
+        );
         for (url, base) in [
             ("http://h/api", "http://h/api"),
             ("https://h/api", "https://h/api"),
             ("HTTPS://h/api", "HTTPS://h/api"),
             ("http://h/api/", "http://h/api"),
         ] {
-            assert_eq!(esplora_base_url(url).as_deref(), Ok(base), "{url}");
+            assert_eq!(esplora_base_url(url).ok().as_deref(), Some(base), "{url}");
         }
     }
 
@@ -5568,16 +5582,66 @@ mod tests {
         assert_eq!(err.detail(), "esplora_url");
         assert_eq!(err.to_string(), "esplora_url");
         let cause = crate::error::assert_keeps_cause::<EsploraUrlError>(&err);
-        assert_eq!(
-            cause,
-            &EsploraUrlError::Scheme {
-                url: "ftp://esplora.test/api".into()
-            }
+        assert!(
+            matches!(cause, EsploraUrlError::Scheme { url } if url == "ftp://esplora.test/api"),
+            "{cause:?}"
         );
         assert_eq!(
             err.rendered_detail(),
             "esplora_url: `ftp://esplora.test/api` must use the http or https scheme"
         );
+    }
+
+    /// A URL the URI parser refuses keeps the parser's failure, as the
+    /// opaque `UriError`, as the source of `NotAUri`, whose own message
+    /// names the URL only; through the `esplora_url` option the chain
+    /// reaches it and the wire detail prints it once.
+    #[test]
+    fn an_esplora_url_that_is_not_a_uri_keeps_the_parser_failure_as_its_cause() {
+        use std::error::Error as _;
+        let url = "http://h/a b";
+        let refusal = esplora_base_url(url).expect_err("a space is not a URI");
+        assert!(
+            matches!(&refusal, EsploraUrlError::NotAUri { url: u, .. } if u == url),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.to_string(), "`http://h/a b` is not a valid URI");
+        let parser = refusal
+            .source()
+            .and_then(|s| s.downcast_ref::<UriError>())
+            .expect("the parser's failure is the source");
+        let parser_text = parser.to_string();
+        assert!(!parser_text.is_empty());
+        let direct = url
+            .parse::<esploda::http::Uri>()
+            .expect_err("the parser refuses a space");
+        assert_eq!(parser_text, direct.to_string());
+        assert!(
+            !refusal.to_string().contains(&parser_text),
+            "{refusal} repeats {parser_text}"
+        );
+        assert!(parser.source().is_none(), "{parser:?}");
+
+        let (_did, initial) = chain_initial_document();
+        let err = Resolver::new(
+            initial,
+            ResolutionOptions {
+                esplora_url: Some(url.to_string()),
+                ..Default::default()
+            },
+        )
+        .expect_err("an esplora_url that is not a URI must be rejected");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let reached = std::iter::successors(std::error::Error::source(&err), |e| (*e).source())
+            .find_map(|e| e.downcast_ref::<UriError>());
+        assert!(reached.is_some(), "no UriError behind {err:?}");
+        let detail = err.problem_details()["detail"].clone();
+        let detail = detail.as_str().expect("the detail is a string");
+        assert!(
+            detail.contains("is not a valid URI") && detail.contains(&parser_text),
+            "{detail}"
+        );
+        assert_eq!(detail.matches(&parser_text).count(), 1, "{detail}");
     }
 
     /// `versionId` and `versionTime` together are `INVALID_OPTIONS`, raised
