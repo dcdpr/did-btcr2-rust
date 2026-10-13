@@ -206,11 +206,14 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
         )));
     }
     for (i, op) in ops.iter().enumerate() {
+        // Each operation is applied alone, so json-patch numbers it 0: the
+        // index stays in the own detail and the failure kind is the source.
         json_patch::patch(doc, std::slice::from_ref(op)).map_err(|e| {
             Btcr2Error::invalid_did_update(format!(
-                "unable to apply JSON Patch: operation '/{i}' failed at path '{}': {}",
-                e.path, e.kind
+                "unable to apply JSON Patch: operation '/{i}' failed at path '{}'",
+                e.path
             ))
+            .with_source(e.kind)
         })?;
         // remove and test never grow a document, so the walk after them is skipped.
         if !matches!(op, PatchOperation::Remove(_) | PatchOperation::Test(_)) {
@@ -221,6 +224,26 @@ fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Bt
         }
     }
     Ok(())
+}
+
+/// The signed update: `signed_json` with `proof` inserted as its `proof` member, parsed back
+/// through [`Update::from_json_value`] so the result is exactly what a verifier reads. A
+/// failure here is an inconsistency in the update just built; its cause is kept as the source.
+fn assemble_signed_update(
+    mut signed_json: Value,
+    proof: &impl serde::Serialize,
+) -> Result<Update, Btcr2Error> {
+    if let Value::Object(map) = &mut signed_json {
+        map.insert(
+            "proof".to_string(),
+            serde_json::to_value(proof).map_err(|e| {
+                Btcr2Error::invalid_did_update("failed to serialize proof").with_source(e)
+            })?,
+        );
+    }
+    Update::from_json_value(signed_json).map_err(|e| {
+        Btcr2Error::invalid_did_update("constructed signed update failed to parse").with_source(e)
+    })
 }
 
 /// The JSON Document Hash of a genesis document, a failure to canonicalize it
@@ -1535,21 +1558,7 @@ impl Document {
         // so the signing chain never needs to consume or duplicate the secret.
         let proof = CryptoSuite.create_proof(&unsigned, inner, &secret_key)?;
 
-        // Assemble the signed update: the unsigned JSON with "proof" inserted.
-        // Parsing it back through Update::from_json_value yields exactly the
-        // Update a verifier would see on the wire.
-        let mut signed_json = unsigned.as_ref().clone();
-        if let Value::Object(map) = &mut signed_json {
-            map.insert(
-                "proof".to_string(),
-                serde_json::to_value(&proof)
-                    .map_err(|_| Btcr2Error::invalid_did_update("failed to serialize proof"))?,
-            );
-        }
-
-        Update::from_json_value(signed_json).map_err(|_| {
-            Btcr2Error::invalid_did_update("constructed signed update failed to parse")
-        })
+        assemble_signed_update(unsigned.as_ref().clone(), &proof)
     }
 
     /// Construct a signed deactivation update for this DID document.
@@ -8398,6 +8407,73 @@ mod tests {
             "got {err:?}"
         );
         assert_eq!(target, before);
+    }
+
+    /// The failure kind json-patch reports is the source of the refusal; the
+    /// operation's index and path stay in the own detail, and the wire detail
+    /// reads as it did when the kind was formatted into the detail.
+    #[test]
+    fn a_failed_patch_operation_keeps_its_failure_kind_as_the_source() {
+        let patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/b", "value": 2},
+            {"op": "remove", "path": "/doesNotExist"}
+        ]))
+        .expect("a valid patch");
+        let mut doc = serde_json::json!({"a": 1});
+        let err = apply_patch_bounded(&mut doc, &patch.0).expect_err("the remove fails");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate);
+        assert_eq!(
+            err.detail(),
+            "unable to apply JSON Patch: operation '/1' failed at path '/doesNotExist'"
+        );
+        let kind = crate::error::assert_keeps_cause::<json_patch::PatchErrorKind>(&err);
+        assert!(
+            matches!(kind, json_patch::PatchErrorKind::InvalidPointer),
+            "{kind:?}"
+        );
+        assert_eq!(
+            err.problem_details()["detail"],
+            "unable to apply JSON Patch: operation '/1' failed at path '/doesNotExist': path is invalid"
+        );
+    }
+
+    /// A signed update that cannot be assembled keeps the reason: the proof's
+    /// serializer error, or the parser's refusal of the assembled update.
+    #[test]
+    fn assembling_a_signed_update_keeps_the_cause_of_each_failure() {
+        struct Unserializable;
+        impl serde::Serialize for Unserializable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("refused"))
+            }
+        }
+
+        let err = assemble_signed_update(serde_json::json!({"patch": []}), &serde_json::json!({}))
+            .expect_err("an update without its members does not parse");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate);
+        assert_eq!(err.detail(), "constructed signed update failed to parse");
+        let cause = crate::error::assert_keeps_cause::<Btcr2Error>(&err);
+        assert_eq!(cause.code(), ErrorCode::InvalidDidUpdate);
+        assert!(
+            err.problem_details()["detail"]
+                .as_str()
+                .expect("a string detail")
+                .contains("object key `sourceHash` does not exist"),
+            "{err:?}"
+        );
+
+        let err = assemble_signed_update(serde_json::json!({}), &Unserializable)
+            .expect_err("the proof does not serialize");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate);
+        assert_eq!(err.detail(), "failed to serialize proof");
+        crate::error::assert_keeps_cause::<serde_json::Error>(&err);
+        assert!(
+            err.problem_details()["detail"]
+                .as_str()
+                .expect("a string detail")
+                .ends_with("refused"),
+            "{err:?}"
+        );
     }
 
     /// A resolution result is an owned value a caller may keep and hand out
