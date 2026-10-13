@@ -3092,4 +3092,155 @@ mod tests {
         assert!(error > 0, "no drivable target expects an error");
         assert_eq!(resolved + error, DRIVABLE_VECTORS.len());
     }
+
+    /// Every target error prints a one-line message of its own. The
+    /// exhaustive `match` makes a new variant fail to compile until it has a
+    /// sample here.
+    #[test]
+    fn every_target_error_message_is_one_plain_line() {
+        fn variant_name(e: &TargetError) -> &'static str {
+            match e {
+                TargetError::UnsupportedBeacon(_) => "UnsupportedBeacon",
+                TargetError::NotDrivable { .. } => "NotDrivable",
+                TargetError::InvalidVectorId { .. } => "InvalidVectorId",
+                TargetError::NoSignals { .. } => "NoSignals",
+                TargetError::MissingFixture { .. } => "MissingFixture",
+                TargetError::UnparseableFixture { .. } => "UnparseableFixture",
+                TargetError::MalformedFixture { .. } => "MalformedFixture",
+                TargetError::Identifier { .. } => "Identifier",
+                TargetError::UnannouncedVersion { .. } => "UnannouncedVersion",
+                TargetError::ConfirmationsAboveRecord { .. } => "ConfirmationsAboveRecord",
+                TargetError::ConfirmationsAtGenesis { .. } => "ConfirmationsAtGenesis",
+                TargetError::UnknownNetwork(_) => "UnknownNetwork",
+                TargetError::Endpoint { .. } => "Endpoint",
+                TargetError::CredentialInEndpoint { .. } => "CredentialInEndpoint",
+            }
+        }
+
+        let vector = || "regtest/k1/x".to_string();
+        let path = || "/tmp/k".to_string();
+        let samples: Vec<(TargetError, &str)> = vec![
+            (
+                TargetError::UnsupportedBeacon(vector()),
+                "regtest/k1/x: declares a CAS or SMT beacon, which the resolver cannot query yet \
+                 — capturing its transactions would put bytes in the tree no test reads",
+            ),
+            (
+                TargetError::NotDrivable {
+                    vector: vector(),
+                    drivable: "regtest/k1/y".to_string(),
+                },
+                "regtest/k1/x: not a vector this tool captures. The drivable set is: \
+                 regtest/k1/y. Capture is scoped to what the resolver can replay",
+            ),
+            (
+                TargetError::InvalidVectorId {
+                    vector: "regtest/k1/X".to_string(),
+                },
+                "regtest/k1/X: is not a set id of the form `<network>/<k1|x1>/<id>` (lowercase \
+                 letters and digits in the last segment); pass the id as it appears under the \
+                 suite root",
+            ),
+            (
+                TargetError::NoSignals { vector: vector() },
+                "regtest/k1/x: ships no signals.json, so it records no Beacon Signal for the \
+                 capture to check the chain against — this tool captures only sets that carry \
+                 one",
+            ),
+            (
+                TargetError::MissingFixture {
+                    vector: vector(),
+                    path: path(),
+                    source: std::io::Error::other("gone"),
+                },
+                "regtest/k1/x: could not read /tmp/k — run `git submodule update --init \
+                 --recursive` if the test-suite submodule is absent, or check whether the vector \
+                 was renamed upstream",
+            ),
+            (
+                TargetError::UnparseableFixture {
+                    vector: vector(),
+                    path: path(),
+                    source: serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                },
+                "regtest/k1/x: /tmp/k is not valid JSON",
+            ),
+            (
+                TargetError::MalformedFixture {
+                    vector: vector(),
+                    path: path(),
+                    detail: "no `did`".to_string(),
+                },
+                "regtest/k1/x: /tmp/k is unusable: no `did`",
+            ),
+            (
+                TargetError::Identifier {
+                    vector: vector(),
+                    did: "did:btcr2:x".to_string(),
+                    source: did_btcr2::error::Btcr2Error::invalid_did("x"),
+                },
+                "regtest/k1/x: `did:btcr2:x` is not a valid did:btcr2 identifier",
+            ),
+            (
+                TargetError::UnannouncedVersion {
+                    vector: vector(),
+                    version_id: 2,
+                    update: 1,
+                },
+                "regtest/k1/x: the set resolves to version 2, but its signals.json records no \
+                 announcement of update 1, which produced that version — the confirmations \
+                 cannot be derived from the record, so the set is refused; report it upstream",
+            ),
+            (
+                TargetError::ConfirmationsAboveRecord {
+                    vector: vector(),
+                    stated: 9,
+                    derived: 3,
+                    recorded_tip: 215,
+                    height: 213,
+                },
+                "regtest/k1/x: the set states 9 confirmations, but its signals.json gives 3 at \
+                 its recordedTip 215 (announcing block 213) — a count at a tip can be no more \
+                 than that, so the set is refused; report it upstream",
+            ),
+            (
+                TargetError::ConfirmationsAtGenesis {
+                    vector: vector(),
+                    stated: 1,
+                },
+                "regtest/k1/x: the set resolves to its genesis version and states 1 \
+                 confirmations, but a resolve that applies no update reports 0 — the set is \
+                 refused; report it upstream",
+            ),
+            (
+                TargetError::UnknownNetwork("bogus".to_string()),
+                "unknown network `bogus`: expected mainnet, signet, regtest, mutinynet, testnet, \
+                 testnet3 or testnet4",
+            ),
+            (
+                TargetError::Endpoint {
+                    network: "regtest".to_string(),
+                    source: did_btcr2_client::Error::UnknownNetwork("bogus".to_string()),
+                },
+                "regtest: no Esplora endpoint could be resolved — pass --esplora-url with the \
+                 base URL of an endpoint serving this chain",
+            ),
+            (
+                TargetError::CredentialInEndpoint {
+                    part: "a query string",
+                },
+                "--esplora-url carries a query string, and every capture and minting session \
+                 records its base URL verbatim into a fixture this repository commits and into \
+                 the state file beside it — so a credential in the endpoint would be published. \
+                 Pass the base URL alone (scheme, host, port and path) and supply the credential \
+                 another way, such as a local proxy that adds it",
+            ),
+        ];
+
+        let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 14, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
+        }
+    }
 }

@@ -1657,4 +1657,127 @@ mod tests {
         assert_eq!(recorded, BEACON);
         assert_eq!(on_chain, &format!("{OTHER}, {CHANGE}"));
     }
+
+    /// Every validation error prints a one-line message of its own. The
+    /// exhaustive `match` makes a new variant fail to compile until it has a
+    /// sample here.
+    #[test]
+    fn every_validate_error_message_is_one_plain_line() {
+        fn variant_name(e: &ValidateError) -> &'static str {
+            match e {
+                ValidateError::UnparseableBody { .. } => "UnparseableBody",
+                ValidateError::UnusableSidecar { .. } => "UnusableSidecar",
+                ValidateError::UnparsableUpdate { .. } => "UnparsableUpdate",
+                ValidateError::AnnouncementAboveRecordedTip { .. } => {
+                    "AnnouncementAboveRecordedTip"
+                }
+                ValidateError::UndecidableAnnouncement { .. } => "UndecidableAnnouncement",
+                ValidateError::UnconfirmedAnnouncement { .. } => "UnconfirmedAnnouncement",
+                ValidateError::SignalNotOnChain { .. } => "SignalNotOnChain",
+                ValidateError::UnrecordedSignal { .. } => "UnrecordedSignal",
+                ValidateError::SignalMismatch { .. } => "SignalMismatch",
+            }
+        }
+
+        let vector = || "regtest/k1/x".to_string();
+        let txid = || "ab".to_string();
+        let samples: Vec<(ValidateError, &str)> = vec![
+            (
+                ValidateError::UnparseableBody {
+                    vector: vector(),
+                    address: "bcrt1qx".to_string(),
+                    source: serde_json::from_str::<Value>("{").expect_err("truncated"),
+                },
+                "regtest/k1/x: the captured body for address bcrt1qx does not parse as an \
+                 Esplora transaction list — check that the endpoint the capture ran against is \
+                 an Esplora API and not a proxy or an error page",
+            ),
+            (
+                ValidateError::UnusableSidecar {
+                    vector: vector(),
+                    detail: "`updates` is empty".to_string(),
+                },
+                "regtest/k1/x: the sidecar is unusable: `updates` is empty. A minted scenario \
+                 announces at least one signed update, and its fixture is built from the \
+                 announcements of those updates, so an empty or malformed sidecar means the \
+                 scenario's updates were not recorded in its state",
+            ),
+            (
+                ValidateError::UnparsableUpdate {
+                    vector: vector(),
+                    index: 0,
+                    source: did_btcr2::error::Btcr2Error::invalid_did_update("x"),
+                },
+                "regtest/k1/x: updates[0] does not parse as a signed update",
+            ),
+            (
+                ValidateError::AnnouncementAboveRecordedTip {
+                    vector: vector(),
+                    txid: txid(),
+                    height: 214,
+                    recorded_tip: 213,
+                },
+                "regtest/k1/x: transaction ab announces a signal in block 214, above the \
+                 recordedTip 213 the set was recorded against — the chain moved past \
+                 recordedTip, so capture before further beacon activity or report upstream",
+            ),
+            (
+                ValidateError::UndecidableAnnouncement {
+                    vector: vector(),
+                    address: "bcrt1qx".to_string(),
+                    txid: txid(),
+                },
+                "regtest/k1/x: transaction ab at address bcrt1qx announces a signal, but an \
+                 input came without its prevout and no supplied prevout is locked to the \
+                 address, so whether it spends from the address cannot be decided — check that \
+                 the endpoint the capture ran against returns `prevout` on every input",
+            ),
+            (
+                ValidateError::UnconfirmedAnnouncement {
+                    vector: vector(),
+                    txid: txid(),
+                },
+                "regtest/k1/x: transaction ab announces a signal but is unconfirmed, and the \
+                 set's signals.json records only confirmed signals — the chain moved past \
+                 recordedTip, so capture before further beacon activity or report upstream",
+            ),
+            (
+                ValidateError::SignalNotOnChain {
+                    vector: vector(),
+                    txid: txid(),
+                },
+                "regtest/k1/x: signals.json records transaction ab, but no captured transaction \
+                 announces it — re-run the capture against the chain the set was recorded on",
+            ),
+            (
+                ValidateError::UnrecordedSignal {
+                    vector: vector(),
+                    txid: txid(),
+                    height: 213,
+                },
+                "regtest/k1/x: transaction ab in block 213 announces a signal that signals.json \
+                 does not record — re-run the capture against the chain the set was recorded \
+                 on, or report the missing entry upstream",
+            ),
+            (
+                ValidateError::SignalMismatch {
+                    vector: vector(),
+                    txid: txid(),
+                    field: "blockHeight",
+                    recorded: "213".to_string(),
+                    on_chain: "214".to_string(),
+                },
+                "regtest/k1/x: transaction ab disagrees with signals.json on blockHeight: \
+                 recorded 213, on chain 214 — re-run the capture against the chain the set was \
+                 recorded on",
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 9, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
+        }
+    }
 }

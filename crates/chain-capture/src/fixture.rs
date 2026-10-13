@@ -90,6 +90,7 @@ pub enum FixtureError {
     UnsafeVectorId(String),
 
     /// JSON serialization of the fixture body failed.
+    #[error("the fixture body could not be serialized as JSON")]
     Json(#[from] serde_json::Error),
 
     /// I/O error creating the directory, writing the temporary file, or
@@ -452,5 +453,41 @@ mod tests {
             "the id is refused before anything is joined onto the root"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every fixture error prints a one-line message of its own. The
+    /// exhaustive `match` makes a new variant fail to compile until it has a
+    /// sample here.
+    #[test]
+    fn every_fixture_error_message_is_one_plain_line() {
+        fn variant_name(e: &FixtureError) -> &'static str {
+            match e {
+                FixtureError::UnsafeVectorId(_) => "UnsafeVectorId",
+                FixtureError::Json(_) => "Json",
+                FixtureError::Io(_) => "Io",
+            }
+        }
+
+        let samples: Vec<(FixtureError, &str)> = vec![
+            (
+                FixtureError::UnsafeVectorId("../escape".to_string()),
+                "unusable vector id `../escape`: it must be a relative path of plain segments \
+                 (e.g. `regtest/k1/qgph7nre` or `minted/clean-rotating-beacons`)",
+            ),
+            (
+                FixtureError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "the fixture body could not be serialized as JSON",
+            ),
+            (FixtureError::Io(std::io::Error::other("gone")), "I/O error"),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 3, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
+        }
     }
 }
