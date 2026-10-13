@@ -1200,12 +1200,7 @@ fn execute_write<T: BtcTransport>(
             // guidance. Signing is deterministic, so re-running the identical
             // update/deactivate command (same patch, target, key, prior state)
             // regenerates the exact payload — surface that recovery path on stderr.
-            eprintln!(
-                "broadcast txid {txid} succeeded but writing sidecar {} failed: {e}\n\
-                 re-run the identical update/deactivate command to regenerate this \
-                 payload (signing is deterministic)",
-                out.display()
-            );
+            eprintln!("{}", sidecar_write_failure(&txid, out, &e));
             return Err(e);
         }
         writeln!(std::io::stdout().lock(), "wrote sidecar: {}", out.display())
@@ -1228,6 +1223,27 @@ fn write_sidecar_atomic(out: &Path, sc: &SidecarData) -> Result<(), CliRunError>
     std::fs::write(&tmp, body.as_bytes())?;
     std::fs::rename(&tmp, out)?;
     Ok(())
+}
+
+/// The recovery note printed when the broadcast succeeded but the sidecar
+/// could not be written: the txid, the path, why the write failed and how to
+/// get the payload back.
+///
+/// The error's own message is fixed text (`I/O error`); the reason (a missing
+/// directory, a full disk, a refused permission) is its source, so the message
+/// and every cause are joined by `: ` to keep the reason on this line.
+fn sidecar_write_failure(txid: &esploda::bitcoin::Txid, out: &Path, error: &CliRunError) -> String {
+    let reason = error
+        .sources()
+        .map(|e| escape_control(&e.to_string()))
+        .collect::<Vec<_>>()
+        .join(": ");
+    format!(
+        "broadcast txid {txid} succeeded but writing sidecar {} failed: {reason}\n\
+         re-run the identical update/deactivate command to regenerate this \
+         payload (signing is deterministic)",
+        out.display()
+    )
 }
 
 /// The Bitcoin network a `--change` address is checked against: the DID's,
@@ -3893,6 +3909,41 @@ mod tests {
 
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// After a successful broadcast, a sidecar that cannot be written is
+    /// reported on one line that names the operating system's reason, not only
+    /// the fixed `I/O error`: that line is all the operator has to go on.
+    #[test]
+    fn a_failed_sidecar_write_names_the_reason() {
+        let missing_dir = unique_temp_path("no-such-dir");
+        assert!(!missing_dir.exists());
+        let out = missing_dir.join("sidecar.json");
+        let sc = SidecarData::new(None, Vec::new(), None, None);
+
+        let err = write_sidecar_atomic(&out, &sc).expect_err("the directory does not exist");
+        let CliRunError::Io(io) = &err else {
+            panic!("expected an I/O error, got {err:?}");
+        };
+        assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+        assert!(
+            io.raw_os_error().is_some(),
+            "the cause is the OS's own error"
+        );
+
+        let txid: esploda::bitcoin::Txid =
+            "0000000000000000000000000000000000000000000000000000000000000001"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            sidecar_write_failure(&txid, &out, &err),
+            format!(
+                "broadcast txid {txid} succeeded but writing sidecar {} failed: I/O error: {io}\n\
+                 re-run the identical update/deactivate command to regenerate this payload \
+                 (signing is deterministic)",
+                out.display()
+            )
+        );
     }
 
     #[test]
