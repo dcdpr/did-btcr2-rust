@@ -2442,6 +2442,18 @@ mod tests {
         json_cause(err)
     }
 
+    /// A raw JSON value hashed through the crate's canonical hash, for a
+    /// target document that cannot parse as a `Document`.
+    struct RawDocument(Value);
+
+    impl AsRef<Value> for RawDocument {
+        fn as_ref(&self) -> &Value {
+            &self.0
+        }
+    }
+
+    impl CanonicalHash for RawDocument {}
+
     /// The spec's "simple string replacement": every occurrence of the
     /// placeholder text is rewritten — a whole value, a `#fragment` id, a
     /// `/path` or `?query` DID URL, text inside a longer string such as a
@@ -3761,16 +3773,6 @@ mod tests {
     /// `METHOD_NOT_SUPPORTED`; those stay for the DID an operation is given.
     #[test]
     fn document_failures_have_one_code_per_cause() {
-        /// A raw JSON value hashed through the crate's canonical hash, for a
-        /// target document that cannot parse as a `Document`.
-        struct RawDocument(Value);
-        impl AsRef<Value> for RawDocument {
-            fn as_ref(&self) -> &Value {
-                &self.0
-            }
-        }
-        impl CanonicalHash for RawDocument {}
-
         let (_did, vm_id, initial, document) = source_documents();
         let with_id = |id: &str| {
             let mut json = document.as_ref().clone();
@@ -6020,20 +6022,9 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
             .expect("a valid signed update is produced");
 
-        let secp = Secp256k1::new();
-        let same_key = source_secret_key()
-            .as_inner()
-            .public_key(&secp)
-            .to_multikey();
-        let other_method = serde_json::json!([{
-            "id": format!("{}#other", did.encode()),
-            "type": "Multikey",
-            "controller": did.encode(),
-            "publicKeyMultibase": same_key,
-        }]);
         for (label, methods) in [
             ("empty", serde_json::json!([])),
-            ("another method", other_method),
+            ("another method", signing_key_under_another_id(&did)),
         ] {
             let mut json = document_json(&did, &vm_id);
             json["verificationMethod"] = methods;
@@ -6066,20 +6057,9 @@ mod tests {
         let (did, vm_id, _initial, _document) = source_documents();
         let version = NonZeroU64::new(2).expect("2 is non-zero");
 
-        let secp = Secp256k1::new();
-        let same_key = source_secret_key()
-            .as_inner()
-            .public_key(&secp)
-            .to_multikey();
-        let other_method = serde_json::json!([{
-            "id": format!("{}#other", did.encode()),
-            "type": "Multikey",
-            "controller": did.encode(),
-            "publicKeyMultibase": same_key,
-        }]);
         for (label, methods) in [
             ("empty", serde_json::json!([])),
-            ("another method", other_method),
+            ("another method", signing_key_under_another_id(&did)),
         ] {
             let mut json = document_json(&did, &vm_id);
             json["verificationMethod"] = methods;
@@ -6719,16 +6699,6 @@ mod tests {
     /// The update is built by hand because construction would refuse it.
     #[test]
     fn apply_update_rejects_a_patch_that_retypes_a_multikey_method() {
-        /// A raw JSON value hashed through the crate's canonical hash, for a
-        /// target document that cannot parse as a `Document`.
-        struct RawDocument(Value);
-        impl AsRef<Value> for RawDocument {
-            fn as_ref(&self) -> &Value {
-                &self.0
-            }
-        }
-        impl CanonicalHash for RawDocument {}
-
         let (_did, vm_id, initial, document) = source_documents();
         let retype_patch: Patch = serde_json::from_value(serde_json::json!([
             {"op": "replace", "path": "/verificationMethod/0/type", "value": "JsonWebKey2020"}
@@ -6781,16 +6751,6 @@ mod tests {
     /// signed by hand because construction refuses it.
     #[test]
     fn apply_update_rejects_a_patch_that_empties_capability_invocation() {
-        /// A raw JSON value hashed through the crate's canonical hash, for a
-        /// target document that cannot parse as a `Document`.
-        struct RawDocument(Value);
-        impl AsRef<Value> for RawDocument {
-            fn as_ref(&self) -> &Value {
-                &self.0
-            }
-        }
-        impl CanonicalHash for RawDocument {}
-
         let (_did, vm_id, initial, document) = source_documents();
         let empty_patch: Patch = serde_json::from_value(serde_json::json!([
             {"op": "replace", "path": "/capabilityInvocation", "value": []}
@@ -7840,6 +7800,24 @@ mod tests {
             "capabilityDelegation": [vm_id],
             "service": did_service_entries(did),
         })
+    }
+
+    /// A `verificationMethod` list holding one method, `#other`, with the key
+    /// of [`source_secret_key`]: a document holding it in place of the
+    /// method `capabilityInvocation` names has the signing key under another
+    /// id, so only the dangling-reference check can refuse an update.
+    fn signing_key_under_another_id(did: &Did) -> Value {
+        let secp = Secp256k1::new();
+        let same_key = source_secret_key()
+            .as_inner()
+            .public_key(&secp)
+            .to_multikey();
+        serde_json::json!([{
+            "id": format!("{}#other", did.encode()),
+            "type": "Multikey",
+            "controller": did.encode(),
+            "publicKeyMultibase": same_key,
+        }])
     }
 
     /// The three default beacon services for `did`, in JSON form — reused so a

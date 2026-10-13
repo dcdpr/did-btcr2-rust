@@ -7525,10 +7525,11 @@ mod tests {
 
     /// resolve.md: a Beacon Signal is processed once it has at least
     /// `minConf` confirmations. A transaction still in the mempool has none,
-    /// so at `minConf` 1, with a chain tip supplied, it is skipped and the
-    /// walk ends at version 1, while the same signal confirmed at the tip is
-    /// applied. The tip is supplied so the mempool case can only end at
-    /// version 1 by being skipped, not by `MissingChainTip` (see
+    /// so at `minConf` 1 it is skipped and the walk ends at version 1, while
+    /// the same signal confirmed at the tip is applied. An unconfirmed signal
+    /// is skipped (`Status::Unconfirmed`) before the chain tip or its height
+    /// is read, so the tip matters only for the confirmed half: without it
+    /// that case would stop at `MissingChainTip` (see
     /// `confirmed_signal_without_chain_tip_is_a_driver_error`).
     #[test]
     fn an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one() {
