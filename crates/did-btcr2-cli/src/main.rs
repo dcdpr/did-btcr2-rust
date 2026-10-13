@@ -293,89 +293,116 @@ enum CliRunError {
     },
 }
 
+/// Print `text` to stdout and exit 0, as `--help` and `--version` do in
+/// clap and the GNU tools. A closed stdout (`did-btcr2 --help | head -1`)
+/// is not an error here: there is nothing left to do but exit.
+fn print_and_exit(text: &str) -> ! {
+    let _ = writeln!(std::io::stdout(), "{text}");
+    std::process::exit(0);
+}
+
 impl OnlyArgs for Args {
-    // onlyargs::impl_version!() expands to this with a trailing `;`, which Rust 1.99 reports as
-    // semicolon_in_expressions_from_non_local_macros; use the macro again once onlyargs drops it.
+    // The version names the binary, did-btcr2, not the package;
+    // onlyargs::impl_version!() names the package, so it does not apply here.
     const VERSION: &'static str = concat!(
-        env!("CARGO_PKG_NAME"),
+        env!("CARGO_BIN_NAME"),
         " v",
         env!("CARGO_PKG_VERSION"),
         "\n"
     );
 
+    /// The help prints every flag of every command. A command's section
+    /// starts at a line indented by exactly two spaces whose first word is the
+    /// command; a flag line starts with `--` after its indentation and names
+    /// its flags before the description column; no description line may start
+    /// with `--`. The test that compares these flags with the README reads
+    /// that layout.
+    const HELP: &'static str = concat!(
+        env!("CARGO_BIN_NAME"),
+        " v",
+        env!("CARGO_PKG_VERSION"),
+        "\n",
+        "Command-line client for the did:btcr2 DID method.\n\n",
+        "Usage:\n  did-btcr2 [flags] <command> [command args]\n",
+        "\nFlags:\n",
+        "  -h --help     Show this help message.\n",
+        "  -V --version  Show the application version.\n",
+        "\nCommands:\n",
+        "  create                       Mint a did:btcr2 document OFFLINE and print\n",
+        "                               it. No broadcast; no network calls. Prints the\n",
+        "                               DID identifier and the document as JSON.\n",
+        "                               Key-based (default) mints a k1 DID; external\n",
+        "                               (--intermediate-document) mints an x1 DID.\n",
+        "    --generate                  Mint a fresh secp256k1 key; the generated\n",
+        "                                secret is printed (store it — it controls\n",
+        "                                the DID).\n",
+        "    --key-file <file>           Derive the pubkey from this secret key file\n",
+        "                                (raw 32-byte lowercase hex); no secret echoed.\n",
+        "    --key-stdin                 Read that secret key from stdin instead\n",
+        "                                (or set DIDBTCR2_KEY).\n",
+        "    --intermediate-document <f> Mint an external x1 DID from this\n",
+        "                                externally-authored intermediate document.\n",
+        "                                Consumes NO signing key (mutually exclusive\n",
+        "                                with --generate/--key-file/--key-stdin). The\n",
+        "                                x1 DID is not deterministically resolvable.\n",
+        "    --sidecar-out <file>        (external mode) Write a {\"genesisDocument\":..}\n",
+        "                                sidecar for a later `resolve --sidecar <file>`.\n",
+        "                                An OUTPUT, distinct from resolve's --sidecar.\n",
+        "    --network <net>             Network: testnet (default), testnet4, signet,\n",
+        "                                mainnet, mutinynet, or regtest.\n",
+        "\n",
+        "  resolve <did>                Resolve a did:btcr2 identifier and print the\n",
+        "                               DID resolution result as JSON.\n",
+        "    --network <net>             Network: mainnet, signet, testnet, testnet4,\n",
+        "                                mutinynet, or regtest. Defaults to the network\n",
+        "                                the DID is anchored to; a flag naming another\n",
+        "                                chain is an error.\n",
+        "    --esplora-url <url>         Esplora base URL override (no trailing slash;\n",
+        "                                required for regtest).\n",
+        "    --sidecar <file>            Path to a sidecar data JSON file.\n",
+        "    --min-conf <n>              Confirmations a beacon signal needs before it\n",
+        "                                is processed (default 6; must be at least 1).\n",
+        "\n",
+        "  update <did>                 Update a did:btcr2 document via a beacon signal.\n",
+        "    --patch <file.json>         REQUIRED. RFC-6902 JSON Patch to apply.\n",
+        "    --vm <id>                   Verification method id to sign with\n",
+        "                                (default: <did>#initialKey).\n",
+        "    --key-file <file>           Secret key file (raw 32-byte lowercase hex).\n",
+        "    --key-stdin                 Read the secret key from stdin.\n",
+        "                                (or set DIDBTCR2_KEY)\n",
+        "    --beacon-key-file <file>    Beacon secret key file (defaults to the key).\n",
+        "    --beacon-key-stdin          Read the beacon secret key from stdin.\n",
+        "                                (or set DIDBTCR2_BEACON_KEY)\n",
+        "    --fee <sats>                Absolute fee in satoshis.\n",
+        "    --feerate <sat/vB>          Fee rate (single-input only).\n",
+        "    --change <addr>             Change address (defaults to the beacon address).\n",
+        "    --beacon <type|id>          Beacon to announce on: P2PKH, P2WPKH or P2TR\n",
+        "                                (any case) names the one Singleton beacon with\n",
+        "                                that address type; a service id (#initialP2WPKH\n",
+        "                                or the full DID URL) names that service.\n",
+        "                                Default: P2WPKH.\n",
+        "    --dry-run                   Build and print the tx without broadcasting.\n",
+        "    --yes                       Skip the broadcast confirm prompt.\n",
+        "    --sidecar-out <file>        After a broadcast, write the --sidecar input\n",
+        "                                plus the new update to this file, for a later\n",
+        "                                `resolve --sidecar <file>`.\n",
+        "    --network / --esplora-url / --sidecar / --min-conf   As for resolve.\n",
+        "\n",
+        "  deactivate <did>             Deactivate a did:btcr2 document via a beacon\n",
+        "                               signal. Takes no patch.\n",
+        "    --vm / --key-file / --key-stdin   As for update.\n",
+        "    --beacon-key-file / --beacon-key-stdin   As for update.\n",
+        "    --fee / --feerate / --change / --beacon   As for update.\n",
+        "    --dry-run / --yes / --sidecar-out   As for update.\n",
+        "    --network / --esplora-url / --sidecar / --min-conf   As for resolve.\n",
+    );
+
     fn help() -> ! {
-        let help_text = concat!(
-            env!("CARGO_PKG_NAME"),
-            " v",
-            env!("CARGO_PKG_VERSION"),
-            "\n",
-            "Command-line client for the did:btcr2 DID method.\n\n",
-            "Usage:\n  did-btcr2 [flags] <command> [command args]\n",
-            "\nFlags:\n",
-            "  -h --help     Show this help message.\n",
-            "  -V --version  Show the application version.\n",
-            "\nCommands:\n",
-            "  create                       Mint a did:btcr2 document OFFLINE and print\n",
-            "                               it. No broadcast; no network calls. Prints the\n",
-            "                               DID identifier and the document as JSON.\n",
-            "                               Key-based (default) mints a k1 DID; external\n",
-            "                               (--intermediate-document) mints an x1 DID.\n",
-            "    --generate                  Mint a fresh secp256k1 key; the generated\n",
-            "                                secret is printed (store it — it controls\n",
-            "                                the DID).\n",
-            "    --key-file <file>           Derive the pubkey from this secret key file\n",
-            "                                (raw 32-byte lowercase hex); no secret echoed.\n",
-            "    --key-stdin                 Read that secret key from stdin instead\n",
-            "                                (or set DIDBTCR2_KEY).\n",
-            "    --intermediate-document <f> Mint an external x1 DID from this\n",
-            "                                externally-authored intermediate document.\n",
-            "                                Consumes NO signing key (mutually exclusive\n",
-            "                                with --generate/--key-file/--key-stdin). The\n",
-            "                                x1 DID is not deterministically resolvable.\n",
-            "    --sidecar-out <file>        (external mode) Write a {\"genesisDocument\":..}\n",
-            "                                sidecar for a later `resolve --sidecar <file>`.\n",
-            "                                An OUTPUT, distinct from resolve's --sidecar.\n",
-            "    --network <net>             Network: testnet (default), testnet4, signet,\n",
-            "                                mainnet, or mutinynet.\n",
-            "\n",
-            "  resolve <did>                Resolve a did:btcr2 identifier and print the\n",
-            "                               DID resolution result as JSON.\n",
-            "    --network <net>             Network: mainnet, signet, testnet, testnet4, or\n",
-            "                                mutinynet.\n",
-            "                                Defaults to the network the DID is anchored\n",
-            "                                to; a flag naming another chain is an error.\n",
-            "    --esplora-url <url>         Esplora base URL override (no trailing slash).\n",
-            "    --sidecar <file>            Path to a sidecar data JSON file.\n",
-            "    --min-conf <n>              Confirmations a beacon signal needs before it\n",
-            "                                is processed (default 6; must be at least 1).\n",
-            "\n",
-            "  update <did>                 Update a did:btcr2 document via a beacon signal.\n",
-            "    --patch <file.json>         REQUIRED. RFC-6902 JSON Patch to apply.\n",
-            "    --vm <id>                   Verification method id to sign with\n",
-            "                                (default: <did>#initialKey).\n",
-            "    --key-file <file>           Secret key file (raw 32-byte lowercase hex).\n",
-            "    --key-stdin                 Read the secret key from stdin.\n",
-            "                                (or set DIDBTCR2_KEY)\n",
-            "    --beacon-key-file <file>    Beacon secret key file (defaults to the key).\n",
-            "    --beacon-key-stdin          Read the beacon secret key from stdin.\n",
-            "                                (or set DIDBTCR2_BEACON_KEY)\n",
-            "    --fee <sats>                Absolute fee in satoshis.\n",
-            "    --feerate <sat/vB>          Fee rate (single-input only).\n",
-            "    --change <addr>             Change address (defaults to the beacon address).\n",
-            "    --beacon <type|id>          Beacon to announce on: P2PKH, P2WPKH or P2TR\n",
-            "                                (any case) names the one Singleton beacon with\n",
-            "                                that address type; a service id (#initialP2WPKH\n",
-            "                                or the full DID URL) names that service.\n",
-            "                                Default: P2WPKH.\n",
-            "    --dry-run                   Build and print the tx without broadcasting.\n",
-            "    --yes                       Skip the broadcast confirm prompt.\n",
-            "    --network / --esplora-url / --sidecar / --min-conf   As for resolve.\n",
-            "\n",
-            "  deactivate <did>             Deactivate a did:btcr2 document via a beacon\n",
-            "                               signal. Same key/fee/broadcast flags as update.\n",
-        );
-        println!("{help_text}");
-        std::process::exit(0);
+        print_and_exit(Self::HELP)
+    }
+
+    fn version() -> ! {
+        print_and_exit(Self::VERSION)
     }
 
     fn parse(args: Vec<OsString>) -> Result<Self, CliError> {
@@ -561,8 +588,9 @@ enum WriteKind {
     Deactivate,
 }
 
-/// Parse the `update` / `deactivate` subcommands (a shared flag set; `update`
-/// additionally requires `--patch`).
+/// Parse the `update` / `deactivate` subcommands. They share a flag set, except
+/// `--patch`: `update` requires it, and `deactivate`, which applies no patch,
+/// refuses it as an unknown argument rather than ignore it.
 fn parse_write(
     mut sub_args: impl Iterator<Item = OsString>,
     kind: WriteKind,
@@ -587,7 +615,9 @@ fn parse_write(
 
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--patch") => patch = Some(sub_args.next().parse_path(p)?),
+            Some(p @ "--patch") if matches!(kind, WriteKind::Update) => {
+                patch = Some(sub_args.next().parse_path(p)?)
+            }
             Some(p @ "--vm") => vm_id = Some(sub_args.next().parse_str(p)?),
             Some(p @ "--key-file") => key_file = Some(sub_args.next().parse_path(p)?),
             Some("--key-stdin") => key_stdin = true,
@@ -1721,14 +1751,45 @@ mod tests {
         strings.iter().map(OsString::from).collect()
     }
 
-    /// `--version` prints the package name and version; the literal name keeps the
-    /// test meaningful if the constant stops being derived from the manifest.
+    /// `--version` and the first line of `--help` name the binary a user runs,
+    /// `did-btcr2`, not the package that builds it, `did-btcr2-cli`. The
+    /// literal name keeps the test meaningful if the constants stop being
+    /// derived from the manifest.
     #[test]
-    fn version_names_the_package() {
-        assert_eq!(
-            <Args as OnlyArgs>::VERSION,
-            format!("did-btcr2-cli v{}\n", env!("CARGO_PKG_VERSION"))
+    fn version_and_help_name_the_binary() {
+        let header = format!("did-btcr2 v{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(<Args as OnlyArgs>::VERSION, format!("{header}\n"));
+        assert_eq!(<Args as OnlyArgs>::HELP.lines().next(), Some(&*header));
+    }
+
+    /// `deactivate` applies no patch, so a `--patch` is refused by name
+    /// instead of being accepted and ignored.
+    #[test]
+    fn deactivate_refuses_a_patch() {
+        let err = Args::parse(args_from_strings(&[
+            "deactivate",
+            SAMPLE_DID,
+            "--patch",
+            "p.json",
+        ]))
+        .expect_err("deactivate takes no patch");
+        assert!(
+            matches!(err, CliError::Unknown(ref a) if a == "--patch"),
+            "got {err:?}"
         );
+    }
+
+    /// The guard that refuses `deactivate --patch` leaves `update`'s alone.
+    #[test]
+    fn update_still_takes_a_patch() {
+        let parsed = Args::parse(args_from_strings(&[
+            "update", SAMPLE_DID, "--patch", "p.json",
+        ]))
+        .expect("update takes a patch");
+        let Command::Update { patch, .. } = parsed.command else {
+            panic!("expected an Update command");
+        };
+        assert_eq!(patch, PathBuf::from("p.json"));
     }
 
     /// The resolve output's `didResolutionMetadata` carries the `contentType`
