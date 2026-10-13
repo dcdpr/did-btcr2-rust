@@ -518,6 +518,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   refused`; it printed that the minted sidecar could not be hashed, which
   blamed the sidecar when the fault was an endpoint body that does not parse or
   an announcement a missing prevout leaves undecided.
+- `did-btcr2`: Multikey base58-btc is decoded and encoded with `bs58` 0.5 in
+  place of `base58` 0.2. The text is decoded into a buffer that holds the
+  longest secp256k1 key encoding (a prefix and an uncompressed key, 67 bytes),
+  so a longer one is refused while it decodes, as `key::Error::MultikeyBase58`,
+  and decoding takes time linear in the text; a shorter payload of the wrong
+  length is `MultikeyPrefix` as before.
 
 ### Deprecated
 
@@ -647,6 +653,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   errors and its sidecar error. The CLI's note that a broadcast succeeded but
   its `--sidecar-out` file could not be written no longer repeats the error; the
   reason is printed once, as the `Caused by:` line of the error that follows.
+- `did-btcr2`: `PublicKeyExt::from_multikey` no longer panics on base58 text
+  with a long run of leading `1`s, such as `z` followed by 133 `1`s. The
+  `base58` 0.2 decoder it used underflowed a slice bound there, so a DID
+  document carrying such a `publicKeyMultibase` panicked resolution as soon as
+  an update proof invoked that verification method, before any signature was
+  checked. The text is now refused as `key::Error::MultikeyBase58`.
 
 ### Security
 
