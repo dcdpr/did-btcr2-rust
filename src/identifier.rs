@@ -141,7 +141,8 @@ pub struct Did {
 
 /// A string that is not a did:btcr2 DID is `INVALID_DID`, with the parse
 /// failure as source; a well-formed DID of another method is
-/// `METHOD_NOT_SUPPORTED`, whose detail is the method name.
+/// `METHOD_NOT_SUPPORTED`, whose detail is
+/// ``DID method `<method>` is not supported``.
 impl FromStr for Did {
     type Err = Btcr2Error;
 
@@ -713,7 +714,7 @@ fn encode_did_identifier(
 
 /// The identifier failure behind a classified `INVALID_DID`, for in-crate
 /// tests that assert which parse rule failed. Panics when `err` has none as
-/// its source: a `METHOD_NOT_SUPPORTED` carries only the method name.
+/// its source: a `METHOD_NOT_SUPPORTED` has no source.
 #[cfg(test)]
 pub(crate) fn identifier_cause(err: &Btcr2Error) -> &Error {
     std::error::Error::source(err)
@@ -1014,9 +1015,9 @@ mod tests {
     }
 
     /// A well-formed DID whose method is not `btcr2` fails at the method
-    /// check, carrying the method name found: in the parser's failure, and as
-    /// the whole detail of the `METHOD_NOT_SUPPORTED` the public parse
-    /// returns, which has no source.
+    /// check: the parser's failure carries the method name found, and the
+    /// `METHOD_NOT_SUPPORTED` the public parse returns names it in its detail
+    /// sentence and has no source.
     #[test]
     fn unsupported_method_is_reported_by_name() {
         match parse_did_identifier("did:unsupported:123456789abcdefghi") {
@@ -1027,7 +1028,7 @@ mod tests {
             .parse::<Did>()
             .expect_err("another method");
         assert_eq!(err.code(), crate::error::ErrorCode::MethodNotSupported);
-        assert_eq!(err.detail(), "unsupported");
+        assert_eq!(err.detail(), "DID method `unsupported` is not supported");
         assert!(std::error::Error::source(&err).is_none(), "{err:?}");
     }
 
@@ -2274,8 +2275,8 @@ mod invalid_did_boundary_tests {
     /// `DidComponents::new`, `Did::try_from` and
     /// `Document::from_did_components`. A malformed DID (a DID URL included)
     /// is `INVALID_DID` with the parser's failure as source; another method
-    /// is `METHOD_NOT_SUPPORTED` whose detail, and whole wire detail, is the
-    /// method name.
+    /// is `METHOD_NOT_SUPPORTED`, whose detail, and so its wire detail, is
+    /// the sentence ``DID method `<method>` is not supported``.
     ///
     /// The other entry points that receive a DID string, the HTTP binding
     /// (400 / 501) and the CLI, go through `Did::from_str` and are asserted
@@ -2312,9 +2313,12 @@ mod invalid_did_boundary_tests {
             .parse::<Did>()
             .expect_err("another method");
         assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
-        assert_eq!(err.detail(), "example");
+        assert_eq!(err.detail(), "DID method `example` is not supported");
         assert!(err.source().is_none(), "{err:?}");
-        assert_eq!(err.problem_details()["detail"], "example");
+        assert_eq!(
+            err.problem_details()["detail"],
+            "DID method `example` is not supported"
+        );
 
         let key = PublicKey::from_slice(&GENERATOR_POINT).expect("the generator point is a key");
         let err = DidComponents::new(DidVersion::One, Network::Custom(7), IdType::Key(key))

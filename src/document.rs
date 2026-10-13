@@ -3767,16 +3767,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("{parser}: the classified id failure: {err:?}"));
             assert_eq!(
                 (member.code(), member.detail()),
-                (ErrorCode::MethodNotSupported, "example"),
+                (
+                    ErrorCode::MethodNotSupported,
+                    "DID method `example` is not supported"
+                ),
                 "{parser}: {err:?}"
             );
             assert!(
                 std::error::Error::source(member).is_none(),
-                "{parser}: the method name is the whole cause: {err:?}"
+                "{parser}: the sentence is the whole cause: {err:?}"
             );
             assert_eq!(
                 err.problem_details()["detail"],
-                "a DID-valued member of the document is not a valid DID: example",
+                "a DID-valued member of the document is not a valid DID: DID method `example` is not supported",
                 "{parser}"
             );
         }

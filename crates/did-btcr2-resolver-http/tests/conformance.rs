@@ -626,7 +626,8 @@ fn invalid_did_maps_to_400() {
 
 /// The handler's own DID parse: a malformed DID is 400 `INVALID_DID` whose
 /// detail names the parse failure after its own detail; a DID of another
-/// method is 501 `METHOD_NOT_SUPPORTED` whose detail is the bare method name.
+/// method is 501 `METHOD_NOT_SUPPORTED` whose detail is the sentence naming
+/// the method.
 #[test]
 fn a_did_that_does_not_parse_answers_its_one_code() {
     let resp = handle(&full(&resolve_path("did:btcr2:notbech32")), &Untouchable);
@@ -641,7 +642,7 @@ fn a_did_that_does_not_parse_answers_its_one_code() {
     let resp = handle(&full(&resolve_path("did:example:abc")), &Untouchable);
     assert_eq!(resp.status, 501);
     assert_error_result(&resp, METHOD_NOT_SUPPORTED);
-    assert_eq!(error_detail(&resp), "example");
+    assert_eq!(error_detail(&resp), "DID method `example` is not supported");
 }
 
 /// 10-bindings.js:213 "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501".
