@@ -623,7 +623,20 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   versionId is 1`, where it was `late publishing detected at update sort
   step`); it was a separate `resolver::Error` value.
 - `did-btcr2`: a spec error raised from another error's failure keeps that
-  error as `source()`, where its text used to be flattened into the detail.
+  error in its `source()` chain where its text used to be flattened into the
+  detail, and where it used to be dropped: applying a JSON Patch operation
+  (the failure kind is the source; the operation and the path stay in the own
+  detail, and the wire `detail` is unchanged), assembling a signed update,
+  decoding a `proofValue`, decoding a base64url hash member of an update,
+  reading a `targetVersionId` that is not a positive integer, and indexing the
+  update hash history past the host's `usize`. Four failures keep no cause: a
+  BIP340 signature that does not verify, on purpose, because secp256k1
+  reports every failure, a valid signature under another key included, as a
+  malformed signature; a hash of the wrong length, where the length is the
+  whole failure; a `publicKeyMultibase` whose base58 does not decode, because
+  the public `key::Error::MultikeyBase58` holds no cause; and an `esplora_url`
+  that is not a URI, because the public `EsploraUrlError::NotAUri` holds the
+  parser's reason as text.
 - Eight error messages no longer print their cause twice, once in their own
   text and again as `source()`: the identifier's Bech32 failure, the client's
   `InvalidEsploraUrl`, the CLI's two I/O errors, and chain-capture's three I/O

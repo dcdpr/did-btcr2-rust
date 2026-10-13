@@ -19,9 +19,19 @@ pub(crate) enum JsonError {
     #[error("object key `{0}` does not exist")]
     JsonMissingKey(String),
 
-    /// A member that holds a hash is not 32 base64url-encoded bytes.
+    /// A member that holds a hash decodes, but not to 32 bytes.
     #[error("invalid SHA256 hash: {0}")]
     InvalidHash(String),
+
+    /// A member that holds a hash is not base64url text.
+    #[error("invalid SHA256 hash: {key}")]
+    InvalidHashEncoding {
+        /// The member's name.
+        key: String,
+        /// The base64url decoder's refusal.
+        #[source]
+        source: base64::DecodeError,
+    },
 
     /// An array entry that must be a JSON string is not one.
     #[error("expected a JSON string")]
@@ -86,7 +96,10 @@ pub(crate) fn hash_from_object(value: &Value, key: &str) -> Result<Sha256Hash, J
     let s = string_from_object(value, key)?;
     let bytes = URL_SAFE_NO_PAD
         .decode(s)
-        .map_err(|_| JsonError::InvalidHash(key.into()))?;
+        .map_err(|source| JsonError::InvalidHashEncoding {
+            key: key.into(),
+            source,
+        })?;
     let arr: [u8; 32] = bytes
         .try_into()
         .map_err(|_| JsonError::InvalidHash(key.into()))?;
@@ -254,7 +267,8 @@ mod tests {
         let beacon = "x"
             .parse::<crate::beacon::BeaconType>()
             .expect_err("not a beacon type");
-        let rows: [(JsonError, &str, bool); 8] = [
+        let decode = URL_SAFE_NO_PAD.decode("!").expect_err("not base64url");
+        let rows: [(JsonError, &str, bool); 9] = [
             (
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array),
                 "object key `service` was expected to be type `Array`",
@@ -269,6 +283,14 @@ mod tests {
                 JsonError::InvalidHash("sourceHash".into()),
                 "invalid SHA256 hash: sourceHash",
                 false,
+            ),
+            (
+                JsonError::InvalidHashEncoding {
+                    key: "sourceHash".into(),
+                    source: decode,
+                },
+                "invalid SHA256 hash: sourceHash",
+                true,
             ),
             (JsonError::ExpectedJsonStr, "expected a JSON string", false),
             (
