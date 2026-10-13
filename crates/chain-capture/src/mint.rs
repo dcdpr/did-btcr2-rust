@@ -340,8 +340,11 @@ pub enum MintError {
     #[error("the fixture could not be written")]
     Fixture(#[from] fixture::FixtureError),
 
-    /// The minted sidecar could not be hashed into the announcements to look for.
-    #[error("the minted sidecar could not be hashed")]
+    /// The gate before the minted fixture is built refused the capture: an
+    /// endpoint body that does not parse as an Esplora transaction list, an
+    /// announcement a missing prevout leaves undecided, or a sidecar that is
+    /// unusable or holds an entry that is not a signed update.
+    #[error("the minted capture was refused")]
     Validate(#[from] validate::ValidateError),
 
     /// A funding, mining or confirmation step failed.
@@ -4060,7 +4063,7 @@ mod tests {
                     vector: "minted/x".to_string(),
                     txid: "ab".to_string(),
                 }),
-                "the minted sidecar could not be hashed",
+                "the minted capture was refused",
             ),
             (
                 MintError::Chain(ChainError::MissingBitcoindEndpoint),

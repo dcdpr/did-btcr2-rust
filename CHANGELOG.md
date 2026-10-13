@@ -513,7 +513,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   errors included, pinned by a test per error type; the wrapper errors printed
   a capitalized description ending in a period (for example `the capture
   session failed`, which printed `The capture session failed.`), and the two
-  fork-ordering refusals keep their recovery advice on one line.
+  fork-ordering refusals keep their recovery advice on one line. A minted
+  capture that the fixture gate refuses prints `the minted capture was
+  refused`; it printed that the minted sidecar could not be hashed, which
+  blamed the sidecar when the fault was an endpoint body that does not parse or
+  an announcement a missing prevout leaves undecided.
 
 ### Deprecated
 
