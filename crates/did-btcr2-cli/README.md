@@ -29,7 +29,9 @@ and Sparse Merkle Tree beacon paths are not. See the
 | `update <did> --patch <file>` | Apply an RFC-6902 JSON Patch to the document via a beacon-signal transaction. Broadcasts. |
 | `deactivate <did>` | Deactivate the document via a beacon-signal transaction. Broadcasts. |
 
-Run `cargo run -p did-btcr2-cli -- --help` for the authoritative flag list.
+Every flag of every command is described in the
+[workspace README](../../README.md#command-line-client) and printed by
+`did-btcr2 --help`.
 
 ## Networks
 
@@ -76,18 +78,8 @@ singleton beacons are spendable by the DID key).
 `--key-stdin` cannot be combined with the interactive broadcast confirm (both
 read stdin). Pass `--yes` to skip the prompt, or use `--key-file`.
 
-## Fees and beacons (`update` / `deactivate`)
-
-- `--fee <sats>` — absolute fee in satoshis.
-- `--feerate <sat/vB>` — fee rate (single-input only).
-- Neither flag — a built-in default of **1000 sats** absolute.
-- `--beacon <type>` — which default beacon to fund: `P2PKH`, `P2WPKH` (default),
-  or `P2TR`.
-- `--change <addr>` — change address (defaults to the beacon address; must match
-  the DID's network).
-- `--dry-run` — build and print the transaction (txid + raw hex) without
-  broadcasting.
-- `--yes` — skip the `y/N` broadcast confirm prompt.
+The fee, beacon, change and broadcast flags of `update` and `deactivate` are
+described in the [workspace README](../../README.md#command-line-client).
 
 ## Examples
 
@@ -343,7 +335,6 @@ cargo run -p did-btcr2-cli -- update \
   did:btcr2:k1qvp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqmxnpr4 \
   --patch ./patch.json \
   --key-file ./demo.hex \
-  --network signet \
   --dry-run
 ```
 
@@ -354,7 +345,6 @@ cargo run -p did-btcr2-cli -- update \
   did:btcr2:k1qvp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqmxnpr4 \
   --patch ./patch.json \
   --key-file ./demo.hex \
-  --network signet \
   --feerate 2.0 \
   --yes
 ```
@@ -363,7 +353,7 @@ Read the key from the environment instead of a file:
 
 ```bash
 export DIDBTCR2_KEY=$(cat ./key.hex)
-cargo run -p did-btcr2-cli -- update <did> --patch ./patch.json --network signet --dry-run
+cargo run -p did-btcr2-cli -- update <did> --patch ./patch.json --dry-run
 ```
 
 ### Deactivate a document
@@ -374,11 +364,11 @@ implicit):
 ```bash
 # Preview
 cargo run -p did-btcr2-cli -- deactivate <did> \
-  --key-file ./key.hex --network signet --dry-run
+  --key-file ./key.hex --dry-run
 
 # Broadcast
 cargo run -p did-btcr2-cli -- deactivate <did> \
-  --key-file ./key.hex --network signet --yes
+  --key-file ./key.hex --yes
 ```
 
 ## Behavior notes

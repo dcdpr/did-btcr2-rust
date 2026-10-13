@@ -1742,6 +1742,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use did_btcr2::error::ErrorCode;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsString;
 
     const SAMPLE_DID: &str =
@@ -1790,6 +1791,179 @@ mod tests {
             panic!("expected an Update command");
         };
         assert_eq!(patch, PathBuf::from("p.json"));
+    }
+
+    const COMMANDS: [&str; 4] = ["create", "resolve", "update", "deactivate"];
+
+    /// The `--flag` names each command lists in the help. A command's section
+    /// starts at a line indented by exactly two spaces whose first word is the
+    /// command; a flag line starts with `--` after its indentation, and its
+    /// flags are the `--name` tokens before the description column (the first
+    /// run of two spaces).
+    fn help_flags(help: &str) -> BTreeMap<&'static str, BTreeSet<String>> {
+        let mut flags: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        let mut current = None;
+        for line in help.lines() {
+            if line.starts_with("  ") && !line.starts_with("   ") {
+                let first = line.split_whitespace().next();
+                current = COMMANDS.into_iter().find(|c| Some(*c) == first);
+                if let Some(command) = current {
+                    flags.entry(command).or_default();
+                }
+                continue;
+            }
+            let (Some(command), Some(names)) = (current, line.trim_start().strip_prefix("--"))
+            else {
+                continue;
+            };
+            let names = format!("--{}", names.split("  ").next().unwrap_or_default());
+            flags.entry(command).or_default().extend(
+                names
+                    .split_whitespace()
+                    .filter(|token| token.starts_with("--"))
+                    .map(str::to_string),
+            );
+        }
+        flags
+    }
+
+    /// The `--flag` names each command lists in the README's
+    /// `## Command-line client` section. The section runs from that heading to
+    /// the next line starting with `## ` (a `### ` heading does not end it); in
+    /// it, a `### <command>` heading starts a command, and each list item that
+    /// starts ``- `--name`` names one flag.
+    fn readme_flags(readme: &str) -> BTreeMap<&'static str, BTreeSet<String>> {
+        let mut lines = readme
+            .lines()
+            .skip_while(|line| *line != "## Command-line client");
+        assert!(
+            lines.next().is_some(),
+            "the README has no `## Command-line client` section"
+        );
+        let mut flags: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        let mut current = None;
+        for line in lines.take_while(|line| !line.starts_with("## ")) {
+            if let Some(heading) = line.strip_prefix("### ") {
+                current = COMMANDS.into_iter().find(|c| *c == heading.trim());
+                if let Some(command) = current {
+                    flags.entry(command).or_default();
+                }
+                continue;
+            }
+            let (Some(command), Some(item)) = (current, line.strip_prefix("- `--")) else {
+                continue;
+            };
+            let name: String = item
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            flags
+                .entry(command)
+                .or_default()
+                .insert(format!("--{name}"));
+        }
+        flags
+    }
+
+    fn set(flags: &[&str]) -> BTreeSet<String> {
+        flags.iter().map(|f| f.to_string()).collect()
+    }
+
+    /// The two extractors read the layouts their doc comments state, and
+    /// nothing else: description text that mentions a flag, lines outside a
+    /// command, and anything after the README section adds no flag.
+    #[test]
+    fn flag_extractors_read_their_layouts() {
+        let help = concat!(
+            "tool v1\n",
+            "Usage:\n  tool <command>\n",
+            "Commands:\n",
+            "  update <did>     Change it.\n",
+            "    --a <x>        Mentions --c in its description.\n",
+            "                   A continuation naming --d.\n",
+            "    --b / --e   As for x.\n",
+            "  -h --help        Not a command.\n",
+            "    --outside      Not under a command.\n",
+            "  deactivate <did> End it.\n",
+            "    --f   As for update.\n",
+        );
+        let flags = help_flags(help);
+        assert_eq!(
+            flags.keys().copied().collect::<Vec<_>>(),
+            ["deactivate", "update"]
+        );
+        assert_eq!(flags["update"], set(&["--a", "--b", "--e"]));
+        assert_eq!(flags["deactivate"], set(&["--f"]));
+
+        let readme = concat!(
+            "# tool\n",
+            "### update\n",
+            "- `--before` — above the section.\n",
+            "## Command-line client\n",
+            "Prose naming `--prose`.\n",
+            "### resolve\n",
+            "- `--r <n>` — like `--other`, but not it.\n",
+            "### update\n",
+            "- `--a` — x\n",
+            "## Next\n",
+            "- `--late` — y\n",
+            "### deactivate\n",
+            "- `--later` — z\n",
+            "### update\n",
+            "- `--latest` — w\n",
+        );
+        let flags = readme_flags(readme);
+        assert_eq!(
+            flags.keys().copied().collect::<Vec<_>>(),
+            ["resolve", "update"]
+        );
+        assert_eq!(flags["resolve"], set(&["--r"]));
+        assert_eq!(flags["update"], set(&["--a"]));
+    }
+
+    /// The README's `## Command-line client` section and `--help` list the
+    /// same flags for every command, so neither can gain or lose one alone.
+    #[test]
+    fn the_readme_and_the_help_list_the_same_flags_for_each_command() {
+        // Reaches outside this crate to the workspace root; fine for an
+        // unpublished binary crate.
+        let readme = readme_flags(include_str!("../../../README.md"));
+        let help = help_flags(<Args as OnlyArgs>::HELP);
+        let commands: BTreeSet<&str> = COMMANDS.into_iter().collect();
+        assert_eq!(help.keys().copied().collect::<BTreeSet<_>>(), commands);
+        assert_eq!(readme.keys().copied().collect::<BTreeSet<_>>(), commands);
+        for command in COMMANDS {
+            let (in_help, in_readme) = (&help[command], &readme[command]);
+            assert!(!in_help.is_empty(), "the help lists no `{command}` flag");
+            let help_only: Vec<_> = in_help.difference(in_readme).collect();
+            let readme_only: Vec<_> = in_readme.difference(in_help).collect();
+            assert!(
+                help_only.is_empty() && readme_only.is_empty(),
+                "`{command}`: in the help only: {help_only:?}; in the README only: {readme_only:?}"
+            );
+        }
+    }
+
+    /// Every flag the help lists for a command is one that command's parser
+    /// takes; the help cannot advertise a flag the parser refuses.
+    #[test]
+    fn every_flag_in_the_help_is_accepted_by_its_command() {
+        for (command, flags) in help_flags(<Args as OnlyArgs>::HELP) {
+            for flag in &flags {
+                let args = if command == "create" {
+                    vec![command, flag.as_str(), "x"]
+                } else {
+                    vec![command, SAMPLE_DID, flag.as_str(), "x"]
+                };
+                if let Err(CliError::Unknown(arg)) = Args::parse(args_from_strings(&args)) {
+                    assert_ne!(
+                        arg.to_string_lossy(),
+                        flag.as_str(),
+                        "`{command}` refuses {flag}, which its help lists"
+                    );
+                }
+            }
+        }
     }
 
     /// The resolve output's `didResolutionMetadata` carries the `contentType`
