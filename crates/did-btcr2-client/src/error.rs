@@ -104,11 +104,7 @@ pub enum Error {
         did_network: String,
     },
 
-    /// An unrecognized `--beacon` type name.
-    #[error("unknown beacon type '{0}'; expected P2PKH, P2WPKH, or P2TR")]
-    UnknownBeaconType(String),
-
-    /// The beacon at the requested index is not a Singleton beacon. This
+    /// The requested beacon is not a Singleton beacon. This
     /// client announces an update only as a Singleton beacon signal
     /// (did-btcr2/src/operations/update.md:138-140); a CAS or SMT beacon
     /// announces through its aggregation protocol, and a Singleton-style
@@ -144,9 +140,24 @@ pub enum Error {
         found_confirmed_sats: u64,
     },
 
-    /// The resolved document has no beacon at the requested index.
-    #[error("the resolved document has no beacon at the requested index")]
-    NoBeacon,
+    /// The document declares no beacon service with the requested id, for
+    /// example an id taken from another DID's document or another version of
+    /// this one. Refused before any request.
+    #[error("the document declares no beacon service `{id}`")]
+    NoBeacon {
+        /// The requested service id, resolved against the DID of the
+        /// document it came from.
+        id: String,
+    },
+
+    /// The document declares the requested service id more than once, so the
+    /// client does not choose which of them announces. Refused before any
+    /// request.
+    #[error("the document declares more than one beacon service `{id}`")]
+    DuplicateBeacon {
+        /// The requested service id, resolved against the document's DID.
+        id: String,
+    },
 
     /// The core issued a beacon-signal request whose path is not
     /// `/address/{address}/txs`, so the client cannot tell which beacon
@@ -353,7 +364,40 @@ mod tests {
             beacon_type: BeaconType::Cas,
         };
         assert_eq!(unsupported.spec_code(), None);
-        assert_eq!(Error::NoBeacon.spec_code(), None);
+        assert_eq!(
+            Error::NoBeacon {
+                id: "x".to_string()
+            }
+            .spec_code(),
+            None
+        );
+        assert_eq!(
+            Error::DuplicateBeacon {
+                id: "x".to_string()
+            }
+            .spec_code(),
+            None
+        );
+    }
+
+    /// A beacon lookup refusal names the id the caller asked for, in the
+    /// resolved form a user can paste back.
+    #[test]
+    fn beacon_lookup_refusals_name_the_requested_id() {
+        assert_eq!(
+            Error::NoBeacon {
+                id: "did:btcr2:k1x#initialP2WPKH".to_string()
+            }
+            .to_string(),
+            "the document declares no beacon service `did:btcr2:k1x#initialP2WPKH`"
+        );
+        assert_eq!(
+            Error::DuplicateBeacon {
+                id: "did:btcr2:k1x#dup".to_string()
+            }
+            .to_string(),
+            "the document declares more than one beacon service `did:btcr2:k1x#dup`"
+        );
     }
 
     /// An unusable Esplora base URL displays its own message only; the
@@ -383,6 +427,62 @@ mod tests {
             ["invalid Esplora base URL".to_string(), reason_text],
             "the reason is printed once, as the source"
         );
+    }
+
+    /// The variants of the top-level `enum {name}` in `src`, each paired with
+    /// whether an `#[error` attribute precedes it.
+    ///
+    /// Reads rustfmt's layout, which CI enforces: a variant and its attributes
+    /// are indented by exactly four spaces (fields, message continuations and
+    /// doc comments are not variant lines), and the enum ends at a line that is
+    /// only `}`.
+    fn error_variants(src: &str, name: &str) -> Vec<(String, bool)> {
+        let header = format!("enum {name} {{\n");
+        let start = src
+            .find(&header)
+            .unwrap_or_else(|| panic!("no `enum {name}` in the scanned source"))
+            + header.len();
+        let mut variants = Vec::new();
+        let mut has_message = false;
+        for line in src[start..].lines().take_while(|line| *line != "}") {
+            let Some(item) = line.strip_prefix("    ").filter(|i| !i.starts_with(' ')) else {
+                continue;
+            };
+            if item.starts_with("#[error") {
+                has_message = true;
+            } else if item.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let variant = item
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or(item);
+                variants.push((variant.to_string(), has_message));
+                has_message = false;
+            }
+        }
+        assert!(!variants.is_empty(), "`enum {name}` has no variants");
+        variants
+    }
+
+    /// A variant with no `#[error]` prints its doc comment, so a maintainer
+    /// note edited there would become user-facing output. The convention test
+    /// below checks only the values it holds; this scan of the source checks
+    /// every variant, and the counts make a new variant fail here until it has
+    /// a message and a sample.
+    #[test]
+    fn every_error_variant_has_an_explicit_message() {
+        for (name, count) in [("Error", 19), ("TransportError", 4)] {
+            let variants = error_variants(include_str!("error.rs"), name);
+            let missing: Vec<&str> = variants
+                .iter()
+                .filter(|(_, has_message)| !has_message)
+                .map(|(variant, _)| variant.as_str())
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{name} variants with no #[error]: {missing:?}"
+            );
+            assert_eq!(variants.len(), count, "{name}: {variants:?}");
+        }
     }
 
     /// The Rust convention for an error message: it does not start with a
@@ -433,7 +533,6 @@ mod tests {
                 flag: "signet".to_string(),
                 did_network: "mainnet".to_string(),
             },
-            Error::UnknownBeaconType("x".to_string()),
             Error::UnsupportedBeacon {
                 id: "did:btcr2:k1x#initialCAS".to_string(),
                 beacon_type: BeaconType::Cas,
@@ -444,7 +543,12 @@ mod tests {
                 required_fee_sats: 2,
                 found_confirmed_sats: 1,
             },
-            Error::NoBeacon,
+            Error::NoBeacon {
+                id: "x".to_string(),
+            },
+            Error::DuplicateBeacon {
+                id: "x".to_string(),
+            },
             Error::UnroutableRequest("/blocks/tip/height".to_string()),
             Error::Announce(did_btcr2::beacon::AnnounceError::NoPrevouts),
             Error::FeeEstimateUnavailable { target: 6 },
@@ -457,6 +561,16 @@ mod tests {
                 txid: "x".to_string(),
             },
         ];
+        assert_eq!(
+            transport().len(),
+            error_variants(include_str!("error.rs"), "TransportError").len(),
+            "one sample per TransportError variant"
+        );
+        assert_eq!(
+            errors.len(),
+            error_variants(include_str!("error.rs"), "Error").len(),
+            "one sample per Error variant"
+        );
         let messages: Vec<String> = transport()
             .iter()
             .map(ToString::to_string)
