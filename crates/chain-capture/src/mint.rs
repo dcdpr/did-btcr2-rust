@@ -3875,10 +3875,13 @@ mod tests {
         );
     }
 
-    /// Every minting error prints a one-line message of its own. The
-    /// exhaustive `match` makes a new variant fail to compile until it has a
-    /// sample here. No message carries key material: the key-file sample names
-    /// a path and a fixed reason, and no message holds the test key.
+    /// Every minting error prints a one-line message of its own. The `match` in
+    /// `variant_name` forces an arm for a new variant, not a sample; the count
+    /// below is raised by hand with each new sample, and
+    /// `every_error_variant_has_an_explicit_message` (in main.rs) catches a
+    /// variant with no `#[error]` whether or not it has a sample here. No
+    /// message carries key material: the key-file sample names a path and a
+    /// fixed reason, and no message holds the test key.
     #[test]
     fn every_mint_error_message_is_one_plain_line() {
         fn variant_name(e: &MintError) -> &'static str {
