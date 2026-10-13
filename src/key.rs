@@ -1,15 +1,24 @@
 //! secp256k1 key types and BIP340 Multikey encoding used by did:btcr2
 //! identifiers and Data Integrity proofs.
 
-use base58::ToBase58;
 pub use secp256k1::PublicKey;
 use secp256k1::SecretKey as Secp256k1SecretKey;
-use secp256k1::{Secp256k1, constants::PUBLIC_KEY_SIZE};
+use secp256k1::{
+    Secp256k1,
+    constants::{PUBLIC_KEY_SIZE, UNCOMPRESSED_PUBLIC_KEY_SIZE},
+};
 
 /// Multikey prefix specified by [Data Integrity BIP340 Cryptosuites]
 ///
 /// [Data Integrity BIP340 Cryptosuites]: https://dcdpr.github.io/data-integrity-schnorr-secp256k1/#multikey
 const MULTIKEY_PREFIX: [u8; 2] = [0xe7, 0x01];
+
+/// The longest Multikey payload decoded: the prefix and an uncompressed
+/// key, the longest secp256k1 public key encoding. The base58 text is
+/// decoded into a buffer this long, so a text that decodes to more is
+/// refused while it decodes and decoding takes time linear in the text; a
+/// payload of the wrong length that fits is refused by the length check.
+const LONGEST_MULTIKEY_PAYLOAD: usize = MULTIKEY_PREFIX.len() + UNCOMPRESSED_PUBLIC_KEY_SIZE;
 
 /// Errors arising while constructing keys from bytes or decoding BIP340
 /// Multikey strings.
@@ -108,8 +117,12 @@ impl PublicKeyExt for PublicKey {
         }
 
         // Remove 'z' prefix and decode base58
-        let data =
-            base58::FromBase58::from_base58(&multikey[1..]).map_err(|_| Error::MultikeyBase58)?;
+        let payload = &multikey[1..];
+        let mut buffer = [0u8; LONGEST_MULTIKEY_PAYLOAD];
+        let len = bs58::decode(payload)
+            .onto(&mut buffer)
+            .map_err(|_| Error::MultikeyBase58)?;
+        let data = &buffer[..len];
 
         // Cryptosuite §2.1.1: bip340-jcs multikeys MUST be the 2-byte prefix +
         // a 33-byte COMPRESSED secp256k1 key. Any other encoding (e.g. a
@@ -141,7 +154,7 @@ impl PublicKeyExt for PublicKey {
         data[PREFIX_LEN..].copy_from_slice(&key_bytes);
 
         // Encode with base58-btc
-        let encoded = data.to_base58();
+        let encoded = bs58::encode(data).into_string();
 
         // Prepend 'z' for base58-btc
         format!("z{encoded}")
@@ -414,7 +427,7 @@ mod tests {
     fn test_from_multikey_rejects_short_decoded() {
         // Rule: decoded len < 2 -> Error::MultikeyPrefix (key.rs:58-60).
         // 'z' + base58 of a 1-byte payload decodes to len 1.
-        let multikey = format!("z{}", [0x00u8].to_base58());
+        let multikey = format!("z{}", bs58::encode([0x00u8]).into_string());
         let err =
             PublicKey::from_multikey(&multikey).expect_err("decoded length < 2 must be rejected");
         match err {
@@ -429,7 +442,7 @@ mod tests {
         // (key.rs:58-60). Length is valid (>= 2), only the prefix is wrong.
         let mut bytes = vec![0x00u8, 0x00u8];
         bytes.extend_from_slice(&[0x02u8; 33]);
-        let multikey = format!("z{}", bytes.to_base58());
+        let multikey = format!("z{}", bs58::encode(&bytes).into_string());
         let err = PublicKey::from_multikey(&multikey)
             .expect_err("wrong 2-byte multikey prefix must be rejected");
         match err {
@@ -446,7 +459,7 @@ mod tests {
         let mut bytes = MULTIKEY_PREFIX.to_vec();
         bytes.push(0x02);
         bytes.extend_from_slice(&[0xffu8; 32]);
-        let multikey = format!("z{}", bytes.to_base58());
+        let multikey = format!("z{}", bs58::encode(&bytes).into_string());
         let err = PublicKey::from_multikey(&multikey)
             .expect_err("non-curve-point key bytes must be rejected");
         match err {
@@ -465,13 +478,43 @@ mod tests {
         let mut bytes = MULTIKEY_PREFIX.to_vec();
         bytes.extend_from_slice(&pk.serialize_uncompressed()); // 65 bytes
         assert_eq!(bytes.len(), 2 + 65);
-        let multikey = format!("z{}", bytes.to_base58());
+        let multikey = format!("z{}", bs58::encode(&bytes).into_string());
         let err = PublicKey::from_multikey(&multikey)
             .expect_err("a 65-byte uncompressed key multikey must be rejected");
         match err {
             Error::MultikeyPrefix => {}
             other => panic!("expected MultikeyPrefix (length gate), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_long_run_of_leading_ones_is_refused_without_panicking() {
+        // Each leading `1` is a zero byte, so 133 of them outgrow any key
+        // encoding; a decoder sized to a fixed buffer must refuse, not panic.
+        let multikey = format!("z{}", "1".repeat(133));
+        let err = PublicKey::from_multikey(&multikey).expect_err("too long for a Multikey");
+        assert!(matches!(err, Error::MultikeyBase58), "{err:?}");
+    }
+
+    #[test]
+    fn leading_ones_then_high_digits_are_refused_without_panicking() {
+        let multikey = format!("z{}{}", "1".repeat(120), "z".repeat(20));
+        let err = PublicKey::from_multikey(&multikey).expect_err("too long for a Multikey");
+        assert!(matches!(err, Error::MultikeyBase58), "{err:?}");
+    }
+
+    #[test]
+    fn a_payload_longer_than_any_key_encoding_is_refused_while_it_decodes() {
+        // 67 bytes (a prefix and an uncompressed key) fit the decode buffer
+        // and are refused by the length check; one byte more is refused by
+        // the decoder.
+        let fits = format!("z{}", bs58::encode([0xffu8; 67]).into_string());
+        let err = PublicKey::from_multikey(&fits).expect_err("67 bytes are not a compressed key");
+        assert!(matches!(err, Error::MultikeyPrefix), "{err:?}");
+
+        let too_long = format!("z{}", bs58::encode([0xffu8; 68]).into_string());
+        let err = PublicKey::from_multikey(&too_long).expect_err("68 bytes outgrow the buffer");
+        assert!(matches!(err, Error::MultikeyBase58), "{err:?}");
     }
 
     #[test]
@@ -503,7 +546,7 @@ mod tests {
                 "failed to create a secret key from bytes",
             ),
             (
-                PublicKey::from_multikey(&format!("z{}", not_a_point.to_base58()))
+                PublicKey::from_multikey(&format!("z{}", bs58::encode(&not_a_point).into_string()))
                     .expect_err("not a curve point"),
                 "failed to create a public key from bytes",
             ),
