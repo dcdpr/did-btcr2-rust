@@ -149,7 +149,7 @@ different chain is refused before any request is made:
 ```
 $ did-btcr2 resolve --network signet \
     did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhmkf96
-Error: An error from the `did-btcr2-client` facade (...)
+Error: the operation failed
   Caused by: --network signet contradicts the DID, which is anchored to mainnet; drop the flag or name the DID's network
 ```
 
