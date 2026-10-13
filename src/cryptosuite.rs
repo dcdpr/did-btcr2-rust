@@ -299,8 +299,9 @@ fn multibase_decode(proof_value: &ProofValue) -> Result<Signature, Btcr2Error> {
     // accepts *any* multibase prefix, so we must reject a signature re-encoded in
     // a different base (e.g. base64url `u…`, base16 `f…`); accepting those would
     // weaken canonicalization of the signed artifact.
-    let (base, decoded) = decode(&proof_value.0)
-        .map_err(|_| Btcr2Error::proof_verification_error("invalid proofValue encoding"))?;
+    let (base, decoded) = decode(&proof_value.0).map_err(|e| {
+        Btcr2Error::proof_verification_error("invalid proofValue encoding").with_source(e)
+    })?;
 
     if base != Base::Base58Btc {
         return Err(Btcr2Error::proof_verification_error(
@@ -308,14 +309,37 @@ fn multibase_decode(proof_value: &ProofValue) -> Result<Signature, Btcr2Error> {
         ));
     }
 
-    Signature::from_slice(&decoded)
-        .map_err(|_| Btcr2Error::proof_verification_error("invalid proofValue encoding"))
+    Signature::from_slice(&decoded).map_err(|e| {
+        Btcr2Error::proof_verification_error("invalid proofValue encoding").with_source(e)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+
+    /// A `proofValue` whose text is not multibase keeps the decoder's
+    /// refusal as the source.
+    #[test]
+    fn multibase_decode_keeps_the_decoder_failure_as_its_source() {
+        let err = multibase_decode(&ProofValue("z0OIl".to_string()))
+            .expect_err("0, O, I and l are not base58");
+        assert_eq!(err.code(), ErrorCode::ProofVerificationError);
+        assert_eq!(err.detail(), "invalid proofValue encoding");
+        crate::error::assert_keeps_cause::<multibase::Error>(&err);
+    }
+
+    /// A base58-btc `proofValue` that is not 64 bytes keeps the signature
+    /// parser's refusal as the source.
+    #[test]
+    fn multibase_decode_keeps_the_signature_length_failure_as_its_source() {
+        let err = multibase_decode(&ProofValue(encode(Base::Base58Btc, [0x42u8; 10])))
+            .expect_err("ten bytes are not a signature");
+        assert_eq!(err.code(), ErrorCode::ProofVerificationError);
+        assert_eq!(err.detail(), "invalid proofValue encoding");
+        crate::error::assert_keeps_cause::<secp256k1::Error>(&err);
+    }
 
     /// A canonicalization failure is `PROOF_TRANSFORMATION_ERROR` with the
     /// canonicalizer's refusal as its source. No `Value` this crate builds
