@@ -524,6 +524,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   so a longer one is refused while it decodes, as `key::Error::MultikeyBase58`,
   and decoding takes time linear in the text; a shorter payload of the wrong
   length is `MultikeyPrefix` as before.
+- `did-btcr2`: `key::Error::MultikeyBase58` carries the new
+  `key::Base58Error` (the character that is not a base58 digit and its offset
+  in the Multikey, or a text too long for any secp256k1 Multikey) and returns
+  it from `source()`. It was a unit variant, so a pattern `MultikeyBase58`
+  becomes `MultikeyBase58(_)`.
 
 ### Deprecated
 
@@ -638,15 +643,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (the failure kind is the source; the operation and the path stay in the own
   detail, and the wire `detail` is unchanged), assembling a signed update,
   decoding a `proofValue`, decoding a base64url hash member of an update,
-  reading a `targetVersionId` that is not a positive integer, and indexing the
-  update hash history past the host's `usize`. Four failures keep no cause: a
-  BIP340 signature that does not verify, on purpose, because secp256k1
+  reading a `targetVersionId` that is not a positive integer, indexing the
+  update hash history past the host's `usize`, and decoding the base58 of the
+  `publicKeyMultibase` an update proof invokes. Three failures keep no cause:
+  a BIP340 signature that does not verify, on purpose, because secp256k1
   reports every failure, a valid signature under another key included, as a
   malformed signature; a hash of the wrong length, where the length is the
-  whole failure; a `publicKeyMultibase` whose base58 does not decode, because
-  the public `key::Error::MultikeyBase58` holds no cause; and an `esplora_url`
-  that is not a URI, because the public `EsploraUrlError::NotAUri` holds the
-  parser's reason as text.
+  whole failure; and an `esplora_url` that is not a URI, because the public
+  `EsploraUrlError::NotAUri` holds the parser's reason as text.
 - Eight error messages no longer print their cause twice, once in their own
   text and again as `source()`: the identifier's Bech32 failure, the client's
   `InvalidEsploraUrl`, the CLI's two I/O errors, and chain-capture's three I/O

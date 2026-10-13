@@ -1404,7 +1404,12 @@ mod tests {
                 },
                 JsonError::ExpectedJsonStr,
                 JsonError::InvalidControllerDid("x".into()),
-                JsonError::Key(crate::key::Error::MultikeyBase58),
+                JsonError::Key(crate::key::Error::MultikeyBase58(
+                    crate::key::Base58Error::InvalidCharacter {
+                        character: '0',
+                        position: 1,
+                    },
+                )),
                 JsonError::DidMember(Btcr2Error::invalid_did("x")),
                 JsonError::Beacon(crate::beacon::Error::InvalidBip21),
             ]
@@ -1426,8 +1431,18 @@ mod tests {
             crate::key::Error::InvalidBytesForPublicKey(boxed()),
             crate::key::Error::InvalidBytesForSecretKey(boxed()),
             crate::key::Error::MultibasePrefix,
-            crate::key::Error::MultikeyBase58,
+            crate::key::Error::MultikeyBase58(crate::key::Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            }),
             crate::key::Error::MultikeyPrefix,
+        ];
+        let base58 = [
+            crate::key::Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            },
+            crate::key::Base58Error::InvalidLength,
         ];
         let beacon = [
             crate::beacon::Error::InvalidBeaconType,
@@ -1508,6 +1523,7 @@ mod tests {
             .chain(document.iter().map(ToString::to_string))
             .chain(jcs().iter().map(ToString::to_string))
             .chain(key.iter().map(ToString::to_string))
+            .chain(base58.iter().map(ToString::to_string))
             .chain(beacon.iter().map(ToString::to_string))
             .chain(announce.iter().map(ToString::to_string))
             .chain(update.iter().map(ToString::to_string))
