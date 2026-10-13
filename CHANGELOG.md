@@ -142,6 +142,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   error carries.
 - `did-btcr2-resolver-http`: `OptionsError::error`, the coded error a refused
   query string or body reports.
+- `did-btcr2`: `Document::beacons_with_id` looks a beacon service up by a
+  service id as a person would type it, resolving a relative DID URL such as
+  `#initialP2WPKH` against the document's DID before comparing, and yields
+  every match.
 
 ### Changed
 
@@ -533,6 +537,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   failure as its `source()`, the new opaque `resolver::UriError`, in place of
   the field `reason: String`, and its message names the URL only.
   `EsploraUrlError` no longer implements `Clone`, `PartialEq` or `Eq`.
+- `did-btcr2`: `Beacon::id()` returns the new `beacon::ServiceId` instead of
+  `&str`. A `ServiceId` holds the id as the document declares it (`as_str()`)
+  and resolved against that document's DID (`Display`); two are equal when
+  their resolved forms are, so a relative `#rel` from one DID's document does
+  not equal `#rel` from another's. It has no public constructor: one comes
+  only from a parsed document.
 
 ### Deprecated
 
