@@ -1373,6 +1373,12 @@ mod tests {
         let boxed = || -> Box<dyn std::error::Error + Send + Sync> {
             Box::new(secp256k1::Error::InvalidPublicKey)
         };
+        let base64_error = || {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode("!")
+                .expect_err("not base64url")
+        };
 
         let identifier = [
             crate::identifier::Error::InvalidDidFormat("x".into()),
@@ -1392,6 +1398,10 @@ mod tests {
                 JsonError::UnexpectedJsonType("id".into(), ExpectedType::Number),
                 JsonError::JsonMissingKey("id".into()),
                 JsonError::InvalidHash("sourceHash".into()),
+                JsonError::InvalidHashEncoding {
+                    key: "sourceHash".into(),
+                    source: base64_error(),
+                },
                 JsonError::ExpectedJsonStr,
                 JsonError::InvalidControllerDid("x".into()),
                 JsonError::Key(crate::key::Error::MultikeyBase58),
@@ -1440,7 +1450,9 @@ mod tests {
         let update = [
             crate::update::Error::Json(json_error()),
             crate::update::Error::JsonValue(JsonError::ExpectedJsonStr),
-            crate::update::Error::InvalidTargetVersionId,
+            crate::update::Error::InvalidTargetVersionId(
+                u64::try_from(-1i64).expect_err("negative"),
+            ),
             crate::update::Error::TooManyPatchOperations {
                 count: 1001,
                 limit: 1000,

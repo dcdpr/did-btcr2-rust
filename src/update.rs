@@ -20,9 +20,10 @@ pub(crate) enum Error {
     #[error("a member of the update is missing or malformed")]
     JsonValue(#[from] json_tools::JsonError),
 
-    /// `targetVersionId` is not a positive integer.
+    /// `targetVersionId` is not a positive integer: negative, or zero. The
+    /// integer conversion's refusal is the source.
     #[error("the update's targetVersionId is not a positive integer")]
-    InvalidTargetVersionId,
+    InvalidTargetVersionId(#[source] std::num::TryFromIntError),
 
     /// The update's JSON Patch has more operations than the limit.
     #[error("the update's JSON Patch has {count} operations; the limit is {limit}")]
@@ -201,9 +202,9 @@ impl Update {
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
-            .map_err(|_| Error::InvalidTargetVersionId)?
+            .map_err(Error::InvalidTargetVersionId)?
             .try_into()
-            .map_err(|_| Error::InvalidTargetVersionId)?;
+            .map_err(Error::InvalidTargetVersionId)?;
         // Refuse an oversized patch before cloning and deserializing it.
         if let Some(ops) = json.get("patch").and_then(Value::as_array)
             && ops.len() > crate::limits::MAX_PATCH_OPERATIONS
@@ -317,10 +318,11 @@ impl Update {
                     self.target_version_id
                 ))
             })?;
-        let update_hash_index = usize::try_from(update_hash_index).map_err(|_| {
+        let update_hash_index = usize::try_from(update_hash_index).map_err(|e| {
             Btcr2Error::invalid_did_update(
                 "target_version_id overflows usize on this host (32-bit limit)",
             )
+            .with_source(e)
         })?;
         let historical_update_hash = *hash_history.get(update_hash_index).ok_or_else(|| {
             Btcr2Error::invalid_did_update(format!(
@@ -937,6 +939,26 @@ mod tests {
         serde_json::from_str(raw).expect("golden signed update is valid JSON")
     }
 
+    /// The refusal of a `targetVersionId` that is not a positive integer:
+    /// the update error names the member, and its source is the integer
+    /// conversion's refusal.
+    fn assert_target_version_id_keeps_its_conversion_failure(err: &Btcr2Error) {
+        let cause = update_cause(err);
+        assert!(
+            matches!(cause, Error::InvalidTargetVersionId(_)),
+            "expected InvalidTargetVersionId, got {cause:?}"
+        );
+        assert_eq!(
+            cause.to_string(),
+            "the update's targetVersionId is not a positive integer"
+        );
+        assert!(
+            std::error::Error::source(cause)
+                .is_some_and(|source| source.is::<std::num::TryFromIntError>()),
+            "the conversion failure is not the source: {cause:?}"
+        );
+    }
+
     /// `targetVersionId: 0` — the field deserializes to `NonZeroU64`, so 0 is
     /// rejected at the `.try_into()` step (update.rs:71) as `InvalidTargetVersionId`.
     #[test]
@@ -945,10 +967,7 @@ mod tests {
         bad["targetVersionId"] = serde_json::json!(0);
         let err = Update::from_json_value(bad).expect_err("targetVersionId 0 must be rejected");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
-        match update_cause(&err) {
-            Error::InvalidTargetVersionId => {}
-            other => panic!("expected InvalidTargetVersionId, got {other:?}"),
-        }
+        assert_target_version_id_keeps_its_conversion_failure(&err);
     }
 
     /// `targetVersionId: -1` — a negative IS a valid JSON number, so `as_i64`
@@ -963,10 +982,7 @@ mod tests {
         let err =
             Update::from_json_value(bad).expect_err("negative targetVersionId must be rejected");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
-        match update_cause(&err) {
-            Error::InvalidTargetVersionId => {}
-            other => panic!("expected InvalidTargetVersionId, got {other:?}"),
-        }
+        assert_target_version_id_keeps_its_conversion_failure(&err);
     }
 
     /// `targetVersionId` absent — `int_from_object` returns `JsonMissingKey`,
@@ -1037,7 +1053,8 @@ mod tests {
     }
 
     /// `sourceHash` present but not base64url-no-pad — the `URL_SAFE_NO_PAD`
-    /// decode fails, yielding `JsonError::InvalidHash` through `JsonValue`.
+    /// decode fails, yielding `JsonError::InvalidHashEncoding` through
+    /// `JsonValue`, with the decoder's refusal in the chain.
     #[test]
     fn test_from_json_value_rejects_source_hash_not_base64url() {
         let mut bad = valid_update_value();
@@ -1046,14 +1063,22 @@ mod tests {
             Update::from_json_value(bad).expect_err("non-base64url sourceHash must be rejected");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         match update_cause(&err) {
-            Error::JsonValue(JsonError::InvalidHash(_)) => {}
-            other => panic!("expected JsonValue(InvalidHash), got {other:?}"),
+            Error::JsonValue(JsonError::InvalidHashEncoding { key, .. }) => {
+                assert_eq!(key, "sourceHash");
+            }
+            other => panic!("expected JsonValue(InvalidHashEncoding), got {other:?}"),
         }
+        assert!(
+            std::iter::successors(std::error::Error::source(&err), |e| e.source())
+                .any(|e| e.is::<base64::DecodeError>()),
+            "no base64 decode error in the chain: {err:?}"
+        );
     }
 
     /// `targetHash` decodes cleanly but to the wrong length (31 bytes, not 32)
     /// — the `try_into::<[u8; 32]>()` fails, yielding `JsonError::InvalidHash`
-    /// through `JsonValue` (the decoded-length class, distinct from a decode error).
+    /// through `JsonValue` (the decoded-length class, distinct from a decode
+    /// error). It keeps no cause: the length is the whole failure.
     #[test]
     fn test_from_json_value_rejects_target_hash_wrong_length() {
         use base64::Engine as _;
@@ -1065,7 +1090,9 @@ mod tests {
             Update::from_json_value(bad).expect_err("wrong-length targetHash must be rejected");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         match update_cause(&err) {
-            Error::JsonValue(JsonError::InvalidHash(_)) => {}
+            Error::JsonValue(cause @ JsonError::InvalidHash(_)) => {
+                assert!(std::error::Error::source(cause).is_none(), "{cause:?}");
+            }
             other => panic!("expected JsonValue(InvalidHash), got {other:?}"),
         }
     }
