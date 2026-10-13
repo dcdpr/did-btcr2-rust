@@ -593,9 +593,19 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   announced to with a signal no resolver reads as the DID's update
   (did-btcr2 update.md:135). The CLI's `update --beacon` and
   `deactivate --beacon` print the refusal, with no code, before any funding
-  request or broadcast (the CLI resolves the DID first, to learn which beacon
-  sits at the index). `UnsupportedBeacon` is a new variant, so an exhaustive
+  request or broadcast (the CLI resolves the DID first and selects the beacon
+  from that document). `UnsupportedBeacon` is a new variant, so an exhaustive
   `match` on `did_btcr2_client::Error` needs an arm for it.
+- `did-btcr2-cli`: `update --beacon` and `deactivate --beacon` select the
+  beacon from the resolved document. An address type (`P2PKH`, `P2WPKH`,
+  `P2TR`) names the one Singleton beacon whose address has that type, and a
+  service id (`#initialP2WPKH` or the full DID URL) names that service. The
+  type used to map to a fixed position in the genesis beacon order, so after
+  an update that added, removed or reordered beacon services the CLI could
+  announce on another beacon. A request that matches two beacons, or two
+  services with one id, is refused with the matching ids listed in a form
+  `--beacon` accepts; one that matches nothing is refused. Without the flag
+  the type is `P2WPKH`, and the refusals say the value was the default.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
