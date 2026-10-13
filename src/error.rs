@@ -299,13 +299,15 @@ impl ErrorCode {
 /// chain shows each cause once; [`problem_details`](Self::problem_details)
 /// joins the own detail and the cause chain into the wire `detail`.
 ///
-/// Non-exhaustive, and the fields are private: a value is built through the
-/// constructor for its code, such as [`invalid_did`](Self::invalid_did), and
-/// [`with_source`](Self::with_source) attaches its cause.
+/// The fields are private, so outside this crate a value cannot be built
+/// with a struct literal: it is built through the constructor for its code,
+/// such as [`invalid_did`](Self::invalid_did), and
+/// [`with_source`](Self::with_source) attaches its cause. The example below
+/// that does not compile pins the private fields.
 ///
 /// ```compile_fail
 /// use did_btcr2::error::{Btcr2Error, ErrorCode};
-/// // The fields are private and the struct is non-exhaustive.
+/// // The fields are private: a struct literal is refused outside this crate.
 /// let _ = Btcr2Error {
 ///     code: ErrorCode::InvalidDid,
 ///     detail: "x".to_string(),
@@ -319,7 +321,6 @@ impl ErrorCode {
 /// let err = Btcr2Error::invalid_did("x");
 /// assert_eq!(err.code(), ErrorCode::InvalidDid);
 /// ```
-#[non_exhaustive]
 #[derive(Debug)]
 pub struct Btcr2Error {
     code: ErrorCode,

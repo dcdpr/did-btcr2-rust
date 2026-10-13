@@ -403,11 +403,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `title` of every error code are unchanged.
 - **Breaking:** `did-btcr2`: `Btcr2Error` is a struct holding an `ErrorCode`,
   the occurrence's own detail and an optional source, built through the
-  per-code constructors; match on `code()`. Its `Display` is the own detail
-  only (it was `<Title>: <detail>`) and never the source's text, so a printer
-  that walks `source()` shows each cause once; `problem_details()` joins the
-  own detail and the cause chain, each cause after `": "`, into the wire
-  `detail`.
+  per-code constructors; match on `code()`. Its fields are private, so outside
+  the crate it is built only through those constructors. Its `Display` is the
+  own detail only (it was `<Title>: <detail>`) and never the source's text, so
+  a printer that walks `source()` shows each cause once; `problem_details()`
+  joins the own detail and the cause chain, each cause after `": "`, into the
+  wire `detail`.
 - **Breaking:** `did-btcr2`: `Resolver::resolve` returns `Btcr2Error`. A driver
   precondition is an `INTERNAL_ERROR` whose source is a
   `resolver::DriverError`, read back with `Btcr2Error::driver_error`.
@@ -438,9 +439,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   text is not JSON`, and the serde_json message is its source.
 - **Breaking:** `did-btcr2`: `Update::check_patch_operations` returns
   `PatchShapeError`.
-- **Breaking:** `#[non_exhaustive]` on `ErrorCode`, `Btcr2Error`,
-  `resolver::DriverError`, `AnnounceError`, `LimitBreach`, `EsploraUrlError`,
-  `MemberNameError`, `PatchShapeError`, `key::Error` and `beacon::Error`, and
+- **Breaking:** `#[non_exhaustive]` on `ErrorCode`, `resolver::DriverError`,
+  `AnnounceError`, `LimitBreach`, `EsploraUrlError`, `MemberNameError`,
+  `PatchShapeError`, `key::Error` and `beacon::Error`, and
   on the HTTP binding's `Method` and `OptionsError`: a match outside the crate
   needs a wildcard arm. `ResolutionOptions`, `ResolutionResult` and
   `DocumentMetadata` are non-exhaustive too, so outside the crate a struct
