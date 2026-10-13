@@ -7544,6 +7544,16 @@ mod tests {
         crate::error::assert_keeps_cause::<crate::key::Error>(&err);
     }
 
+    /// A `publicKeyMultibase` whose base58 decodes to more than any key
+    /// encoding is refused as an update error, not a panic, before any
+    /// signature is checked.
+    #[test]
+    fn a_hostile_public_key_multibase_is_refused_without_panicking() {
+        let err = decode_invoking_multikey(Some(&format!("z{}", "1".repeat(133))))
+            .expect_err("too long for a Multikey");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+    }
+
     /// the deterministically generated genesis document is
     /// spec-conformant on `@context`/`controller`, matching the migrated
     /// test-suite resolve vectors (the interop oracle) and the
