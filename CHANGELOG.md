@@ -504,6 +504,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   sentence and no longer cites the specification file.
   `did-btcr2-resolver-http`: an argument error prints `invalid command-line
   arguments`.
+- `chain-capture`: a sidecar entry that does not parse as a signed update is
+  refused with the parser's refusal as its cause, printed on the `Caused by:`
+  lines (the message held only `the update is invalid`), and the fork mint's
+  proof line and its refused re-relay line print the error code and detail, or
+  every cause, instead of the client's own message alone.
 
 ### Deprecated
 
