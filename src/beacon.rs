@@ -133,11 +133,71 @@ impl AddressExt for Address {
     }
 }
 
+/// The `id` of a service in a DID document.
+///
+/// There is no public constructor. DID Core requires only that a service
+/// `id` is a URI, and did:btcr2 adds no syntax of its own, so the one thing
+/// known about this value is that a parsed document declared it: get one
+/// from [`Beacon::id`] on a beacon of
+/// [`Document::beacons`](crate::Document::beacons).
+///
+/// A document may declare a relative DID URL such as `#initialP2WPKH`, so
+/// the id is held twice: as declared, which [`as_str`](Self::as_str)
+/// returns and the document is written back with, and resolved against the
+/// DID of the document that declared it, which [`Display`](fmt::Display)
+/// prints. Two ids are equal, and hash alike, when their resolved forms are:
+/// `#rel` declared by one DID's document is not `#rel` declared by
+/// another's.
+#[derive(Clone, Debug)]
+pub struct ServiceId {
+    declared: String,
+    resolved: String,
+}
+
+impl ServiceId {
+    /// `declared` as the document wrote it, and `resolved` against the
+    /// declaring document's DID.
+    pub(crate) fn new(declared: String, resolved: String) -> Self {
+        Self { declared, resolved }
+    }
+
+    /// The id as the document declares it.
+    pub fn as_str(&self) -> &str {
+        &self.declared
+    }
+
+    /// The id resolved against the declaring document's DID.
+    pub(crate) fn resolved(&self) -> &str {
+        &self.resolved
+    }
+}
+
+impl PartialEq for ServiceId {
+    fn eq(&self, other: &Self) -> bool {
+        self.resolved == other.resolved
+    }
+}
+
+impl Eq for ServiceId {}
+
+impl std::hash::Hash for ServiceId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.resolved.hash(state);
+    }
+}
+
+impl fmt::Display for ServiceId {
+    /// The resolved id, which `--beacon` and `Document::beacons_with_id` accept as is.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.resolved)
+    }
+}
+
 /// A beacon service declared in a DID document: an identifier, a beacon type,
 /// and the Bitcoin address that announces DID updates for this DID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Beacon {
-    id: String,
+    id: ServiceId,
     pub(crate) ty: BeaconType,
     pub(crate) descriptor: Address,
 }
@@ -183,7 +243,7 @@ impl fmt::Display for BeaconType {
 }
 
 impl Beacon {
-    pub(crate) fn new(id: String, ty: BeaconType, descriptor: Address) -> Self {
+    pub(crate) fn new(id: ServiceId, ty: BeaconType, descriptor: Address) -> Self {
         Self { id, ty, descriptor }
     }
 
@@ -201,14 +261,16 @@ impl Beacon {
         self.ty
     }
 
-    /// The beacon service id (e.g. `did:btcr2:k1...#initialP2TR`).
-    pub fn id(&self) -> &str {
+    /// The beacon's service id: as declared (e.g.
+    /// `did:btcr2:k1...#initialP2TR`, or a relative `#initialP2TR`) and
+    /// resolved against the document's DID.
+    pub fn id(&self) -> &ServiceId {
         &self.id
     }
 
     pub(crate) fn into_json(self) -> Value {
         json!({
-            "id": self.id,
+            "id": self.id.declared,
             "type": self.ty.to_string(),
             "serviceEndpoint": format!("bitcoin:{}", self.descriptor),
         })
