@@ -167,17 +167,20 @@ pub enum ChainError {
 
     /// A chain the tool must mine on was named without an RPC endpoint.
     #[error(
-        "--network regtest needs --bitcoind-url and --bitcoind-auth — nothing else can produce a block on a chain started with autoMineMode: 0. For the shipped Polar export these are --bitcoind-url http://127.0.0.1:18443 --bitcoind-auth polaruser:polarpass (see RUNBOOK.md Part 3)."
+        "--network regtest needs --bitcoind-url and --bitcoind-auth — nothing else can produce a block on a chain started with autoMineMode: 0. For the shipped Polar export these are --bitcoind-url http://127.0.0.1:18443 --bitcoind-auth polaruser:polarpass (see RUNBOOK.md Part 3)"
     )]
     MissingBitcoindEndpoint,
 
     /// An Esplora read failed (a UTXO query or a transaction lookup).
+    #[error("an Esplora read failed")]
     Client(#[from] did_btcr2_client::Error),
 
     /// The RPC request could not be built or executed.
+    #[error("the bitcoind RPC request could not be built or executed")]
     Transport(#[from] TransportError),
 
     /// A JSON body could not be built or read.
+    #[error("a JSON body could not be built or read")]
     Json(#[from] serde_json::Error),
 }
 
@@ -1588,6 +1591,113 @@ mod tests {
                 None,
                 "`{unmapped}` gets no hint rather than another chain's faucet"
             );
+        }
+    }
+
+    /// Every chain error prints a one-line message of its own. The exhaustive
+    /// `match` makes a new variant fail to compile until it has a sample here.
+    #[test]
+    fn every_chain_error_message_is_one_plain_line() {
+        fn variant_name(e: &ChainError) -> &'static str {
+            match e {
+                ChainError::Rpc { .. } => "Rpc",
+                ChainError::RpcHttp { .. } => "RpcHttp",
+                ChainError::RpcResultShape { .. } => "RpcResultShape",
+                ChainError::FundingTimeout { .. } => "FundingTimeout",
+                ChainError::ConfirmationTimeout { .. } => "ConfirmationTimeout",
+                ChainError::SettlementTimeout { .. } => "SettlementTimeout",
+                ChainError::MissingBitcoindEndpoint => "MissingBitcoindEndpoint",
+                ChainError::Client(_) => "Client",
+                ChainError::Transport(_) => "Transport",
+                ChainError::Json(_) => "Json",
+            }
+        }
+
+        let method = || "getblockcount".to_string();
+        let samples: Vec<(ChainError, &str)> = vec![
+            (
+                ChainError::Rpc {
+                    method: method(),
+                    code: -8,
+                    message: "bad".to_string(),
+                },
+                "bitcoind rejected `getblockcount`: error -8: bad",
+            ),
+            (
+                ChainError::RpcHttp {
+                    method: method(),
+                    status: 401,
+                },
+                "bitcoind answered HTTP 401 to `getblockcount` with no JSON-RPC error — check \
+                 --bitcoind-url points at the node's RPC port and --bitcoind-auth is \
+                 `user:password` for it",
+            ),
+            (
+                ChainError::RpcResultShape {
+                    method: method(),
+                    detail: "expected a number".to_string(),
+                },
+                "bitcoind's reply to `getblockcount` is not the shape this tool expects: \
+                 expected a number",
+            ),
+            (
+                ChainError::FundingTimeout {
+                    network: "regtest".to_string(),
+                    address: "bcrt1qx".to_string(),
+                    needed_sats: 400,
+                    waited: "10 polls".to_string(),
+                },
+                "funding timed out on regtest: bcrt1qx still holds less than 400 confirmed sats \
+                 after 10 polls",
+            ),
+            (
+                ChainError::ConfirmationTimeout {
+                    network: "regtest".to_string(),
+                    txid: "ab".to_string(),
+                    waited: "10 polls".to_string(),
+                },
+                "confirmation timed out on regtest: ab is still unconfirmed after 10 polls — the \
+                 transaction is broadcast, so re-running resumes rather than re-broadcasting",
+            ),
+            (
+                ChainError::SettlementTimeout {
+                    network: "regtest".to_string(),
+                    height: 213,
+                    tip: 210,
+                    waited: "10 polls".to_string(),
+                },
+                "settlement timed out on regtest: the tip is 210, still short of 213, after 10 \
+                 polls — the announcements are on chain, so re-running resumes the wait rather \
+                 than re-broadcasting",
+            ),
+            (
+                ChainError::MissingBitcoindEndpoint,
+                "--network regtest needs --bitcoind-url and --bitcoind-auth — nothing else can \
+                 produce a block on a chain started with autoMineMode: 0. For the shipped Polar \
+                 export these are --bitcoind-url http://127.0.0.1:18443 --bitcoind-auth \
+                 polaruser:polarpass (see RUNBOOK.md Part 3)",
+            ),
+            (
+                ChainError::Client(did_btcr2_client::Error::UnknownNetwork("bogus".to_string())),
+                "an Esplora read failed",
+            ),
+            (
+                ChainError::Transport(TransportError::Io(std::io::Error::other("gone"))),
+                "the bitcoind RPC request could not be built or executed",
+            ),
+            (
+                ChainError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "a JSON body could not be built or read",
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 10, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
         }
     }
 }

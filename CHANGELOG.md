@@ -509,6 +509,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   lines (the message held only `the update is invalid`), and the fork mint's
   proof line and its refused re-relay line print the error code and detail, or
   every cause, instead of the client's own message alone.
+- `chain-capture`: every error prints a one-line message of its own, pinned by
+  a test per error type; the wrapper errors printed a capitalized description
+  ending in a period (for example `the capture session failed`, which printed
+  `The capture session failed.`).
 
 ### Deprecated
 

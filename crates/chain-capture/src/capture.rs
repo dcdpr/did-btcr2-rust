@@ -36,12 +36,15 @@ use crate::validate;
 #[derive(Debug, Error)]
 pub enum CaptureError {
     /// The vector, or the endpoint to capture it from, could not be prepared.
+    #[error("the vector or its endpoint could not be prepared")]
     Target(#[from] targets::TargetError),
 
     /// The gate refused the recording, so nothing was written.
+    #[error("the recording was refused")]
     Validation(#[from] validate::ValidateError),
 
     /// The fixture could not be written.
+    #[error("the fixture could not be written")]
     Fixture(#[from] fixture::FixtureError),
 
     /// The vector's sidecar object is not resolution sidecar data.
@@ -706,9 +709,9 @@ fn render_row(id: &str, row: &Result<CaptureOutcome, CaptureError>) -> String {
 
 /// An error and its whole cause chain on one line.
 ///
-/// A `#[from]` variant's own `Display` is its doc sentence and the detail lives
-/// one level down, so a row that printed only the top line would tell the
-/// operator that something failed without saying what.
+/// A `#[from]` variant's own message names only the step that failed and the
+/// detail lives one level down, so a row that printed only the top line would
+/// tell the operator that something failed without saying what.
 fn error_line(error: &CaptureError) -> String {
     let mut out = error.to_string();
     for source in error.sources().skip(1) {
@@ -1265,6 +1268,160 @@ mod tests {
             message.contains("--esplora-url") && message.contains("regtest"),
             "the failure names the chain and the missing endpoint flag: {message}"
         );
+    }
+
+    /// Every capture error prints a one-line message of its own. The
+    /// exhaustive `match` makes a new variant fail to compile until it has a
+    /// sample here.
+    #[test]
+    fn every_capture_error_message_is_one_plain_line() {
+        fn variant_name(e: &CaptureError) -> &'static str {
+            match e {
+                CaptureError::Target(_) => "Target",
+                CaptureError::Validation(_) => "Validation",
+                CaptureError::Fixture(_) => "Fixture",
+                CaptureError::Sidecar(_) => "Sidecar",
+                CaptureError::NetworkMismatch { .. } => "NetworkMismatch",
+                CaptureError::MisfiledVector { .. } => "MisfiledVector",
+                CaptureError::ResolveFailed { .. } => "ResolveFailed",
+                CaptureError::ResolutionMismatch { .. } => "ResolutionMismatch",
+                CaptureError::NoTip { .. } => "NoTip",
+                CaptureError::TipBelowRecorded { .. } => "TipBelowRecorded",
+                CaptureError::NoTargets { .. } => "NoTargets",
+                CaptureError::SessionIncomplete { .. } => "SessionIncomplete",
+            }
+        }
+
+        let vector = || "regtest/k1/x".to_string();
+        let samples: Vec<(CaptureError, &str)> = vec![
+            (
+                CaptureError::Target(TargetError::UnknownNetwork("bogus".to_string())),
+                "the vector or its endpoint could not be prepared",
+            ),
+            (
+                CaptureError::Validation(ValidateError::SignalNotOnChain {
+                    vector: vector(),
+                    txid: "ab".to_string(),
+                }),
+                "the recording was refused",
+            ),
+            (
+                CaptureError::Fixture(fixture::FixtureError::UnsafeVectorId("..".to_string())),
+                "the fixture could not be written",
+            ),
+            (
+                CaptureError::Sidecar(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver \
+                 accepts",
+            ),
+            (
+                CaptureError::NetworkMismatch {
+                    vector: vector(),
+                    network_dir: "signet".to_string(),
+                    filed_under: "regtest".to_string(),
+                },
+                "regtest/k1/x: this session captures `signet`, but that vector is filed under \
+                 `regtest` — re-run with --network naming its own chain. Every chain produces \
+                 different txids, block heights and block times, so a vector is only capturable \
+                 from the chain it was minted on",
+            ),
+            (
+                CaptureError::MisfiledVector {
+                    vector: vector(),
+                    network_dir: "signet".to_string(),
+                    did_network: Network::Regtest,
+                },
+                "regtest/k1/x: the DID names the Regtest chain but the vector is filed under \
+                 `signet` — one of the two is wrong, and capturing would record the wrong \
+                 chain's transactions under this vector's name",
+            ),
+            (
+                CaptureError::ResolveFailed {
+                    vector: vector(),
+                    source: did_btcr2_client::Error::UnknownNetwork("bogus".to_string()),
+                },
+                "regtest/k1/x: resolving against the chain failed, so nothing was captured for \
+                 it — check that the endpoint serves this chain and is reachable",
+            ),
+            (
+                CaptureError::ResolutionMismatch {
+                    vector: vector(),
+                    field: "versionId".to_string(),
+                    expected: "2".to_string(),
+                    got: "1".to_string(),
+                },
+                "regtest/k1/x: the resolve does not reproduce the vector's versionId — expected \
+                 2, got 1. The capture is refused: either the chain no longer carries what the \
+                 vector was minted against, or the resolver disagrees with the vector, and \
+                 writing a fixture would hide which",
+            ),
+            (
+                CaptureError::NoTip { vector: vector() },
+                "regtest/k1/x: the capture recorded no chain tip, so the confirmations the \
+                 fixture pins could not be reproduced — the endpoint answered no \
+                 `/blocks/tip/height`",
+            ),
+            (
+                CaptureError::TipBelowRecorded {
+                    vector: vector(),
+                    live_tip: 212,
+                    recorded_tip: 213,
+                },
+                "regtest/k1/x: the indexer's tip is 212, below the recordedTip 213 the set was \
+                 recorded against — the indexer is behind the chain the set was recorded on, so \
+                 wait for it to catch up or use another endpoint; nothing was written",
+            ),
+            (
+                CaptureError::NoTargets {
+                    network_dir: "signet".to_string(),
+                    drivable: "regtest/k1/x".to_string(),
+                },
+                "no vector this tool captures is filed under `signet` — the drivable set is: \
+                 regtest/k1/x",
+            ),
+            (
+                CaptureError::SessionIncomplete {
+                    failed: 1,
+                    total: 2,
+                },
+                "1 of 2 vector(s) failed to capture; nothing was written for those rows. See \
+                 the session table above for each failure",
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 12, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
+        }
+
+        // A wrapper's message names only the step; the row carries the rest.
+        let refused = CaptureError::Validation(ValidateError::SignalNotOnChain {
+            vector: vector(),
+            txid: "ab".to_string(),
+        });
+        let row = error_line(&refused);
+        assert!(
+            row.starts_with("the recording was refused | caused by: "),
+            "{row}"
+        );
+        // The update parser's reason reaches the row as the last cause.
+        let unparsable = CaptureError::Validation(
+            update_hashes("regtest/k1/x", &json!({ "updates": [{ "patch": [] }] }))
+                .expect_err("not a signed update"),
+        );
+        let row = error_line(&unparsable);
+        assert!(
+            row.starts_with(
+                "the recording was refused | caused by: regtest/k1/x: updates[0] does not \
+                 parse as a signed update | caused by: "
+            ),
+            "{row}"
+        );
+        assert!(row.contains("sourceHash"), "{row}");
     }
 
     #[test]
