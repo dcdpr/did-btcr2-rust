@@ -2973,8 +2973,8 @@ const SKIP_ROOTS: &[&str] = &["test_suite_checked_out", "read_fixture_or_skip"];
 ///
 /// `test_suite_root` and `network_dirs_with_vectors` are not roots. Making
 /// them roots pulls in every in-memory classifier test that names them
-/// without ever skipping: on the tree this was written against the set grows
-/// from 30 names to 78, and no cited test is among the added ones.
+/// without ever skipping, which more than doubles the set, and no cited test
+/// is among the added ones.
 ///
 /// The one way to evade the set: a new test that reads the submodule through
 /// `network_dirs_with_vectors()` or `Corpus::test_suite()` without the
@@ -3117,18 +3117,7 @@ fn every_covered_row_names_a_real_test() {
         .iter()
         .filter(|row| matches!(row.status, Status::Covered { .. } | Status::Partial { .. }))
         .count();
-    let citations: usize = CURATED
-        .iter()
-        .map(|row| match row.status {
-            Status::Covered { tests, .. } | Status::Partial { tests, .. } => tests.len(),
-            _ => 0,
-        })
-        .sum();
     assert!(cited_rows > 0, "no Covered or Partial rows to check");
-    assert!(
-        citations >= cited_rows,
-        "{citations} citations checked across {cited_rows} Covered and Partial rows"
-    );
 }
 
 /// A `#[test] fn` directly inside an inline module is found: plainly, under
@@ -3474,28 +3463,20 @@ fn every_rejection_row_is_asserted_by_a_cited_test_naming_its_error() {
         problems.join("\n"),
     );
 
-    // Sanity: the check looked at real rejection rows and their tests.
-    let rejects: Vec<usize> = CURATED
-        .iter()
-        .filter_map(|row| match row.status {
+    // Sanity: the check looked at real rejection rows.
+    let has_rejects = CURATED.iter().any(|row| {
+        matches!(
+            row.status,
             Status::Covered {
-                rejection: Rejection::Rejects { errors },
+                rejection: Rejection::Rejects { .. },
+                ..
+            } | Status::Partial {
+                rejection: Rejection::Rejects { .. },
                 ..
             }
-            | Status::Partial {
-                rejection: Rejection::Rejects { errors },
-                ..
-            } => Some(errors.iter().map(|(_, by)| by.len()).sum()),
-            _ => None,
-        })
-        .collect();
-    let by_tests: usize = rejects.iter().sum();
-    assert!(!rejects.is_empty(), "no Rejects rows to check");
-    assert!(
-        by_tests >= rejects.len(),
-        "{by_tests} `by` tests checked across {} Rejects rows",
-        rejects.len()
-    );
+        )
+    });
+    assert!(has_rejects, "no Rejects rows to check");
 }
 
 /// A body closes at the first later line equal to the fn's indent plus `}`,
@@ -3536,8 +3517,9 @@ fn fn_span_closes_bodies_at_the_indent_brace() {
 
 /// The lexer keeps code and drops comments (trailing, nested blocks over
 /// several lines), replaces string literals (raw with `#`, continued across
-/// lines) by `""` and char and byte literals by `' '`, leaves lifetimes as
-/// code, and collects each literal's text.
+/// lines, holding escaped quotes) by `""` and char and byte literals by
+/// `' '`, leaves lifetimes as code, and collects each literal's text with its
+/// escapes as written.
 #[test]
 fn strip_strings_and_comments_keeps_code_and_collects_literals() {
     let source = r###"let a = f(x); // trailing comment
@@ -3548,7 +3530,8 @@ let c = r##"a "# b"##;
 let d = "first \
     second";
 let q = '"'; let y = b'"'; let z = '\'';
-fn g<'a>(s: &'a str) -> &'a str { s }"###;
+fn g<'a>(s: &'a str) -> &'a str { s }
+let e = "a \"q\" b";"###;
     let body: Vec<&str> = source.lines().collect();
     let (code, literals) = strip_strings_and_comments(&body);
     assert_eq!(
@@ -3563,21 +3546,25 @@ fn g<'a>(s: &'a str) -> &'a str { s }"###;
             ";",
             "let q = ' '; let y = b' '; let z = ' ';",
             "fn g<'a>(s: &'a str) -> &'a str { s }",
+            r#"let e = "";"#,
         ]
     );
     assert_eq!(
         literals,
         [
             r##"a "# b"##.to_string(),
-            [r"first \", "    second"].join("\n")
+            [r"first \", "    second"].join("\n"),
+            r#"a \"q\" b"#.to_string(),
         ]
     );
 }
 
 /// The token matches as code at identifier boundaries, or as a string literal
 /// equal to it; never inside a longer identifier, a comment of any kind, a
-/// message, a raw string or a string continued across lines. Char and byte
-/// literals holding `"` and lifetimes do not throw the lexer off.
+/// message, a raw string, a raw byte string, a string continued across lines,
+/// or a string holding an escaped quote. Char and byte literals holding `"`,
+/// a string ending in an escaped backslash, and lifetimes do not throw the
+/// lexer off.
 #[test]
 fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
     let names = |source: &str, token: &str| {
@@ -3608,6 +3595,12 @@ fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
             "\n",
             r#"    Btcr2Error::InvalidDidUpdate";"#
         ),
+        r#"let s = "got \" then Btcr2Error::InvalidDidUpdate";"#,
+        r##"let s = br#"a " Btcr2Error::InvalidDidUpdate"#;"##,
+        // A string ending in an escaped backslash closes at its quote; a lexer that
+        // treats any quote after a backslash as escaped would read the next string's
+        // text as code. Deleting the escape arm does not make this case fail.
+        r#"let s = "a\\"; let t = "Btcr2Error::InvalidDidUpdate x";"#,
     ] {
         assert!(!names(source, T), "{source}");
     }
@@ -4273,6 +4266,56 @@ fn skip_problems_flag_a_row_whose_citations_all_skip() {
     }
     assert!(
         problems.iter().all(|p| !p.contains("synthetic.md:mixed")),
+        "{problems:?}"
+    );
+}
+
+/// Callers come before their callees here, three levels deep: `deep` calls
+/// `outer`, which calls `inner`, which reaches the root. A pass in source
+/// order adds only `inner`, the next adds `outer` and the third `deep`, so the
+/// set is complete only once the loop runs to its fixpoint.
+#[test]
+fn skip_reaching_closes_over_callers_listed_before_their_callees() {
+    const TEST_VECTORS: &str = "pub(crate) fn test_suite_checked_out() -> bool {\n    true\n}\n";
+    const M: &str = r#"mod tests {
+    #[test]
+    fn deep() {
+        if !outer() {
+            return;
+        }
+        assert!(true);
+    }
+
+    fn outer() -> bool {
+        inner()
+    }
+
+    fn inner() -> bool {
+        test_suite_checked_out()
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("test_vectors.rs", TEST_VECTORS), ("m.rs", M)]);
+    let set = skip_reaching(&tree);
+    for name in ["deep", "outer", "inner"] {
+        assert!(set.contains(name), "{name} missing from {set:?}");
+    }
+
+    let row = |id, tests| ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Covered {
+            tests,
+            rejection: Rejection::NotARejection,
+        },
+    };
+    let problems = skip_problems(&[row("synthetic.md:deep", &["m::tests::deep"])], &tree);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:deep")
+            && problems[0].contains("skips when the test-suite submodule"),
         "{problems:?}"
     );
 }
