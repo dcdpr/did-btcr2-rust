@@ -305,6 +305,10 @@ pub(crate) trait DocumentMode:
     /// parse as a did:btcr2 DID; a failure is a member error of the document
     /// (`JsonError::DidMember`), never the `INVALID_DID` of the DID itself.
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError>;
+
+    /// A service `id` as the document declares it, with the form it is
+    /// compared in.
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId;
 }
 
 impl DocumentMode for crate::identifier::Did {
@@ -315,6 +319,13 @@ impl DocumentMode for crate::identifier::Did {
 
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
         s.parse::<Did>().map_err(json_tools::JsonError::DidMember)
+    }
+
+    /// did:btcr2 resolves a relative DID URL against the document's `id`
+    /// before comparing it, so the compared form is resolved here, once.
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
+        let resolved = absolutize_did_url(&declared, self);
+        crate::beacon::ServiceId::new(declared, resolved)
     }
 }
 
@@ -327,6 +338,14 @@ impl DocumentMode for String {
     /// An intermediate document's `id` is a placeholder, kept as text.
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
         Ok(s.to_owned())
+    }
+
+    /// An intermediate document's `id` is a placeholder, not a DID, so there
+    /// is nothing to resolve against. Its beacons are never handed out: the
+    /// initial document is parsed again after the placeholder is replaced,
+    /// and its ids are resolved then.
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
+        crate::beacon::ServiceId::new(declared.clone(), declared)
     }
 }
 
@@ -511,12 +530,12 @@ where
                     // any other beacon error is a real parse fault — propagate.
                     Err(e) => return Err(JsonError::from(e).into()),
                 };
-                let id = string_from_object(service, "id")?.to_string();
+                let declared = string_from_object(service, "id")?.to_string();
                 let descriptor =
                     Address::from_bip21(string_from_object(service, "serviceEndpoint")?, network)
                         .map_err(JsonError::from)?;
 
-                service_vec.push(Beacon::new(id, ty, descriptor));
+                service_vec.push(Beacon::new(id.service_id(declared), ty, descriptor));
             }
         }
 
@@ -1621,6 +1640,27 @@ impl Document {
     pub fn beacons(&self) -> impl Iterator<Item = &Beacon> {
         self.fields.service.iter()
     }
+
+    /// The beacon services whose `id` is `id`, a service id as a person would
+    /// type it.
+    ///
+    /// `id` is resolved against this document's DID (RFC 3986 §5.2 with the
+    /// DID as the base, as did:btcr2 requires before comparing a relative DID
+    /// URL) and compared with each beacon's resolved id, so `#initialP2WPKH`
+    /// and `<did>#initialP2WPKH` name the same service. The comparison is
+    /// otherwise exact: a bare `initialP2WPKH` is the relative path
+    /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document may
+    /// declare one id twice; every match is yielded, so a caller can refuse the
+    /// ambiguity instead of taking the first. A caller holding a
+    /// [`ServiceId`](crate::beacon::ServiceId) compares it with `==` instead. No
+    /// I/O is performed.
+    pub fn beacons_with_id<'d>(&'d self, id: &str) -> impl Iterator<Item = &'d Beacon> + use<'d> {
+        let wanted = absolutize_did_url(id, &self.fields.id);
+        self.fields
+            .service
+            .iter()
+            .filter(move |beacon| beacon.id().resolved() == wanted)
+    }
 }
 
 impl From<InitialDocument> for Document {
@@ -2353,9 +2393,17 @@ fn generate_beacons(
 
     // TODO: Allow overriding the default minimum confirmations required in `ResolutionOptions`?
     Ok(vec![
-        Beacon::new(p2pkh_id, BeaconType::Singleton, p2pkh_beacon),
-        Beacon::new(p2wpkh_id, BeaconType::Singleton, p2wpkh_beacon),
-        Beacon::new(p2tr_id, BeaconType::Singleton, p2tr_beacon),
+        Beacon::new(
+            did.service_id(p2pkh_id),
+            BeaconType::Singleton,
+            p2pkh_beacon,
+        ),
+        Beacon::new(
+            did.service_id(p2wpkh_id),
+            BeaconType::Singleton,
+            p2wpkh_beacon,
+        ),
+        Beacon::new(did.service_id(p2tr_id), BeaconType::Singleton, p2tr_beacon),
     ])
 }
 
@@ -4622,12 +4670,17 @@ mod tests {
 
         let suffixes = ["initialP2PKH", "initialP2WPKH", "initialP2TR"];
         for (beacon, suffix) in beacons.iter().zip(suffixes) {
-            assert!(!beacon.id().is_empty(), "beacon id must be non-empty");
             assert!(
-                beacon.id().ends_with(suffix),
+                !beacon.id().as_str().is_empty(),
+                "beacon id must be non-empty"
+            );
+            assert!(
+                beacon.id().as_str().ends_with(suffix),
                 "beacon id {:?} must end with {suffix}",
                 beacon.id()
             );
+            // Generated ids are absolute, so both forms are the same text.
+            assert_eq!(beacon.id().as_str(), beacon.id().to_string());
             assert_eq!(
                 beacon.beacon_type(),
                 BeaconType::Singleton,
@@ -4651,6 +4704,124 @@ mod tests {
                 "beacon address must be valid for the DID's network: {addr_str}"
             );
         }
+    }
+
+    /// The generated key-based Mutinynet document of the key `[byte; 32]`,
+    /// with a `SingletonBeacon` service appended for each id in `extra` (on
+    /// the document's own P2WPKH address), parsed again.
+    fn generated_document_with_services(byte: u8, extra: &[&str]) -> (Did, Document) {
+        let secp = Secp256k1::new();
+        let secret_key = SecretKey::try_from([byte; 32]).expect("a valid secp256k1 secret key");
+        let public_key = secret_key.as_inner().public_key(&secp);
+        let did: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Mutinynet,
+            IdType::from(public_key),
+        )
+        .expect("mutinynet is a valid network")
+        .try_into()
+        .expect("default version + mutinynet + key id type encode to a valid did");
+        let initial = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("key-based DID deterministically generates its initial document");
+        let mut json = Document::from(initial).json_data;
+        let endpoint = json["service"][1]["serviceEndpoint"].clone();
+        let services = json["service"].as_array_mut().expect("service is an array");
+        for id in extra {
+            services.push(serde_json::json!({
+                "id": id, "type": "SingletonBeacon", "serviceEndpoint": endpoint
+            }));
+        }
+        let document =
+            Document::from_json_value(json).expect("the extended document is conformant");
+        (did, document)
+    }
+
+    /// The one beacon of `document` whose declared id is `declared`.
+    fn beacon_declared<'d>(document: &'d Document, declared: &str) -> &'d crate::beacon::Beacon {
+        let mut found = document.beacons().filter(|b| b.id().as_str() == declared);
+        let beacon = found.next().expect("the document declares the id");
+        assert!(
+            found.next().is_none(),
+            "the document declares {declared} once"
+        );
+        beacon
+    }
+
+    /// A `ServiceId` is compared, hashed and printed in the form resolved
+    /// against the DID of the document that declared it, and written back in
+    /// the form the document declared: `#rel` from one DID's document is not
+    /// `#rel` from another's, and `#dup` and `<did>#dup` in one document name
+    /// the same service.
+    #[test]
+    fn service_ids_compare_their_resolved_form() {
+        use std::collections::HashSet;
+
+        let (did, document) = generated_document_with_services(7, &["#rel"]);
+        let rel = beacon_declared(&document, "#rel");
+        assert_eq!(rel.id().as_str(), "#rel");
+        assert_eq!(rel.id().to_string(), format!("{}#rel", did.encode()));
+        assert_eq!(
+            rel.clone().into_json()["id"],
+            "#rel",
+            "the document is written back with the declared id"
+        );
+
+        let (did2, document2) = generated_document_with_services(8, &["#rel"]);
+        assert_ne!(did.encode(), did2.encode(), "two keys, two DIDs");
+        let rel2 = beacon_declared(&document2, "#rel");
+        assert_eq!(rel.id().as_str(), rel2.id().as_str());
+        assert_ne!(
+            rel.id(),
+            rel2.id(),
+            "#rel of another DID's document is another service"
+        );
+        let distinct: HashSet<&crate::beacon::ServiceId> =
+            [rel.id(), rel2.id()].into_iter().collect();
+        assert_eq!(distinct.len(), 2);
+
+        let full = format!("{}#dup", did.encode());
+        let (_, with_both) = generated_document_with_services(7, &["#dup", &full]);
+        let relative = beacon_declared(&with_both, "#dup");
+        let absolute = beacon_declared(&with_both, &full);
+        assert_ne!(relative.id().as_str(), absolute.id().as_str());
+        assert_eq!(relative.id(), absolute.id());
+        let same: HashSet<&crate::beacon::ServiceId> =
+            [relative.id(), absolute.id()].into_iter().collect();
+        assert_eq!(same.len(), 1, "equal ids hash alike");
+    }
+
+    /// `Document::beacons_with_id` resolves the requested id against the
+    /// document's DID before comparing, matches exactly otherwise, and yields
+    /// every service declaring the id.
+    #[test]
+    fn beacons_with_id_resolves_the_request_against_the_document_did() {
+        let (did, document) = generated_document_with_services(7, &["#rel", "#dup", "#dup"]);
+        let (did2, _) = generated_document_with_services(8, &[]);
+        let ids = |requested: &str| -> Vec<String> {
+            document
+                .beacons_with_id(requested)
+                .map(|b| b.id().as_str().to_owned())
+                .collect()
+        };
+
+        let p2wpkh = format!("{}#initialP2WPKH", did.encode());
+        assert_eq!(ids("#initialP2WPKH"), [p2wpkh.as_str()]);
+        assert_eq!(ids(&p2wpkh), [p2wpkh.as_str()]);
+        assert_eq!(ids("#rel"), ["#rel"]);
+        assert_eq!(ids(&format!("{}#rel", did.encode())), ["#rel"]);
+
+        for nothing in [
+            "initialP2WPKH".to_owned(),
+            "#initialp2wpkh".to_owned(),
+            format!("{}#initialP2WPKH", did2.encode()),
+        ] {
+            assert!(
+                ids(&nothing).is_empty(),
+                "{nothing} names no service of the document"
+            );
+        }
+
+        assert_eq!(document.beacons_with_id("#dup").count(), 2);
     }
 
     // ──────────────────────────────────────────────────────────────────────
