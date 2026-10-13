@@ -1041,6 +1041,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::missing_or_null_context_is_rejected",
                 "document::tests::missing_top_level_id_is_rejected",
+                "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
             ],
             missing: "`@context` membership: the parse requires `@context` but does not check that it \
                  holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet \
