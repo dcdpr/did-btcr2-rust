@@ -489,6 +489,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   a conformant DID document prints `Code: INVALID_DID_DOCUMENT` (it printed no
   code); `--change` on a DID whose network has no Bitcoin network is refused as
   `--change cannot be checked: ...` with no code (it printed `INVALID_DID`).
+- `did-btcr2-cli`: every error prints a one-line message with no trailing
+  period on its `Error:` line: a DID that does not parse or names another
+  method prints `invalid or unsupported DID`, and the argument, client, key and
+  JSON failures print `invalid command-line arguments`, `the operation failed`,
+  `the secret key could not be loaded` and `JSON (de)serialization failed`
+  (they printed a capitalized description ending in a period). The refusal to
+  announce while the `--sidecar` input holds an unprocessed update is one
+  sentence and no longer cites the specification file.
+  `did-btcr2-resolver-http`: an argument error prints `invalid command-line
+  arguments`.
 
 ### Deprecated
 

@@ -145,21 +145,27 @@ struct Args {
 #[derive(Debug, Error)]
 enum CliRunError {
     /// Argument parsing error.
+    #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
 
     /// Invalid DID identifier: `INVALID_DID`, or `METHOD_NOT_SUPPORTED` for
     /// another method. Built explicitly where a DID is parsed, with no
     /// `From`, so no other core error can be reported as a DID parse.
+    /// Its message is fixed; the spec error is the source.
+    #[error("invalid or unsupported DID")]
     DidParse(#[source] did_btcr2::error::Btcr2Error),
 
     /// An error from the `did-btcr2-client` facade (resolve/update/deactivate:
     /// transport, funding, broadcast, or a core composition error).
+    #[error("the operation failed")]
     Client(#[from] did_btcr2_client::Error),
 
     /// Secret-key loading error (file/stdin/env, hex decode, key validity).
+    #[error("the secret key could not be loaded")]
     Key(#[from] keyload::KeyError),
 
     /// JSON (de)serialization error (patch or intermediate document parse, or output build).
+    #[error("JSON (de)serialization failed")]
     Json(#[from] serde_json::Error),
 
     /// The `--patch` file repeats a member name inside an object, so its text
@@ -221,7 +227,7 @@ enum CliRunError {
     /// the sidecar is not a way out: if its signal confirms later, the same
     /// failure follows.
     #[error(
-        "the sidecar holds an update for targetVersionId {announced} (update hash {update_hash}), but a fresh resolution returns versionId {resolved}: that update's announcement is not processed yet. Wait until its beacon signal has {min_conf} confirmations, then run this command again (did-btcr2 update.md:63). A sidecar for another DID also trips this check."
+        "the sidecar holds an update for targetVersionId {announced} (update hash {update_hash}), but a fresh resolution returns versionId {resolved}: that update's announcement is not processed yet; wait until its beacon signal has {min_conf} confirmations, then run this command again; a sidecar for another DID also trips this check"
     )]
     UnprocessedAnnouncement {
         /// The `versionId` the fresh resolution returned.
@@ -3186,7 +3192,10 @@ mod tests {
             .expect_err("a malformed DID is refused");
         assert!(matches!(err, CliRunError::DidParse(_)), "got {err:?}");
         let printed = render_error(&err);
-        assert!(printed.starts_with("Error: "), "{printed}");
+        assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
         assert_eq!(
             printed.lines().last(),
             Some("  Code: INVALID_DID"),
@@ -3200,6 +3209,10 @@ mod tests {
         );
         let printed = render_error(&other_method);
         assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
+        assert!(
             printed.ends_with("\n  Code: METHOD_NOT_SUPPORTED\n"),
             "{printed}"
         );
@@ -3210,6 +3223,10 @@ mod tests {
                 .expect_err("not bech32"),
         );
         let printed = render_error(&malformed);
+        assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
@@ -3305,6 +3322,137 @@ mod tests {
             assert_eq!(
                 caused_by_lines(&printed),
                 err.sources().skip(1).count(),
+                "{printed}"
+            );
+        }
+    }
+
+    /// Every CLI error prints a one-line message of its own: a variant without
+    /// an explicit message would print its doc comment, so a maintainer note
+    /// edited there would become user-facing output. The exhaustive `match`
+    /// makes a new variant fail to compile until it has a sample here.
+    #[test]
+    fn every_cli_error_message_is_one_plain_line() {
+        fn variant_name(e: &CliRunError) -> &'static str {
+            match e {
+                CliRunError::Cli(_) => "Cli",
+                CliRunError::DidParse(_) => "DidParse",
+                CliRunError::Client(_) => "Client",
+                CliRunError::Key(_) => "Key",
+                CliRunError::Json(_) => "Json",
+                CliRunError::PatchRepeatsMember { .. } => "PatchRepeatsMember",
+                CliRunError::Io(_) => "Io",
+                CliRunError::StdoutClosed(_) => "StdoutClosed",
+                CliRunError::StdinConflict => "StdinConflict",
+                CliRunError::CreateKeySourceConflict => "CreateKeySourceConflict",
+                CliRunError::PatchRefused(_) => "PatchRefused",
+                CliRunError::ChangeWithoutBitcoinNetwork(_) => "ChangeWithoutBitcoinNetwork",
+                CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
+            }
+        }
+
+        let hash = "ab".repeat(32);
+        let announcement = format!(
+            "the sidecar holds an update for targetVersionId 2 (update hash {hash}), but a fresh \
+             resolution returns versionId 1: that update's announcement is not processed yet; \
+             wait until its beacon signal has 6 confirmations, then run this command again; a \
+             sidecar for another DID also trips this check"
+        );
+        let samples: Vec<(CliRunError, &str)> = vec![
+            (
+                CliRunError::Cli(
+                    Args::parse(args_from_strings(&[
+                        "resolve",
+                        "--min-conf",
+                        "six",
+                        SAMPLE_DID,
+                    ]))
+                    .expect_err("`six` is not a minConf"),
+                ),
+                "invalid command-line arguments",
+            ),
+            (
+                CliRunError::DidParse(did_btcr2::error::Btcr2Error::invalid_did("x")),
+                "invalid or unsupported DID",
+            ),
+            (
+                CliRunError::Client(did_btcr2_client::Error::UnknownNetwork("bogus".to_string())),
+                "the operation failed",
+            ),
+            (
+                CliRunError::Key(keyload::KeyError::Io(std::io::Error::other("gone"))),
+                "the secret key could not be loaded",
+            ),
+            (
+                CliRunError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "JSON (de)serialization failed",
+            ),
+            (
+                CliRunError::PatchRepeatsMember {
+                    pointer: "/0/value/a".to_string(),
+                },
+                "--patch repeats the member name at `/0/value/a`",
+            ),
+            (CliRunError::Io(std::io::Error::other("gone")), "I/O error"),
+            (
+                CliRunError::StdoutClosed(std::io::Error::other("closed")),
+                "stdout write failed: closed",
+            ),
+            (
+                CliRunError::StdinConflict,
+                "--key-stdin cannot be combined with an interactive confirm prompt; pass --yes \
+                 or use --key-file",
+            ),
+            (
+                CliRunError::CreateKeySourceConflict,
+                "use either --generate or a key source (--key-file/--key-stdin/DIDBTCR2_KEY), \
+                 not both",
+            ),
+            (
+                CliRunError::PatchRefused(
+                    did_btcr2::Update::check_patch_operations(&serde_json::json!([1]))
+                        .expect_err("not an object"),
+                ),
+                "--patch is not an RFC 6902 JSON Patch: the update's JSON Patch operation at \
+                 index 0 is not a JSON object",
+            ),
+            (
+                CliRunError::ChangeWithoutBitcoinNetwork(did_btcr2::identifier::Network::Custom(
+                    12,
+                )),
+                "--change cannot be checked: the DID's network Custom(12) has no Bitcoin network",
+            ),
+            (
+                CliRunError::UnprocessedAnnouncement {
+                    resolved: 1,
+                    announced: 2,
+                    update_hash: hash.clone(),
+                    min_conf: 6,
+                },
+                &announcement,
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(err, _)| variant_name(err)).collect();
+        assert_eq!(names.len(), 13, "one sample per variant: {names:?}");
+
+        for (err, expected) in &samples {
+            let message = err.to_string();
+            assert_eq!(&message, expected, "{err:?}");
+            assert!(!message.contains('\n'), "{message}");
+            let mut c = message.chars();
+            assert!(
+                !matches!((c.next(), c.next()), (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()),
+                "sentence case: {message}"
+            );
+            assert!(!message.ends_with('.'), "{message}");
+            let printed = render_error(err);
+            assert_eq!(
+                printed.lines().next(),
+                Some(format!("Error: {expected}").as_str()),
                 "{printed}"
             );
         }
@@ -4666,10 +4814,10 @@ mod tests {
 
     /// Asserts `err` is the refusal for U1 (`targetVersionId` 2 over a fresh
     /// resolution at version 1, at `min_conf` confirmations), that its text
-    /// names both versions, U1's hash, the confirmations to wait for,
-    /// update.md:63 and the other cause of the same refusal (a sidecar for
-    /// another DID), gives no advice to remove the update, and prints no
-    /// `Code:` line.
+    /// names both versions, U1's hash, the confirmations to wait for and the
+    /// other cause of the same refusal (a sidecar for another DID), cites no
+    /// specification file, ends without a period, gives no advice to remove
+    /// the update, and prints no `Code:` line.
     fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
         match err {
             CliRunError::UnprocessedAnnouncement {
@@ -4686,12 +4834,13 @@ mod tests {
             u1_hash,
             "versionId 1",
             &format!("{min_conf} confirmations"),
-            "update.md:63",
-            "Wait until",
-            "A sidecar for another DID also trips this check.",
+            "wait until",
+            "a sidecar for another DID also trips this check",
         ] {
             assert!(msg.contains(needle), "{needle:?} is missing from: {msg}");
         }
+        assert!(!msg.ends_with('.'), "{msg}");
+        assert!(!msg.contains("update.md"), "{msg}");
         assert!(
             !msg.to_lowercase().contains("remov"),
             "the refusal gives no advice to remove the update: {msg}"
