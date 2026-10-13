@@ -123,7 +123,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: `Btcr2Error::code`, `detail`, `with_source`, `problem_details`
   and `driver_error`, and one constructor per code (`invalid_did`,
   `invalid_options`, ... `invalid_signal_data`; `missing_update_data` takes
-  the update hash).
+  the update hash and `method_not_supported` the method name).
 - `did-btcr2`: `resolver::DriverError`, the driver preconditions
   (`MissingBlockMediantime`, `MissingChainTip`, `UnrequestedBeaconHistory`,
   `MissingPrevout`). Each is reported as the source of an `INTERNAL_ERROR`
@@ -421,6 +421,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `json::first_repeats` still return `serde_json::Error`: they are serde
   adapters, and each caller decides how to report the failure (the HTTP
   binding answers `INVALID_OPTIONS` without echoing the body's text).
+- `did-btcr2`: the `METHOD_NOT_SUPPORTED` detail is the sentence
+  ``DID method `<method>` is not supported`` (it was the bare method name), so
+  it reads on its own in a cause chain and in the problem-details `detail`;
+  `Btcr2Error::method_not_supported` takes the method name.
 - **Breaking:** `did-btcr2`: `Document::to_json_string` returns `String`;
   serializing a JSON value cannot fail.
 - **Breaking:** `did-btcr2`: `Sha256Hash: TryFrom<Vec<u8>>` fails with

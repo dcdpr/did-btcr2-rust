@@ -418,9 +418,13 @@ impl Btcr2Error {
         Self::new(ErrorCode::NotFound, detail)
     }
 
-    /// A `METHOD_NOT_SUPPORTED` error; the detail is the method name found.
-    pub fn method_not_supported(detail: impl Into<String>) -> Self {
-        Self::new(ErrorCode::MethodNotSupported, detail)
+    /// A `METHOD_NOT_SUPPORTED` error for a DID whose method is `method`;
+    /// the detail is ``DID method `<method>` is not supported``.
+    pub fn method_not_supported(method: &str) -> Self {
+        Self::new(
+            ErrorCode::MethodNotSupported,
+            format!("DID method `{method}` is not supported"),
+        )
     }
 
     /// A `FEATURE_NOT_SUPPORTED` error with the given detail.
@@ -545,8 +549,9 @@ impl From<crate::resolver::DriverError> for Btcr2Error {
 }
 
 /// Classify a DID-identifier parse or encode failure: an unsupported method
-/// is `METHOD_NOT_SUPPORTED` with the method name as its detail and no
-/// source (the method name is the whole cause); everything else (a malformed
+/// is `METHOD_NOT_SUPPORTED` whose detail is the sentence
+/// ``DID method `<name>` is not supported``, with no source (the sentence is
+/// the whole cause); everything else (a malformed
 /// DID, a DID URL where a DID is required, a bad Bech32m payload, an
 /// out-of-range network) is `INVALID_DID`, with the parser's failure as its
 /// source, so the wire detail names the cause after the own detail.
@@ -554,7 +559,7 @@ impl From<crate::identifier::Error> for Btcr2Error {
     fn from(err: crate::identifier::Error) -> Self {
         match err {
             crate::identifier::Error::MethodNotSupported(method) => {
-                Self::method_not_supported(method)
+                Self::method_not_supported(&method)
             }
             other => Self::invalid_did("the DID is malformed").with_source(other),
         }
@@ -593,10 +598,10 @@ mod tests {
 
     /// The constructor of every code that takes a detail string, with the
     /// code it builds and that code's wire `type` URI and `title`, as
-    /// literals. `MISSING_UPDATE_DATA` takes a hash and is checked on its
-    /// own.
+    /// literals. `MISSING_UPDATE_DATA` takes a hash and `METHOD_NOT_SUPPORTED`
+    /// the method name; both are checked on their own.
     type Constructor = fn(String) -> Btcr2Error;
-    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 19] = [
+    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 18] = [
         (
             Btcr2Error::invalid_did,
             ErrorCode::InvalidDid,
@@ -626,12 +631,6 @@ mod tests {
             ErrorCode::NotFound,
             "https://www.w3.org/ns/did#NOT_FOUND",
             "The DID document was not found",
-        ),
-        (
-            Btcr2Error::method_not_supported,
-            ErrorCode::MethodNotSupported,
-            "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED",
-            "The DID method is not supported",
         ),
         (
             Btcr2Error::feature_not_supported,
@@ -713,13 +712,14 @@ mod tests {
         ),
     ];
 
-    /// One error of every code, each with the detail `x` (or the all-zero
-    /// hash for a missing update).
+    /// One error of every code, each with the detail `x` (the method `x` for
+    /// an unsupported method, the all-zero hash for a missing update).
     fn one_of_every_code() -> Vec<Btcr2Error> {
         let mut all: Vec<Btcr2Error> = CONSTRUCTORS
             .iter()
             .map(|(construct, ..)| construct("x".to_string()))
             .collect();
+        all.push(Btcr2Error::method_not_supported("x"));
         all.push(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
         all
     }
@@ -756,7 +756,20 @@ mod tests {
             })
         );
 
+        let err = Btcr2Error::method_not_supported("d");
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported);
+        assert!(std::error::Error::source(&err).is_none(), "{err:?}");
+        assert_eq!(
+            err.problem_details(),
+            json!({
+                "type": "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED",
+                "title": "The DID method is not supported",
+                "detail": "DID method `d` is not supported",
+            })
+        );
+
         let mut covered: Vec<ErrorCode> = CONSTRUCTORS.iter().map(|(_, code, ..)| *code).collect();
+        covered.push(ErrorCode::MethodNotSupported);
         covered.push(ErrorCode::MissingUpdateData);
         for code in ErrorCode::ALL {
             assert_eq!(
@@ -903,21 +916,20 @@ mod tests {
     }
 
     /// `METHOD_NOT_SUPPORTED`: the standard type, a fixed `title`, and the
-    /// method name as `detail` and as `Display`.
+    /// sentence naming the method as `detail` and as `Display`.
     #[test]
     fn method_not_supported_problem_details_shape() {
         let err = Btcr2Error::method_not_supported("example");
         let d = err.problem_details();
         assert_eq!(d["type"], "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED");
         assert_eq!(d["title"], "The DID method is not supported");
-        assert_eq!(d["detail"], "example");
-        assert_eq!(err.to_string(), "example");
+        assert_eq!(d["detail"], "DID method `example` is not supported");
+        assert_eq!(err.to_string(), "DID method `example` is not supported");
     }
 
     /// The identifier parser's failures fold into the resolution vocabulary:
-    /// an unsupported method keeps its name as the `METHOD_NOT_SUPPORTED`
-    /// detail and has no source (the wire detail is the bare method name);
-    /// every other failure (malformed syntax, a DID URL where a DID is
+    /// an unsupported method is `METHOD_NOT_SUPPORTED` whose detail is the
+    /// sentence naming it, with no source; every other failure (malformed syntax, a DID URL where a DID is
     /// required, a payload-level failure) is `INVALID_DID` with its own
     /// detail and the parser's failure as source, rendered after it on the
     /// wire and never in `Display`.
@@ -928,9 +940,12 @@ mod tests {
 
         let err = Btcr2Error::from(IdError::MethodNotSupported("btc1".into()));
         assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
-        assert_eq!(err.detail(), "btc1");
-        assert!(err.source().is_none(), "the method name is the whole cause");
-        assert_eq!(err.problem_details()["detail"], "btc1");
+        assert_eq!(err.detail(), "DID method `btc1` is not supported");
+        assert!(err.source().is_none(), "the sentence is the whole cause");
+        assert_eq!(
+            err.problem_details()["detail"],
+            "DID method `btc1` is not supported"
+        );
 
         let err = Btcr2Error::from(IdError::InvalidDidFormat("x".into()));
         assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
@@ -982,7 +997,7 @@ mod tests {
             .parse::<Did>()
             .expect_err("another method is not resolved here");
         assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
-        assert_eq!(err.detail(), "unsupported");
+        assert_eq!(err.detail(), "DID method `unsupported` is not supported");
     }
 
     /// Pins the wire `type` of the three method errors in the spec error
