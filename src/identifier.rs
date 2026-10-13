@@ -1684,7 +1684,6 @@ mod sha256_hash_serde_tests {
         let expected = "-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_8";
         let json = serde_json::to_string(&hash).unwrap();
         assert_eq!(json, format!("\"{expected}\""));
-        assert!(!expected.contains(['+', '/', '=']));
         let parsed: Sha256Hash = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, hash);
     }
