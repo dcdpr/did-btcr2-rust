@@ -68,6 +68,24 @@ jobs:
           shared-key: build-test
       - run: cargo test --workspace --locked
 
+  test-arbitrary-precision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BTCR2_REQUIRE_TEST_SUITE: "1"
+      DIDBTCR2_EXPECT_ARBITRARY_PRECISION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: rustup toolchain install
+      # Its own cache: a different serde_json feature set would churn the build-test key.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # The serde_json feature a dependent such as ssi enables; the variable makes a build
+      # without it fail instead of passing on the default-build arms.
+      - run: cargo test -p did-btcr2 --locked -F serde_json/arbitrary_precision
+
   doc:
     runs-on: ubuntu-latest
     timeout-minutes: 30
