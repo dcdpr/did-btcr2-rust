@@ -41,6 +41,7 @@ use did_btcr2::identifier::{Did, Network};
 use did_btcr2::key::PublicKey;
 use did_btcr2::{AnnounceError, SignedBeaconTx, Update};
 use did_btcr2_client::{BtcTransport, Client, Fee, Patch, UreqTransport};
+use error_iter::ErrorIter as _;
 use esploda::bitcoin::Address;
 use onlyerror::Error;
 use serde::{Deserialize, Serialize};
@@ -1244,8 +1245,9 @@ impl<T: BtcTransport> MintSession<'_, T> {
                     eprintln!("  {name}: already recorded as {txid}, re-relaying it and waiting");
                     if let Err(error) = self.client.broadcast(&tx) {
                         eprintln!(
-                            "  {name}: re-relaying {txid} was refused ({error}); waiting for its \
-                             block anyway, since a node that already has it says exactly this"
+                            "  {name}: re-relaying {txid} was refused ({}); waiting for its \
+                             block anyway, since a node that already has it says exactly this",
+                            client_error_line(&error)
                         );
                     }
                 }
@@ -1631,6 +1633,20 @@ fn is_late_publishing(error: &did_btcr2_client::Error) -> bool {
     }
 }
 
+/// A client error on one operator line: a spec error as its code and its
+/// own detail, anything else as its message followed by each cause after
+/// `": "`, since a wrapper's message alone names only the layer that failed.
+fn client_error_line(error: &did_btcr2_client::Error) -> String {
+    if let Some(spec) = error.spec_error() {
+        return format!("{}: {}", spec.code().name(), spec.detail());
+    }
+    error
+        .sources()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
 /// Resolve the finished fork and require the late-publishing error.
 ///
 /// A scenario minted to carry an anomaly that then resolves cleanly is worse than
@@ -1648,7 +1664,10 @@ fn prove_late_publishing<T: BtcTransport>(
             version: result.document_metadata.version_id.get(),
         }),
         Err(error) if is_late_publishing(&error) => {
-            eprintln!("  the fork is on chain: resolving it raises {error}");
+            eprintln!(
+                "  the fork is on chain: resolving it raises {}",
+                client_error_line(&error)
+            );
             Ok(())
         }
         Err(source) => Err(MintError::AnomalyNotReached { source }),
@@ -4060,6 +4079,38 @@ mod tests {
             })
         )));
         assert!(!is_late_publishing(&did_btcr2_client::Error::NoBeacon));
+    }
+
+    #[test]
+    fn client_error_line_names_the_spec_error_or_every_cause() {
+        // A spec error prints as its code and its own detail, not as the
+        // client wrapper's fixed message.
+        assert_eq!(
+            client_error_line(&did_btcr2_client::Error::Btcr2(
+                Btcr2Error::late_publishing("found hash `aa`, expected `bb`")
+            )),
+            "LATE_PUBLISHING: found hash `aa`, expected `bb`"
+        );
+
+        // A refused relay is a transport error; its status and body are one
+        // level down from the wrapper's message.
+        assert_eq!(
+            client_error_line(&did_btcr2_client::Error::Transport(
+                TransportError::Status {
+                    status: 400,
+                    body: "txn-already-known".to_string(),
+                }
+            )),
+            "an Esplora request failed: HTTP 400: txn-already-known"
+        );
+
+        // An error with no cause prints as its own message alone.
+        let unknown = did_btcr2_client::Error::UnknownNetwork("bogus".to_string());
+        assert_eq!(client_error_line(&unknown), unknown.to_string());
+        assert_eq!(
+            client_error_line(&unknown),
+            "unknown network 'bogus'; expected testnet, testnet4, signet, mainnet, mutinynet, or regtest"
+        );
     }
 
     #[test]

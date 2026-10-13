@@ -48,6 +48,19 @@ pub enum ValidateError {
         detail: String,
     },
 
+    /// A minted scenario's sidecar holds an entry that does not parse as a
+    /// signed update; the parser's refusal is the source.
+    #[error("{vector}: updates[{index}] does not parse as a signed update")]
+    UnparsableUpdate {
+        /// The vector being captured.
+        vector: String,
+        /// Zero-based index of the entry in `updates`.
+        index: usize,
+        /// The update parser's refusal.
+        #[source]
+        source: did_btcr2::error::Btcr2Error,
+    },
+
     /// An announcement at a captured address confirmed above the set's
     /// `recordedTip`.
     #[error(
@@ -167,10 +180,12 @@ pub fn update_hashes(vector: &str, sidecar: &Value) -> Result<Vec<[u8; 32]>, Val
         .iter()
         .enumerate()
         .map(|(index, raw)| {
-            let update = Update::from_json_value(raw.clone()).map_err(|e| {
-                unusable(format!(
-                    "updates[{index}] does not parse as a signed update ({e})"
-                ))
+            let update = Update::from_json_value(raw.clone()).map_err(|source| {
+                ValidateError::UnparsableUpdate {
+                    vector: vector.to_string(),
+                    index,
+                    source,
+                }
             })?;
             Ok(*update.json_document_hash().as_bytes())
         })
@@ -786,13 +801,41 @@ mod tests {
             &sidecar(vec![json!({ "patch": [] })]),
         )
         .expect_err("an entry that is not a signed update must not hash");
-        assert!(matches!(error, ValidateError::UnusableSidecar { .. }));
+        let ValidateError::UnparsableUpdate {
+            index, ref source, ..
+        } = error
+        else {
+            panic!("expected UnparsableUpdate, got {error:?}");
+        };
+        assert_eq!(index, 0);
+        assert_eq!(source.code(), did_btcr2::error::ErrorCode::InvalidDidUpdate);
+
+        // The message names the entry only; the parser's reason is a cause, so
+        // a printer walking the chain shows it once.
         let message = error.to_string();
-        assert!(
-            message.contains("updates[0] does not parse as a signed update"),
-            "got: {message}"
+        assert_eq!(
+            message,
+            "regtest/k1/qgph7nre: updates[0] does not parse as a signed update"
         );
-        assert!(message.contains("regtest/k1/qgph7nre"), "got: {message}");
+        assert!(!message.contains("sourceHash"), "got: {message}");
+
+        let direct = std::error::Error::source(&error).expect("the parser's refusal is the source");
+        assert!(
+            direct
+                .downcast_ref::<did_btcr2::error::Btcr2Error>()
+                .is_some(),
+            "the direct source is the spec error, got {direct:?}"
+        );
+        let mut causes = Vec::new();
+        let mut next = Some(direct);
+        while let Some(cause) = next {
+            causes.push(cause.to_string());
+            next = cause.source();
+        }
+        assert!(
+            causes.iter().any(|cause| cause.contains("sourceHash")),
+            "the parser's reason is in the cause chain, got {causes:?}"
+        );
     }
 
     #[test]
