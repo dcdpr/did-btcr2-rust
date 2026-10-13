@@ -13,6 +13,7 @@ Run everything from the workspace root `did-btcr2-rust/`.
 
 ```bash
 BTCR2_REQUIRE_TEST_SUITE=1 cargo test --workspace --locked
+DIDBTCR2_EXPECT_ARBITRARY_PRECISION=1 cargo test -p did-btcr2 --locked -F serde_json/arbitrary_precision
 cargo test -p did-btcr2-resolver-http --test conformance --test post --test guard --test schema --test smoke --test fixtures
 cargo test -p did-btcr2 --lib op_vectors -- --nocapture     # prints the coverage ledger
 cargo test -p did-btcr2 --lib minted_chain -- --nocapture   # minted clean chain
@@ -25,8 +26,8 @@ cargo +1.88 check --workspace --locked                      # the declared rust-
 cargo deny --locked --workspace check                       # cargo-deny 0.20.2 or later
 ```
 
-The GitHub Actions workflow (`.github/workflows/ci.yml`) runs the first line
-and the last six as separate jobs, so one failure does not hide another.
+The GitHub Actions workflow (`.github/workflows/ci.yml`) runs the first two
+lines and the last six as separate jobs, so one failure does not hide another.
 cargo-deny's advisories check runs there only when `Cargo.lock`, a
 `Cargo.toml` or `deny.toml` differs from the comparison base: the target
 branch for a pull request, the previous commit for a push to `main`, and the
@@ -40,7 +41,13 @@ the root crate's dependency graph is checked. The workflows pin the cargo-deny
 version in `CARGO_DENY_VERSION`, once in `ci.yml` and once in `advisories.yml`.
 Dependabot does not track it, so bump it by hand in both files together.
 
-The HTTP binding's suite (`did-btcr2-resolver-http`, second line) runs offline
+The second line builds the core with serde_json's `arbitrary_precision`
+feature, which a dependent such as `ssi` enables. With
+`DIDBTCR2_EXPECT_ARBITRARY_PRECISION` set, `arbitrary_precision_is_on_when_expected`
+(`src/jcs.rs`) fails when the build lacks the feature, so the job cannot pass on
+the default-build arms of the tests that assert whichever behavior applies.
+
+The HTTP binding's suite (`did-btcr2-resolver-http`, third line) runs offline
 against a scripted resolver; only `smoke` opens a socket, on loopback at an
 ephemeral port. `conformance` is the GET binding's rows against the W3C suite;
 `post` is the POST binding's own rows — DID Resolution §12.1 makes POST a MAY
@@ -621,7 +628,8 @@ submodule would let every vector test pass vacuously. Set
 `BTCR2_REQUIRE_TEST_SUITE=1` to turn the absence into a failure: the guard test
 `test_suite_is_checked_out_when_required` (in `did-btcr2` and in `chain-capture`)
 then fails, naming the variable and `git submodule update --init --recursive`.
-The Actions `test` job sets it. Unset or empty, the drivers skip as before.
+The Actions `test` job sets it, and so does the arbitrary-precision job. Unset
+or empty, the drivers skip as before.
 
 To check the submodule out, see the one-time setup in
 [README.md](./README.md): `git submodule init && git submodule update`.
