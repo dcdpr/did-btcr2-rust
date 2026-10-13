@@ -565,6 +565,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 fn assert_plain_line(message: &str, expected: &str) {
     assert_eq!(message, expected);
+    assert_plain(message);
+}
+
+/// The rules of [`assert_plain_line`] without the literal, for a message whose
+/// full text a test deliberately does not repeat.
+#[cfg(test)]
+fn assert_plain(message: &str) {
     assert!(!message.contains('\n'), "more than one line: {message}");
     let mut c = message.chars();
     assert!(
