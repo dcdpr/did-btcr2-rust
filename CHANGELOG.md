@@ -543,6 +543,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   their resolved forms are, so a relative `#rel` from one DID's document does
   not equal `#rel` from another's. It has no public constructor: one comes
   only from a parsed document.
+- `did-btcr2-client`: `Client::build_update_tx`, `Client::update` and
+  `Client::deactivate` take the announcing beacon as a
+  `&did_btcr2::beacon::ServiceId`, taken from a beacon of the document passed,
+  instead of its index among the document's beacons. Ids are compared as
+  resolved against the DID of the document that declared them, so a relative
+  id from another DID's document names no beacon here. `Error::NoBeacon` is
+  now `NoBeacon { id }` and names that id, and the new
+  `Error::DuplicateBeacon { id }` refuses an id the document declares twice;
+  both are raised before any request.
 
 ### Deprecated
 
@@ -567,6 +576,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `beacon::Error::IdentifierParse` (see `NoBitcoinNetwork`).
 - `did-btcr2-client`: the `Core`, `Resolver` and `Identifier` variants of
   `Error`; every core failure is `Error::Btcr2`.
+- `did-btcr2-client`: `Error::UnknownBeaconType`, which nothing raised once
+  the CLI stopped mapping a beacon type to an index.
 - `did-btcr2-resolver-http`: `Problem` (the binding builds a `Btcr2Error` for
   each of its own codes) and `OptionsError::details` (use `error()`).
 - The `smt-sim` benchmark crate (its history stays at the `archive/smt-sim`

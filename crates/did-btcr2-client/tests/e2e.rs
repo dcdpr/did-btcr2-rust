@@ -69,6 +69,15 @@ fn benign_patch(vm_id: &str) -> Patch {
     .expect("benign patch is valid RFC-6902")
 }
 
+/// The id of `doc`'s P2WPKH beacon (spendable by the DID key), named the way
+/// a caller names it: by the id the document declares.
+fn p2wpkh_beacon(doc: &Document) -> &did_btcr2::beacon::ServiceId {
+    doc.beacons()
+        .find(|b| b.id().as_str().ends_with("#initialP2WPKH"))
+        .expect("a generated document has a P2WPKH beacon")
+        .id()
+}
+
 /// Build the served Esplora JSON-API transaction from a recovered broadcast
 /// `bitcoin::Transaction` (the verified `bridge_to_esplora` recipe). The resolver
 /// reads the LAST output's scriptPubKey, the status, the txid, and each input's
@@ -358,7 +367,7 @@ fn e2e_four_operations_roundtrip() {
             test_update_sk(),
             sk,
             v1,
-            1, // the P2WPKH default beacon (spendable by the DID key)
+            p2wpkh_beacon(&first.document),
             Fee::Absolute(1_000),
             None,
         )
@@ -411,7 +420,7 @@ fn e2e_four_operations_roundtrip() {
             test_update_sk(),
             sk,
             v2,
-            1,
+            p2wpkh_beacon(&doc_v2),
             Fee::Absolute(1_000),
             None,
         )
