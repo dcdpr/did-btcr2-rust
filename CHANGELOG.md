@@ -640,7 +640,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - Eight error messages no longer print their cause twice, once in their own
   text and again as `source()`: the identifier's Bech32 failure, the client's
   `InvalidEsploraUrl`, the CLI's two I/O errors, and chain-capture's three I/O
-  errors and its sidecar error.
+  errors and its sidecar error. The CLI's note that a broadcast succeeded but
+  its `--sidecar-out` file could not be written joins the error's message and
+  every cause with `: `, so it still names the reason (`I/O error: No such file
+  or directory (os error 2)`), and now names it for a JSON failure too.
 
 ### Security
 
