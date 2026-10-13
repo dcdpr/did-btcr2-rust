@@ -112,9 +112,11 @@ struct Args {
 #[derive(Debug, Error)]
 enum CaptureRunError {
     /// Argument parsing error.
+    #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
 
     /// JSON (de)serialization error (fixture body or scenario state).
+    #[error("JSON (de)serialization failed")]
     Json(#[from] serde_json::Error),
 
     /// I/O error (reading a key/state file, writing a fixture).
@@ -123,12 +125,15 @@ enum CaptureRunError {
 
     /// An error from the `did-btcr2-client` facade (transport, funding,
     /// broadcast, or a core composition error).
+    #[error("the operation failed")]
     Client(#[from] did_btcr2_client::Error),
 
     /// The capture session failed.
+    #[error("the capture session failed")]
     Capture(#[from] capture::CaptureError),
 
     /// The minting session failed.
+    #[error("the minting session failed")]
     Mint(#[from] mint::MintError),
 
     /// The node credential was named twice, inline and in a file.
@@ -553,10 +558,108 @@ fn main() -> ExitCode {
     }
 }
 
+/// Check one error message against the rules every error in this crate
+/// follows: one line, not sentence case, no trailing period, equal to the
+/// literal the test wrote out by hand. A variant without an explicit message
+/// would print its doc comment, which breaks the first or the last rule.
+#[cfg(test)]
+fn assert_plain_line(message: &str, expected: &str) {
+    assert_eq!(message, expected);
+    assert!(!message.contains('\n'), "more than one line: {message}");
+    let mut c = message.chars();
+    assert!(
+        !matches!((c.next(), c.next()), (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()),
+        "sentence case: {message}"
+    );
+    assert!(!message.ends_with('.'), "trailing period: {message}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    /// Every session error prints a one-line message of its own. The
+    /// exhaustive `match` makes a new variant fail to compile until it has a
+    /// sample here.
+    #[test]
+    fn every_capture_run_error_message_is_one_plain_line() {
+        fn variant_name(e: &CaptureRunError) -> &'static str {
+            match e {
+                CaptureRunError::Cli(_) => "Cli",
+                CaptureRunError::Json(_) => "Json",
+                CaptureRunError::Io(_) => "Io",
+                CaptureRunError::Client(_) => "Client",
+                CaptureRunError::Capture(_) => "Capture",
+                CaptureRunError::Mint(_) => "Mint",
+                CaptureRunError::AmbiguousBitcoindAuth { .. } => "AmbiguousBitcoindAuth",
+                CaptureRunError::CredentialFileUnreadable { .. } => "CredentialFileUnreadable",
+                CaptureRunError::CredentialFileEmpty { .. } => "CredentialFileEmpty",
+            }
+        }
+
+        let samples: Vec<(CaptureRunError, &str)> = vec![
+            (
+                CaptureRunError::Cli(CliError::MissingRequired("--network".to_string())),
+                "invalid command-line arguments",
+            ),
+            (
+                CaptureRunError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "JSON (de)serialization failed",
+            ),
+            (
+                CaptureRunError::Io(std::io::Error::other("gone")),
+                "I/O error",
+            ),
+            (
+                CaptureRunError::Client(did_btcr2_client::Error::UnknownNetwork(
+                    "bogus".to_string(),
+                )),
+                "the operation failed",
+            ),
+            (
+                CaptureRunError::Capture(capture::CaptureError::NoTip {
+                    vector: "regtest/k1/x".to_string(),
+                }),
+                "the capture session failed",
+            ),
+            (
+                CaptureRunError::Mint(mint::MintError::Declined),
+                "the minting session failed",
+            ),
+            (
+                CaptureRunError::AmbiguousBitcoindAuth {
+                    path: "/tmp/k".to_string(),
+                },
+                "--bitcoind-auth and --bitcoind-auth-file both name a credential (/tmp/k) — pass \
+                 one. Prefer the file: a value passed as an argument is readable in \
+                 /proc/<pid>/cmdline by any user for the life of the process, lands in shell \
+                 history, and appears in `ps`",
+            ),
+            (
+                CaptureRunError::CredentialFileUnreadable {
+                    path: "/tmp/k".to_string(),
+                    source: std::io::Error::other("gone"),
+                },
+                "/tmp/k: --bitcoind-auth-file could not be read",
+            ),
+            (
+                CaptureRunError::CredentialFileEmpty {
+                    path: "/tmp/k".to_string(),
+                },
+                "/tmp/k: --bitcoind-auth-file is empty — it must hold `user:password`",
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 9, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            assert_plain_line(&error.to_string(), expected);
+        }
+    }
 
     fn args_from_strings(strings: &[&str]) -> Vec<OsString> {
         strings.iter().map(OsString::from).collect()
