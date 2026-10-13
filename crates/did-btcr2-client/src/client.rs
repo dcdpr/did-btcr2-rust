@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use did_btcr2::beacon::BeaconType;
+use did_btcr2::beacon::{BeaconType, ServiceId};
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
 };
@@ -61,8 +61,9 @@ impl<T: BtcTransport> Client<T> {
     /// [`Client::build_update_tx`] and [`Client::broadcast`] fail with
     /// [`Error::InvalidEsploraUrl`] on a URL that rule refuses, before any
     /// transport call. [`Client::build_update_tx`] likewise refuses, before any
-    /// transport call, an index past the document's last beacon
-    /// ([`Error::NoBeacon`]) and a beacon that is not a Singleton beacon
+    /// transport call, a beacon id the document does not declare
+    /// ([`Error::NoBeacon`]), one it declares twice
+    /// ([`Error::DuplicateBeacon`]) and a beacon that is not a Singleton beacon
     /// ([`Error::UnsupportedBeacon`]). [`Client::with_network`] and
     /// [`Client::for_did`] check the URL at construction.
     pub fn new(base_url: String, transport: T) -> Self {
@@ -308,7 +309,8 @@ impl<T: BtcTransport> Client<T> {
     /// `/utxo` (and, for a rate fee, `/fee-estimates`) GETs but issues NO
     /// `POST /tx`.
     ///
-    /// Reads the beacon at `beacon_idx` via its accessor, fetches its own
+    /// Finds the announcing beacon by `beacon`, the [`ServiceId`] of a beacon
+    /// of the document the caller read, fetches its own
     /// UTXOs, defaults the change address back to the beacon address, resolves the
     /// [`Fee`] and selects funding inputs per the bounded single-input contract,
     /// then runs the construct/sign split: the core
@@ -320,30 +322,44 @@ impl<T: BtcTransport> Client<T> {
     /// [`predicted_vsize`](did_btcr2::UnsignedBeaconTx::predicted_vsize) of a single
     /// unsigned build — no throwaway signed build.
     ///
-    /// Refuses, before any request, an index past the document's last beacon
-    /// ([`Error::NoBeacon`]) and a beacon that is not a Singleton beacon
+    /// Ids are compared as resolved against the DID of the document that
+    /// declared them, so a relative id such as `#rel` taken from another DID's
+    /// document names no beacon of `doc`. Refuses, before any request, an id
+    /// `doc` does not declare ([`Error::NoBeacon`]), an id it declares twice
+    /// ([`Error::DuplicateBeacon`]) and a beacon that is not a Singleton beacon
     /// ([`Error::UnsupportedBeacon`]).
     pub fn build_update_tx(
         &self,
         doc: &Document,
         signed: Update,
-        beacon_idx: usize,
+        beacon: &ServiceId,
         fee: Fee,
         change: Option<Address>,
         beacon_sk: SecretKey,
     ) -> Result<SignedBeaconTx, Error> {
-        let beacon = doc.beacons().nth(beacon_idx).ok_or(Error::NoBeacon)?;
+        // Compare ids, not declared strings: a relative id resolves against the
+        // document that declared it, so `#rel` from another DID's document does
+        // not name this document's `#rel` service.
+        let mut found = doc.beacons().filter(|b| b.id() == beacon);
+        let selected = found.next().ok_or_else(|| Error::NoBeacon {
+            id: beacon.to_string(),
+        })?;
+        if found.next().is_some() {
+            return Err(Error::DuplicateBeacon {
+                id: beacon.to_string(),
+            });
+        }
         // The announcement this client builds is a Singleton beacon signal
         // (did-btcr2/src/operations/update.md:135-140). Refuse any other beacon
         // type here, before the UTXO fetch, so no request is made for an
         // announcement that would not be read as this DID's update.
-        if beacon.beacon_type() != BeaconType::Singleton {
+        if selected.beacon_type() != BeaconType::Singleton {
             return Err(Error::UnsupportedBeacon {
-                id: beacon.id().to_string(),
-                beacon_type: beacon.beacon_type(),
+                id: selected.id().to_string(),
+                beacon_type: selected.beacon_type(),
             });
         }
-        let addr = beacon.address().clone();
+        let addr = selected.address().clone();
         let spk = addr.script_pubkey();
         let change_addr = change.unwrap_or_else(|| addr.clone());
 
@@ -499,9 +515,12 @@ impl<T: BtcTransport> Client<T> {
     /// explicit parameter (matching [`Client::deactivate`]) — the facade does not
     /// silently infer it. `update_sk` signs the update proof; `beacon_sk` signs
     /// the announcement inputs (for the default singleton path the same key backs
-    /// both, but a rotated beacon key is expressible). The beacon at
-    /// `beacon_idx` must be a Singleton beacon; any other type is refused with
-    /// [`Error::UnsupportedBeacon`] before any request.
+    /// both, but a rotated beacon key is expressible). `beacon` is the
+    /// [`ServiceId`] of a beacon of `doc`, compared as resolved against `doc`'s
+    /// DID; it must be a Singleton beacon. As for [`Client::build_update_tx`],
+    /// an id `doc` does not declare is [`Error::NoBeacon`], one it declares
+    /// twice is [`Error::DuplicateBeacon`] and a beacon of another type is
+    /// [`Error::UnsupportedBeacon`], all before any request.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &self,
@@ -511,7 +530,7 @@ impl<T: BtcTransport> Client<T> {
         update_sk: did_btcr2::key::SecretKey,
         beacon_sk: SecretKey,
         current_version_id: NonZeroU64,
-        beacon_idx: usize,
+        beacon: &ServiceId,
         fee: Fee,
         change: Option<Address>,
     ) -> Result<Txid, Error> {
@@ -519,7 +538,7 @@ impl<T: BtcTransport> Client<T> {
             .checked_add(1)
             .ok_or(Error::VersionIdOverflow)?;
         let signed = doc.construct_signed_update(patch, target, vm_id, update_sk)?;
-        let tx = self.build_update_tx(doc, signed, beacon_idx, fee, change, beacon_sk)?;
+        let tx = self.build_update_tx(doc, signed, beacon, fee, change, beacon_sk)?;
         self.broadcast(&tx)
     }
 
@@ -530,9 +549,11 @@ impl<T: BtcTransport> Client<T> {
     /// Same shape as [`Client::update`]; the update is the `/deactivated true`
     /// patch and targets `current_version_id + 1`. The core's Guard 0 rejects a
     /// deactivate on an already-deactivated document before any broadcast. As
-    /// for [`Client::update`], the beacon at `beacon_idx` must be a Singleton
-    /// beacon; any other type is refused with [`Error::UnsupportedBeacon`]
-    /// before any request.
+    /// for [`Client::update`], `beacon` is the [`ServiceId`] of a Singleton
+    /// beacon of `doc`; an id `doc` does not declare ([`Error::NoBeacon`]),
+    /// one it declares twice ([`Error::DuplicateBeacon`]) and a beacon of
+    /// another type ([`Error::UnsupportedBeacon`]) are refused before any
+    /// request.
     #[allow(clippy::too_many_arguments)]
     pub fn deactivate(
         &self,
@@ -541,7 +562,7 @@ impl<T: BtcTransport> Client<T> {
         update_sk: did_btcr2::key::SecretKey,
         beacon_sk: SecretKey,
         current_version_id: NonZeroU64,
-        beacon_idx: usize,
+        beacon: &ServiceId,
         fee: Fee,
         change: Option<Address>,
     ) -> Result<Txid, Error> {
@@ -549,7 +570,7 @@ impl<T: BtcTransport> Client<T> {
             .checked_add(1)
             .ok_or(Error::VersionIdOverflow)?;
         let signed = doc.deactivate(vm_id, update_sk, target)?;
-        let tx = self.build_update_tx(doc, signed, beacon_idx, fee, change, beacon_sk)?;
+        let tx = self.build_update_tx(doc, signed, beacon, fee, change, beacon_sk)?;
         self.broadcast(&tx)
     }
 }
@@ -1547,23 +1568,21 @@ mod tests {
             did.encode()
         );
 
-        let beacon_idx = 1;
+        let announcing = doc
+            .beacons()
+            .nth(1)
+            .expect("the genesis document declares the announcing beacon");
         let tx = client
             .build_update_tx(
                 &doc,
                 update.clone(),
-                beacon_idx,
+                announcing.id(),
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
             )
             .expect("the announce tx builds against the genesis document");
-        let beacon = doc
-            .beacons()
-            .nth(beacon_idx)
-            .expect("the genesis document declares the announcing beacon")
-            .address()
-            .clone();
+        let beacon = announcing.address().clone();
         let txs = serde_json::Value::Array(vec![esplora_tx_json(
             tx.as_tx(),
             &beacon,
@@ -2698,7 +2717,7 @@ mod tests {
                 test_update_sk(),
                 sk,
                 v1,
-                1, // the P2WPKH default beacon (spendable by the DID key)
+                &beacon_id(&doc, 1), // the P2WPKH default beacon (spendable by the DID key)
                 Fee::Absolute(1_000),
                 None,
             )
@@ -2762,7 +2781,7 @@ mod tests {
                 test_update_sk(),
                 sk,
                 max,
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
             )
@@ -2797,7 +2816,7 @@ mod tests {
                 test_update_sk(),
                 sk,
                 max,
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
             )
@@ -2834,7 +2853,7 @@ mod tests {
                 test_update_sk(),
                 sk,
                 v1,
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
             )
@@ -2866,7 +2885,7 @@ mod tests {
                 &doc,
                 doc.construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
                     .expect("a signed update constructs"),
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
@@ -2892,7 +2911,7 @@ mod tests {
                 &doc,
                 doc.construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
                     .expect("a signed update constructs"),
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
@@ -2966,7 +2985,7 @@ mod tests {
             .build_update_tx(
                 &doc,
                 signed,
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
@@ -3011,7 +3030,14 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
             .expect("a signed update constructs against the genesis document");
         let tx = client
-            .build_update_tx(&doc, signed, 1, Fee::Absolute(1_000), None, sk)
+            .build_update_tx(
+                &doc,
+                signed,
+                &beacon_id(&doc, 1),
+                Fee::Absolute(1_000),
+                None,
+                sk,
+            )
             .expect("build_update_tx produces a signed beacon tx");
 
         // The build half issues ZERO POST /tx calls (the --dry-run entry point).
@@ -3032,26 +3058,37 @@ mod tests {
         );
     }
 
+    /// The id of the beacon at `index` of `doc`, as the document declares it.
+    /// Tests name a beacon the way callers do: by an id read from the
+    /// document the announcement is built on.
+    fn beacon_id(doc: &Document, index: usize) -> ServiceId {
+        doc.beacons()
+            .nth(index)
+            .expect("the document declares a beacon at this position")
+            .id()
+            .clone()
+    }
+
     /// `doc` with the service at `index` retyped to `beacon_type` (a CAS or
-    /// SMT beacon type), reparsed, and that service's id. The service keeps
-    /// its `bitcoin:` endpoint, so the reparsed beacon has a valid address
-    /// and only its type differs.
-    fn with_beacon_type(doc: &Document, index: usize, beacon_type: &str) -> (Document, String) {
+    /// SMT beacon type), reparsed, and the reparsed service's id. The service
+    /// keeps its `bitcoin:` endpoint, so the reparsed beacon has a valid
+    /// address and only its type differs.
+    fn with_beacon_type(doc: &Document, index: usize, beacon_type: &str) -> (Document, ServiceId) {
         let mut json = doc.as_ref().clone();
         json["service"][index]["type"] = serde_json::json!(beacon_type);
-        let id = json["service"][index]["id"]
-            .as_str()
-            .expect("the service has a string id")
-            .to_string();
         let reparsed = Document::from_json_value(json)
             .expect("a document with a CAS or SMT beacon is still conformant");
         let retyped = reparsed
             .beacons()
             .nth(index)
-            .expect("retyping a beacon keeps it in the beacon list")
-            .beacon_type();
-        assert_ne!(retyped, BeaconType::Singleton, "{beacon_type}");
-        assert_eq!(retyped.to_string(), beacon_type);
+            .expect("retyping a beacon keeps it in the beacon list");
+        assert_ne!(
+            retyped.beacon_type(),
+            BeaconType::Singleton,
+            "{beacon_type}"
+        );
+        assert_eq!(retyped.beacon_type().to_string(), beacon_type);
+        let id = retyped.id().clone();
         (reparsed, id)
     }
 
@@ -3077,7 +3114,7 @@ mod tests {
                     .build_update_tx(
                         &edited,
                         signed,
-                        index,
+                        &service_id,
                         Fee::Absolute(1_000),
                         None,
                         test_secret_key(),
@@ -3086,12 +3123,12 @@ mod tests {
                 let message = err.to_string();
                 match err {
                     Error::UnsupportedBeacon { id, beacon_type } => {
-                        assert_eq!(id, service_id, "{type_str} at {index}");
+                        assert_eq!(id, service_id.to_string(), "{type_str} at {index}");
                         assert_eq!(beacon_type, expected_type, "{type_str} at {index}");
                     }
                     other => panic!("expected UnsupportedBeacon, got {other:?}"),
                 }
-                assert!(message.contains(&service_id), "{message}");
+                assert!(message.contains(&service_id.to_string()), "{message}");
                 assert!(message.contains(type_str), "{message}");
             }
         }
@@ -3115,13 +3152,13 @@ mod tests {
             test_update_sk(),
             test_secret_key(),
             v1,
-            1,
+            &service_id,
             Fee::Absolute(1_000),
             None,
         );
         match updated {
             Err(Error::UnsupportedBeacon { id, beacon_type }) => {
-                assert_eq!(id, service_id);
+                assert_eq!(id, service_id.to_string());
                 assert_eq!(beacon_type, BeaconType::Cas);
             }
             other => panic!("expected UnsupportedBeacon from update, got {other:?}"),
@@ -3132,13 +3169,13 @@ mod tests {
             test_update_sk(),
             test_secret_key(),
             v1,
-            1,
+            &service_id,
             Fee::Absolute(1_000),
             None,
         );
         match deactivated {
             Err(Error::UnsupportedBeacon { id, beacon_type }) => {
-                assert_eq!(id, service_id);
+                assert_eq!(id, service_id.to_string());
                 assert_eq!(beacon_type, BeaconType::Cas);
             }
             other => panic!("expected UnsupportedBeacon from deactivate, got {other:?}"),
@@ -3164,7 +3201,7 @@ mod tests {
             .build_update_tx(
                 &edited,
                 signed,
-                0,
+                &beacon_id(&edited, 0),
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
@@ -3172,13 +3209,22 @@ mod tests {
             .expect("the Singleton beacon at index 0 still builds");
     }
 
-    /// An index past the document's last beacon is `NoBeacon`, before any
-    /// request.
+    /// A beacon id the document does not declare is `NoBeacon`, naming the
+    /// id, before any request: here the P2WPKH beacon of a DID created from
+    /// another key, whose id differs from this document's only in the DID.
     #[test]
-    fn build_update_tx_reports_no_beacon_past_the_last_index() {
+    fn build_update_tx_refuses_a_beacon_the_document_does_not_declare() {
         let client = Client::new("http://fake".to_string(), Untouchable);
         let (genesis, _did, vm_id) = created_doc(&client);
-        assert_eq!(genesis.beacons().count(), 3, "genesis has three beacons");
+        let other_pk = SecretKey::from_slice(&[0x09; 32])
+            .expect("[9u8; 32] is a valid secret key")
+            .public_key(&Secp256k1::new());
+        let other = client
+            .create(&other_pk, Network::Mutinynet)
+            .expect("create succeeds");
+        let foreign = beacon_id(&other, 1);
+        assert!(foreign.as_str().ends_with("#initialP2WPKH"), "{foreign}");
+        assert_ne!(foreign, beacon_id(&genesis, 1), "the DIDs differ");
         let v2 = NonZeroU64::new(2).expect("2 is non-zero");
         let signed = genesis
             .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
@@ -3187,13 +3233,119 @@ mod tests {
             .build_update_tx(
                 &genesis,
                 signed,
-                3,
+                &foreign,
                 Fee::Absolute(1_000),
                 None,
                 test_secret_key(),
             )
-            .expect_err("index 3 is past the last beacon");
-        assert!(matches!(err, Error::NoBeacon), "got {err:?}");
+            .expect_err("another DID's beacon is not this document's");
+        assert!(
+            matches!(err, Error::NoBeacon { ref id } if id == &foreign.to_string()),
+            "got {err:?}"
+        );
+    }
+
+    /// `doc` with a Singleton service `#rel` (a relative id) appended, sharing
+    /// the P2WPKH beacon's endpoint, reparsed.
+    fn with_relative_beacon(doc: &Document) -> Document {
+        let mut json = doc.as_ref().clone();
+        let endpoint = json["service"][1]["serviceEndpoint"].clone();
+        json["service"]
+            .as_array_mut()
+            .expect("the document has a service array")
+            .push(serde_json::json!({
+                "id": "#rel",
+                "type": "SingletonBeacon",
+                "serviceEndpoint": endpoint,
+            }));
+        Document::from_json_value(json).expect("a relative service id is conformant")
+    }
+
+    /// A relative id names a service of the DID whose document declared it.
+    /// `#rel` taken from DID A's document names no beacon of DID B's
+    /// document, though B declares `#rel` too: the client refuses it rather
+    /// than announce on B's beacon, before any request.
+    #[test]
+    fn build_update_tx_refuses_a_relative_id_from_another_dids_document() {
+        let client = Client::new("http://fake".to_string(), Untouchable);
+        let (genesis_b, _did_b, vm_id) = created_doc(&client);
+        let other_pk = SecretKey::from_slice(&[0x09; 32])
+            .expect("[9u8; 32] is a valid secret key")
+            .public_key(&Secp256k1::new());
+        let genesis_a = client
+            .create(&other_pk, Network::Mutinynet)
+            .expect("create succeeds");
+        let did_a = genesis_a.as_ref()["id"]
+            .as_str()
+            .expect("document has a string id")
+            .to_string();
+        let doc_a = with_relative_beacon(&genesis_a);
+        let doc_b = with_relative_beacon(&genesis_b);
+        let rel_a = beacon_id(&doc_a, 3);
+        let rel_b = beacon_id(&doc_b, 3);
+        assert_eq!(rel_a.as_str(), "#rel");
+        assert_eq!(
+            rel_a.as_str(),
+            rel_b.as_str(),
+            "both documents declare the same text"
+        );
+        assert_ne!(rel_a, rel_b, "but they name services of different DIDs");
+
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+        let signed = doc_b
+            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .expect("a signed update constructs against B's document");
+        let err = client
+            .build_update_tx(
+                &doc_b,
+                signed,
+                &rel_a,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect_err("A's `#rel` is not B's beacon");
+        assert!(
+            matches!(err, Error::NoBeacon { ref id } if *id == format!("{did_a}#rel")),
+            "got {err:?}"
+        );
+    }
+
+    /// A service id the document declares twice is refused as
+    /// `DuplicateBeacon` before any request: the client does not announce on
+    /// the first of the two.
+    #[test]
+    fn build_update_tx_refuses_a_service_id_the_document_declares_twice() {
+        let client = Client::new("http://fake".to_string(), Untouchable);
+        let (genesis, _did, vm_id) = created_doc(&client);
+        let mut json = genesis.as_ref().clone();
+        let copy = json["service"][1].clone();
+        json["service"]
+            .as_array_mut()
+            .expect("the document has a service array")
+            .push(copy);
+        let doubled = Document::from_json_value(json)
+            .expect("the parser does not refuse a repeated service id");
+        assert_eq!(doubled.beacons().count(), 4);
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+        let signed = doubled
+            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .expect("a signed update constructs against the doubled document");
+        let p2wpkh = beacon_id(&doubled, 1);
+        let err = client
+            .build_update_tx(
+                &doubled,
+                signed,
+                &p2wpkh,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect_err("an id declared twice is ambiguous");
+        assert!(
+            matches!(err, Error::DuplicateBeacon { ref id } if id == &p2wpkh.to_string()),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -3214,7 +3366,7 @@ mod tests {
             .expect("a signed update constructs against the genesis document");
         // A rate fee drives the two-build measure-then-rebuild path.
         let tx = client
-            .build_update_tx(&doc, signed, 1, Fee::Rate(1.0), None, sk)
+            .build_update_tx(&doc, signed, &beacon_id(&doc, 1), Fee::Rate(1.0), None, sk)
             .expect("a rate-fee build succeeds within the provisional ceiling");
 
         let measured = tx.as_tx().vsize() as u64;
@@ -3258,7 +3410,7 @@ mod tests {
             .build_update_tx(
                 &doc,
                 signed,
-                0, // the legacy-P2PKH beacon: its larger input inflates the vsize past 200
+                &beacon_id(&doc, 0), // the legacy-P2PKH beacon: its larger input inflates the vsize past 200
                 Fee::Rate(100.0),
                 None,
                 sk,
@@ -3302,7 +3454,7 @@ mod tests {
             .build_update_tx(
                 &doc,
                 signed,
-                0, // legacy-P2PKH beacon: its larger input inflates the vsize past 200
+                &beacon_id(&doc, 0), // legacy-P2PKH beacon: its larger input inflates the vsize past 200
                 Fee::Rate(60.0),
                 None,
                 sk,
@@ -3483,7 +3635,7 @@ mod tests {
 
         // The real build sizes the fee on the final (change-present) output set.
         let tx = client
-            .build_update_tx(&doc, signed, 2, Fee::Rate(rate), None, sk)
+            .build_update_tx(&doc, signed, &beacon_id(&doc, 2), Fee::Rate(rate), None, sk)
             .expect("a rate-fee build succeeds across the dust crossing");
         assert_eq!(
             tx.as_tx().output.len(),
@@ -3527,7 +3679,7 @@ mod tests {
                 test_update_sk(),
                 sk,
                 v1,
-                1,
+                &beacon_id(&deactivated, 1),
                 Fee::Absolute(1_000),
                 None,
             )
@@ -3558,7 +3710,7 @@ mod tests {
                 test_update_sk(),
                 sk,
                 v1,
-                1,
+                &beacon_id(&doc, 1),
                 Fee::Absolute(1_000),
                 None,
             )

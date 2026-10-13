@@ -731,13 +731,6 @@ fn select_beacon<'d>(
     }
 }
 
-/// The position of `beacon` among `doc`'s beacons, which the client takes today.
-fn beacon_position(doc: &did_btcr2::Document, beacon: &did_btcr2::beacon::Beacon) -> usize {
-    doc.beacons()
-        .position(|b| std::ptr::eq(b, beacon))
-        .expect("select_beacon returns one of the document's own beacons")
-}
-
 /// Build the resolution options from the optional sidecar file and the
 /// `--min-conf` flag.
 fn load_sidecar(
@@ -1187,7 +1180,6 @@ fn execute_write<T: BtcTransport>(
     // The beacon is chosen from the document just resolved, before anything
     // is read or signed, so a refusal costs no funding request.
     let beacon = select_beacon(&doc, p.beacon.as_deref())?;
-    let beacon_idx = beacon_position(&doc, beacon);
 
     // Read the patch once (update only); deactivate has an implicit patch.
     let patch = match &p.patch {
@@ -1231,7 +1223,7 @@ fn execute_write<T: BtcTransport>(
 
     // --dry-run — build the tx via the facade, print hex + txid, no POST.
     if p.dry_run {
-        let tx = client.build_update_tx(&doc, signed, beacon_idx, p.fee, p.change, p.beacon_sk)?;
+        let tx = client.build_update_tx(&doc, signed, beacon.id(), p.fee, p.change, p.beacon_sk)?;
         let raw = esploda::bitcoin::consensus::encode::serialize(tx.as_tx());
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "dry-run: tx not broadcast").map_err(CliRunError::StdoutClosed)?;
@@ -1244,7 +1236,7 @@ fn execute_write<T: BtcTransport>(
     let preview = client.build_update_tx(
         &doc,
         signed,
-        beacon_idx,
+        beacon.id(),
         p.fee,
         p.change.clone(),
         p.beacon_sk,
@@ -2080,7 +2072,11 @@ mod tests {
         assert_eq!(selected_id(&doc, Some("p2tr")), id("#initialP2TR"));
 
         let default = select_beacon(&doc, None).expect("the P2WPKH beacon");
-        assert_eq!(beacon_position(&doc, default), 2);
+        let last = doc
+            .beacons()
+            .nth(2)
+            .expect("the document has three beacons");
+        assert_eq!(default.id(), last.id());
     }
 
     /// Two Singleton beacons with the requested address type are refused,
@@ -2710,11 +2706,11 @@ mod tests {
             let edited = retyped(position, beacon_type);
             let beacon = select_beacon(&edited, Some(value))
                 .unwrap_or_else(|e| panic!("--beacon {value} names a service: {e:?}"));
-            assert_eq!(
-                beacon_position(&edited, beacon),
-                position,
-                "--beacon {value}"
-            );
+            let listed = edited
+                .beacons()
+                .nth(position)
+                .expect("the document has three beacons");
+            assert_eq!(beacon.id(), listed.id(), "--beacon {value}");
             let id = beacon.id().to_string();
             let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
                 "op": "add",
@@ -2732,14 +2728,7 @@ mod tests {
                 .expect("the update is signed");
 
             let err = client
-                .build_update_tx(
-                    &edited,
-                    signed,
-                    beacon_position(&edited, beacon),
-                    Fee::Absolute(1_000),
-                    None,
-                    sk,
-                )
+                .build_update_tx(&edited, signed, beacon.id(), Fee::Absolute(1_000), None, sk)
                 .map_err(CliRunError::from)
                 .expect_err("a beacon that is not a Singleton beacon is refused");
             match &err {
