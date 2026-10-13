@@ -7544,6 +7544,40 @@ mod tests {
         crate::error::assert_keeps_cause::<crate::key::Error>(&err);
     }
 
+    /// A `publicKeyMultibase` whose base58 does not decode is
+    /// `INVALID_DID_UPDATE` with the key decoder's refusal as the source, and
+    /// the chain and the wire detail reach the character that is not a base58
+    /// digit.
+    #[test]
+    fn an_undecodable_public_key_multibase_keeps_the_base58_failure_in_the_chain() {
+        let err = decode_invoking_multikey(Some("z0OIl")).expect_err("`0` is not a base58 digit");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "the invoking verification method's publicKeyMultibase is not a secp256k1 Multikey"
+        );
+        let key_error = crate::error::assert_keeps_cause::<crate::key::Error>(&err);
+        assert!(
+            matches!(key_error, crate::key::Error::MultikeyBase58(_)),
+            "{key_error:?}"
+        );
+        assert_eq!(
+            cause_of::<crate::key::Base58Error>(&err),
+            Some(&crate::key::Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            })
+        );
+        let detail = err.problem_details()["detail"].clone();
+        let detail = detail.as_str().expect("the detail is a string");
+        assert!(
+            detail.ends_with(
+                "failed to decode base58: character `0` at byte 1 is not a base58 digit"
+            ),
+            "{detail}"
+        );
+    }
+
     /// A `publicKeyMultibase` whose base58 decodes to more than any key
     /// encoding is refused as an update error, not a panic, before any
     /// signature is checked.
