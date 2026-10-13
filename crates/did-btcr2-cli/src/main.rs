@@ -139,6 +139,35 @@ struct Args {
     command: Command,
 }
 
+/// The value `--beacon` selected with: the one given, or the default when
+/// the flag is omitted. Its `Display` is how the refusals name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BeaconRequest {
+    /// `--beacon <value>` as given.
+    Given(String),
+    /// No `--beacon`: select as for `--beacon P2WPKH`.
+    Default,
+}
+
+impl BeaconRequest {
+    /// The value selected with.
+    fn value(&self) -> &str {
+        match self {
+            Self::Given(value) => value,
+            Self::Default => "P2WPKH",
+        }
+    }
+}
+
+impl std::fmt::Display for BeaconRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Given(value) => write!(f, "`{value}`"),
+            Self::Default => write!(f, "`{}` (the default)", self.value()),
+        }
+    }
+}
+
 /// Top-level CLI error. Argument parsing, the DID parse, key loading, JSON
 /// (de)serialization, file I/O, and every facade call flow through here to
 /// stderr + a nonzero exit; the CLI never panics on these.
@@ -241,6 +270,27 @@ enum CliRunError {
         /// `ResolutionOptions::DEFAULT_MIN_CONF` when the flag is absent.
         min_conf: u32,
     },
+
+    /// `--beacon` names no beacon of the resolved document: no Singleton
+    /// beacon with that address type, or no service with that id.
+    #[error("no beacon in the resolved document matches --beacon {requested}")]
+    NoMatchingBeacon {
+        /// The `--beacon` value, or the default when the flag is omitted.
+        requested: BeaconRequest,
+    },
+
+    /// `--beacon` matches more than one beacon of the resolved document, so
+    /// the CLI does not guess which one announces.
+    #[error(
+        "--beacon {requested} matches more than one beacon ({ids}); name one by its service id"
+    )]
+    AmbiguousBeacon {
+        /// The `--beacon` value, or the default when the flag is omitted.
+        requested: BeaconRequest,
+        /// The matching service ids, resolved against the document's DID so
+        /// each can be passed back to `--beacon`, joined with `, `.
+        ids: String,
+    },
 }
 
 impl OnlyArgs for Args {
@@ -312,7 +362,11 @@ impl OnlyArgs for Args {
             "    --fee <sats>                Absolute fee in satoshis.\n",
             "    --feerate <sat/vB>          Fee rate (single-input only).\n",
             "    --change <addr>             Change address (defaults to the beacon address).\n",
-            "    --beacon <type>             Beacon to fund: P2PKH, P2WPKH (default), P2TR.\n",
+            "    --beacon <type|id>          Beacon to announce on: P2PKH, P2WPKH or P2TR\n",
+            "                                (any case) names the one Singleton beacon with\n",
+            "                                that address type; a service id (#initialP2WPKH\n",
+            "                                or the full DID URL) names that service.\n",
+            "                                Default: P2WPKH.\n",
             "    --dry-run                   Build and print the tx without broadcasting.\n",
             "    --yes                       Skip the broadcast confirm prompt.\n",
             "    --network / --esplora-url / --sidecar / --min-conf   As for resolve.\n",
@@ -628,19 +682,60 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
     stdout_json(&build_resolution_json(result))
 }
 
-/// Map a `--beacon` type name to its index in the document's default beacon
-/// ordering (0 = P2PKH, 1 = P2WPKH, 2 = P2TR). The default is P2WPKH (index 1),
-/// which the default singleton DID key can spend. The client refuses a beacon
-/// at that index that is not a Singleton beacon.
-fn beacon_index(beacon: Option<&str>) -> Result<usize, CliRunError> {
-    match beacon.map(str::to_ascii_uppercase).as_deref() {
-        None | Some("P2WPKH") => Ok(1),
-        Some("P2PKH") => Ok(0),
-        Some("P2TR") => Ok(2),
-        Some(other) => Err(CliRunError::Client(
-            did_btcr2_client::Error::UnknownBeaconType(other.to_string()),
-        )),
+/// The beacon `--beacon` names in the resolved document `doc`.
+///
+/// `P2PKH`, `P2WPKH` or `P2TR` (any case) is an address type: it names the
+/// one Singleton beacon whose address has that type. Any other value is a
+/// service id, such as `#initialP2WPKH` or the full DID URL, compared with
+/// [`Document::beacons_with_id`](did_btcr2::Document::beacons_with_id); it is
+/// not limited to Singleton beacons, so the client's beacon-type refusal
+/// reports a CAS or SMT service by name. A service whose relative id is
+/// spelled like an address type is named by its full DID URL. Without the
+/// flag the type is `P2WPKH`, and a document with no such beacon is refused as
+/// for the explicit flag.
+fn select_beacon<'d>(
+    doc: &'d did_btcr2::Document,
+    flag: Option<&str>,
+) -> Result<&'d did_btcr2::beacon::Beacon, CliRunError> {
+    use did_btcr2::beacon::BeaconType;
+    use esploda::bitcoin::AddressType;
+    let requested = flag.map_or(BeaconRequest::Default, |value| {
+        BeaconRequest::Given(value.to_string())
+    });
+    let address_type = match requested.value().to_ascii_uppercase().as_str() {
+        "P2PKH" => Some(AddressType::P2pkh),
+        "P2WPKH" => Some(AddressType::P2wpkh),
+        "P2TR" => Some(AddressType::P2tr),
+        _ => None,
+    };
+    let matches: Vec<&did_btcr2::beacon::Beacon> = match address_type {
+        Some(ty) => doc
+            .beacons()
+            .filter(|b| {
+                b.beacon_type() == BeaconType::Singleton && b.address().address_type() == Some(ty)
+            })
+            .collect(),
+        None => doc.beacons_with_id(requested.value()).collect(),
+    };
+    match matches.as_slice() {
+        [] => Err(CliRunError::NoMatchingBeacon { requested }),
+        [beacon] => Ok(beacon),
+        several => Err(CliRunError::AmbiguousBeacon {
+            ids: several
+                .iter()
+                .map(|b| b.id().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            requested,
+        }),
     }
+}
+
+/// The position of `beacon` among `doc`'s beacons, which the client takes today.
+fn beacon_position(doc: &did_btcr2::Document, beacon: &did_btcr2::beacon::Beacon) -> usize {
+    doc.beacons()
+        .position(|b| std::ptr::eq(b, beacon))
+        .expect("select_beacon returns one of the document's own beacons")
 }
 
 /// Build the resolution options from the optional sidecar file and the
@@ -959,7 +1054,6 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
     let vm_id = d
         .vm_id
         .unwrap_or_else(|| format!("{}#initialKey", did.encode()));
-    let beacon_idx = beacon_index(d.beacon.as_deref())?;
     let fee = d.fee.to_fee();
     let change = match d.change {
         Some(addr) => {
@@ -986,7 +1080,7 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
             vm_id,
             update_sk,
             beacon_sk,
-            beacon_idx,
+            beacon: d.beacon,
             fee,
             change,
             dry_run: d.dry_run,
@@ -1009,7 +1103,8 @@ struct WriteParams {
     vm_id: String,
     update_sk: did_btcr2::key::SecretKey,
     beacon_sk: secp256k1::SecretKey,
-    beacon_idx: usize,
+    /// `--beacon` as given; selected against the resolved document.
+    beacon: Option<String>,
     fee: Fee,
     change: Option<esploda::bitcoin::Address>,
     dry_run: bool,
@@ -1089,6 +1184,10 @@ fn execute_write<T: BtcTransport>(
         .ok_or(CliRunError::Client(
             did_btcr2_client::Error::VersionIdOverflow,
         ))?;
+    // The beacon is chosen from the document just resolved, before anything
+    // is read or signed, so a refusal costs no funding request.
+    let beacon = select_beacon(&doc, p.beacon.as_deref())?;
+    let beacon_idx = beacon_position(&doc, beacon);
 
     // Read the patch once (update only); deactivate has an implicit patch.
     let patch = match &p.patch {
@@ -1132,8 +1231,7 @@ fn execute_write<T: BtcTransport>(
 
     // --dry-run — build the tx via the facade, print hex + txid, no POST.
     if p.dry_run {
-        let tx =
-            client.build_update_tx(&doc, signed, p.beacon_idx, p.fee, p.change, p.beacon_sk)?;
+        let tx = client.build_update_tx(&doc, signed, beacon_idx, p.fee, p.change, p.beacon_sk)?;
         let raw = esploda::bitcoin::consensus::encode::serialize(tx.as_tx());
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "dry-run: tx not broadcast").map_err(CliRunError::StdoutClosed)?;
@@ -1146,7 +1244,7 @@ fn execute_write<T: BtcTransport>(
     let preview = client.build_update_tx(
         &doc,
         signed,
-        p.beacon_idx,
+        beacon_idx,
         p.fee,
         p.change.clone(),
         p.beacon_sk,
@@ -1921,19 +2019,181 @@ mod tests {
         assert_eq!(sidecar_out, None);
     }
 
+    /// A client-created Mutinynet document of the test key, its `service`
+    /// list (`[P2PKH, P2WPKH, P2TR]`, ids `<did>#initial…`) changed by
+    /// `edit`, parsed again.
+    fn created_document_with(
+        edit: impl FnOnce(&mut Vec<serde_json::Value>),
+    ) -> (did_btcr2::identifier::Did, did_btcr2::Document) {
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(Rc::new(Cell::new(0))),
+        );
+        let pk = test_secret_key().public_key(&secp256k1::Secp256k1::new());
+        let created = client
+            .create(&pk, did_btcr2::identifier::Network::Mutinynet)
+            .expect("create succeeds");
+        let mut json = created.as_ref().clone();
+        let did: did_btcr2::identifier::Did = json["id"]
+            .as_str()
+            .expect("document has a string id")
+            .parse()
+            .expect("document id parses as a Did");
+        edit(json["service"].as_array_mut().expect("service is an array"));
+        let doc = did_btcr2::Document::from_json_value(json).expect("the edited document parses");
+        (did, doc)
+    }
+
+    /// A `SingletonBeacon` service named `id` on `endpoint`.
+    fn singleton_service(id: &str, endpoint: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"id": id, "type": "SingletonBeacon", "serviceEndpoint": endpoint})
+    }
+
+    /// The declared id of the beacon `select_beacon` picks for `flag`.
+    fn selected_id(doc: &did_btcr2::Document, flag: Option<&str>) -> String {
+        select_beacon(doc, flag)
+            .unwrap_or_else(|e| panic!("--beacon {flag:?} selects a beacon: {e:?}"))
+            .id()
+            .as_str()
+            .to_owned()
+    }
+
+    /// An address type names the Singleton beacon whose address has that
+    /// type, wherever the document lists it: in `[P2TR, P2PKH, P2WPKH]` the
+    /// old fixed position of the default holds the P2PKH beacon.
     #[test]
-    fn beacon_index_maps_types() {
-        assert_eq!(beacon_index(None).unwrap(), 1);
-        assert_eq!(beacon_index(Some("p2pkh")).unwrap(), 0);
-        assert_eq!(beacon_index(Some("P2WPKH")).unwrap(), 1);
-        assert_eq!(beacon_index(Some("p2tr")).unwrap(), 2);
-        // an unknown beacon type is its own typed variant, NOT laundered
-        // through UnknownNetwork.
-        match beacon_index(Some("bogus")).unwrap_err() {
-            CliRunError::Client(did_btcr2_client::Error::UnknownBeaconType(t)) => {
-                assert_eq!(t, "BOGUS");
+    fn select_beacon_picks_the_singleton_beacon_with_the_requested_address_type() {
+        let (did, doc) = created_document_with(|services| {
+            let rotated = vec![
+                services[2].clone(),
+                services[0].clone(),
+                services[1].clone(),
+            ];
+            *services = rotated;
+        });
+        let id = |fragment: &str| format!("{}{fragment}", did.encode());
+
+        for flag in [None, Some("p2wpkh"), Some("P2WPKH")] {
+            assert_eq!(selected_id(&doc, flag), id("#initialP2WPKH"), "{flag:?}");
+        }
+        assert_eq!(selected_id(&doc, Some("P2PKH")), id("#initialP2PKH"));
+        assert_eq!(selected_id(&doc, Some("p2tr")), id("#initialP2TR"));
+
+        let default = select_beacon(&doc, None).expect("the P2WPKH beacon");
+        assert_eq!(beacon_position(&doc, default), 2);
+    }
+
+    /// Two Singleton beacons with the requested address type are refused,
+    /// listing both ids in a form `--beacon` accepts; the omitted flag gets
+    /// the same variant, and its message names the default.
+    #[test]
+    fn select_beacon_refuses_two_singleton_beacons_with_the_requested_type() {
+        let (did, doc) = created_document_with(|services| {
+            let second = singleton_service("#second", &services[1]["serviceEndpoint"]);
+            services.push(second);
+        });
+        let ids = format!("{did}#initialP2WPKH, {did}#second", did = did.encode());
+
+        let omitted = select_beacon(&doc, None).expect_err("two P2WPKH beacons");
+        match &omitted {
+            CliRunError::AmbiguousBeacon {
+                requested: BeaconRequest::Default,
+                ids: listed,
+            } => assert_eq!(listed, &ids),
+            other => panic!("expected AmbiguousBeacon for the default, got {other:?}"),
+        }
+        assert_eq!(
+            omitted.to_string(),
+            format!(
+                "--beacon `P2WPKH` (the default) matches more than one beacon ({ids}); name one \
+                 by its service id"
+            )
+        );
+
+        let explicit = select_beacon(&doc, Some("P2WPKH")).expect_err("two P2WPKH beacons");
+        match &explicit {
+            CliRunError::AmbiguousBeacon {
+                requested,
+                ids: listed,
+            } => {
+                assert_eq!(requested, &BeaconRequest::Given("P2WPKH".to_string()));
+                assert_eq!(listed, &ids);
             }
-            other => panic!("expected UnknownBeaconType, got {other:?}"),
+            other => panic!("expected AmbiguousBeacon, got {other:?}"),
+        }
+        let message = explicit.to_string();
+        assert!(
+            message.starts_with("--beacon `P2WPKH` matches"),
+            "{message}"
+        );
+    }
+
+    /// A document with no P2WPKH Singleton beacon refuses the omitted flag as
+    /// it refuses `--beacon P2WPKH`, with no fallback to another beacon; only
+    /// the message says the value was the default.
+    #[test]
+    fn select_beacon_without_a_p2wpkh_beacon_fails_like_an_explicit_p2wpkh() {
+        let (_, doc) = created_document_with(|services| {
+            services.remove(1);
+        });
+
+        let omitted = select_beacon(&doc, None).expect_err("no P2WPKH beacon");
+        assert!(
+            matches!(
+                &omitted,
+                CliRunError::NoMatchingBeacon {
+                    requested: BeaconRequest::Default
+                }
+            ),
+            "{omitted:?}"
+        );
+        assert_eq!(
+            omitted.to_string(),
+            "no beacon in the resolved document matches --beacon `P2WPKH` (the default)"
+        );
+
+        let explicit = select_beacon(&doc, Some("P2WPKH")).expect_err("no P2WPKH beacon");
+        match &explicit {
+            CliRunError::NoMatchingBeacon { requested } => {
+                assert_eq!(requested, &BeaconRequest::Given("P2WPKH".to_string()));
+            }
+            other => panic!("expected NoMatchingBeacon, got {other:?}"),
+        }
+        assert_eq!(
+            explicit.to_string(),
+            "no beacon in the resolved document matches --beacon `P2WPKH`"
+        );
+    }
+
+    /// A service id names a service by its fragment or its full DID URL,
+    /// exactly otherwise; a duplicated id is refused, not resolved to the
+    /// first service declaring it.
+    #[test]
+    fn select_beacon_matches_a_service_id_by_fragment_or_full_url() {
+        let (did, doc) = created_document_with(|services| {
+            let endpoint = services[1]["serviceEndpoint"].clone();
+            services.push(singleton_service("#dup", &endpoint));
+            services.push(singleton_service("#dup", &endpoint));
+        });
+        let p2tr = format!("{}#initialP2TR", did.encode());
+
+        assert_eq!(selected_id(&doc, Some("#initialP2TR")), p2tr);
+        assert_eq!(selected_id(&doc, Some(&p2tr)), p2tr);
+
+        for value in ["initialP2TR", "#initialp2tr"] {
+            match select_beacon(&doc, Some(value)) {
+                Err(CliRunError::NoMatchingBeacon { requested }) => {
+                    assert_eq!(requested, BeaconRequest::Given(value.to_string()));
+                }
+                other => panic!("--beacon {value} must match nothing, got {other:?}"),
+            }
+        }
+
+        match select_beacon(&doc, Some("#dup")) {
+            Err(CliRunError::AmbiguousBeacon { ids, .. }) => {
+                assert_eq!(ids, format!("{did}#dup, {did}#dup", did = did.encode()));
+            }
+            other => panic!("two services named #dup must be refused, got {other:?}"),
         }
     }
 
@@ -1980,20 +2240,28 @@ mod tests {
     struct FakeTransport {
         post_tx_calls: Rc<Cell<usize>>,
         utxo_calls: Rc<Cell<usize>>,
+        /// The path of every `/utxo` request, in order.
+        utxo_paths: Rc<RefCell<Vec<String>>>,
     }
 
     impl FakeTransport {
         fn new(counter: Rc<Cell<usize>>) -> Self {
-            Self {
-                post_tx_calls: counter,
-                utxo_calls: Rc::new(Cell::new(0)),
-            }
+            Self::with_utxo_counter(counter, Rc::new(Cell::new(0)))
         }
 
         fn with_utxo_counter(post: Rc<Cell<usize>>, utxo: Rc<Cell<usize>>) -> Self {
+            Self::with_utxo_paths(post, utxo, Rc::new(RefCell::new(Vec::new())))
+        }
+
+        fn with_utxo_paths(
+            post: Rc<Cell<usize>>,
+            utxo: Rc<Cell<usize>>,
+            paths: Rc<RefCell<Vec<String>>>,
+        ) -> Self {
             Self {
                 post_tx_calls: post,
                 utxo_calls: utxo,
+                utxo_paths: paths,
             }
         }
     }
@@ -2025,6 +2293,7 @@ mod tests {
                 b"100".to_vec()
             } else if path.contains("/address/") && path.ends_with("/utxo") {
                 self.utxo_calls.set(self.utxo_calls.get() + 1);
+                self.utxo_paths.borrow_mut().push(path.to_string());
                 serde_json::json!([{
                     "txid": "0000000000000000000000000000000000000000000000000000000000000001",
                     "vout": 0,
@@ -2365,7 +2634,7 @@ mod tests {
                 vm_id,
                 update_sk: test_update_sk(),
                 beacon_sk: sk,
-                beacon_idx: 1, // P2WPKH default beacon (spendable by the DID key)
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: true,
@@ -2392,12 +2661,14 @@ mod tests {
         let _ = std::fs::remove_file(&sc_path);
     }
 
-    /// `--beacon` maps to a fixed beacon index, and the CLI relies on the
-    /// client to refuse a beacon at that index that is not a Singleton beacon.
-    /// The refusal comes before any funding request or broadcast, names the
-    /// service id and the beacon type, and prints no `Code:` line.
+    /// A service id that names a CAS or SMT beacon passes selection, and the
+    /// client refuses it: the refusal comes before any funding request or
+    /// broadcast, names the service id and the beacon type, and prints no
+    /// `Code:` line. An address type counts Singleton beacons only, so
+    /// `--beacon P2TR` on a document whose P2TR service is not a Singleton
+    /// beacon matches nothing.
     ///
-    /// The test composes `beacon_index`, `Client::build_update_tx`, the
+    /// The test composes `select_beacon`, `Client::build_update_tx`, the
     /// conversion into `CliRunError` and `render_error`, because
     /// `execute_write` resolves the DID first and the resolver does not yet
     /// resolve a document with a CAS or SMT service. The `?` at both
@@ -2422,24 +2693,29 @@ mod tests {
             .parse()
             .expect("document id parses as a Did");
         let vm_id = format!("{}#initialKey", did.encode());
-
-        let rows = [
-            (None, 1, "CASBeacon"),
-            (Some("P2TR"), 2, "SMTBeacon"),
-            (Some("p2pkh"), 0, "CASBeacon"),
-        ];
-        for (flag, index, beacon_type) in rows {
-            let beacon_idx = beacon_index(flag).expect("a known beacon type");
-            assert_eq!(beacon_idx, index, "--beacon {flag:?}");
-
+        let retyped = |position: usize, beacon_type: &str| {
             let mut json = doc.as_ref().clone();
-            json["service"][beacon_idx]["type"] = serde_json::json!(beacon_type);
-            let id = json["service"][beacon_idx]["id"]
-                .as_str()
-                .expect("the service has a string id")
-                .to_string();
-            let edited = did_btcr2::Document::from_json_value(json)
-                .expect("the document with a retyped beacon parses");
+            json["service"][position]["type"] = serde_json::json!(beacon_type);
+            did_btcr2::Document::from_json_value(json)
+                .expect("the document with a retyped beacon parses")
+        };
+
+        let full_p2tr = format!("{}#initialP2TR", did.encode());
+        let rows = [
+            (1, "#initialP2WPKH", "CASBeacon"),
+            (2, full_p2tr.as_str(), "SMTBeacon"),
+            (0, "#initialP2PKH", "CASBeacon"),
+        ];
+        for (position, value, beacon_type) in rows {
+            let edited = retyped(position, beacon_type);
+            let beacon = select_beacon(&edited, Some(value))
+                .unwrap_or_else(|e| panic!("--beacon {value} names a service: {e:?}"));
+            assert_eq!(
+                beacon_position(&edited, beacon),
+                position,
+                "--beacon {value}"
+            );
+            let id = beacon.id().to_string();
             let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
                 "op": "add",
                 "path": "/alsoKnownAs",
@@ -2456,7 +2732,14 @@ mod tests {
                 .expect("the update is signed");
 
             let err = client
-                .build_update_tx(&edited, signed, beacon_idx, Fee::Absolute(1_000), None, sk)
+                .build_update_tx(
+                    &edited,
+                    signed,
+                    beacon_position(&edited, beacon),
+                    Fee::Absolute(1_000),
+                    None,
+                    sk,
+                )
                 .map_err(CliRunError::from)
                 .expect_err("a beacon that is not a Singleton beacon is refused");
             match &err {
@@ -2467,7 +2750,7 @@ mod tests {
                     assert_eq!(refused_id, &id);
                     assert_eq!(refused_type.to_string(), beacon_type);
                 }
-                other => panic!("expected UnsupportedBeacon for {flag:?}, got {other:?}"),
+                other => panic!("expected UnsupportedBeacon for {value}, got {other:?}"),
             }
 
             let printed = render_error(&err);
@@ -2486,63 +2769,70 @@ mod tests {
             assert!(!printed.contains("Code:"), "{printed}");
         }
 
+        for beacon_type in ["CASBeacon", "SMTBeacon"] {
+            let edited = retyped(2, beacon_type);
+            match select_beacon(&edited, Some("P2TR")) {
+                Err(CliRunError::NoMatchingBeacon { requested }) => {
+                    assert_eq!(requested, BeaconRequest::Given("P2TR".to_string()));
+                }
+                other => panic!("a {beacon_type} P2TR service is no P2TR beacon: {other:?}"),
+            }
+        }
+
         drop(client);
         assert_eq!(utxo_count.get(), 0, "no funding request before the refusal");
         assert_eq!(post_count.get(), 0, "no broadcast before the refusal");
     }
 
-    /// `--beacon P2TR` names beacon index 2. On a DID with one beacon there is
-    /// none there, and `execute_write` reports `NoBeacon` from both
-    /// `build_update_tx` call sites, the dry run and the real-run preview,
-    /// before any funding request or broadcast.
-    ///
-    /// Driven end to end through `execute_write`: an x1 regtest DID resolved
-    /// from its `--sidecar` file, whose genesis document carries the test key
-    /// as its verification method and the test key's P2PKH address as its one
-    /// Singleton beacon. The control at index 0 then signs for the beacon's
-    /// own prevout, so only the index decides.
-    #[test]
-    fn cli_beacon_past_the_last_beacon_reports_no_beacon() {
-        use did_btcr2::identifier::Network;
+    /// The test key's regtest P2PKH and P2WPKH addresses. Signing uses the
+    /// compressed key, so they are derived from its 33-byte serialization.
+    fn test_key_regtest_addresses() -> (esploda::bitcoin::Address, esploda::bitcoin::Address) {
+        let pk = test_secret_key().public_key(&secp256k1::Secp256k1::new());
+        let key = esploda::bitcoin::PublicKey::from_slice(&pk.serialize())
+            .expect("a compressed secp256k1 key");
+        let network = esploda::bitcoin::Network::Regtest;
+        let p2pkh = esploda::bitcoin::Address::p2pkh(&key, network);
+        let p2wpkh = esploda::bitcoin::Address::p2wpkh(&key, network)
+            .expect("a compressed key has a P2WPKH address");
+        (p2pkh, p2wpkh)
+    }
 
-        let post_count = Rc::new(Cell::new(0usize));
-        let utxo_count = Rc::new(Cell::new(0usize));
-        let transport =
-            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
-        let client = Client::new("http://fake".to_string(), transport);
-        let sk = test_secret_key();
-        let pk = sk.public_key(&secp256k1::Secp256k1::new());
-
-        // Signing uses the compressed key, so the beacon address is derived
-        // from its 33-byte serialization.
-        let beacon_addr = esploda::bitcoin::Address::p2pkh(
-            &esploda::bitcoin::PublicKey::from_slice(&pk.serialize())
-                .expect("a compressed secp256k1 key"),
-            esploda::bitcoin::Network::Regtest,
-        );
-        assert_ne!(
-            beacon_addr.to_string(),
-            "mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF",
-            "the fixture's beacon endpoint is replaced by the test key's address"
-        );
+    /// An x1 regtest DID created offline: its genesis document carries the
+    /// test key as its verification method and one `SingletonBeacon` service
+    /// per address in `beacons`, `did:btcr2:_#service-<n>` in order. Returns
+    /// the DID, its `--sidecar` file and a patch file that only has to sign.
+    fn x1_did_with_beacons<T: BtcTransport>(
+        client: &Client<T>,
+        beacons: &[&esploda::bitcoin::Address],
+        tag: &str,
+    ) -> (did_btcr2::identifier::Did, PathBuf, PathBuf) {
+        let pk = test_secret_key().public_key(&secp256k1::Secp256k1::new());
         let mut intermediate = x1_intermediate_json();
         intermediate["verificationMethod"][0]["publicKeyMultibase"] =
             serde_json::json!(did_btcr2::key::PublicKeyExt::to_multikey(&pk));
-        intermediate["service"][0]["serviceEndpoint"] =
-            serde_json::json!(format!("bitcoin:{beacon_addr}"));
+        intermediate["service"] = beacons
+            .iter()
+            .enumerate()
+            .map(|(n, address)| {
+                serde_json::json!({
+                    "id": format!("did:btcr2:_#service-{n}"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": format!("bitcoin:{address}"),
+                })
+            })
+            .collect();
 
-        let sidecar_path = unique_temp_path("no-beacon-sidecar");
-        let patch_path = unique_temp_path("no-beacon-patch");
+        let sidecar_path = unique_temp_path(&format!("{tag}-sidecar"));
+        let patch_path = unique_temp_path(&format!("{tag}-patch"));
         let did = create_external_and_print(
-            &client,
+            client,
             intermediate,
-            Network::Regtest,
+            did_btcr2::identifier::Network::Regtest,
             Some(sidecar_path.clone()),
         )
         .expect("external create succeeds offline");
-        let vm_id = format!("{}#key-0", did.encode());
         // The genesis document has no `alsoKnownAs`, so the add creates it as a
-        // set of one URI. The patch only has to sign: no beacon is reached.
+        // set of one URI.
         std::fs::write(
             &patch_path,
             serde_json::json!([{
@@ -2553,37 +2843,88 @@ mod tests {
             .to_string(),
         )
         .expect("write patch file");
+        (did, sidecar_path, patch_path)
+    }
 
-        let params = |patch: Option<PathBuf>, beacon_idx: usize, dry_run: bool| WriteParams {
+    /// `WriteParams` for a DID from [`x1_did_with_beacons`], signed and funded
+    /// by the test key.
+    fn x1_write_params(
+        did: &did_btcr2::identifier::Did,
+        sidecar: &Path,
+        patch: Option<PathBuf>,
+        beacon: Option<&str>,
+        dry_run: bool,
+    ) -> WriteParams {
+        WriteParams {
             did: did.clone(),
             patch,
-            vm_id: vm_id.clone(),
+            vm_id: format!("{}#key-0", did.encode()),
             update_sk: test_update_sk(),
-            beacon_sk: sk,
-            beacon_idx,
+            beacon_sk: test_secret_key(),
+            beacon: beacon.map(str::to_owned),
             fee: Fee::Absolute(1_000),
             change: None,
             dry_run,
             yes: true,
-            sidecar: Some(sidecar_path.clone()),
+            sidecar: Some(sidecar.to_path_buf()),
             sidecar_out: None,
             min_conf: None,
-        };
-        let past_the_end = beacon_index(Some("P2TR")).expect("P2TR is a known beacon type");
-        assert_eq!(past_the_end, 2);
+        }
+    }
+
+    /// `--beacon P2TR` on a DID whose one beacon is P2PKH names no beacon,
+    /// and `execute_write` refuses the update dry run and the deactivation
+    /// with `NoMatchingBeacon` before any funding request or broadcast.
+    ///
+    /// Driven end to end through `execute_write`: an x1 regtest DID resolved
+    /// from its `--sidecar` file, whose genesis document carries the test key
+    /// as its verification method and the test key's P2PKH address as its one
+    /// Singleton beacon. The control with `--beacon P2PKH` then signs for the
+    /// beacon's own prevout, so only the flag decides.
+    #[test]
+    fn cli_beacon_with_no_matching_beacon_is_refused_before_funding() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, _) = test_key_regtest_addresses();
+        assert_ne!(
+            p2pkh.to_string(),
+            "mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF",
+            "the fixture's beacon endpoint is replaced by the test key's address"
+        );
+        let (did, sidecar_path, patch_path) = x1_did_with_beacons(&client, &[&p2pkh], "no-beacon");
 
         let update = execute_write(
             &client,
-            params(Some(patch_path.clone()), past_the_end, true),
-            || unreachable!("the build fails before the confirm"),
+            x1_write_params(
+                &did,
+                &sidecar_path,
+                Some(patch_path.clone()),
+                Some("P2TR"),
+                true,
+            ),
+            || unreachable!("the selection fails before the confirm"),
         );
-        let deactivate = execute_write(&client, params(None, past_the_end, false), || {
-            unreachable!("the build fails before the confirm")
-        });
+        let deactivate = execute_write(
+            &client,
+            x1_write_params(&did, &sidecar_path, None, Some("P2TR"), false),
+            || unreachable!("the selection fails before the confirm"),
+        );
         let after_refusals = (utxo_count.get(), post_count.get());
-        let control = execute_write(&client, params(Some(patch_path.clone()), 0, true), || {
-            unreachable!("--dry-run never confirms")
-        });
+        let control = execute_write(
+            &client,
+            x1_write_params(
+                &did,
+                &sidecar_path,
+                Some(patch_path.clone()),
+                Some("P2PKH"),
+                true,
+            ),
+            || unreachable!("--dry-run never confirms"),
+        );
         let after_control = (utxo_count.get(), post_count.get());
 
         let _ = std::fs::remove_file(&sidecar_path);
@@ -2591,11 +2932,17 @@ mod tests {
         drop(client);
 
         for (label, result) in [("update --dry-run", update), ("deactivate", deactivate)] {
-            let err = result.expect_err("there is no beacon at index 2");
-            assert!(
-                matches!(err, CliRunError::Client(did_btcr2_client::Error::NoBeacon)),
-                "{label}: expected NoBeacon, got {err:?}"
-            );
+            let err = result.expect_err("the DID has no P2TR beacon");
+            match &err {
+                CliRunError::NoMatchingBeacon { requested } => {
+                    assert_eq!(
+                        requested,
+                        &BeaconRequest::Given("P2TR".to_string()),
+                        "{label}"
+                    );
+                }
+                other => panic!("{label}: expected NoMatchingBeacon, got {other:?}"),
+            }
             let printed = render_error(&err);
             assert!(printed.starts_with("Error: "), "{label}: {printed}");
             assert!(!printed.contains("Code:"), "{label}: {printed}");
@@ -2603,15 +2950,96 @@ mod tests {
         assert_eq!(
             after_refusals,
             (0, 0),
-            "no funding request (/utxo) and no broadcast (POST /tx) before NoBeacon"
+            "no funding request (/utxo) and no broadcast (POST /tx) before NoMatchingBeacon"
         );
 
-        control.expect("the same DID at beacon index 0 builds its dry-run transaction");
+        control.expect("--beacon P2PKH builds the dry-run transaction");
         assert_eq!(
             after_control,
             (1, 0),
             "the control funds once and broadcasts nothing"
         );
+    }
+
+    /// Without `--beacon`, a dry run funds the P2WPKH beacon's address, read
+    /// from the resolved document: here it is listed first, where the old
+    /// fixed position of the default holds the P2PKH beacon.
+    #[test]
+    fn cli_beacon_follows_the_address_type_after_the_beacons_are_reordered() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let utxo_paths = Rc::new(RefCell::new(Vec::new()));
+        let transport = FakeTransport::with_utxo_paths(
+            Rc::clone(&post_count),
+            Rc::clone(&utxo_count),
+            Rc::clone(&utxo_paths),
+        );
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        let (did, sidecar_path, patch_path) =
+            x1_did_with_beacons(&client, &[&p2wpkh, &p2pkh], "reordered");
+
+        let result = execute_write(
+            &client,
+            x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), None, true),
+            || unreachable!("--dry-run never confirms"),
+        );
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        result.expect("the dry run builds on the P2WPKH beacon");
+        let paths = utxo_paths.borrow();
+        assert_eq!(paths.len(), 1, "one funding request: {paths:?}");
+        assert!(
+            paths[0].contains(&p2wpkh.to_string()),
+            "the funding request is for the P2WPKH address {p2wpkh}: {paths:?}"
+        );
+        assert_eq!(post_count.get(), 0, "a dry run broadcasts nothing");
+    }
+
+    /// Two Singleton beacons with the default address type are refused
+    /// before any funding request, listing both service ids resolved against
+    /// the DID.
+    #[test]
+    fn cli_two_beacons_with_the_requested_type_are_refused_before_funding() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (_, p2wpkh) = test_key_regtest_addresses();
+        let (did, sidecar_path, patch_path) =
+            x1_did_with_beacons(&client, &[&p2wpkh, &p2wpkh], "two-p2wpkh");
+
+        let result = execute_write(
+            &client,
+            x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), None, true),
+            || unreachable!("the selection fails before the confirm"),
+        );
+        let counters = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        match result {
+            Err(CliRunError::AmbiguousBeacon {
+                requested: BeaconRequest::Default,
+                ids,
+            }) => {
+                for n in 0..2 {
+                    let id = format!("{}#service-{n}", did.encode());
+                    assert!(ids.contains(&id), "{id} is listed: {ids}");
+                }
+                assert!(!ids.contains("did:btcr2:_"), "{ids}");
+            }
+            other => panic!("expected AmbiguousBeacon for the default, got {other:?}"),
+        }
+        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
     }
 
     #[test]
@@ -2662,7 +3090,7 @@ mod tests {
                 vm_id,
                 update_sk: test_update_sk(),
                 beacon_sk: sk,
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -2740,7 +3168,7 @@ mod tests {
                 vm_id: vm_id.clone(),
                 update_sk: test_update_sk(),
                 beacon_sk: test_secret_key(),
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -2781,7 +3209,7 @@ mod tests {
                 vm_id: vm_id.clone(),
                 update_sk: test_update_sk(),
                 beacon_sk: test_secret_key(),
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -2849,7 +3277,7 @@ mod tests {
                 vm_id,
                 update_sk: test_update_sk(),
                 beacon_sk: test_secret_key(),
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -2903,7 +3331,7 @@ mod tests {
                 vm_id: vm_id.clone(),
                 update_sk: test_update_sk(),
                 beacon_sk: test_secret_key(),
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -2931,7 +3359,7 @@ mod tests {
                 vm_id: vm_id.clone(),
                 update_sk: test_update_sk(),
                 beacon_sk: test_secret_key(),
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -3151,7 +3579,7 @@ mod tests {
                 vm_id,
                 update_sk: test_update_sk(),
                 beacon_sk: test_secret_key(),
-                beacon_idx: 1,
+                beacon: None,
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
@@ -3392,7 +3820,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 13),
+            (include_str!("main.rs"), "CliRunError", 15),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -3434,6 +3862,8 @@ mod tests {
                 CliRunError::PatchRefused(_) => "PatchRefused",
                 CliRunError::ChangeWithoutBitcoinNetwork(_) => "ChangeWithoutBitcoinNetwork",
                 CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
+                CliRunError::NoMatchingBeacon { .. } => "NoMatchingBeacon",
+                CliRunError::AmbiguousBeacon { .. } => "AmbiguousBeacon",
             }
         }
 
@@ -3519,11 +3949,25 @@ mod tests {
                 },
                 &announcement,
             ),
+            (
+                CliRunError::NoMatchingBeacon {
+                    requested: BeaconRequest::Given("P2TR".to_string()),
+                },
+                "no beacon in the resolved document matches --beacon `P2TR`",
+            ),
+            (
+                CliRunError::AmbiguousBeacon {
+                    requested: BeaconRequest::Default,
+                    ids: "did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second".to_string(),
+                },
+                "--beacon `P2WPKH` (the default) matches more than one beacon \
+                 (did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second); name one by its service id",
+            ),
         ];
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 13, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 15, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
@@ -4234,7 +4678,7 @@ mod tests {
             vm_id: vm_id.to_string(),
             update_sk: test_update_sk(),
             beacon_sk: test_secret_key(),
-            beacon_idx: 1,
+            beacon: None,
             fee: Fee::Absolute(1_000),
             change: None,
             dry_run,
@@ -4920,7 +5364,7 @@ mod tests {
             vm_id: a.vm_id.clone(),
             update_sk: test_update_sk(),
             beacon_sk: test_secret_key(),
-            beacon_idx: 1,
+            beacon: None,
             fee: Fee::Absolute(1_000),
             change: None,
             dry_run,
