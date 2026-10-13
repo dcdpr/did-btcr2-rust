@@ -3230,6 +3230,21 @@ mod tests {
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
+    /// A DID of another method is refused before any request, and the
+    /// printed cause says in a sentence which method is not supported.
+    #[test]
+    fn render_error_explains_a_did_method_that_is_not_supported() {
+        let err = run_resolve("did:example:abc", None, None, None, None)
+            .expect_err("another method is refused");
+        assert!(matches!(err, CliRunError::DidParse(_)), "{err:?}");
+        let printed = render_error(&err);
+        assert_eq!(
+            printed,
+            "Error: invalid or unsupported DID\n  Caused by: DID method `example` is not supported\n  Code: METHOD_NOT_SUPPORTED\n"
+        );
+        assert!(printed.contains("not supported"), "{printed}");
+    }
+
     /// An `--esplora-url` request URIs cannot be formed from is refused
     /// before any request, as an operator fault: the printed error names the
     /// URL and carries no `Code:` line.
