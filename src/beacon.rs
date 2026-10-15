@@ -189,7 +189,9 @@ impl std::hash::Hash for ServiceId {
 }
 
 impl fmt::Display for ServiceId {
-    /// The resolved id, which `--beacon` and `Document::beacons_with_id` accept as is.
+    /// The resolved id;
+    /// [`Document::beacons_with_id`](crate::Document::beacons_with_id) accepts
+    /// it as is.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.resolved)
     }
