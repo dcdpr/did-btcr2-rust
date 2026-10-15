@@ -310,9 +310,13 @@ enum CliRunError {
 
 /// Print `text` to stdout and exit 0, as `--help` and `--version` do in
 /// clap and the GNU tools. A closed stdout (`did-btcr2 --help | head -1`)
-/// is not an error here: there is nothing left to do but exit.
+/// is not an error here: there is nothing left to do but exit. `text` ends
+/// in its own newline, so none is added.
 fn print_and_exit(text: &str) -> ! {
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush());
     std::process::exit(0);
 }
 
