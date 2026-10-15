@@ -541,8 +541,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `&str`. A `ServiceId` holds the id as the document declares it (`as_str()`)
   and resolved against that document's DID (`Display`); two are equal when
   their resolved forms are, so a relative `#rel` from one DID's document does
-  not equal `#rel` from another's. It has no public constructor: one comes
-  only from a parsed document.
+  not equal `#rel` from another's. An id with a URI scheme of its own, such
+  as `urn:uuid:…` or `https://…`, resolves to itself (RFC 3986 §5.2.2); so
+  does such a verification method reference, which used to be resolved as a
+  path under the DID. It has no public constructor: one
+  comes only from a parsed document.
 - `did-btcr2-client`: `Client::build_update_tx`, `Client::update` and
   `Client::deactivate` take the announcing beacon as a
   `&did_btcr2::beacon::ServiceId`, taken from a beacon of the document passed,

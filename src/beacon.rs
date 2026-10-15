@@ -145,9 +145,11 @@ impl AddressExt for Address {
 /// the id is held twice: as declared, which [`as_str`](Self::as_str)
 /// returns and the document is written back with, and resolved against the
 /// DID of the document that declared it, which [`Display`](fmt::Display)
-/// prints. Two ids are equal, and hash alike, when their resolved forms are:
-/// `#rel` declared by one DID's document is not `#rel` declared by
-/// another's.
+/// prints. An id with a scheme of its own, such as `urn:uuid:…`, resolves
+/// to itself (RFC 3986 §5.2.2). Two ids are equal, and hash alike, when
+/// their resolved forms are: `#rel` declared by one DID's document is not
+/// `#rel` declared by another's, while one `urn:uuid:…` is the same id
+/// wherever it is declared.
 #[derive(Clone, Debug)]
 pub struct ServiceId {
     declared: String,

@@ -1647,8 +1647,9 @@ impl Document {
     /// `id` is resolved against this document's DID (RFC 3986 §5.2 with the
     /// DID as the base, as did:btcr2 requires before comparing a relative DID
     /// URL) and compared with each beacon's resolved id, so `#initialP2WPKH`
-    /// and `<did>#initialP2WPKH` name the same service. The comparison is
-    /// otherwise exact: a bare `initialP2WPKH` is the relative path
+    /// and `<did>#initialP2WPKH` name the same service; an `id` with a scheme
+    /// of its own, such as `urn:uuid:…`, is taken as written. The comparison
+    /// is otherwise exact: a bare `initialP2WPKH` is the relative path
     /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document may
     /// declare one id twice; every match is yielded, so a caller can refuse the
     /// ambiguity instead of taking the first. A caller holding a
@@ -2265,9 +2266,12 @@ fn document_value(json: &str) -> Result<Value, Btcr2Error> {
 /// Resolve a DID URL reference against the document's DID.
 ///
 /// DID Core 1.1 §3.2.1 applies RFC 3986 §5.2 with the DID as the base URI:
-/// scheme `did`, authority `method:method-specific-id`, empty path. An
-/// absolute reference (one starting with `did:`) is returned unchanged. A
-/// relative one is re-composed onto the DID: `#f` and `?q` append; a path
+/// scheme `did`, authority `method:method-specific-id`, empty path. A
+/// reference with a scheme of its own (`did:…`, `urn:uuid:…`, `https://…`;
+/// see `has_scheme`) is absolute and returned unchanged (§5.2.2): it is
+/// neither case-normalised nor parsed, so a DID of another method passes
+/// through as written. A relative one is re-composed onto the DID: `#f` and
+/// `?q` append; a path
 /// merges as `/` + path (§5.2.3, base has an authority and an empty path)
 /// and is dot-normalised (§5.2.4), so `key-1`, `./key-1` and `../key-1`
 /// all resolve to `<did>/key-1` and no reference can climb above the DID.
@@ -2278,7 +2282,7 @@ fn document_value(json: &str) -> Result<Value, Btcr2Error> {
 /// proof or the capability, so an update cannot choose what a relative
 /// reference resolves against.
 pub(crate) fn absolutize_did_url(reference: &str, base: &Did) -> String {
-    if reference.starts_with("did:") {
+    if has_scheme(reference) {
         return reference.to_owned();
     }
     let (before_fragment, fragment) = match reference.split_once('#') {
@@ -2307,6 +2311,22 @@ pub(crate) fn absolutize_did_url(reference: &str, base: &Did) -> String {
         target.push_str(fragment);
     }
     target
+}
+
+/// Whether `reference` begins with an RFC 3986 §3.1 scheme followed by `:`
+/// (`scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`).
+///
+/// Such a reference is absolute. The test is exact for a well-formed
+/// reference, since §4.2 forbids a `:` in the first segment of a
+/// relative-path reference (`./a:b` is how one is written), and a `/`, `?`
+/// or `#` before the first `:` cannot appear in a scheme.
+fn has_scheme(reference: &str) -> bool {
+    let Some((scheme, _)) = reference.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// RFC 3986 §5.2.4 `remove_dot_segments`, rule for rule (A–E).
@@ -2558,15 +2578,23 @@ mod tests {
     /// DID Core 1.1 §3.2.1 / RFC 3986 §5.2 with the DID as the base: fragment
     /// and query references append; path references (with or without a
     /// leading `/`, `./` or `../`) become `<did>/` + the dot-normalised path,
-    /// so no reference can climb above the DID; an absolute `did:` reference
-    /// is returned unchanged (and is never parsed, so a foreign DID passes
-    /// through as-is).
+    /// so no reference can climb above the DID; a reference with a scheme of
+    /// its own (RFC 3986 §3.1, any case) is returned unchanged (and is never
+    /// parsed, so a foreign DID passes through as-is). A `:` after a `/`, `?`
+    /// or `#`, or in a `./`-prefixed first segment, starts no scheme.
     #[test]
     fn absolutize_did_url_resolves_relative_references_against_the_document_id() {
         let (base, _vm_id, _initial, _document) = source_documents();
         let did = base.encode().to_owned();
         let foreign = "did:btcr2:x1qother#key-0".to_owned();
-        let table: Vec<(String, String)> = vec![
+        let absolute = [
+            "urn:uuid:6e8bc430-9c3a-11d9-9669-0800200c9a66",
+            "https://example.com/beacon#p2wpkh",
+            "DID:btcr2:x1qother#key-0",
+            "Urn:x",
+            "a+b-c.9:rest",
+        ];
+        let mut table: Vec<(String, String)> = vec![
             ("#key-0".into(), format!("{did}#key-0")),
             ("?versionId=2".into(), format!("{did}?versionId=2")),
             ("/path".into(), format!("{did}/path")),
@@ -2578,7 +2606,12 @@ mod tests {
             ("".into(), did.clone()),
             (format!("{did}#key-0"), format!("{did}#key-0")),
             (foreign.clone(), foreign),
+            ("./a:b".into(), format!("{did}/a:b")),
+            ("a/b:c".into(), format!("{did}/a/b:c")),
+            ("#x:y".into(), format!("{did}#x:y")),
+            ("?q=a:b".into(), format!("{did}?q=a:b")),
         ];
+        table.extend(absolute.map(|uri| (uri.to_owned(), uri.to_owned())));
         for (reference, expected) in table {
             assert_eq!(
                 absolutize_did_url(&reference, &base),
@@ -4790,6 +4823,24 @@ mod tests {
         let same: HashSet<&crate::beacon::ServiceId> =
             [relative.id(), absolute.id()].into_iter().collect();
         assert_eq!(same.len(), 1, "equal ids hash alike");
+
+        let urn = "urn:uuid:6e8bc430-9c3a-11d9-9669-0800200c9a66";
+        let (_, with_urn) = generated_document_with_services(7, &[urn]);
+        let (_, with_urn2) = generated_document_with_services(8, &[urn]);
+        let urn1 = beacon_declared(&with_urn, urn);
+        let urn2 = beacon_declared(&with_urn2, urn);
+        assert_eq!(
+            urn1.id().to_string(),
+            urn,
+            "an absolute id resolves to itself"
+        );
+        assert_eq!(
+            urn1.id(),
+            urn2.id(),
+            "one absolute id names one service in any DID's document"
+        );
+        let one: HashSet<&crate::beacon::ServiceId> = [urn1.id(), urn2.id()].into_iter().collect();
+        assert_eq!(one.len(), 1);
     }
 
     /// `Document::beacons_with_id` resolves the requested id against the
@@ -4797,7 +4848,8 @@ mod tests {
     /// every service declaring the id.
     #[test]
     fn beacons_with_id_resolves_the_request_against_the_document_did() {
-        let (did, document) = generated_document_with_services(7, &["#rel", "#dup", "#dup"]);
+        let https = "https://example.com/beacon";
+        let (did, document) = generated_document_with_services(7, &["#rel", "#dup", "#dup", https]);
         let (did2, _) = generated_document_with_services(8, &[]);
         let ids = |requested: &str| -> Vec<String> {
             document
@@ -4811,11 +4863,13 @@ mod tests {
         assert_eq!(ids(&p2wpkh), [p2wpkh.as_str()]);
         assert_eq!(ids("#rel"), ["#rel"]);
         assert_eq!(ids(&format!("{}#rel", did.encode())), ["#rel"]);
+        assert_eq!(ids(https), [https]);
 
         for nothing in [
             "initialP2WPKH".to_owned(),
             "#initialp2wpkh".to_owned(),
             format!("{}#initialP2WPKH", did2.encode()),
+            format!("{}/{https}", did.encode()),
         ] {
             assert!(
                 ids(&nothing).is_empty(),
