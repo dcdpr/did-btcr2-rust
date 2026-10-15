@@ -1442,7 +1442,7 @@ mod tests {
                 character: '0',
                 position: 1,
             },
-            crate::key::Base58Error::InvalidLength,
+            crate::key::Base58Error::Unrecognized,
         ];
         let beacon = [
             crate::beacon::Error::InvalidBeaconType,

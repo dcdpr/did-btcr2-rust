@@ -523,15 +523,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   blamed the sidecar when the fault was an endpoint body that does not parse or
   an announcement a missing prevout leaves undecided.
 - `did-btcr2`: Multikey base58-btc is decoded and encoded with `bs58` 0.5 in
-  place of `base58` 0.2. The text is decoded into a buffer that holds the
-  longest secp256k1 key encoding (a prefix and an uncompressed key, 67 bytes),
-  so a longer one is refused while it decodes, as `key::Error::MultikeyBase58`,
-  and decoding takes time linear in the text; a shorter payload of the wrong
-  length is `MultikeyPrefix` as before.
+  place of `base58` 0.2. The text is decoded into a buffer that holds a
+  prefix and a compressed key (35 bytes), so a longer payload is refused while
+  it decodes and decoding takes time linear in the text. A payload of any
+  length but 35 bytes is `key::Error::MultikeyPrefix`, as a shorter one was
+  before.
 - `did-btcr2`: `key::Error::MultikeyBase58` carries the new
   `key::Base58Error` (the character that is not a base58 digit and its offset
-  in the Multikey, or a text too long for any secp256k1 Multikey) and returns
-  it from `source()`. Its message quotes the character as an escaped Rust
+  in the Multikey, or a refusal the decoder adds in a later release) and
+  returns it from `source()`. Its message quotes the character as an escaped Rust
   `char` literal, so a control or bidi character prints as its escape. It was a unit variant, so a pattern `MultikeyBase58`
   becomes `MultikeyBase58(_)`.
 - `did-btcr2`: `resolver::EsploraUrlError::NotAUri` carries the URI parser's
@@ -709,7 +709,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `base58` 0.2 decoder it used underflowed a slice bound there, so a DID
   document carrying such a `publicKeyMultibase` panicked resolution as soon as
   an update proof invoked that verification method, before any signature was
-  checked. The text is now refused as `key::Error::MultikeyBase58`.
+  checked. The text is now refused as `key::Error::MultikeyPrefix`: it
+  decodes to more bytes than a compressed key Multikey holds.
 - `did-btcr2-cli`: `deactivate --patch` is refused as an unknown argument; it
   was accepted and ignored.
 
