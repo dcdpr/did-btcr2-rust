@@ -140,7 +140,10 @@ struct Args {
 }
 
 /// The value `--beacon` selected with: the one given, or the default when
-/// the flag is omitted. Its `Display` is how the refusals name it.
+/// the flag is omitted. Its `Display` is how the refusals name it: quoted
+/// and escaped as a Rust string literal, so a control character in the
+/// value is printed as its escape, and a fragment id such as `"#dup"` can be
+/// pasted back into a shell without starting a comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BeaconRequest {
     /// `--beacon <value>` as given.
@@ -162,8 +165,8 @@ impl BeaconRequest {
 impl std::fmt::Display for BeaconRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Given(value) => write!(f, "`{value}`"),
-            Self::Default => write!(f, "`{}` (the default)", self.value()),
+            Self::Given(value) => write!(f, "{value:?}"),
+            Self::Default => write!(f, "{:?} (the default)", self.value()),
         }
     }
 }
@@ -290,7 +293,9 @@ enum CliRunError {
         /// The `--beacon` value, or the default when the flag is omitted.
         requested: BeaconRequest,
         /// The matching service ids, resolved against the document's DID so
-        /// each can be passed back to `--beacon`, joined with `, `.
+        /// each can be passed back to `--beacon`, each quoted and escaped as a
+        /// Rust string literal (the ids come from the document), joined with
+        /// `, `.
         ids: String,
     },
 
@@ -298,12 +303,13 @@ enum CliRunError {
     /// all of them have one service id: the document declares that id more
     /// than once, so the id names no single beacon.
     #[error(
-        "--beacon {requested} matches more than one beacon, all with service id `{id}`: the document declares that id more than once, so it names no single beacon"
+        "--beacon {requested} matches more than one beacon, all with service id {id:?}: the document declares that id more than once, so it names no single beacon"
     )]
     DuplicateServiceId {
         /// The `--beacon` value, or the default when the flag is omitted.
         requested: BeaconRequest,
-        /// The shared service id, resolved against the document's DID.
+        /// The shared service id, resolved against the document's DID. The
+        /// message quotes and escapes it as a Rust string literal.
         id: String,
     },
 }
@@ -780,7 +786,7 @@ fn select_beacon<'d>(
         several => Err(CliRunError::AmbiguousBeacon {
             ids: several
                 .iter()
-                .map(|b| b.id().to_string())
+                .map(|b| format!("{:?}", b.id().to_string()))
                 .collect::<Vec<_>>()
                 .join(", "),
             requested,
@@ -2350,7 +2356,10 @@ mod tests {
             let second = singleton_service("#second", &services[1]["serviceEndpoint"]);
             services.push(second);
         });
-        let ids = format!("{did}#initialP2WPKH, {did}#second", did = did.encode());
+        let ids = format!(
+            r#""{did}#initialP2WPKH", "{did}#second""#,
+            did = did.encode()
+        );
 
         let omitted = select_beacon(&doc, None).expect_err("two P2WPKH beacons");
         match &omitted {
@@ -2363,8 +2372,8 @@ mod tests {
         assert_eq!(
             omitted.to_string(),
             format!(
-                "--beacon `P2WPKH` (the default) matches more than one beacon ({ids}); name one \
-                 by a service id listed once"
+                "--beacon \"P2WPKH\" (the default) matches more than one beacon ({ids}); name \
+                 one by a service id listed once"
             )
         );
 
@@ -2381,7 +2390,7 @@ mod tests {
         }
         let message = explicit.to_string();
         assert!(
-            message.starts_with("--beacon `P2WPKH` matches"),
+            message.starts_with(r#"--beacon "P2WPKH" matches"#),
             "{message}"
         );
     }
@@ -2407,7 +2416,7 @@ mod tests {
         );
         assert_eq!(
             omitted.to_string(),
-            "no beacon in the resolved document matches --beacon `P2WPKH` (the default)"
+            r#"no beacon in the resolved document matches --beacon "P2WPKH" (the default)"#
         );
 
         let explicit = select_beacon(&doc, Some("P2WPKH")).expect_err("no P2WPKH beacon");
@@ -2419,7 +2428,7 @@ mod tests {
         }
         assert_eq!(
             explicit.to_string(),
-            "no beacon in the resolved document matches --beacon `P2WPKH`"
+            r#"no beacon in the resolved document matches --beacon "P2WPKH""#
         );
     }
 
@@ -2489,9 +2498,9 @@ mod tests {
         assert_eq!(
             omitted.to_string(),
             format!(
-                "--beacon `P2WPKH` (the default) matches more than one beacon, all with service \
-                 id `{dup}`: the document declares that id more than once, so it names no single \
-                 beacon"
+                "--beacon \"P2WPKH\" (the default) matches more than one beacon, all with \
+                 service id \"{dup}\": the document declares that id more than once, so it names \
+                 no single beacon"
             )
         );
         let by_id = select_beacon(&shared, Some(&dup)).expect_err("the id names two beacons");
@@ -2509,7 +2518,7 @@ mod tests {
         let p2wpkh = format!("{}#initialP2WPKH", did.encode());
         match select_beacon(&mixed, None) {
             Err(CliRunError::AmbiguousBeacon { ids, .. }) => {
-                assert_eq!(ids, format!("{p2wpkh}, {dup}, {dup}"));
+                assert_eq!(ids, format!(r#""{p2wpkh}", "{dup}", "{dup}""#));
             }
             other => {
                 panic!("three P2WPKH beacons, two ids: expected AmbiguousBeacon, got {other:?}")
@@ -2520,6 +2529,42 @@ mod tests {
             select_beacon(&mixed, Some(&dup)),
             Err(CliRunError::DuplicateServiceId { .. })
         ));
+    }
+
+    /// The `--beacon` value and the document's service ids reach the
+    /// refusals quoted and escaped as Rust string literals, so a control
+    /// character in either prints as its escape, not raw.
+    #[test]
+    fn select_beacon_refusals_quote_and_escape_the_value_and_the_ids() {
+        let (did, doc) = created_document_with(|services| {
+            let endpoint = services[1]["serviceEndpoint"].clone();
+            services.push(singleton_service("#a\u{1b}[2J", &endpoint));
+            services.push(singleton_service("#a\u{1b}[2J", &endpoint));
+        });
+
+        let nothing = select_beacon(&doc, Some("#x\ny")).expect_err("no such id");
+        assert_eq!(
+            nothing.to_string(),
+            r##"no beacon in the resolved document matches --beacon "#x\ny""##
+        );
+
+        let dup = select_beacon(&doc, Some("#a\u{1b}[2J")).expect_err("declared twice");
+        assert_eq!(
+            dup.to_string(),
+            format!(
+                r##"--beacon "#a\u{{1b}}[2J" matches more than one beacon, all with service id "{}#a\u{{1b}}[2J": the document declares that id more than once, so it names no single beacon"##,
+                did.encode()
+            )
+        );
+
+        let (_, mixed) = created_document_with(|services| {
+            let endpoint = services[1]["serviceEndpoint"].clone();
+            services.push(singleton_service("#b\u{202e}", &endpoint));
+        });
+        let ambiguous = select_beacon(&mixed, None).expect_err("two P2WPKH beacons");
+        let message = ambiguous.to_string();
+        assert!(message.contains(r#"#b\u{202e}""#), "{message}");
+        assert!(!message.contains('\u{202e}'), "{message}");
     }
 
     #[test]
@@ -4272,25 +4317,21 @@ mod tests {
                 CliRunError::NoMatchingBeacon {
                     requested: BeaconRequest::Given("P2TR".to_string()),
                 },
-                "no beacon in the resolved document matches --beacon `P2TR`",
+                r#"no beacon in the resolved document matches --beacon "P2TR""#,
             ),
             (
                 CliRunError::AmbiguousBeacon {
                     requested: BeaconRequest::Default,
-                    ids: "did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second".to_string(),
+                    ids: r#""did:btcr2:k1x#initialP2WPKH", "did:btcr2:k1x#second""#.to_string(),
                 },
-                "--beacon `P2WPKH` (the default) matches more than one beacon \
-                 (did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second); name one by a service id \
-                 listed once",
+                r#"--beacon "P2WPKH" (the default) matches more than one beacon ("did:btcr2:k1x#initialP2WPKH", "did:btcr2:k1x#second"); name one by a service id listed once"#,
             ),
             (
                 CliRunError::DuplicateServiceId {
                     requested: BeaconRequest::Given("#dup".to_string()),
                     id: "did:btcr2:k1x#dup".to_string(),
                 },
-                "--beacon `#dup` matches more than one beacon, all with service id \
-                 `did:btcr2:k1x#dup`: the document declares that id more than once, so it names \
-                 no single beacon",
+                r##"--beacon "#dup" matches more than one beacon, all with service id "did:btcr2:k1x#dup": the document declares that id more than once, so it names no single beacon"##,
             ),
         ];
 
