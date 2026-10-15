@@ -557,7 +557,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   both are raised before any request.
 - `did-btcr2-cli`: `--help` and `--version` name the binary, `did-btcr2`,
   where they named the package, `did-btcr2-cli`, and both print to stdout
-  (`--version` printed to stderr). `--help` lists every flag each command
+  (`--version` printed to stderr), ending in one newline with no blank line
+  after the text. `--help` lists every flag each command
   accepts: `update --sidecar-out`, each of `deactivate`'s flags, and the
   `regtest` network were missing.
 
