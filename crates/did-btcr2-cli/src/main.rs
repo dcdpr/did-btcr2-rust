@@ -1977,26 +1977,112 @@ mod tests {
         }
     }
 
+    /// Whether `command`'s parser takes `flag`: it does unless parsing
+    /// `flag x` (after the DID, for a command that takes one) fails with
+    /// `flag` itself as the unknown argument.
+    fn accepts(command: &str, flag: &str) -> bool {
+        let args = if command == "create" {
+            vec![command, flag, "x"]
+        } else {
+            vec![command, SAMPLE_DID, flag, "x"]
+        };
+        !matches!(
+            Args::parse(args_from_strings(&args)),
+            Err(CliError::Unknown(arg)) if arg.to_string_lossy() == flag
+        )
+    }
+
+    /// Every `"--name"` string literal in the bodies of the subcommand
+    /// parsers `parse_create`, `parse_resolve` and `parse_write`, read from
+    /// `src`. A body runs from its unindented `fn` line to the next line that
+    /// is exactly `}`. Each flag a parser matches is spelled as such a
+    /// literal; a literal that names no flag of a given command (the
+    /// `--patch` of `update`'s missing-argument error, which `deactivate`
+    /// refuses) is left for [`accepts`] to filter out.
+    fn parser_flag_literals(src: &str) -> BTreeSet<String> {
+        let mut literals = BTreeSet::new();
+        for parser in ["parse_create", "parse_resolve", "parse_write"] {
+            let start = src
+                .find(&format!("\nfn {parser}("))
+                .unwrap_or_else(|| panic!("no `fn {parser}` in the source"));
+            let body = &src[start..];
+            let body = &body[..body.find("\n}\n").expect("the parser's body ends")];
+            for (at, _) in body.match_indices("\"--") {
+                let rest = &body[at + 3..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                    .collect();
+                if !name.is_empty() && rest[name.len()..].starts_with('"') {
+                    literals.insert(format!("--{name}"));
+                }
+            }
+        }
+        literals
+    }
+
+    /// The literal scan reads the layout its doc comment states: flag
+    /// literals inside the named parsers, and nothing outside them.
+    #[test]
+    fn parser_flag_literals_reads_only_the_parsers() {
+        let src = concat!(
+            "fn other() {\n    Some(\"--outside\")\n}\n",
+            "fn parse_create(a: A) -> B {\n",
+            "    Some(p @ \"--network\") => x,\n",
+            "    Some(\"--generate\") => y,\n",
+            "    Some(\"--\") => z,\n",
+            "    \"--not a flag\"\n",
+            "}\n",
+            "fn parse_resolve(a: A) -> B {\n    Some(p @ \"--min-conf\") => x,\n}\n",
+            "fn parse_write(a: A) -> B {\n    MissingRequired(\"--patch\".to_string())\n}\n",
+            "fn after() {\n    Some(\"--after\")\n}\n",
+        );
+        assert_eq!(
+            parser_flag_literals(src),
+            set(&["--generate", "--min-conf", "--network", "--patch"])
+        );
+    }
+
     /// Every flag the help lists for a command is one that command's parser
     /// takes; the help cannot advertise a flag the parser refuses.
     #[test]
     fn every_flag_in_the_help_is_accepted_by_its_command() {
         for (command, flags) in help_flags(<Args as OnlyArgs>::HELP) {
             for flag in &flags {
-                let args = if command == "create" {
-                    vec![command, flag.as_str(), "x"]
-                } else {
-                    vec![command, SAMPLE_DID, flag.as_str(), "x"]
-                };
-                if let Err(CliError::Unknown(arg)) = Args::parse(args_from_strings(&args)) {
-                    assert_ne!(
-                        arg.to_string_lossy(),
-                        flag.as_str(),
-                        "`{command}` refuses {flag}, which its help lists"
-                    );
-                }
+                assert!(
+                    accepts(command, flag),
+                    "`{command}` refuses {flag}, which its help lists"
+                );
             }
         }
+    }
+
+    /// Every flag a command's parser takes is listed in that command's help;
+    /// a flag cannot be added to a parser without the help naming it.
+    #[test]
+    fn every_flag_a_command_accepts_is_in_its_help() {
+        let literals = parser_flag_literals(include_str!("main.rs"));
+        for flag in ["--generate", "--min-conf", "--patch", "--sidecar-out"] {
+            assert!(
+                literals.contains(flag),
+                "the scan finds {flag}: {literals:?}"
+            );
+        }
+        let help = help_flags(<Args as OnlyArgs>::HELP);
+        for command in COMMANDS {
+            let accepted: BTreeSet<String> = literals
+                .iter()
+                .filter(|flag| accepts(command, flag))
+                .cloned()
+                .collect();
+            let unlisted: Vec<_> = accepted.difference(&help[command]).collect();
+            assert!(
+                unlisted.is_empty(),
+                "`{command}` accepts {unlisted:?}, which its help does not list"
+            );
+        }
+        assert!(accepts("update", "--patch"));
+        assert!(!accepts("deactivate", "--patch"));
     }
 
     /// The resolve output's `didResolutionMetadata` carries the `contentType`
