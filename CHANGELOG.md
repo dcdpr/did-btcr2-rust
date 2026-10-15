@@ -621,9 +621,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   service id (`#initialP2WPKH` or the full DID URL) names that service. The
   type used to map to a fixed position in the genesis beacon order, so after
   an update that added, removed or reordered beacon services the CLI could
-  announce on another beacon. A request that matches two beacons, or two
-  services with one id, is refused with the matching ids listed in a form
-  `--beacon` accepts; one that matches nothing is refused. Without the flag
+  announce on another beacon. A request that matches two beacons is refused
+  with the matching ids listed in a form `--beacon` accepts, and an id listed
+  once selects its beacon; when every match has the same service id, the
+  refusal says the document declares that id more than once, since no id
+  tells them apart. One that matches nothing is refused. Without the flag
   the type is `P2WPKH`, and the refusals say the value was the default.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
