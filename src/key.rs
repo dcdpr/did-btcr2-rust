@@ -130,7 +130,9 @@ impl std::error::Error for Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Base58Error {
-    /// A character that is not a base58 digit.
+    /// A character that is not a base58 digit. The message quotes it as a
+    /// Rust `char` literal, so a control or bidi character from the
+    /// document is printed as its escape (`'\u{1b}'`), never raw.
     InvalidCharacter {
         /// The character as written in the Multikey.
         character: char,
@@ -153,7 +155,7 @@ impl std::fmt::Display for Base58Error {
                 position,
             } => write!(
                 f,
-                "character `{character}` at byte {position} is not a base58 digit"
+                "character {character:?} at byte {position} is not a base58 digit"
             ),
             Self::InvalidLength => {
                 f.write_str("the base58 text is too long for a secp256k1 Multikey")
@@ -541,7 +543,7 @@ mod tests {
         assert_eq!(source, &expected);
         assert_eq!(
             source.to_string(),
-            "character `0` at byte 1 is not a base58 digit"
+            "character '0' at byte 1 is not a base58 digit"
         );
         assert!(source.source().is_none(), "{source:?}");
 
@@ -556,6 +558,31 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// The refused character comes from an untrusted document, so its message
+    /// prints a control, bidi or quote character as an escape: it cannot
+    /// break the line, reorder it, or end the quoting early.
+    #[test]
+    fn a_refused_character_is_printed_escaped() {
+        use std::error::Error as _;
+        for (multikey, expected) in [
+            (
+                "z1\u{1b}[2J",
+                r"character '\u{1b}' at byte 2 is not a base58 digit",
+            ),
+            ("z1\n", r"character '\n' at byte 2 is not a base58 digit"),
+            (
+                "z1\u{202e}",
+                r"character '\u{202e}' at byte 2 is not a base58 digit",
+            ),
+            ("z1'", r"character '\'' at byte 2 is not a base58 digit"),
+            ("z1é", "character 'é' at byte 2 is not a base58 digit"),
+        ] {
+            let err = PublicKey::from_multikey(multikey).expect_err("not a base58 digit");
+            let source = err.source().expect("the decoder's failure is the source");
+            assert_eq!(source.to_string(), expected, "{multikey:?}");
+        }
     }
 
     #[test]
@@ -736,7 +763,7 @@ mod tests {
                     character: '0',
                     position: 1,
                 },
-                "character `0` at byte 1 is not a base58 digit",
+                "character '0' at byte 1 is not a base58 digit",
             ),
             (
                 Base58Error::InvalidLength,

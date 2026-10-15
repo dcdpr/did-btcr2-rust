@@ -531,7 +531,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: `key::Error::MultikeyBase58` carries the new
   `key::Base58Error` (the character that is not a base58 digit and its offset
   in the Multikey, or a text too long for any secp256k1 Multikey) and returns
-  it from `source()`. It was a unit variant, so a pattern `MultikeyBase58`
+  it from `source()`. Its message quotes the character as an escaped Rust
+  `char` literal, so a control or bidi character prints as its escape. It was a unit variant, so a pattern `MultikeyBase58`
   becomes `MultikeyBase58(_)`.
 - `did-btcr2`: `resolver::EsploraUrlError::NotAUri` carries the URI parser's
   failure as its `source()`, the new opaque `resolver::UriError`, in place of
@@ -626,7 +627,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   with the matching ids listed in a form `--beacon` accepts, and an id listed
   once selects its beacon; when every match has the same service id, the
   refusal says the document declares that id more than once, since no id
-  tells them apart. One that matches nothing is refused. Without the flag
+  tells them apart. One that matches nothing is refused. The refusals quote
+  the value and the ids as escaped string literals. Without the flag
   the type is `P2WPKH`, and the refusals say the value was the default.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
