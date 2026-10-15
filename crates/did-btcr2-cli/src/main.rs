@@ -279,10 +279,12 @@ enum CliRunError {
         requested: BeaconRequest,
     },
 
-    /// `--beacon` matches more than one beacon of the resolved document, so
-    /// the CLI does not guess which one announces.
+    /// `--beacon` matches more than one beacon of the resolved document, not
+    /// all with one service id, so the CLI does not guess which one
+    /// announces. An id listed once names its beacon; one listed twice is
+    /// declared twice and names neither.
     #[error(
-        "--beacon {requested} matches more than one beacon ({ids}); name one by its service id"
+        "--beacon {requested} matches more than one beacon ({ids}); name one by a service id listed once"
     )]
     AmbiguousBeacon {
         /// The `--beacon` value, or the default when the flag is omitted.
@@ -290,6 +292,19 @@ enum CliRunError {
         /// The matching service ids, resolved against the document's DID so
         /// each can be passed back to `--beacon`, joined with `, `.
         ids: String,
+    },
+
+    /// `--beacon` matches more than one beacon of the resolved document, and
+    /// all of them have one service id: the document declares that id more
+    /// than once, so the id names no single beacon.
+    #[error(
+        "--beacon {requested} matches more than one beacon, all with service id `{id}`: the document declares that id more than once, so it names no single beacon"
+    )]
+    DuplicateServiceId {
+        /// The `--beacon` value, or the default when the flag is omitted.
+        requested: BeaconRequest,
+        /// The shared service id, resolved against the document's DID.
+        id: String,
     },
 }
 
@@ -722,7 +737,9 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
 /// reports a CAS or SMT service by name. A service whose relative id is
 /// spelled like an address type is named by its full DID URL. Without the
 /// flag the type is `P2WPKH`, and a document with no such beacon is refused as
-/// for the explicit flag.
+/// for the explicit flag. A value matching several beacons is refused, as
+/// `DuplicateServiceId` when they all share one service id (no id can tell
+/// them apart) and as `AmbiguousBeacon` otherwise.
 fn select_beacon<'d>(
     doc: &'d did_btcr2::Document,
     flag: Option<&str>,
@@ -750,6 +767,12 @@ fn select_beacon<'d>(
     match matches.as_slice() {
         [] => Err(CliRunError::NoMatchingBeacon { requested }),
         [beacon] => Ok(beacon),
+        [first, rest @ ..] if rest.iter().all(|b| b.id() == first.id()) => {
+            Err(CliRunError::DuplicateServiceId {
+                id: first.id().to_string(),
+                requested,
+            })
+        }
         several => Err(CliRunError::AmbiguousBeacon {
             ids: several
                 .iter()
@@ -2337,7 +2360,7 @@ mod tests {
             omitted.to_string(),
             format!(
                 "--beacon `P2WPKH` (the default) matches more than one beacon ({ids}); name one \
-                 by its service id"
+                 by a service id listed once"
             )
         );
 
@@ -2420,12 +2443,79 @@ mod tests {
             }
         }
 
-        match select_beacon(&doc, Some("#dup")) {
-            Err(CliRunError::AmbiguousBeacon { ids, .. }) => {
-                assert_eq!(ids, format!("{did}#dup, {did}#dup", did = did.encode()));
+        let dup = format!("{}#dup", did.encode());
+        for value in ["#dup", dup.as_str()] {
+            match select_beacon(&doc, Some(value)) {
+                Err(CliRunError::DuplicateServiceId { requested, id }) => {
+                    assert_eq!(requested, BeaconRequest::Given(value.to_string()));
+                    assert_eq!(id, dup);
+                }
+                other => panic!("two services named #dup must be refused, got {other:?}"),
             }
-            other => panic!("two services named #dup must be refused, got {other:?}"),
         }
+    }
+
+    /// Matches that all share one service id are refused as
+    /// `DuplicateServiceId`, whose message does not advise naming one by its
+    /// id (no id tells them apart), whether the request was a type or the id,
+    /// and whether the document spells the id relative or absolute.
+    /// Matches with several ids are `AmbiguousBeacon`, and an id it lists
+    /// once selects its beacon.
+    #[test]
+    fn select_beacon_refuses_matches_sharing_one_service_id_without_advising_that_id() {
+        let (did, shared) = created_document_with(|services| {
+            let p2wpkh = services.remove(1);
+            let full = p2wpkh["id"]
+                .as_str()
+                .expect("a string id")
+                .replace("#initialP2WPKH", "#dup");
+            services.push(singleton_service("#dup", &p2wpkh["serviceEndpoint"]));
+            services.push(singleton_service(&full, &p2wpkh["serviceEndpoint"]));
+        });
+        let dup = format!("{}#dup", did.encode());
+
+        let omitted = select_beacon(&shared, None).expect_err("two P2WPKH beacons, one id");
+        match &omitted {
+            CliRunError::DuplicateServiceId {
+                requested: BeaconRequest::Default,
+                id,
+            } => assert_eq!(id, &dup),
+            other => panic!("expected DuplicateServiceId for the default, got {other:?}"),
+        }
+        assert_eq!(
+            omitted.to_string(),
+            format!(
+                "--beacon `P2WPKH` (the default) matches more than one beacon, all with service \
+                 id `{dup}`: the document declares that id more than once, so it names no single \
+                 beacon"
+            )
+        );
+        let by_id = select_beacon(&shared, Some(&dup)).expect_err("the id names two beacons");
+        assert!(
+            matches!(&by_id, CliRunError::DuplicateServiceId { id, .. } if id == &dup),
+            "{by_id:?}"
+        );
+        assert!(!by_id.to_string().contains("name one"), "{by_id}");
+
+        let (_, mixed) = created_document_with(|services| {
+            let endpoint = services[1]["serviceEndpoint"].clone();
+            services.push(singleton_service("#dup", &endpoint));
+            services.push(singleton_service("#dup", &endpoint));
+        });
+        let p2wpkh = format!("{}#initialP2WPKH", did.encode());
+        match select_beacon(&mixed, None) {
+            Err(CliRunError::AmbiguousBeacon { ids, .. }) => {
+                assert_eq!(ids, format!("{p2wpkh}, {dup}, {dup}"));
+            }
+            other => {
+                panic!("three P2WPKH beacons, two ids: expected AmbiguousBeacon, got {other:?}")
+            }
+        }
+        assert_eq!(selected_id(&mixed, Some(&p2wpkh)), p2wpkh);
+        assert!(matches!(
+            select_beacon(&mixed, Some(&dup)),
+            Err(CliRunError::DuplicateServiceId { .. })
+        ));
     }
 
     #[test]
@@ -4044,7 +4134,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 15),
+            (include_str!("main.rs"), "CliRunError", 16),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -4088,6 +4178,7 @@ mod tests {
                 CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
                 CliRunError::NoMatchingBeacon { .. } => "NoMatchingBeacon",
                 CliRunError::AmbiguousBeacon { .. } => "AmbiguousBeacon",
+                CliRunError::DuplicateServiceId { .. } => "DuplicateServiceId",
             }
         }
 
@@ -4185,13 +4276,23 @@ mod tests {
                     ids: "did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second".to_string(),
                 },
                 "--beacon `P2WPKH` (the default) matches more than one beacon \
-                 (did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second); name one by its service id",
+                 (did:btcr2:k1x#initialP2WPKH, did:btcr2:k1x#second); name one by a service id \
+                 listed once",
+            ),
+            (
+                CliRunError::DuplicateServiceId {
+                    requested: BeaconRequest::Given("#dup".to_string()),
+                    id: "did:btcr2:k1x#dup".to_string(),
+                },
+                "--beacon `#dup` matches more than one beacon, all with service id \
+                 `did:btcr2:k1x#dup`: the document declares that id more than once, so it names \
+                 no single beacon",
             ),
         ];
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 15, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 16, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
