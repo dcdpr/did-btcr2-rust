@@ -7757,7 +7757,7 @@ mod tests {
         let detail = detail.as_str().expect("the detail is a string");
         assert!(
             detail.ends_with(
-                "failed to decode base58: character `0` at byte 1 is not a base58 digit"
+                "failed to decode base58: character '0' at byte 1 is not a base58 digit"
             ),
             "{detail}"
         );
