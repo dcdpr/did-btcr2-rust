@@ -1076,9 +1076,10 @@ mod tests {
     }
 
     /// `targetHash` decodes cleanly but to the wrong length (31 bytes, not 32)
-    /// — the `try_into::<[u8; 32]>()` fails, yielding `JsonError::InvalidHash`
+    /// — the `try_into::<[u8; 32]>()` fails, yielding `JsonError::HashLength`
     /// through `JsonValue` (the decoded-length class, distinct from a decode
-    /// error). It keeps no cause: the length is the whole failure.
+    /// error). It keeps no cause: the message names the member and the
+    /// length, the whole failure.
     #[test]
     fn test_from_json_value_rejects_target_hash_wrong_length() {
         use base64::Engine as _;
@@ -1090,10 +1091,15 @@ mod tests {
             Update::from_json_value(bad).expect_err("wrong-length targetHash must be rejected");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         match update_cause(&err) {
-            Error::JsonValue(cause @ JsonError::InvalidHash(_)) => {
+            Error::JsonValue(cause @ JsonError::HashLength { key, len }) => {
+                assert_eq!((key.as_str(), *len), ("targetHash", 31));
                 assert!(std::error::Error::source(cause).is_none(), "{cause:?}");
+                assert_eq!(
+                    cause.to_string(),
+                    "invalid SHA256 hash: targetHash decodes to 31 bytes, not 32"
+                );
             }
-            other => panic!("expected JsonValue(InvalidHash), got {other:?}"),
+            other => panic!("expected JsonValue(HashLength), got {other:?}"),
         }
     }
 
