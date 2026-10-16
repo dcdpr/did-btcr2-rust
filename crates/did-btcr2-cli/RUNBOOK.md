@@ -16,8 +16,9 @@ blocks, so the whole lifecycle runs in a few minutes.
 > to one fixed public demo key. That file is a stable reference; **this** file is
 > for a live demo you actually broadcast.
 >
-> For the full flag/command reference and the read-only `create`/`resolve`
-> examples, see **[README.md](./README.md)**.
+> Every flag of every command is described in the
+> **[workspace README](../../README.md#command-line-client)**; the read-only
+> `create`/`resolve` examples are in **[README.md](./README.md)**.
 
 ## What is real here
 
