@@ -431,6 +431,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   parsed `x` identifier of the wrong length is refused, in place of
   `invalid hash length`, which gave no length. `IdType` is documented as the
   specification's genesis bytes (`key_or_hash`), typed by kind.
+- `did-btcr2`: a `sourceHash` or `targetHash` that decodes to other than 32
+  bytes is refused with the cause `invalid SHA256 hash: targetHash decodes
+  to 31 bytes, not 32`. It printed `invalid SHA256 hash: targetHash`, the
+  message of text that is not base64url, with no reason.
 - `did-btcr2`: the `METHOD_NOT_SUPPORTED` detail is the sentence
   ``DID method `<method>` is not supported`` (it was the bare method name), so
   it reads on its own in a cause chain and in the problem-details `detail`;
