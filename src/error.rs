@@ -974,7 +974,7 @@ mod tests {
         );
         assert!(err.source().is_some(), "{err:?}");
 
-        let err = Btcr2Error::from(IdError::InvalidHashLength);
+        let err = Btcr2Error::from(IdError::InvalidGenesisLength(31, 32));
         assert_eq!(
             err.code(),
             ErrorCode::InvalidDid,
@@ -1389,7 +1389,6 @@ mod tests {
             crate::identifier::Error::Bech32(bech32_rust::Bech32Error::InvalidChecksum),
             crate::identifier::Error::NotBech32m,
             crate::identifier::Error::InvalidPublicKeyPoint(secp256k1::Error::InvalidPublicKey),
-            crate::identifier::Error::InvalidHashLength,
             crate::identifier::Error::MethodNotSupported("example".into()),
             crate::identifier::Error::DidUrl,
         ];

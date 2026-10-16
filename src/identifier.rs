@@ -81,7 +81,8 @@ pub(crate) enum Error {
     #[error("invalid HRP: {0} (must be 'k' or 'x')")]
     InvalidHrp(String),
 
-    /// Invalid genesis bytes length
+    /// The genesis bytes have the wrong length for their kind: the length
+    /// found, then the one required (33 for a key, 32 for a hash).
     #[error("invalid genesis bytes length: {0} (expected {1})")]
     InvalidGenesisLength(usize, usize),
 
@@ -103,10 +104,6 @@ pub(crate) enum Error {
     /// Invalid secp256k1 public key (length-correct but not a valid curve point)
     #[error("invalid secp256k1 public key point: {0}")]
     InvalidPublicKeyPoint(secp256k1::Error),
-
-    /// Invalid hash length
-    #[error("invalid hash length")]
-    InvalidHashLength,
 
     /// The DID is well-formed under DID Core §3.1 but names a method other than
     /// `btcr2`. Carries the method name found, so the caller can report it.
@@ -308,13 +305,15 @@ impl Network {
     }
 }
 
-/// Type of DID identifier
+/// The genesis bytes of a DID (the specification's `key_or_hash`), typed by
+/// their kind, which decides the identifier's HRP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdType {
-    /// Key-based identifier (validated secp256k1 public key)
+    /// Key-based identifier (`k`): a validated secp256k1 public key
     Key(PublicKey),
 
-    /// External document-based identifier (hash of external document)
+    /// External document-based identifier (`x`): the SHA-256 hash of the
+    /// genesis document
     External(Sha256Hash),
 }
 
@@ -436,12 +435,13 @@ impl From<PublicKey> for IdType {
 }
 
 impl IdType {
-    /// Create External from byte slice. Slice must be exactly 32 bytes long;
-    /// any other length is `INVALID_DID`.
+    /// External genesis bytes from the SHA-256 hash of a genesis document.
+    /// The slice must be exactly 32 bytes long; any other length is
+    /// `INVALID_DID`, a genesis bytes length error.
     pub fn from_sha256_hash(hash: &[u8]) -> Result<Self, Btcr2Error> {
-        Ok(IdType::External(Sha256Hash(
-            hash.try_into().map_err(|_| Error::InvalidHashLength)?,
-        )))
+        Ok(IdType::External(Sha256Hash(hash.try_into().map_err(
+            |_| Error::InvalidGenesisLength(hash.len(), SHA256_HASH_LEN),
+        )?)))
     }
 
     /// Get the human-readable part for this identifier type
@@ -1174,9 +1174,9 @@ mod tests {
     // source: version-nibble -> InvalidVersion (`DidVersion::try_from`, reached
     // through `parse_did_identifier`'s `version.try_into()`), malformed bech32
     // -> Bech32 (the `decode` call in `parse_did_identifier`),
-    // from_sha256_hash wrong length -> the UNIT variant InvalidHashLength
-    // (`IdType::from_sha256_hash`), distinct from InvalidGenesisLength (the
-    // bech32-decode length path in `IdType::try_from`).
+    // from_sha256_hash wrong length -> InvalidGenesisLength, as on the
+    // bech32-decode length path in `IdType::try_from`: both are genesis bytes
+    // of the wrong length.
 
     /// A first byte with a non-zero high nibble decodes to version >= 2
     /// (`version = (high_nibble) + 1` in `parse_did_identifier`), which
@@ -1239,16 +1239,22 @@ mod tests {
     }
 
     /// `IdType::from_sha256_hash` with a wrong-length slice is `INVALID_DID`
-    /// whose cause is the unit variant `InvalidHashLength`, distinct from
-    /// `InvalidGenesisLength(_, _)`, which belongs to the bech32-decode path.
+    /// whose cause is `InvalidGenesisLength` with the slice's length and 32,
+    /// as when an `x` identifier decodes to genesis bytes of the wrong length.
     #[test]
     fn test_from_sha256_hash_rejects_wrong_length() {
-        let err = IdType::from_sha256_hash(&[0u8; 31]).expect_err("a 31-byte slice");
-        assert_eq!(err.code(), crate::error::ErrorCode::InvalidDid, "{err:?}");
-        assert!(
-            matches!(identifier_cause(&err), Error::InvalidHashLength),
-            "a 31-byte slice must be rejected as InvalidHashLength, got {err:?}"
-        );
+        for len in [0, 31, 33] {
+            let err = IdType::from_sha256_hash(&vec![0u8; len]).expect_err("not 32 bytes");
+            assert_eq!(err.code(), crate::error::ErrorCode::InvalidDid, "{err:?}");
+            assert!(
+                matches!(identifier_cause(&err), Error::InvalidGenesisLength(l, 32) if *l == len),
+                "a {len}-byte slice must be rejected as InvalidGenesisLength({len}, 32), got {err:?}"
+            );
+            assert_eq!(
+                identifier_cause(&err).to_string(),
+                format!("invalid genesis bytes length: {len} (expected 32)")
+            );
+        }
         assert!(IdType::from_sha256_hash(&[0u8; SHA256_HASH_LEN]).is_ok());
     }
 
@@ -2046,7 +2052,7 @@ mod invalid_did_boundary_tests {
     /// `Error`. A new variant goes in here in the same change as its
     /// `variant_name` arm below; the final assertion of the table test then
     /// requires a row for every name here except `MethodNotSupported`.
-    const VARIANT_NAMES: [&str; 11] = [
+    const VARIANT_NAMES: [&str; 10] = [
         "InvalidDidFormat",
         "InvalidVersion",
         "InvalidNetwork",
@@ -2055,7 +2061,6 @@ mod invalid_did_boundary_tests {
         "Bech32",
         "NotBech32m",
         "InvalidPublicKeyPoint",
-        "InvalidHashLength",
         "MethodNotSupported",
         "DidUrl",
     ];
@@ -2074,7 +2079,6 @@ mod invalid_did_boundary_tests {
             Error::Bech32(_) => "Bech32",
             Error::NotBech32m => "NotBech32m",
             Error::InvalidPublicKeyPoint(_) => "InvalidPublicKeyPoint",
-            Error::InvalidHashLength => "InvalidHashLength",
             Error::MethodNotSupported(_) => "MethodNotSupported",
             Error::DidUrl => "DidUrl",
         }
@@ -2233,7 +2237,7 @@ mod invalid_did_boundary_tests {
             ),
             (
                 "encode: 31-byte genesis hash",
-                "InvalidHashLength",
+                "InvalidGenesisLength",
                 IdType::from_sha256_hash(&[0u8; 31]).expect_err("encode: 31-byte genesis hash"),
             ),
         ];

@@ -426,6 +426,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `json::first_repeats` still return `serde_json::Error`: they are serde
   adapters, and each caller decides how to report the failure (the HTTP
   binding answers `INVALID_OPTIONS` without echoing the body's text).
+- `did-btcr2`: `IdType::from_sha256_hash` refuses a slice that is not 32 bytes
+  with the cause `invalid genesis bytes length: 31 (expected 32)`, as a
+  parsed `x` identifier of the wrong length is refused, in place of
+  `invalid hash length`, which gave no length. `IdType` is documented as the
+  specification's genesis bytes (`key_or_hash`), typed by kind.
 - `did-btcr2`: the `METHOD_NOT_SUPPORTED` detail is the sentence
   ``DID method `<method>` is not supported`` (it was the bare method name), so
   it reads on its own in a cause chain and in the problem-details `detail`;
