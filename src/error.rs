@@ -1396,7 +1396,10 @@ mod tests {
             [
                 JsonError::UnexpectedJsonType("id".into(), ExpectedType::Number),
                 JsonError::JsonMissingKey("id".into()),
-                JsonError::InvalidHash("sourceHash".into()),
+                JsonError::HashLength {
+                    key: "sourceHash".into(),
+                    len: 31,
+                },
                 JsonError::InvalidHashEncoding {
                     key: "sourceHash".into(),
                     source: base64_error(),

@@ -20,8 +20,13 @@ pub(crate) enum JsonError {
     JsonMissingKey(String),
 
     /// A member that holds a hash decodes, but not to 32 bytes.
-    #[error("invalid SHA256 hash: {0}")]
-    InvalidHash(String),
+    #[error("invalid SHA256 hash: {key} decodes to {len} bytes, not 32")]
+    HashLength {
+        /// The member's name.
+        key: String,
+        /// The number of bytes the member decodes to.
+        len: usize,
+    },
 
     /// A member that holds a hash is not base64url text.
     #[error("invalid SHA256 hash: {key}")]
@@ -102,7 +107,10 @@ pub(crate) fn hash_from_object(value: &Value, key: &str) -> Result<Sha256Hash, J
         })?;
     let arr: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| JsonError::InvalidHash(key.into()))?;
+        .map_err(|bytes: Vec<u8>| JsonError::HashLength {
+            key: key.into(),
+            len: bytes.len(),
+        })?;
     Ok(Sha256Hash::from(arr))
 }
 
@@ -280,8 +288,11 @@ mod tests {
                 false,
             ),
             (
-                JsonError::InvalidHash("sourceHash".into()),
-                "invalid SHA256 hash: sourceHash",
+                JsonError::HashLength {
+                    key: "sourceHash".into(),
+                    len: 31,
+                },
+                "invalid SHA256 hash: sourceHash decodes to 31 bytes, not 32",
                 false,
             ),
             (
