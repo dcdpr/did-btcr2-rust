@@ -130,7 +130,7 @@ impl From<Error> for Btcr2Error {
 }
 
 /// A genesis document that fails the DID Core structure checks, as
-/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:96). A
+/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:98). A
 /// parse failure is already `INVALID_DID_DOCUMENT` and is kept as it is.
 fn not_conformant(err: Btcr2Error) -> Btcr2Error {
     if err.code() == ErrorCode::InvalidDidDocument {
@@ -168,7 +168,7 @@ fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Err
 /// and after the patch, not against the DID: on resolve, the document a
 /// resolution starts from already has the DID as its `id`
 /// ([`check_genesis_id`] on the x1 paths, the rendered template for k1), so an
-/// unchanged `id` is the DID, and resolve.md:231's "`current_document.id`
+/// unchanged `id` is the DID, and resolve.md:233's "`current_document.id`
 /// equals `did`" holds for every version. The comparison is on the raw JSON
 /// values, before any typed parse: the typed parse decodes `id` as a
 /// did:btcr2 identifier, so an `id` rewritten to a DID-Core-valid but
@@ -1850,9 +1850,9 @@ impl InitialDocument {
         //   2. the spec wire-form `genesisDocument` — the intermediate
         //      (placeholder-DID) document — judged in the spec's order: its
         //      numbers (I-JSON), then its hash as shipped against the External
-        //      `genesisBytes` (resolve.md:82, INVALID_DID), and only then its
-        //      structure (resolve.md:96, and the Beacon Address parse of
-        //      resolve.md:131, both INVALID_DID_DOCUMENT), before it is bridged
+        //      `genesisBytes` (resolve.md:84, INVALID_DID), and only then its
+        //      structure (resolve.md:98, and the Beacon Address parse of
+        //      resolve.md:133, both INVALID_DID_DOCUMENT), before it is bridged
         //      into an initial document by substituting this DID's own
         //      identifier. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
@@ -1866,7 +1866,7 @@ impl InitialDocument {
         {
             doc.sidecar_initial_validation(did, hash)?
         } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // resolve.md:82: hash `sidecar.genesisDocument` AS SHIPPED and
+            // resolve.md:84: hash `sidecar.genesisDocument` AS SHIPPED and
             // compare it to `genesis_bytes` before anything else reads it, so a
             // document the identifier did not commit to is INVALID_DID whatever
             // its shape. The hash is of the bytes the identifier committed to,
@@ -1889,7 +1889,7 @@ impl InitialDocument {
                         .to_string(),
                 ));
             }
-            // resolve.md:96 and :130: the committed document must be a
+            // resolve.md:98 and resolve.md:133: the committed document must be a
             // conformant DID document whose beacon endpoints are Beacon
             // Addresses; the spec names no error, and committed document
             // content that fails is INVALID_DID_DOCUMENT. The network is this
@@ -2048,7 +2048,7 @@ impl InitialDocument {
         }
 
         // Resolve-path apply site: a proof-verification failure MUST surface as
-        // INVALID_DID_UPDATE (resolve.md:275), not the granular ProofVerification
+        // INVALID_DID_UPDATE (resolve.md:277), not the granular ProofVerification
         // code. Every other error apply_update raises is already InvalidDidUpdate,
         // so the whole apply step is spec-uniform. Find-refs confirms apply_update
         // has one production caller — the resolver resolve path — so this collapse
@@ -2068,7 +2068,7 @@ impl InitialDocument {
         let mut patched = self.json_data.clone();
         apply_patch_bounded(&mut patched, &update.patch)?;
 
-        // The post-patch document id MUST equal the DID (resolve.md:231). This
+        // The post-patch document id MUST equal the DID (resolve.md:233). This
         // compares it with the pre-patch id; that one is the DID, because the
         // document a resolution starts from was refused unless its id was the
         // DID (`check_genesis_id`, or the k1 template) and every applied patch
@@ -3112,11 +3112,11 @@ mod tests {
     const OTHER_K1_DID: &str =
         "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 
-    /// resolve.md:96: the Genesis Document, after the placeholder is
+    /// resolve.md:98: the Genesis Document, after the placeholder is
     /// replaced, MUST be conformant to DID Core 1.1. The spec names no error
     /// for one that is not; this resolver raises `INVALID_DID_DOCUMENT`, and
     /// the detail names the fault, not the wrapper's summary. Each DID commits
-    /// to the broken document itself, so the hash check (resolve.md:82)
+    /// to the broken document itself, so the hash check (resolve.md:84)
     /// passes and the structure is what fails: before substitution for most
     /// rows, after it for the empty `service`, the `id` that is not a
     /// did:btcr2 identifier and the `id` that is another DID. The last is
@@ -3202,7 +3202,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:131 parses each beacon `serviceEndpoint` as a Beacon
+    /// resolve.md:133 parses each beacon `serviceEndpoint` as a Beacon
     /// Address and names no error for one that does not parse. On the
     /// genesis path the endpoint is committed document content, as at :95,
     /// so it is `INVALID_DID_DOCUMENT`, and the detail carries the address
@@ -3245,7 +3245,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:82 before :95: a `genesisDocument` the DID did not commit to
+    /// resolve.md:84 before :95: a `genesisDocument` the DID did not commit to
     /// is `INVALID_DID`, judged by its hash before anything reads its
     /// structure, although each document below would also fail the
     /// structure checks.
@@ -5780,7 +5780,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:255 — apply_update MUST reject an update whose proof
+    /// resolve.md:257 — apply_update MUST reject an update whose proof
     /// verificationMethod is NOT a member of the document's capabilityInvocation
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
@@ -5886,7 +5886,7 @@ mod tests {
         err.detail().to_string()
     }
 
-    /// resolve.md:231 — apply_update MUST reject an update whose patch changes the
+    /// resolve.md:233 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
     /// (`ErrorCode::InvalidDidUpdate`).
@@ -5947,7 +5947,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:231 — an id rewritten to a DID-Core-valid but non-bech32
+    /// resolve.md:233 — an id rewritten to a DID-Core-valid but non-bech32
     /// did:btcr2 string is reported as the id change it is, not as an encoding
     /// error from parsing the new id.
     #[test]
@@ -8010,7 +8010,7 @@ mod tests {
     /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
     /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
     /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
-    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:275), so this security
+    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:277), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
     #[test]
@@ -8057,7 +8057,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:275: a proof-verification failure raised on the resolve
+    /// resolve.md:277: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
     /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed

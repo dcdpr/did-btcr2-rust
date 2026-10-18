@@ -431,7 +431,7 @@ struct ConformanceRow {
 
 /// The curated Singleton conformance table.
 ///
-/// One row per method-spec MUST/SHALL line in the vendored snapshot (92 rows).
+/// One row per method-spec MUST/SHALL line in the vendored snapshot (93 rows).
 /// `prefix` values are the normalized 80-char join keys; they MUST match the
 /// INDEX guard's `normalize_prefix` output for the corresponding snippet (the
 /// `index_guard` + `curated_len_matches_parsed_must_rows` tests enforce this).
@@ -915,7 +915,7 @@ const CURATED: &[ConformanceRow] = &[
         // missing clause of `beacons.md:resolvers-support-beacon-types`.
         //
         // What Find Beacon Signals finds is only a transaction that spends
-        // from the Beacon Address (resolve.md:136): the four acceptance tests
+        // from the Beacon Address (resolve.md:138): the four acceptance tests
         // pin that a payment to the beacon, a copy of a known announcement by
         // a third party, a signal spending from another beacon and a coinbase
         // input are not found, while an announcement whose spend a missing
@@ -923,7 +923,7 @@ const CURATED: &[ConformanceRow] = &[
         // beacon prevout hides nothing. One transaction spending from two
         // beacons is one update. The tie test pins that the processing order
         // does not depend on the order the driver supplies the histories in;
-        // resolve.md:188's sort has no MUST row of its own, so it is cited here.
+        // resolve.md:190's sort has no MUST row of its own, so it is cited here.
         // The parked-update test pins that every found signal is processed,
         // not only the first: an update found below the height at which its
         // beacon was introduced is still applied once its turn comes.
@@ -1341,7 +1341,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "the root capability must be a map containing only the following properties:",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             (resolve.md:255); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
@@ -1353,7 +1353,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `@context`: must be the context string `\"https://w3id.org/zcap/v1\"`",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             (resolve.md:255); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
@@ -1382,7 +1382,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Gap(
             "did-btcr2#379 requires the Data Integrity Config of an update proof to carry \
              `invocationTarget` equal to the DID: `construct_signed_update` does not write it and \
-             `apply_update` does not check it (resolve.md:251). Blocked on the re-recorded test \
+             `apply_update` does not check it (resolve.md:253). Blocked on the re-recorded test \
              suite, whose update vectors carry no `invocationTarget`",
         ),
     },
@@ -1393,7 +1393,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `invocationtarget`: must be the `did`.",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             (resolve.md:255); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`); the proof-level \
              `invocationTarget` is the Gap row \
@@ -1407,7 +1407,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `controller`: must be the `did`.",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             (resolve.md:255); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
@@ -1528,17 +1528,33 @@ const CURATED: &[ConformanceRow] = &[
         },
     },
     ConformanceRow {
+        id: "resolve.md:ignore-smt-proof-with-non-zero-pad-bits",
+        file: "did-btcr2/src/operations/resolve.md",
+        keyword: "MUST",
+        prefix: "whether or not it builds `smt_lookup_table`, the resolver must ignore a proof in",
+        // SMT resolution is not implemented (the resolver reports SMT beacons
+        // as unsupported), and the crate keeps `smtProofs` as opaque JSON it
+        // never reads (did-btcr2#390).
+        status: Status::DeferredAggregation,
+    },
+    ConformanceRow {
         id: "resolve.md:process-genesis-document-placeholder",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
-        prefix: "process the [genesis document] provided in `sidecar.genesisdocument` by replacin",
-        // Every placeholder is replaced by the DID; a genesis document that
-        // names another DID, or does not conform once rendered, is refused.
+        prefix: "serialize the [genesis document], from `sidecar.genesisdocument` or from [cas],",
+        // Every placeholder is replaced by the DID in the serialized document,
+        // one written with a JSON escape too; a genesis document that names
+        // another DID, or does not conform once rendered, is refused.
+        // Retrieving the genesis document from CAS is the RECOMMENDED fallback
+        // this crate does not implement: with no sidecar genesis document the
+        // resolver answers NOT_FOUND.
         status: Status::Covered {
             tests: &[
                 "document::tests::test_from_external_intermediate",
+                "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
                 "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                 "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -1546,6 +1562,7 @@ const CURATED: &[ConformanceRow] = &[
                     &[
                         "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                         "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                        "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
                     ],
                 )],
             },
@@ -1795,7 +1812,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Gap(
             "did-btcr2#389 requires the method that signs an update, embedded or referenced, to have \
              `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` \
-             (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:259-263) both \
+             (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:261-265) both \
              reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level \
              method that carries `publicKeyMultibase` under another type, so a referenced method is a \
              `Multikey`; neither checks the `controller`, nor the `type` of an embedded method",
@@ -1947,7 +1964,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 
 /// The did-btcr2 commit the matrix was triaged against; the parent repository's
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
-const SPEC_PIN: &str = "de584dc9";
+const SPEC_PIN: &str = "cc96c580";
 
 /// `tests` as a comma-separated list of code spans.
 fn backticked(tests: &[&str]) -> String {
@@ -2058,7 +2075,7 @@ fn render_matrix() -> String {
     ));
     out.push_str(
         "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
-         DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below; the two Data\n  \
+         DID (data-structures.md:220, checked at resolve.md:253). Listed as a Gap below; the two Data\n  \
          Integrity Config rows are Partial until it lands.\n\
          - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
          contains the Beacon Signal of the last applied update (resolve.md:62,\n  \
@@ -2069,13 +2086,24 @@ fn render_matrix() -> String {
         "`53fc640c` and `de584dc9` add two more that the crate does not implement yet:\n\n\
          - did-btcr2#389: the method that signs an update, embedded or referenced, has `type`\n  \
          `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase`\n  \
-         (update.md:94-98, checked at resolve.md:259-263). The update.md line is listed as a Gap\n  \
+         (update.md:94-98, checked at resolve.md:261-265). The update.md line is listed as a Gap\n  \
          below; the resolve.md checks carry no RFC 2119 keyword.\n\
          - did-btcr2#391: a `versionId` or `versionTime` request processes the whole history and keeps\n  \
-         the requested version in `requested_state` (resolve.md:41, :180-187, :190-194), so a\n  \
+         the requested version in `requested_state` (resolve.md:41, :182-189, :192-196), so a\n  \
          conflicting update announced later still ends resolution. The resolver still resolves as\n  \
          soon as it reaches the requested version. The lines carry no RFC 2119 keyword, so they have\n  \
          no row.\n\n",
+    );
+    out.push_str(
+        "`cc96c580` adds two more:\n\n\
+         - did-btcr2#387: the Genesis Document is serialized with JCS and every `did:btcr2:_` in that\n  \
+         text is replaced (resolve.md:98). The crate replaces in its own serialization, which writes\n  \
+         the placeholder as JCS does (Covered below), but it has no CAS fetcher: a genesis document the\n  \
+         sidecar lacks is `NOT_FOUND` (resolve.md:84, :86).\n\
+         - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
+         non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
+         (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit\n  \
+         MUST is DeferredAggregation below and the other lines carry no RFC 2119 keyword.\n\n",
     );
 
     // Matrix table
