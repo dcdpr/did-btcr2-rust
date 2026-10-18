@@ -1897,8 +1897,8 @@ impl InitialDocument {
             let intermediate =
                 IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
                     .map_err(not_conformant)?;
-            // Then "Establish current_document": the placeholder replaced
-            // with the DID by a simple string replacement.
+            // Then "Establish current_document": every placeholder replaced
+            // with the DID in the serialized document.
             intermediate.into_initial(did)?
         } else {
             return Err(Btcr2Error::not_found(
@@ -2151,8 +2151,12 @@ impl IntermediateDocument {
 
     /// Build the Initial DID Document from this genesis (intermediate)
     /// document by replacing every `did:btcr2:_` placeholder with `did`
-    /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document":
-    /// "A simple string replacement is sufficient").
+    /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document").
+    /// Since did-btcr2#387 the spec serializes the Genesis Document, from the
+    /// sidecar or from CAS, with JCS (RFC 8785), replaces every occurrence of
+    /// `did:btcr2:_` in that text with the DID, and parses the result. This
+    /// crate replaces in its own serialization of the parsed document, which
+    /// yields the same document; `replace_text` says why.
     ///
     /// Literal, on the serialized document: every occurrence of the
     /// placeholder text is replaced — as a whole value, as a `#fragment`
@@ -2219,12 +2223,25 @@ impl IntermediateDocument {
     }
 }
 
-/// The spec's "simple string replacement": serialize `value`, replace every
-/// occurrence of `from` with `to` in the text, and parse the result back.
-/// Neither a DID nor the placeholder contains a character JSON escapes, so
-/// the text form is the document itself and the result re-parses; a failure
-/// to would mean the replacement produced a document that is not JSON, which
-/// is reported rather than assumed away.
+/// Serialize `value`, replace every occurrence of `from` with `to` in the
+/// text, and parse the result back. A failure to re-parse would mean the
+/// replacement produced a document that is not JSON, which is reported
+/// rather than assumed away.
+///
+/// The spec (did-btcr2#387, "Establish current_document") replaces in the
+/// JCS (RFC 8785) text of the document; this serializes with
+/// `serde_json::to_string` instead, and the parsed result is the same
+/// document. serde_json writes a string as RFC 8785 does: `"` and the
+/// backslash escaped, the short escapes for backspace, form feed, line feed,
+/// carriage return and tab, lowercase `\u00xx` for the other control
+/// characters, and every other character as itself. Both write the decoded
+/// string, so a placeholder the source text spelled with an escape is
+/// replaced either way, and the placeholder and every DID are printable
+/// ASCII with no `"` and no backslash, so each is written as itself. The two
+/// serializations can differ in member order and in the spelling of a
+/// number; neither changes the document's JCS form, which is what every hash
+/// the crate takes is computed over. The same holds for the reverse
+/// replacement [`IntermediateDocument::from_initial`] makes.
 ///
 /// The replacement can make two member names of one object equal (a key
 /// holding the placeholder beside one holding the DID), which a parsed value
@@ -2474,8 +2491,8 @@ mod tests {
 
     impl CanonicalHash for RawDocument {}
 
-    /// The spec's "simple string replacement": every occurrence of the
-    /// placeholder text is rewritten — a whole value, a `#fragment` id, a
+    /// Every occurrence of `did:btcr2:_` in the serialized document is
+    /// rewritten (did-btcr2#387) — a whole value, a `#fragment` id, a
     /// `/path` or `?query` DID URL, text inside a longer string such as a
     /// service endpoint URL, an array element, and an object key — and the
     /// result is a document again. Nothing is left for a narrower rule to
@@ -2808,8 +2825,8 @@ mod tests {
     /// document, which is what anchors the first update's `sourceHash`.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Sidecar Data" and
-    /// "Establish current_document" ("A simple string replacement is
-    /// sufficient").
+    /// "Establish current_document" (every occurrence of `did:btcr2:_` in the
+    /// serialized document is replaced, did-btcr2#387).
     #[test]
     fn resolve_external_hashes_the_shipped_genesis_and_replaces_every_placeholder() {
         let genesis = genesis_with_placeholder_in_an_endpoint();
@@ -2855,6 +2872,102 @@ mod tests {
             "the initial document is not the genesis document: its hash is what the first \
              update's sourceHash names"
         );
+    }
+
+    /// The placeholder `did:btcr2:_` with its `_` written as a JSON escape
+    /// (backslash, `u005f`), built at run time so this source holds no escape.
+    fn escaped_placeholder() -> String {
+        let backslash = char::from(0x5c_u8);
+        format!("did:btcr2:{backslash}u005f")
+    }
+
+    /// did-btcr2#387 replaces the placeholder in the JCS text of the Genesis
+    /// Document, which writes a decoded `_`, so a placeholder the source text
+    /// writes with an escape is still replaced. This crate receives the
+    /// document parsed and replaces in its own serialization, with the same
+    /// result: genesis text whose every placeholder is escaped resolves,
+    /// through the sidecar path, to the initial document the plain text gives.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md "Establish current_document".
+    #[test]
+    fn an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let escaped = escaped_placeholder();
+        let plain_text = serde_json::to_string(&genesis).unwrap();
+        let escaped_text = plain_text.replace(DID_PLACEHOLDER, &escaped);
+        assert!(
+            !escaped_text.contains(DID_PLACEHOLDER),
+            "every placeholder in the text is escaped: {escaped_text}"
+        );
+        assert!(escaped_text.contains(&escaped), "{escaped_text}");
+        let parsed = document_value(&escaped_text).expect("the escaped text is a document");
+        assert_eq!(parsed, genesis, "the escape decodes to the placeholder");
+
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, created) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+
+        let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": parsed }))
+            .expect("the sidecar deserializes");
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..Default::default()
+        };
+        let resolved =
+            InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options)
+                .expect("the escaped genesis text hashes to the DID's genesis bytes");
+
+        assert_eq!(
+            resolved, created,
+            "the escaped and the plain text give one document"
+        );
+        assert_eq!(resolved.fields.id, did);
+        assert_eq!(
+            resolved.as_ref()["service"][1]["serviceEndpoint"],
+            format!("https://hub.example/{}", did.encode())
+        );
+        let rendered = serde_json::to_string(resolved.as_ref()).unwrap();
+        assert!(
+            !rendered.contains(DID_PLACEHOLDER),
+            "no placeholder is left: {rendered}"
+        );
+    }
+
+    /// An escaped placeholder cannot smuggle a repeated member name past the
+    /// substitution: a member named by the escaped placeholder beside one
+    /// named by the DID becomes two members of one name once the placeholder
+    /// is replaced, and the document is refused as `INVALID_DID_DOCUMENT`
+    /// rather than collapsed to the last member.
+    #[test]
+    fn an_escaped_placeholder_key_that_collides_with_the_did_is_refused() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, _) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+
+        let plain_text = serde_json::to_string(&genesis).unwrap();
+        let body = plain_text
+            .strip_suffix('}')
+            .expect("the genesis text is an object");
+        let text = format!(
+            r#"{body},"{escaped}":"one","{did}":"two"}}"#,
+            escaped = escaped_placeholder(),
+            did = did.encode()
+        );
+        let value =
+            document_value(&text).expect("the text repeats no member name before substitution");
+        let collided = IntermediateDocument::from_json_value(value, Network::Regtest)
+            .expect("extra members leave the document structurally valid");
+
+        let err = collided
+            .into_initial(&did)
+            .expect_err("the substituted document repeats a member name");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert!(err.detail().contains("repeats the member name"), "{err:?}");
     }
 
     /// A `genesisDocument` whose content is not what the DID committed to is
