@@ -707,7 +707,7 @@ fn deactivated_document_maps_to_410() {
     assert_eq!(body(&resp)["didDocumentMetadata"]["deactivated"], true);
 }
 
-/// The method spec's shape (`resolve.md:184-187`): a deactivated DID resolves to
+/// The method spec's shape (`resolve.md:186-189`): a deactivated DID resolves to
 /// its deactivated document, so the 410 body is the full triple with
 /// `didDocument` present as an object, not null — under a bare `Accept` too,
 /// since a deactivated result is a resolution result whatever was negotiated.
@@ -1081,8 +1081,8 @@ fn transport_failures_are_500_with_category_only_detail() {
     }
 }
 
-/// resolve.md:96 and :130 name no error for committed document content that
-/// is not a conformant DID document; this resolver raises
+/// resolve.md:98 and resolve.md:133 name no error for committed document
+/// content that is not a conformant DID document; this resolver raises
 /// `INVALID_DID_DOCUMENT`, which the binding answers with 500.
 /// A status pin over a scripted error: the real resolver path is
 /// `post_non_conformant_genesis_is_500_invalid_did_document` in tests/post.rs.
@@ -1133,7 +1133,7 @@ fn genesis_without_context() -> Value {
 const GENESIS_WITHOUT_CONTEXT_DID: &str =
     "did:btcr2:x1qgepm8glvrt2qfq77pfx8e05fqp8ewe4ppp8mzh66vh338nlrxwagk3rle5";
 
-/// resolve.md:96: a committed genesis document that is not a conformant DID
+/// resolve.md:98: a committed genesis document that is not a conformant DID
 /// document is `INVALID_DID_DOCUMENT`, 500, also when the structure check
 /// that fails is a missing member rather than one of the checks that raise
 /// a spec error themselves. The resolver runs the core's genesis step over

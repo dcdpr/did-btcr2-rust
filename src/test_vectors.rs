@@ -826,7 +826,7 @@ fn assert_signals_consistent(fixture: &ChainFixture, vector_id: &str) {
                 )
             });
 
-        // resolve.md:136: a Beacon Signal spends from its Beacon Address. A
+        // resolve.md:138: a Beacon Signal spends from its Beacon Address. A
         // transaction that only pays the address (or is change from another
         // one) is skipped by `find_next_signals`, so a signal recorded for it
         // is one the resolver will never read.
@@ -1123,7 +1123,7 @@ fn announced_bytes(tx: &Transaction) -> Option<[u8; 32]> {
 
 /// Every announcement the replayed chain serves: one per confirmed transaction
 /// whose last output is `OP_RETURN <32 bytes>` and that spends from a captured
-/// address (resolve.md:136), counted once however many captured addresses list
+/// address (resolve.md:138), counted once however many captured addresses list
 /// it. An unconfirmed announcement is left out, as the resolver leaves it out.
 /// The result is sorted by announcement.
 ///
@@ -5406,7 +5406,7 @@ fn chain_fixture_signals_consistent_rejects_an_absent_txid() {
 /// Beacon Signal of that address: the resolver skips it, so the recorded
 /// signal is one it never reads.
 ///
-/// Spec: did-btcr2/src/operations/resolve.md:136.
+/// Spec: did-btcr2/src/operations/resolve.md:138.
 #[test]
 #[should_panic(expected = "does not spend from")]
 fn chain_fixture_signals_consistent_rejects_a_signal_that_does_not_spend_from_its_address() {
@@ -8397,7 +8397,7 @@ fn entry_for_one_tx_at_two_addresses() -> SignalEntry {
 /// from both addresses carries both; see
 /// `fixture_announcements_attach_every_address_a_transaction_spends_from`.)
 ///
-/// Spec: did-btcr2/src/operations/resolve.md:136.
+/// Spec: did-btcr2/src/operations/resolve.md:138.
 #[test]
 fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
     let fixture = fixture_with_one_tx_at_two_addresses(None);
@@ -8425,7 +8425,7 @@ fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
 /// the transaction records a signal the resolver never reads there: the
 /// transaction does not spend from that address.
 ///
-/// Spec: did-btcr2/src/operations/resolve.md:136.
+/// Spec: did-btcr2/src/operations/resolve.md:138.
 #[test]
 fn signals_match_rejects_an_entry_naming_the_change_address() {
     let fixture = fixture_with_one_tx_at_two_addresses(None);
@@ -8447,7 +8447,7 @@ fn signals_match_rejects_an_entry_naming_the_change_address() {
 /// histories, is one announcement carrying both addresses: it is a Beacon
 /// Signal of each.
 ///
-/// Spec: did-btcr2/src/operations/resolve.md:136.
+/// Spec: did-btcr2/src/operations/resolve.md:138.
 #[test]
 fn fixture_announcements_attach_every_address_a_transaction_spends_from() {
     let hash = "7f".repeat(32);
