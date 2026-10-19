@@ -53,9 +53,8 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 /// fn arm(value: &DriverError) -> u8 {
 ///     match value {
 ///         DriverError::MissingBlockMediantime { .. } => 0,
-///         DriverError::MissingChainTip { .. } => 1,
-///         DriverError::UnrequestedBeaconHistory { .. } => 2,
-///         DriverError::MissingPrevout { .. } => 3,
+///         DriverError::UnrequestedBeaconHistory { .. } => 1,
+///         DriverError::MissingPrevout { .. } => 2,
 ///     }
 /// }
 /// ```
@@ -66,10 +65,9 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 /// fn arm(value: &DriverError) -> u8 {
 ///     match value {
 ///         DriverError::MissingBlockMediantime { .. } => 0,
-///         DriverError::MissingChainTip { .. } => 1,
-///         DriverError::UnrequestedBeaconHistory { .. } => 2,
-///         DriverError::MissingPrevout { .. } => 3,
-///         _ => 4,
+///         DriverError::UnrequestedBeaconHistory { .. } => 1,
+///         DriverError::MissingPrevout { .. } => 2,
+///         _ => 3,
 ///     }
 /// }
 /// ```
@@ -89,21 +87,6 @@ pub enum DriverError {
     MissingBlockMediantime {
         /// Hash of the block whose mediantime is missing.
         block_hash: BlockHash,
-    },
-
-    /// A confirmed beacon signal was met but the caller supplied no chain
-    /// tip (`ResolutionOptions::chain_tip_height`), so the signal's
-    /// confirmations cannot be counted against `minConf`. A driver
-    /// precondition, not a spec error: the tip is the driver's to fetch, and
-    /// applying the signal unchecked would silently ignore the gate.
-    #[error(
-        "beacon signal {txid} confirmed at height {block_height} was met with no chain tip supplied, so its confirmations cannot be counted against minConf"
-    )]
-    MissingChainTip {
-        /// Transaction id of the confirmed beacon signal.
-        txid: Txid,
-        /// Height of the block that confirmed it.
-        block_height: u32,
     },
 
     /// The caller answered a [`ResolverState::Requests`] with a history keyed
@@ -152,12 +135,11 @@ pub struct Resolver<T = ()> {
     /// Replaces the old txid-keyed `signals_metadata` HashMap. The hot path is
     /// `update_lookup_table.get(&signal_bytes)`.
     update_lookup_table: HashMap<Sha256Hash, Update>,
-    /// Caller-supplied chain tip height, the basis for every confirmation
-    /// count: the `minConf` gate in `find_next_signals` and the terminal
-    /// `confirmations`. `None` => no confirmed signal can be processed
-    /// ([`DriverError::MissingChainTip`]) and `DocumentMetadata.confirmations` is
-    /// `None` (fail-closed).
-    chain_tip_height: Option<u32>,
+    /// Caller-supplied chain tip height, required ([`Resolver::new`] refuses a
+    /// resolution without one): the basis for every confirmation count, the
+    /// `minConf` gate in `find_next_signals` and the terminal
+    /// `confirmations`.
+    chain_tip_height: u32,
     /// `resolutionOptions.minConf` (default 6): a signal with fewer
     /// confirmations than this is skipped by `find_next_signals`.
     min_conf: NonZeroU32,
@@ -199,7 +181,10 @@ impl Resolver {
     /// (DID Resolution defines them as mutually exclusive and resolve.md
     /// raises the error before any beacon is read), or when `esplora_url` is
     /// absent or not an absolute HTTP(S) base the request URIs can be formed
-    /// from — see [`esplora_base`].
+    /// from — see [`esplora_base`] — or when `chain_tip_height` is absent: the
+    /// tip is the basis of every confirmation count, so `confirmations` is
+    /// present on every resolution (resolve.md:57). The checks run in that
+    /// order, each before any request.
     pub(crate) fn new(
         initial_doc: InitialDocument,
         resolution_options: ResolutionOptions,
@@ -210,11 +195,15 @@ impl Resolver {
             ));
         }
         let target_condition = TargetCondition::from(&resolution_options);
-        let chain_tip_height = resolution_options.chain_tip_height;
         let min_conf = resolution_options
             .min_conf
             .unwrap_or(ResolutionOptions::DEFAULT_MIN_CONF);
         let rpc_host = esplora_base(resolution_options.esplora_url.as_deref())?;
+        let Some(chain_tip_height) = resolution_options.chain_tip_height else {
+            return Err(Btcr2Error::invalid_options(
+                "chain_tip_height is required: the resolver counts the confirmations of every beacon signal, and of the resolution, against it",
+            ));
+        };
         let update_lookup_table = match resolution_options.sidecar_data {
             Some(SidecarData {
                 update_lookup_table,
@@ -759,7 +748,7 @@ impl Resolver {
                 // height is equal to or more than `current_block_height` are found.
                 // `None` (no update applied yet) is the spec's initial height 0.
                 // A transaction that is not found raises nothing, so this runs
-                // before the chain-tip check.
+                // before the `minConf` check.
                 if block_height < self.current_block_height.unwrap_or(0) {
                     continue;
                 }
@@ -767,7 +756,7 @@ impl Resolver {
                 // resolve.md:138: a Beacon Signal is a transaction that spends from the
                 // Beacon Address. Anything else in the address history (a payment to the
                 // beacon, a change output from another address) is not a signal, whatever
-                // its last output holds, and never reaches the chain-tip check. Only a
+                // its last output holds, and never reaches the `minConf` check. Only a
                 // signal-shaped transaction that survived the status and height filters
                 // is judged, so a missing prevout matters only where it could change the
                 // result.
@@ -784,13 +773,8 @@ impl Resolver {
                 // yet part of the settled history. Fewer than `minConf` is skipped whether or not the sidecar
                 // holds the update — the same rule as an unconfirmed
                 // transaction — never an error: the signal is not yet part of
-                // the settled history. No tip at all is the driver's omission
-                // and is reported rather than guessed around.
-                let tip = self.chain_tip_height.ok_or(DriverError::MissingChainTip {
-                    txid: tx.txid,
-                    block_height,
-                })?;
-                if confirmations(tip, block_height) < self.min_conf.get() {
+                // the settled history.
+                if confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {
                     continue;
                 }
 
@@ -964,17 +948,16 @@ impl<T> Resolver<T> {
     ///
     /// `confirmations` is [`confirmations`]`(tip, current_block_height)` for
     /// the most recently applied unique update (zero for a block above the
-    /// tip, which the minConf check never lets apply), and
-    /// `0` when the tip is known but no update was applied — the spec starts
-    /// `block_confirmations` at `0` and lists `confirmations` as REQUIRED
-    /// (resolve.md "Process", footnote 2). `None` is reserved for a caller
-    /// that supplied no chain tip: nothing can be counted, and an invented
-    /// `0` would read as "the update is unconfirmed".
+    /// tip, which the minConf check never lets apply), and `0` when no update
+    /// was applied — the spec starts `block_confirmations` at `0` and lists
+    /// `confirmations` as REQUIRED (resolve.md:57). It is present on every
+    /// resolution because [`Resolver::new`] refuses to start without a chain
+    /// tip.
     fn terminal_state(&self) -> ResolutionResult {
-        let confirmations = self.chain_tip_height.map(|tip| {
+        let confirmations = Some(
             self.current_block_height
-                .map_or(0, |height| confirmations(tip, height))
-        });
+                .map_or(0, |height| confirmations(self.chain_tip_height, height)),
+        );
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
             confirmations,
@@ -2942,8 +2925,8 @@ mod tests {
     /// vacuous, and a set whose update is withheld on purpose ships none.
     ///
     /// Pinning the replay tip is what makes `confirmations` a fixed input
-    /// rather than a moving observation. With no capture there is no tip, as
-    /// before.
+    /// rather than a moving observation. With no capture the tip is
+    /// [`TEST_CHAIN_TIP`]; that path compares no `confirmations`.
     fn case_options(
         input: &serde_json::Value,
         fixture: Option<&ChainFixture>,
@@ -2985,7 +2968,7 @@ mod tests {
 
         ResolutionOptions {
             sidecar_data: Some(sidecar),
-            chain_tip_height: fixture.map(|f| f.tip_height),
+            chain_tip_height: Some(fixture.map_or(TEST_CHAIN_TIP, |f| f.tip_height)),
             version_id,
             version_time,
             min_conf,
@@ -5144,8 +5127,7 @@ mod tests {
         // status. The fixture's transaction spends from the first beacon of
         // the regtest k1 qgpakaw4 document `resolver_with` builds, and is
         // served under that beacon.
-        let mut resolver =
-            after_first_round(resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)));
+        let mut resolver = after_first_round(resolver_with(SidecarData::default(), TEST_CHAIN_TIP));
         let json: serde_json::Value = serde_json::from_str(UNCONFIRMED_FIXTURE).unwrap();
         let first_tx = json["SingletonBeacon"][0].clone();
         let beacon = first_beacon_address(&resolver).to_string();
@@ -5252,7 +5234,7 @@ mod tests {
 
         // Empty sidecar → the announced hash is not present in the lookup table, so
         // the unconfirmed tx is not a signal we are waiting on.
-        let resolver = after_first_round(resolver_with(SidecarData::default(), None));
+        let resolver = after_first_round(resolver_with(SidecarData::default(), TEST_CHAIN_TIP));
         let transactions = fixture_txs_under_first_beacon(&resolver, json);
 
         let signals = resolver
@@ -5275,8 +5257,7 @@ mod tests {
     /// is still extracted.
     #[test]
     fn malformed_op_return_tail_is_rejected_as_signal() {
-        let resolver =
-            after_first_round(resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)));
+        let resolver = after_first_round(resolver_with(SidecarData::default(), TEST_CHAIN_TIP));
 
         // Well-formed signal (6a 20 <32B>) — must still be extracted.
         let good_signal = Sha256Hash::from([0x11u8; 32]);
@@ -5335,7 +5316,7 @@ mod tests {
     /// the RESOLVE-NN FSM tests below. The document is the in-repository copy
     /// of that vendor file at `19f8d424`, so this never skips: an absent copy
     /// is a failure.
-    fn resolver_with(sidecar: SidecarData, chain_tip_height: Option<u32>) -> Resolver {
+    fn resolver_with(sidecar: SidecarData, chain_tip_height: u32) -> Resolver {
         let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
         let did_document = resolve_output["didDocument"].to_string();
         let initial_document = InitialDocument::from_json_string(&did_document)
@@ -5343,7 +5324,7 @@ mod tests {
 
         let resolution_options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            chain_tip_height,
+            chain_tip_height: Some(chain_tip_height),
             ..test_options()
         };
         Resolver::new(initial_document, resolution_options).expect("the options are valid")
@@ -5533,7 +5514,7 @@ mod tests {
             initial,
             ResolutionOptions {
                 esplora_url: Some("http://esplora.test/api/".to_string()),
-                ..Default::default()
+                ..test_options()
             },
         )
         .expect("a trailing slash is tolerated");
@@ -5557,7 +5538,7 @@ mod tests {
             initial,
             ResolutionOptions {
                 esplora_url: Some("HTTPS://esplora.test/api".to_string()),
-                ..Default::default()
+                ..test_options()
             },
         )
         .expect("an upper-case https scheme is accepted");
@@ -5780,7 +5761,7 @@ mod tests {
     /// Spec: did-btcr2/src/operations/resolve.md:51-60 (return signature).
     #[test]
     fn resolve_returns_the_resolution_triple() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
 
         // Structural: destructuring the triple is a compile-time guarantee;
@@ -5793,8 +5774,87 @@ mod tests {
         assert_eq!(document.fields.id.encode(), QGPAKAW4_DID);
         assert_eq!(document_metadata.version_id, NonZeroU64::MIN);
         assert!(!document_metadata.deactivated);
-        // No chain tip supplied → confirmations is None (fail-closed).
-        assert_eq!(document_metadata.confirmations, None);
+        // The tip is required, so confirmations is always present; no update
+        // applied → 0.
+        assert_eq!(document_metadata.confirmations, Some(0));
+    }
+
+    /// The regtest k1 qgpakaw4 initial document `resolver_with` builds over,
+    /// for the tests of what `Resolver::new` refuses.
+    fn qgpakaw4_initial_document() -> InitialDocument {
+        let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
+        InitialDocument::from_json_string(&resolve_output["didDocument"].to_string())
+            .expect("regtest k1 qgpakaw4 resolved didDocument parses")
+    }
+
+    /// A resolution without a chain tip is refused as `INVALID_OPTIONS` before
+    /// any request: every confirmation count is measured against the tip, and
+    /// `confirmations` is REQUIRED in `didDocumentMetadata`.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:57.
+    #[test]
+    fn a_resolution_without_a_chain_tip_is_invalid_options() {
+        let err = Resolver::new(
+            qgpakaw4_initial_document(),
+            ResolutionOptions {
+                chain_tip_height: None,
+                ..test_options()
+            },
+        )
+        .expect_err("a resolution without a chain tip must be refused");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.contains("chain_tip_height is required"),
+            "the detail names the missing option: {detail}"
+        );
+    }
+
+    /// With neither `esplora_url` nor a chain tip, the refusal names
+    /// `esplora_url`: it is checked first.
+    #[test]
+    fn the_esplora_url_is_checked_before_the_chain_tip() {
+        let err = Resolver::new(
+            qgpakaw4_initial_document(),
+            ResolutionOptions {
+                esplora_url: None,
+                chain_tip_height: None,
+                ..test_options()
+            },
+        )
+        .expect_err("a resolution without esplora_url or a chain tip must be refused");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.starts_with("esplora_url is required"),
+            "the esplora_url refusal comes first: {detail}"
+        );
+    }
+
+    /// With `versionId` and `versionTime` both set and no chain tip, the
+    /// refusal names the version conflict: it is checked before the tip.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:25.
+    #[test]
+    fn the_version_conflict_is_checked_before_the_chain_tip() {
+        let version_time = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+            .expect("a valid RFC 3339 time")
+            .with_timezone(&Utc);
+        let err = Resolver::new(
+            qgpakaw4_initial_document(),
+            ResolutionOptions {
+                version_id: Some(NonZeroU64::MIN),
+                version_time: Some(version_time),
+                chain_tip_height: None,
+                ..test_options()
+            },
+        )
+        .expect_err("a version conflict must be refused");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "versionId and versionTime are mutually exclusive; supply at most one"
+        );
     }
 
     /// A never-updated DID resolved with a chain tip reports `confirmations:
@@ -5804,7 +5864,7 @@ mod tests {
     /// starts at `0`; `confirmations` is REQUIRED in `didDocumentMetadata`).
     #[test]
     fn genesis_resolve_with_a_tip_reports_zero_confirmations() {
-        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
         assert_eq!(result.document_metadata.confirmations, Some(0));
         let json =
@@ -5824,7 +5884,7 @@ mod tests {
     /// Spec: did-btcr2/src/data-structures.md:402 (versionId is ASCII string).
     #[test]
     fn metadata_version_id_is_an_ascii_string() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
         let json =
             serde_json::to_string(&result.document_metadata).expect("document metadata serializes");
@@ -5886,8 +5946,8 @@ mod tests {
 
     /// `confirmations == tip - current_block_height + 1` for a block at or
     /// below the tip (tip > h, tip == h), `0` for a block above the tip
-    /// (not yet visible to the caller), `0` when the tip is known but nothing
-    /// applied, and `None` without a tip. This exercises only `terminal_state`'s formatting
+    /// (not yet visible to the caller), and `0` when nothing applied. This
+    /// exercises only `terminal_state`'s formatting
     /// of `current_block_height`, which is unchanged; the *accounting* of that
     /// height (most-recently-applied unique update, not a running min across
     /// distinct updates) is driven end-to-end by
@@ -5899,8 +5959,8 @@ mod tests {
     fn metadata_confirmations_count_zero_for_a_block_above_the_tip() {
         // terminal_state computes confirmations from chain_tip_height +
         // current_block_height. Drive the field directly to cover the three
-        // arithmetic regimes plus the no-tip case.
-        let mut resolver = resolver_with(SidecarData::default(), Some(100));
+        // arithmetic regimes plus the no-update case.
+        let mut resolver = resolver_with(SidecarData::default(), 100);
 
         // tip > h: 100 - 90 + 1 = 11.
         resolver.current_block_height = Some(90);
@@ -5923,21 +5983,12 @@ mod tests {
             Some(0)
         );
 
-        // Tip known, no applied update → confirmations 0: the spec's starting
-        // value, and REQUIRED in the metadata, so it is emitted rather than
-        // omitted.
+        // No applied update → confirmations 0: the spec's starting value, and
+        // REQUIRED in the metadata, so it is emitted rather than omitted.
         resolver.current_block_height = None;
         assert_eq!(
             resolver.terminal_state().document_metadata.confirmations,
             Some(0)
-        );
-
-        // No chain tip → confirmations None even with an applied height.
-        let mut no_tip = resolver_with(SidecarData::default(), None);
-        no_tip.current_block_height = Some(90);
-        assert_eq!(
-            no_tip.terminal_state().document_metadata.confirmations,
-            None
         );
     }
 
@@ -7527,10 +7578,7 @@ mod tests {
     /// `minConf` confirmations. A transaction still in the mempool has none,
     /// so at `minConf` 1 it is skipped and the walk ends at version 1, while
     /// the same signal confirmed at the tip is applied. An unconfirmed signal
-    /// is skipped (`Status::Unconfirmed`) before the chain tip or its height
-    /// is read, so the tip matters only for the confirmed half: without it
-    /// that case would stop at `MissingChainTip` (see
-    /// `confirmed_signal_without_chain_tip_is_a_driver_error`).
+    /// is skipped before its confirmations are counted.
     #[test]
     fn an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -7571,48 +7619,40 @@ mod tests {
         }
     }
 
-    /// A confirmed signal met with no chain tip is a driver precondition
-    /// naming the transaction and its height — not an apply, not a skip: the
-    /// gate cannot be evaluated and the resolver does not guess. It is an
-    /// `INTERNAL_ERROR`, never a statement about the DID, and its source is
-    /// the typed [`DriverError`], reachable through `driver_error()` and
-    /// through `source()` alike; the wire detail carries the driver error's
-    /// message after the category.
+    /// A history keyed by an address the round did not request is a driver
+    /// precondition naming that address — not a history the resolver reads.
+    /// It is an `INTERNAL_ERROR`, never a statement about the DID, and its
+    /// source is the typed [`DriverError`], reachable through
+    /// `driver_error()` and through `source()` alike; the wire detail carries
+    /// the driver error's message after the category.
     #[test]
     fn a_driver_precondition_is_an_internal_error_with_a_typed_cause() {
-        let (initial, update1, _update2) = chained_two_updates();
-        let tx = confirmed_signal_tx(
-            update1.json_document_hash(),
-            100,
-            1_700_000_000,
-            0xc7,
-            &chain_first_beacon(&initial),
-        );
-        let expected_txid = tx.txid;
-        let sidecar = SidecarData::new(None, vec![update1], None, None);
-        let options = ResolutionOptions {
-            sidecar_data: Some(sidecar),
-            chain_tip_height: None,
-            ..test_options()
+        let (initial, _update1, _update2) = chained_two_updates();
+        let resolver = Resolver::new(initial, test_options()).expect("the options are valid");
+        let ResolverState::Requests(next, _beacons) = resolver
+            .resolve()
+            .expect("the first step requests beacon histories")
+        else {
+            panic!("expected Requests from the Init step");
         };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
 
-        let err = try_drive_to_resolved(resolver, vec![tx])
-            .expect_err("a confirmed signal with no tip to count against must not resolve");
+        let err = next
+            .process_responses(HashMap::from([("tb1qunrequested".to_string(), Vec::new())]))
+            .resolve()
+            .expect_err("a history the round did not request must not be read");
         assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
         let driver = match err.driver_error() {
-            Some(driver @ DriverError::MissingChainTip { txid, block_height }) => {
-                assert_eq!(*txid, expected_txid);
-                assert_eq!(*block_height, 100);
+            Some(driver @ DriverError::UnrequestedBeaconHistory { address }) => {
+                assert_eq!(address, "tb1qunrequested");
                 driver
             }
-            other => panic!("expected MissingChainTip, got {other:?} from {err:?}"),
+            other => panic!("expected UnrequestedBeaconHistory, got {other:?} from {err:?}"),
         };
         let source = std::error::Error::source(&err).expect("a driver precondition has a source");
         assert!(
             matches!(
                 source.downcast_ref::<DriverError>(),
-                Some(DriverError::MissingChainTip { .. })
+                Some(DriverError::UnrequestedBeaconHistory { .. })
             ),
             "the source is the typed driver error: {source:?}"
         );
@@ -7622,8 +7662,8 @@ mod tests {
             "the wire detail is the category followed by the driver error's message"
         );
         assert!(
-            !err.to_string().contains(&expected_txid.to_string()),
-            "Display is the own detail only; the txid is in the source: {err}"
+            !err.to_string().contains("tb1qunrequested"),
+            "Display is the own detail only; the address is in the source: {err}"
         );
     }
 
@@ -7640,16 +7680,6 @@ mod tests {
                 format!(
                     "mediantime of block {} was requested but not supplied",
                     block_hash_of(0xaa)
-                ),
-            ),
-            (
-                DriverError::MissingChainTip {
-                    txid,
-                    block_height: 7,
-                },
-                format!(
-                    "beacon signal {txid} confirmed at height 7 was met with no chain tip \
-                     supplied, so its confirmations cannot be counted against minConf"
                 ),
             ),
             (
@@ -7682,29 +7712,6 @@ mod tests {
                 "{err:?}"
             );
         }
-    }
-
-    /// With no chain tip a walk that meets no confirmed signal still resolves
-    /// (the genesis document, `confirmations: None`): the tip is required to
-    /// count a signal, not to start.
-    #[test]
-    fn no_signals_resolve_without_a_chain_tip() {
-        let (initial, update1, _update2) = chained_two_updates();
-        let pending = unconfirmed_signal_tx(
-            update1.json_document_hash(),
-            0xc8,
-            &chain_first_beacon(&initial),
-        );
-        let sidecar = SidecarData::new(None, vec![update1], None, None);
-        let options = ResolutionOptions {
-            sidecar_data: Some(sidecar),
-            chain_tip_height: None,
-            ..test_options()
-        };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = drive_to_resolved(resolver, vec![pending]);
-        assert_eq!(u64::from(result.document_metadata.version_id), 1);
-        assert_eq!(result.document_metadata.confirmations, None);
     }
 
     /// `confirmations` derives from the MOST-RECENTLY-APPLIED unique
@@ -8370,12 +8377,12 @@ mod tests {
     #[test]
     fn metadata_deactivated_follows_the_document() {
         // Un-deactivated initial document → metadata.deactivated == false.
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
         assert!(!result.document_metadata.deactivated);
 
         // A deactivated contemporary document → metadata.deactivated == true.
-        let mut resolver = resolver_with(SidecarData::default(), None);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         resolver.contemporary_doc.fields.deactivated = true;
         assert!(resolver.terminal_state().document_metadata.deactivated);
     }
@@ -8388,7 +8395,7 @@ mod tests {
     /// every request under the key its own path names is accepted.
     #[test]
     fn singleton_history_request_and_round_address_are_one_string() {
-        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let declared: Vec<String> = resolver
             .contemporary_doc
             .fields
@@ -8439,7 +8446,7 @@ mod tests {
         // Driven with one scan round of empty histories, it resolves after
         // that round and preserves version_id == 1 (no further update is
         // applied past the short-circuit point).
-        let mut resolver = resolver_with(SidecarData::default(), None);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         resolver.contemporary_doc.fields.deactivated = true;
         let version_before = resolver.current_version_id;
 
@@ -8466,7 +8473,7 @@ mod tests {
         let sidecar = SidecarData::from_json_value(value).expect("sidecar deserializes");
         assert!(sidecar.update_lookup_table.is_empty());
 
-        let resolver = resolver_with(sidecar, None);
+        let resolver = resolver_with(sidecar, TEST_CHAIN_TIP);
 
         // Synthesize a beacon signal whose hash is absent from the (empty) table.
         let missing_hash = Sha256Hash::from([7u8; 32]);
@@ -8501,7 +8508,7 @@ mod tests {
     /// instead of panicking — no remote DoS.
     #[test]
     fn cas_signal_returns_unsupported() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
 
         let signal = NextSignal {
             beacon_type: BeaconType::Cas,
@@ -8526,7 +8533,7 @@ mod tests {
     /// the typed `ErrorCode::UnsupportedBeacon` instead of panicking.
     #[test]
     fn smt_signal_returns_unsupported() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
 
         let signal = NextSignal {
             beacon_type: BeaconType::SparseMerkleTree,
@@ -9037,7 +9044,7 @@ mod tests {
     /// built.
     #[test]
     fn a_document_with_more_beacons_than_the_cap_fails_before_any_request() {
-        let mut resolver = resolver_with(SidecarData::default(), None);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let head = resolver.contemporary_doc.fields.service.head.clone();
         while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS + 1 {
             resolver
@@ -9055,7 +9062,7 @@ mod tests {
     /// A document declaring exactly [`MAX_BEACONS`] beacons is scanned.
     #[test]
     fn a_document_at_the_beacon_cap_is_scanned() {
-        let mut resolver = resolver_with(SidecarData::default(), None);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let head = resolver.contemporary_doc.fields.service.head.clone();
         while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS {
             resolver
@@ -10072,8 +10079,7 @@ mod tests {
     /// Find Beacon Signals drops a transaction whose block height is below
     /// `current_block_height`, keeps one at that height, and reads whatever
     /// the height currently is. A transaction that is not found raises
-    /// nothing: the height condition is checked before the chain tip, so a
-    /// missing tip is reported only for a transaction that is found.
+    /// nothing.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
     /// (resolve.md:140, :145).
@@ -10126,44 +10132,6 @@ mod tests {
             .find_next_signals(histories())
             .expect("height 300: nothing is found, nothing is raised");
         assert!(signals.is_empty(), "both transactions are below 300");
-
-        resolver.chain_tip_height = None;
-        resolver.current_block_height = Some(200);
-        let below = HashMap::from([(
-            addresses[0].clone(),
-            vec![confirmed_signal_tx(
-                update_v2.json_document_hash(),
-                199,
-                1_700_000_000,
-                0x62,
-                &addresses[0],
-            )],
-        )]);
-        let signals = resolver
-            .find_next_signals(below)
-            .expect("a transaction below the height is not found, so no tip is needed");
-        assert!(signals.is_empty());
-
-        let at = HashMap::from([(
-            addresses[0].clone(),
-            vec![confirmed_signal_tx(
-                update_v3.json_document_hash(),
-                200,
-                1_700_000_100,
-                0x63,
-                &addresses[0],
-            )],
-        )]);
-        let err = resolver
-            .find_next_signals(at)
-            .expect_err("a found transaction still needs the chain tip");
-        assert!(
-            matches!(
-                err.driver_error(),
-                Some(DriverError::MissingChainTip { .. })
-            ),
-            "expected MissingChainTip, got {err:?}"
-        );
     }
 
     /// The sidecar lookup table is keyed by each sidecar update's recomputed
@@ -11054,38 +11022,6 @@ mod tests {
             Some(TEST_CHAIN_TIP - 200 + 1),
             "confirmations derive from the real announcement"
         );
-    }
-
-    /// A transaction that does not spend from the beacon is dropped before the
-    /// chain tip is consulted, so a resolve without a chain tip over a history
-    /// holding only a third-party payment reports no missing tip: there is no
-    /// Beacon Signal whose confirmations would need it.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
-    #[test]
-    fn a_third_party_payment_is_ignored_without_consulting_the_chain_tip() {
-        let (initial, _update_v2, _update_v3) = chained_two_updates();
-        let beacon = chain_first_beacon(&initial);
-        let payment = payment_to_beacon_tx(
-            &beacon,
-            [0x5b; 32],
-            210,
-            1_700_000_010,
-            0xf2,
-            THIRD_PARTY_ADDRESS,
-        );
-
-        let options = ResolutionOptions {
-            chain_tip_height: None,
-            ..test_options()
-        };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = try_drive_with_history(resolver, |_| {
-            HashMap::from([(beacon.clone(), vec![payment])])
-        })
-        .expect("no Beacon Signal, so no chain tip is needed");
-
-        assert_eq!(u64::from(result.document_metadata.version_id), 1);
     }
 
     /// The single-batch driver refuses to serve a transaction under a beacon
