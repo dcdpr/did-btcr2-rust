@@ -79,23 +79,24 @@ impl TryFrom<Vec<u8>> for Cid {
     type Error = CidError;
 
     fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        if bytes.len() != CID_LEN {
-            return Err(CidError::Length { found: bytes.len() });
+        let bytes = <[u8; CID_LEN]>::try_from(bytes)
+            .map_err(|bytes| CidError::Length { found: bytes.len() })?;
+        let [version, codec, multihash, digest_length, digest @ ..] = bytes;
+        let [want_version, want_codec, want_multihash, want_digest_length] = PREFIX;
+        if version != want_version {
+            return Err(CidError::Version { found: version });
         }
-        let checks: [fn(u8) -> CidError; 4] = [
-            |found| CidError::Version { found },
-            |found| CidError::Codec { found },
-            |found| CidError::Multihash { found },
-            |found| CidError::DigestLength { found },
-        ];
-        for ((&found, &expected), refusal) in bytes.iter().zip(PREFIX.iter()).zip(checks) {
-            if found != expected {
-                return Err(refusal(found));
-            }
+        if codec != want_codec {
+            return Err(CidError::Codec { found: codec });
         }
-        // The length is checked above, so the tail is always 32 bytes.
-        let digest = <[u8; 32]>::try_from(&bytes[PREFIX.len()..])
-            .map_err(|_| CidError::Length { found: bytes.len() })?;
+        if multihash != want_multihash {
+            return Err(CidError::Multihash { found: multihash });
+        }
+        if digest_length != want_digest_length {
+            return Err(CidError::DigestLength {
+                found: digest_length,
+            });
+        }
         Ok(Self(Sha256Hash::from(digest)))
     }
 }
