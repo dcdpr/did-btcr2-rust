@@ -2908,6 +2908,12 @@ mod tests {
         assert_eq!(inner.code(), ErrorCode::NotFound, "{err:?}");
         let details = inner.problem_details();
         assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
+        assert_eq!(inner.detail(), genesis_not_available_detail(&did));
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()],
+            "no beacon request is issued"
+        );
     }
 
     #[test]
@@ -4471,5 +4477,157 @@ mod tests {
         );
         assert_eq!(fetched(&short), vec![Cid::from(smaller)]);
         assert_eq!(short.transport.call_count(), 2);
+    }
+
+    // ── Genesis documents from an in-process content store ──────────────────
+
+    /// The `NOT_FOUND` detail for an x1 DID whose genesis document is
+    /// available from neither the sidecar nor the content the client
+    /// supplied.
+    fn genesis_not_available_detail(did: &Did) -> String {
+        format!(
+            "genesis_bytes={}: the Genesis Document is in neither the sidecar nor the content the caller supplied",
+            hex::encode(genesis_bytes_of(did).as_bytes())
+        )
+    }
+
+    /// A genesis document in neither the sidecar nor the content store is
+    /// `NOT_FOUND` (resolve.md:84), after the store was asked for it and
+    /// before any beacon is scanned.
+    #[test]
+    fn a_genesis_document_the_content_source_lacks_is_not_found() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([]));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the genesis document is not available");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(e.detail(), genesis_not_available_detail(&did));
+        assert_eq!(fetched(&client), vec![cid]);
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// Bytes stored under the DID's genesis CID that do not hash to it are
+    /// not used (update-data-distribution.md:50), so the genesis document is
+    /// not available: `NOT_FOUND` (resolve.md:84). The bytes are the JCS text
+    /// of another valid genesis document.
+    #[test]
+    fn a_genesis_document_whose_bytes_do_not_hash_to_its_cid_is_not_found() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let mut other = x1_intermediate_json();
+        other["service"][0]["id"] = serde_json::json!("did:btcr2:_#service-1");
+        let (_other_did, other_cid, other_bytes) = x1_genesis_from_cas(&other);
+        assert_ne!(other_cid, cid);
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(cid, other_bytes)]));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the stored bytes are not the DID's genesis document");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(e.detail(), genesis_not_available_detail(&did));
+        assert_eq!(fetched(&client), vec![cid]);
+    }
+
+    /// A DID minted over the raw SHA-256 of a genesis document's
+    /// non-canonical text: the store's bytes hash to the CID, so they are
+    /// used, but the document's JSON Document Hash is not the DID's genesis
+    /// hash, which is `INVALID_DID` (resolve.md:84). The hash is of the JCS
+    /// text (resolve.md:98), never of the bytes as stored.
+    #[test]
+    fn a_genesis_document_whose_bytes_are_not_canonical_is_invalid_did() {
+        let pretty =
+            serde_json::to_vec_pretty(&x1_intermediate_json()).expect("the genesis serializes");
+        let raw = sha256_of(&pretty);
+        let components =
+            DidComponents::new(DidVersion::One, Network::Regtest, IdType::External(raw))
+                .expect("the components are valid");
+        let did = Did::try_from(components).expect("the DID encodes");
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(Cid::from(raw), pretty)]));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the genesis document's JSON Document Hash is not the DID's");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            e.detail()
+                .starts_with("the genesisDocument does not match the DID's genesis hash"),
+            "{}",
+            e.detail()
+        );
+        assert_eq!(fetched(&client), vec![Cid::from(raw)]);
+    }
+
+    /// The same genesis document resolves to the identical document and
+    /// metadata whether it comes from the sidecar or from the content store
+    /// (resolve.md:84, :98). The sidecar holds it with a float, `1.0`; the
+    /// store holds its JCS text, where the float is written `1`. Both paths
+    /// substitute the placeholder on the JCS text, so both give `1`; before
+    /// that substitution, the sidecar path kept `1.0` and the content path
+    /// gave `1`.
+    #[test]
+    fn a_genesis_document_resolves_alike_from_the_sidecar_and_from_the_content_source() {
+        let mut genesis = x1_intermediate_json();
+        genesis["x"] = serde_json::json!(1.0);
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, _doc) = Client::new("http://unused".to_string(), Untouchable)
+            .create_external(intermediate, Network::Regtest)
+            .expect("create_external succeeds");
+        let mut canonical = genesis.clone();
+        canonical["x"] = serde_json::json!(1);
+        let stored = serde_json::to_vec(&canonical).expect("the genesis serializes");
+        assert_eq!(
+            sha256_of(&stored),
+            genesis_bytes_of(&did),
+            "the stored bytes are the JCS text of the float document"
+        );
+
+        let from_sidecar = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(
+            SidecarData::from_json_value(serde_json::json!({ "genesisDocument": genesis }))
+                .expect("the sidecar parses"),
+        );
+        let sidecar_result = from_sidecar
+            .resolve(&did, options)
+            .expect("the genesis document comes from the sidecar");
+
+        let cid = Cid::from(genesis_bytes_of(&did));
+        let from_store = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(cid, stored)]));
+        let store_result = from_store
+            .resolve(&did, ResolutionOptions::default())
+            .expect("the genesis document comes from the content store");
+        assert_eq!(fetched(&from_store), vec![cid]);
+
+        assert_eq!(
+            sidecar_result.document.as_ref(),
+            store_result.document.as_ref()
+        );
+        assert_eq!(sidecar_result.document.as_ref()["x"], serde_json::json!(1));
+        assert_eq!(store_result.document.as_ref()["x"], serde_json::json!(1));
+        assert_eq!(
+            serde_json::to_value(&sidecar_result.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&store_result.document_metadata).expect("metadata serializes")
+        );
     }
 }
