@@ -292,10 +292,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `Document::resolve` returns a resolver for an `x1` DID whose sidecar has no
   genesis document; the resolver's first round asks the caller for it, and
   `NOT_FOUND` comes after the caller answers it not available
-  (`InitialDocument::from_did` still returns `NOT_FOUND` at once). The detail
-  reads `genesis_bytes=<hex>: the Genesis Document is in neither the sidecar
-  nor the content the caller supplied`; it said the resolver had no CAS
-  fetcher. For such a DID the `versionId`/`versionTime` conflict is reported
+  (`InitialDocument::from_did` still returns `NOT_FOUND` at once, its detail
+  now `no sidecar genesisDocument was supplied, so the Genesis Document cannot
+  be established without retrieving it by genesis_bytes`). The resolver's
+  detail reads `genesis_bytes=<hex>: the Genesis Document is in neither the
+  sidecar nor the content the caller supplied`; both said the resolver had no
+  CAS fetcher. For such a DID the `versionId`/`versionTime` conflict is reported
   once the genesis document is established, the order of the specification's
   steps, while `esplora_url` and `chain_tip_height` are still checked when
   the resolver is built. One result changes for callers of the library

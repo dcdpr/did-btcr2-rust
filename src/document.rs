@@ -280,11 +280,13 @@ pub(crate) enum GenesisSource {
 }
 
 /// The refusal of an x1 resolution whose sidecar has no genesis document,
-/// where nothing can ask the caller for it.
+/// where nothing can ask the caller for it ([`Document::resolve`] asks the
+/// caller instead). The detail names the condition, not this crate's API, as
+/// it can reach a problem details `detail`.
 fn genesis_not_supplied() -> Btcr2Error {
     Btcr2Error::not_found(
-        "no sidecar genesisDocument was supplied, so the Genesis Document cannot be built here; \
-         Document::resolve asks the caller for it instead",
+        "no sidecar genesisDocument was supplied, so the Genesis Document cannot be established \
+         without retrieving it by genesis_bytes",
     )
 }
 
@@ -3601,7 +3603,8 @@ mod tests {
     // the resolve algorithm does (`Document::resolve` instead asks the caller
     // for the content `genesis_bytes` names). It must return the
     // typed `ErrorCode::NotFound` rather than panicking — a remote-published
-    // External DID with no sidecar genesis cannot crash the resolver.
+    // External DID with no sidecar genesis cannot crash the resolver. Its
+    // detail names the condition in the spec's terms, not this crate's API.
     #[test]
     fn external_genesis_without_sidecar_is_not_found() {
         let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
@@ -3614,9 +3617,12 @@ mod tests {
 
         let hash = did.hash_unchecked();
         let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
-        assert!(
-            matches!(&result, Err(e) if e.code() == ErrorCode::NotFound),
-            "an x1 DID with no genesis source must error NOT_FOUND, got: {result:?}"
+        let err = result.expect_err("an x1 DID with no genesis source is not found");
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "no sidecar genesisDocument was supplied, so the Genesis Document cannot be \
+             established without retrieving it by genesis_bytes"
         );
     }
 
