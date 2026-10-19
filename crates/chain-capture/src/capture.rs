@@ -435,7 +435,7 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
     // partial body set cannot pass. `None` means the set expects an error and
     // the resolve failed with one; its recording is still the fixture.
     let result = check_outcome(target, resolved, &recording.borrow().addresses)?;
-    let observed_confirmations = result.and_then(|r| r.document_metadata.confirmations);
+    let observed_confirmations = result.as_ref().map(|r| r.document_metadata.confirmations);
 
     // The confirming block of every announcement, whether or not the resolve
     // asked for it: a replay under a `versionTime` bound reads its
@@ -592,7 +592,7 @@ fn check_confirmations(
         .signals
         .derived_confirmations(&target.id, version_id, stated)?;
     let observed = result.document_metadata.confirmations;
-    if observed.map(u64::from) == Some(derived) {
+    if u64::from(observed) == derived {
         return Ok(());
     }
     let expected = match target.signals.announcing_height(version_id) {
@@ -606,7 +606,7 @@ fn check_confirmations(
         vector: target.id.clone(),
         field: "confirmations".to_string(),
         expected,
-        got: observed.map_or_else(|| "none".to_string(), |n| n.to_string()),
+        got: observed.to_string(),
     })
 }
 
@@ -1835,14 +1835,15 @@ mod tests {
 
     /// An offline resolution of the vendor DID: its generated
     /// genesis document with the given metadata.
-    fn resolution(version: u64, deactivated: bool, confirmations: Option<u32>) -> ResolutionResult {
+    fn resolution(version: u64, deactivated: bool, confirmations: u32) -> ResolutionResult {
         use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
         let did = Did::from_str(REGTEST_DID).expect("a vendor DID parses");
         let genesis = InitialDocument::from_did(&did, &ResolutionOptions::default())
             .expect("a key DID's genesis document generates offline");
-        let mut document_metadata =
-            DocumentMetadata::new(std::num::NonZeroU64::new(version).expect("versions start at 1"));
-        document_metadata.confirmations = confirmations;
+        let mut document_metadata = DocumentMetadata::new(
+            std::num::NonZeroU64::new(version).expect("versions start at 1"),
+            confirmations,
+        );
         document_metadata.deactivated = deactivated;
         ResolutionResult::new(Document::from(genesis), document_metadata)
     }
@@ -1856,7 +1857,7 @@ mod tests {
 
     fn resolved_outcome(version_id: u64, confirmations: Option<u64>) -> ExpectedOutcome {
         ExpectedOutcome::Resolved {
-            document: resolution(1, false, None).document.as_ref().clone(),
+            document: resolution(1, false, 0).document.as_ref().clone(),
             version_id,
             deactivated: false,
             confirmations,
@@ -1891,16 +1892,16 @@ mod tests {
     #[test]
     fn outcome_resolved_accepts_a_matching_resolution() {
         let target = expecting(resolved_outcome(2, Some(5)));
-        let result = judge(&target, Ok(resolution(2, false, Some(5))))
+        let result = judge(&target, Ok(resolution(2, false, 5)))
             .expect("a matching resolution passes")
             .expect("a resolved expectation returns the resolution");
-        assert_eq!(result.document_metadata.confirmations, Some(5));
+        assert_eq!(result.document_metadata.confirmations, 5);
     }
 
     #[test]
     fn outcome_resolved_refuses_a_different_confirmation_count() {
         let target = expecting(resolved_outcome(2, Some(5)));
-        let error = judge(&target, Ok(resolution(2, false, Some(4))))
+        let error = judge(&target, Ok(resolution(2, false, 4)))
             .expect_err("a count below the one the record gives is refused");
         assert!(
             matches!(
@@ -1912,12 +1913,6 @@ mod tests {
             ),
             "got: {error}"
         );
-        let error = judge(&target, Ok(resolution(2, false, None)))
-            .expect_err("a stated count needs a reported one");
-        assert!(
-            matches!(error, CaptureError::ResolutionMismatch { ref got, .. } if got == "none"),
-            "got: {error}"
-        );
     }
 
     /// A resolver that anchors its count on a block below the one announcing
@@ -1926,7 +1921,7 @@ mod tests {
     #[test]
     fn outcome_resolved_refuses_a_count_anchored_on_an_earlier_block() {
         let target = expecting(resolved_outcome(2, Some(5)));
-        let error = judge(&target, Ok(resolution(2, false, Some(9))))
+        let error = judge(&target, Ok(resolution(2, false, 9)))
             .expect_err("a count above the one the record gives is refused");
         assert!(
             matches!(
@@ -1943,14 +1938,14 @@ mod tests {
     #[test]
     fn outcome_resolved_accepts_a_stated_count_below_the_derived_one() {
         let target = expecting(resolved_outcome(2, Some(4)));
-        judge(&target, Ok(resolution(2, false, Some(5))))
+        judge(&target, Ok(resolution(2, false, 5)))
             .expect("a stated count below the derived one is a lower bound that holds");
     }
 
     #[test]
     fn outcome_resolved_refuses_a_stated_count_above_the_derived_one() {
         let target = expecting(resolved_outcome(2, Some(6)));
-        let error = judge(&target, Ok(resolution(2, false, Some(5))))
+        let error = judge(&target, Ok(resolution(2, false, 5)))
             .expect_err("a set may not state more than its record gives");
         assert!(
             matches!(
@@ -1970,8 +1965,8 @@ mod tests {
     #[test]
     fn outcome_resolved_without_stated_confirmations_still_requires_the_derived_count() {
         let target = expecting(resolved_outcome(2, None));
-        judge(&target, Ok(resolution(2, false, Some(5)))).expect("the derived count is reproduced");
-        let error = judge(&target, Ok(resolution(2, false, Some(1_045))))
+        judge(&target, Ok(resolution(2, false, 5))).expect("the derived count is reproduced");
+        let error = judge(&target, Ok(resolution(2, false, 1_045)))
             .expect_err("the resolver's count is checked against the record either way");
         assert!(
             matches!(error, CaptureError::ResolutionMismatch { ref field, .. } if field == "confirmations"),
@@ -1982,8 +1977,8 @@ mod tests {
     #[test]
     fn outcome_resolved_refuses_a_version_the_record_does_not_announce() {
         let target = expecting(resolved_outcome(3, Some(5)));
-        let error = judge(&target, Ok(resolution(3, false, Some(5))))
-            .expect_err("no entry announces update 2");
+        let error =
+            judge(&target, Ok(resolution(3, false, 5))).expect_err("no entry announces update 2");
         assert!(
             matches!(
                 error,
@@ -2000,27 +1995,25 @@ mod tests {
     #[test]
     fn outcome_resolved_at_genesis_requires_zero_confirmations() {
         let target = expecting(resolved_outcome(1, Some(0)));
-        judge(&target, Ok(resolution(1, false, Some(0)))).expect("a genesis resolve counts 0");
-        for reported in [Some(7), None] {
-            let error = judge(&target, Ok(resolution(1, false, reported)))
-                .expect_err("a genesis resolve applied no update, so it counts 0");
-            assert!(
-                matches!(
-                    error,
-                    CaptureError::ResolutionMismatch { ref field, ref expected, .. }
-                        if field == "confirmations" && expected == "0 (no update applied)"
-                ),
-                "got: {error}"
-            );
-        }
+        judge(&target, Ok(resolution(1, false, 0))).expect("a genesis resolve counts 0");
+        let error = judge(&target, Ok(resolution(1, false, 7)))
+            .expect_err("a genesis resolve applied no update, so it counts 0");
+        assert!(
+            matches!(
+                error,
+                CaptureError::ResolutionMismatch { ref field, ref expected, .. }
+                    if field == "confirmations" && expected == "0 (no update applied)"
+            ),
+            "got: {error}"
+        );
         let unstated = expecting(resolved_outcome(1, None));
-        assert!(judge(&unstated, Ok(resolution(1, false, Some(3)))).is_err());
+        assert!(judge(&unstated, Ok(resolution(1, false, 3))).is_err());
     }
 
     #[test]
     fn outcome_resolved_at_genesis_refuses_a_nonzero_stated_count() {
         let target = expecting(resolved_outcome(1, Some(3)));
-        let error = judge(&target, Ok(resolution(1, false, Some(0))))
+        let error = judge(&target, Ok(resolution(1, false, 0)))
             .expect_err("a genesis set may not state more than 0");
         assert!(
             matches!(
@@ -2035,8 +2028,8 @@ mod tests {
     fn outcome_resolved_refuses_a_different_document_version_or_flag() {
         let target = expecting(resolved_outcome(2, None));
         for (result, field) in [
-            (resolution(3, false, None), "versionId"),
-            (resolution(2, true, None), "deactivated"),
+            (resolution(3, false, 5), "versionId"),
+            (resolution(2, true, 5), "deactivated"),
         ] {
             let error = judge(&target, Ok(result)).expect_err("a mismatch is refused");
             assert!(
@@ -2050,7 +2043,7 @@ mod tests {
             deactivated: false,
             confirmations: None,
         });
-        let error = judge(&other_document, Ok(resolution(2, false, None)))
+        let error = judge(&other_document, Ok(resolution(2, false, 5)))
             .expect_err("a different document is refused");
         assert!(
             matches!(error, CaptureError::ResolutionMismatch { ref field, .. } if field == "didDocument"),
@@ -2115,7 +2108,7 @@ mod tests {
     #[test]
     fn outcome_expected_error_refuses_a_success() {
         let target = expecting(expected_error("MISSING_UPDATE_DATA"));
-        let error = judge(&target, Ok(resolution(2, false, Some(5))))
+        let error = judge(&target, Ok(resolution(2, false, 5)))
             .expect_err("a resolve that succeeds does not reproduce an expected error");
         assert!(
             matches!(
@@ -2761,7 +2754,7 @@ mod tests {
             let replayed = set.replay();
             assert_eq!(replayed.document.as_ref(), &set.expected_document);
             assert_eq!(replayed.document_metadata.version_id.get(), 2);
-            assert_eq!(replayed.document_metadata.confirmations, Some(11));
+            assert_eq!(replayed.document_metadata.confirmations, 11);
             assert!(!replayed.document_metadata.deactivated);
             set.cleanup();
         }
@@ -2797,7 +2790,7 @@ mod tests {
                 }
             );
             assert_eq!(set.written()["tip_height"], json!(RECORDED_TIP));
-            assert_eq!(set.replay().document_metadata.confirmations, Some(11));
+            assert_eq!(set.replay().document_metadata.confirmations, 11);
             set.cleanup();
         }
 
@@ -3204,7 +3197,7 @@ mod tests {
             assert_eq!(heights, vec![json!(ANNOUNCED_AT), json!(308)]);
             let replayed = set.replay();
             assert_eq!(replayed.document_metadata.version_id.get(), 2);
-            assert_eq!(replayed.document_metadata.confirmations, Some(11));
+            assert_eq!(replayed.document_metadata.confirmations, 11);
             set.cleanup();
         }
 
@@ -3324,7 +3317,7 @@ mod tests {
             );
             let replayed = set.replay();
             assert_eq!(replayed.document_metadata.version_id.get(), 2);
-            assert_eq!(replayed.document_metadata.confirmations, Some(11));
+            assert_eq!(replayed.document_metadata.confirmations, 11);
             set.cleanup();
         }
 

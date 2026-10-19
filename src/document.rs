@@ -904,7 +904,7 @@ pub struct ResolutionMetadata {
 /// // Every field, but a struct literal: refused outside this crate.
 /// let _ = DocumentMetadata {
 ///     version_id: NonZeroU64::MIN,
-///     confirmations: None,
+///     confirmations: 0,
 ///     deactivated: false,
 ///     updated: None,
 /// };
@@ -913,9 +913,9 @@ pub struct ResolutionMetadata {
 /// ```
 /// use did_btcr2::document::DocumentMetadata;
 /// use std::num::NonZeroU64;
-/// // Built with `new`, then assigned.
-/// let mut metadata = DocumentMetadata::new(NonZeroU64::MIN);
-/// metadata.confirmations = Some(6);
+/// // Built with `new`, which takes the version and the confirmation count.
+/// let metadata = DocumentMetadata::new(NonZeroU64::MIN, 6);
+/// assert_eq!(metadata.confirmations, 6);
 /// assert!(!metadata.deactivated);
 /// ```
 #[non_exhaustive]
@@ -927,10 +927,10 @@ pub struct DocumentMetadata {
     pub version_id: std::num::NonZeroU64,
 
     /// Confirmations of the block holding the most recently applied unique
-    /// update; `0` when none was applied. Present on every resolution: the
-    /// resolver refuses to start without a chain tip.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub confirmations: Option<u32>,
+    /// update; `0` when none was applied. REQUIRED (resolve.md:57), so
+    /// always present: the resolver refuses to start without a chain tip,
+    /// and metadata without the member does not deserialize.
+    pub confirmations: u32,
 
     /// Sourced from `contemporary_doc.fields.deactivated` after the
     /// resolver's final apply_update.
@@ -943,12 +943,15 @@ pub struct DocumentMetadata {
 }
 
 impl DocumentMetadata {
-    /// Metadata for version `version_id`: no confirmation count, not
-    /// deactivated, no `updated` time.
-    pub fn new(version_id: NonZeroU64) -> Self {
+    /// Metadata for version `version_id` with `confirmations` confirmations,
+    /// not deactivated, no `updated` time.
+    ///
+    /// The count is a parameter rather than a default: a count the caller
+    /// did not compute would read as a statement about the chain.
+    pub fn new(version_id: NonZeroU64, confirmations: u32) -> Self {
         Self {
             version_id,
-            confirmations: None,
+            confirmations,
             deactivated: false,
             updated: None,
         }
@@ -4729,7 +4732,7 @@ mod tests {
         use std::num::NonZeroU64;
         let meta = super::DocumentMetadata {
             version_id: NonZeroU64::new(5).expect("5 is non-zero"),
-            confirmations: None,
+            confirmations: 0,
             deactivated: false,
             updated: None,
         };
@@ -4752,7 +4755,7 @@ mod tests {
         assert_eq!(decoded.version_id.get(), 5);
 
         // Negative check: a malformed JSON with version_id as number must fail to deserialize.
-        let bad = r#"{"versionId":5,"deactivated":false}"#;
+        let bad = r#"{"versionId":5,"confirmations":0,"deactivated":false}"#;
         let result: Result<super::DocumentMetadata, _> = serde_json::from_str(bad);
         assert!(
             result.is_err(),
@@ -4761,15 +4764,16 @@ mod tests {
     }
 
     /// The constructors outside callers use in place of a struct literal:
-    /// `DocumentMetadata::new` leaves every optional member unset and the
-    /// DID active; `ResolutionResult::new` keeps the document and metadata it
-    /// is given and starts from default resolution metadata.
+    /// `DocumentMetadata::new` sets the version and the confirmation count it
+    /// is given, leaves `updated` unset and the DID active;
+    /// `ResolutionResult::new` keeps the document and metadata it is given
+    /// and starts from default resolution metadata.
     #[test]
     fn resolution_constructors_start_from_the_unset_values() {
         use std::num::NonZeroU64;
-        let metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        let metadata = DocumentMetadata::new(NonZeroU64::MIN, 0);
         assert_eq!(metadata.version_id, NonZeroU64::MIN);
-        assert_eq!(metadata.confirmations, None);
+        assert_eq!(metadata.confirmations, 0);
         assert!(!metadata.deactivated);
         assert_eq!(metadata.updated, None);
 
@@ -4780,15 +4784,43 @@ mod tests {
             InitialDocument::from_did(&did, &ResolutionOptions::default())
                 .expect("a k1 DID generates its initial document"),
         );
-        let mut metadata = DocumentMetadata::new(NonZeroU64::new(3).expect("3 is non-zero"));
-        metadata.confirmations = Some(2);
+        let mut metadata = DocumentMetadata::new(NonZeroU64::new(3).expect("3 is non-zero"), 2);
         metadata.deactivated = true;
         let result = ResolutionResult::new(document.clone(), metadata);
         assert_eq!(result.resolution_metadata.content_type, None);
         assert_eq!(result.document, document);
         assert_eq!(result.document_metadata.version_id.get(), 3);
-        assert_eq!(result.document_metadata.confirmations, Some(2));
+        assert_eq!(result.document_metadata.confirmations, 2);
         assert!(result.document_metadata.deactivated);
+    }
+
+    /// `confirmations` is REQUIRED in `didDocumentMetadata`, so it is on the
+    /// wire even at `0`, and metadata without it does not deserialize.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:57.
+    #[test]
+    fn document_metadata_always_carries_confirmations() {
+        use std::num::NonZeroU64;
+        let json = serde_json::to_string(&DocumentMetadata::new(NonZeroU64::MIN, 0))
+            .expect("DocumentMetadata serializes");
+        assert!(
+            json.contains(r#""confirmations":0"#),
+            "a zero count is still serialized, got: {json}"
+        );
+
+        let missing: Result<DocumentMetadata, _> =
+            serde_json::from_str(r#"{"versionId":"1","deactivated":false}"#);
+        let err = missing.expect_err("metadata without confirmations is refused");
+        assert!(
+            err.to_string().contains("confirmations"),
+            "the refusal names the missing member, got: {err}"
+        );
+
+        let present: DocumentMetadata =
+            serde_json::from_str(r#"{"versionId":"1","confirmations":3,"deactivated":false}"#)
+                .expect("metadata with confirmations deserializes");
+        assert_eq!(present.confirmations, 3);
+        assert_eq!(present.version_id, NonZeroU64::MIN);
     }
 
     /// A deterministically-generated key-based document exposes its three
@@ -8856,7 +8888,7 @@ mod tests {
             document: Document::from(initial),
             document_metadata: DocumentMetadata {
                 version_id: NonZeroU64::new(7).expect("7 is non-zero"),
-                confirmations: Some(3),
+                confirmations: 3,
                 deactivated: true,
                 updated: Some(Utc.with_ymd_and_hms(2026, 9, 19, 0, 0, 0).unwrap()),
             },
