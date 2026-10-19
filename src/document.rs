@@ -2229,11 +2229,12 @@ impl IntermediateDocument {
     /// Build the Initial DID Document from this genesis (intermediate)
     /// document by replacing every `did:btcr2:_` placeholder with `did`
     /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document").
-    /// Since did-btcr2#387 the spec serializes the Genesis Document, from the
-    /// sidecar or from CAS, with JCS (RFC 8785), replaces every occurrence of
-    /// `did:btcr2:_` in that text with the DID, and parses the result. This
-    /// crate replaces in its own serialization of the parsed document, which
-    /// yields the same document; `replace_text` says why.
+    /// It does what the spec says (did-btcr2/src/operations/resolve.md:98): it
+    /// serializes the Genesis Document with JCS (RFC 8785), replaces every
+    /// occurrence of `did:btcr2:_` in that text with the DID, and parses the
+    /// result, on the one path the sidecar and the content genesis documents
+    /// share. A number in the genesis document is therefore spelled in the
+    /// resolved document as RFC 8785 writes it (`1.0` becomes `1`).
     ///
     /// Literal, on the serialized document: every occurrence of the
     /// placeholder text is replaced — as a whole value, as a `#fragment`
@@ -2271,7 +2272,19 @@ impl IntermediateDocument {
             )
             .with_source(breach)
         })?;
-        let json_data = replace_text(&self.json_data, DID_PLACEHOLDER, did.encode())?;
+        // resolve.md:98: serialize with JCS, then replace on that text. The
+        // mapped error is never reached: `canonicalize` fails only on a number
+        // with no finite double value, which a `Value` holds only under
+        // serde_json's `arbitrary_precision`, and both callers hash this same
+        // value through JCS first (`initial_from_genesis_value` before
+        // resolving, `genesis_hash` in `from_external_intermediate` before
+        // creating). Canonicalization is deterministic, so a value that
+        // reaches this line canonicalizes.
+        let text = crate::jcs::canonicalize(&self.json_data).map_err(|e| {
+            Btcr2Error::invalid_did_document("the genesis document has no RFC 8785 serialization")
+                .with_source(e)
+        })?;
+        let json_data = replace_text(&text, DID_PLACEHOLDER, did.encode())?;
 
         // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
         // x1 sidecar) is structurally invalid as an initial document — surface a
@@ -2288,9 +2301,15 @@ impl IntermediateDocument {
     /// `initial_document` sidecar shortcut to recover the genesis document it
     /// was bound from; the spec-form `genesisDocument` path hashes the
     /// shipped document directly and never needs this.
+    ///
+    /// This reverse replacement is not a specification step, so it serializes
+    /// with serde_json; every hash taken of its result re-canonicalizes it.
     pub(crate) fn from_initial(initial_doc: &InitialDocument) -> Result<Self, Btcr2Error> {
         let did = &initial_doc.fields.id;
-        let json_data = replace_text(&initial_doc.json_data, did.encode(), DID_PLACEHOLDER)?;
+        let text = serde_json::to_string(&initial_doc.json_data).map_err(|e| {
+            Btcr2Error::invalid_did_document("document does not serialize").with_source(e)
+        })?;
+        let json_data = replace_text(&text, did.encode(), DID_PLACEHOLDER)?;
 
         // `DocumentFields<Did>::service` is `NonEmpty<Beacon>`; the
         // intermediate-document field stays `Vec<Beacon>`.
@@ -2300,34 +2319,16 @@ impl IntermediateDocument {
     }
 }
 
-/// Serialize `value`, replace every occurrence of `from` with `to` in the
-/// text, and parse the result back. A failure to re-parse would mean the
+/// Replace every occurrence of `from` with `to` in the serialized document
+/// `text` and parse the result back. A failure to re-parse would mean the
 /// replacement produced a document that is not JSON, which is reported
 /// rather than assumed away.
-///
-/// The spec (did-btcr2#387, "Establish current_document") replaces in the
-/// JCS (RFC 8785) text of the document; this serializes with
-/// `serde_json::to_string` instead, and the parsed result is the same
-/// document. serde_json writes a string as RFC 8785 does: `"` and the
-/// backslash escaped, the short escapes for backspace, form feed, line feed,
-/// carriage return and tab, lowercase `\u00xx` for the other control
-/// characters, and every other character as itself. Both write the decoded
-/// string, so a placeholder the source text spelled with an escape is
-/// replaced either way, and the placeholder and every DID are printable
-/// ASCII with no `"` and no backslash, so each is written as itself. The two
-/// serializations can differ in member order and in the spelling of a
-/// number; neither changes the document's JCS form, which is what every hash
-/// the crate takes is computed over. The same holds for the reverse
-/// replacement [`IntermediateDocument::from_initial`] makes.
 ///
 /// The replacement can make two member names of one object equal (a key
 /// holding the placeholder beside one holding the DID), which a parsed value
 /// would collapse to the last; the substituted text is therefore checked for
 /// repeated names before it is parsed (RFC 8785 §3.1).
-fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error> {
-    let text = serde_json::to_string(value).map_err(|e| {
-        Btcr2Error::invalid_did_document("document does not serialize").with_source(e)
-    })?;
+fn replace_text(text: &str, from: &str, to: &str) -> Result<Value, Btcr2Error> {
     let replaced = text.replace(from, to);
     let not_json = |e: serde_json::Error| {
         Btcr2Error::invalid_did_document(format!(
@@ -2601,7 +2602,7 @@ mod tests {
             "did:btcr2:_": "a key",
             "untouched": "did:btcr2:x1other",
         });
-        let out = replace_text(&v, "did:btcr2:_", "did:btcr2:x1abc").expect("replaces");
+        let out = replace_text(&v.to_string(), "did:btcr2:_", "did:btcr2:x1abc").expect("replaces");
         assert_eq!(out["id"], "did:btcr2:x1abc");
         assert_eq!(out["vm"], "did:btcr2:x1abc#key-0");
         assert_eq!(out["path"], "did:btcr2:x1abc/path");
@@ -2614,7 +2615,8 @@ mod tests {
         assert_eq!(out["untouched"], "did:btcr2:x1other");
 
         // And the reverse replacement is the exact inverse on this document.
-        let back = replace_text(&out, "did:btcr2:x1abc", "did:btcr2:_").expect("replaces");
+        let back =
+            replace_text(&out.to_string(), "did:btcr2:x1abc", "did:btcr2:_").expect("replaces");
         assert_eq!(back, v);
     }
 
@@ -2625,14 +2627,15 @@ mod tests {
     #[test]
     fn placeholder_substitution_that_repeats_a_member_is_invalid_did_document() {
         let v = json!({"a": {"did:btcr2:_": 1, "did:btcr2:k1x": 2}});
-        match replace_text(&v, "did:btcr2:_", "did:btcr2:k1x") {
+        match replace_text(&v.to_string(), "did:btcr2:_", "did:btcr2:k1x") {
             Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
                 let detail = e.detail();
                 assert!(detail.contains("`/a/did:btcr2:k1x`"), "{detail}");
             }
             other => panic!("expected INVALID_DID_DOCUMENT, got {other:?}"),
         }
-        let out = replace_text(&v, "did:btcr2:_", "did:btcr2:k1y").expect("no names collide");
+        let out =
+            replace_text(&v.to_string(), "did:btcr2:_", "did:btcr2:k1y").expect("no names collide");
         assert_eq!(out, json!({"a": {"did:btcr2:k1y": 1, "did:btcr2:k1x": 2}}));
     }
 
@@ -2974,8 +2977,8 @@ mod tests {
     /// did-btcr2#387 replaces the placeholder in the JCS text of the Genesis
     /// Document, which writes a decoded `_`, so a placeholder the source text
     /// writes with an escape is still replaced. This crate receives the
-    /// document parsed and replaces in its own serialization, with the same
-    /// result: genesis text whose every placeholder is escaped resolves,
+    /// document parsed and replaces in its JCS text, which writes the decoded
+    /// `_` too, so genesis text whose every placeholder is escaped resolves,
     /// through the sidecar path, to the initial document the plain text gives.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Establish current_document".
@@ -4136,6 +4139,69 @@ mod tests {
             supplied.resolution_metadata.content_type,
             sidecar.resolution_metadata.content_type
         );
+    }
+
+    /// `genesis_with_placeholder_in_an_endpoint()` with two numbers parsed
+    /// from text RFC 8785 spells differently: `1.0` (written `1`) and `1e2`
+    /// (written `100`). Parsed from text so that, under serde_json's
+    /// `arbitrary_precision`, the value keeps that spelling.
+    fn genesis_with_numbers() -> Value {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        genesis["x"] = serde_json::from_str::<Value>("1.0").expect("1.0 is a JSON number");
+        genesis["y"] = serde_json::from_str::<Value>("1e2").expect("1e2 is a JSON number");
+        genesis
+    }
+
+    /// resolve.md:98 serializes the Genesis Document with JCS before the
+    /// placeholder is replaced, so a number in it is spelled in the resolved
+    /// document as RFC 8785 writes it: `1.0` is `1` and `1e2` is `100`, in
+    /// every build of serde_json. The create path builds the initial document
+    /// the same way.
+    #[test]
+    fn a_genesis_number_is_resolved_in_its_rfc_8785_spelling() {
+        let genesis = genesis_with_numbers();
+        let did = x1_did_over(&genesis);
+
+        let resolver = Document::resolve(&did, sidecar_genesis_options(genesis.clone()))
+            .expect("the sidecar genesis resolves");
+        let resolved = drive_without_signals(resolver.resolve().expect("the beacon round"))
+            .expect("the sidecar genesis resolves");
+        assert_eq!(resolved.document.as_ref()["x"], json!(1));
+        assert_eq!(resolved.document.as_ref()["y"], json!(100));
+
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (created_did, created) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+        assert_eq!(created_did, did);
+        assert_eq!(created.as_ref()["x"], json!(1));
+        assert_eq!(created.as_ref()["y"], json!(100));
+    }
+
+    /// resolve.md:98 serializes the Genesis Document with JCS whether it comes
+    /// from the sidecar or from CAS, so a genesis document holding numbers
+    /// that JCS respells resolves to the same document and metadata from the
+    /// sidecar as from content the caller supplies.
+    #[test]
+    fn a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content() {
+        let genesis = genesis_with_numbers();
+        let did = x1_did_over(&genesis);
+        let answer = HashMap::from([(did.hash_unchecked(), genesis_jcs_bytes(&genesis))]);
+        let supplied = resolve_answering_genesis(&did, content_round_options(), answer)
+            .expect("the supplied genesis resolves");
+
+        let resolver = Document::resolve(&did, sidecar_genesis_options(genesis))
+            .expect("the sidecar genesis resolves");
+        let sidecar = drive_without_signals(resolver.resolve().expect("the beacon round"))
+            .expect("the sidecar genesis resolves");
+
+        assert_eq!(supplied.document.as_ref(), sidecar.document.as_ref());
+        assert_eq!(
+            serde_json::to_value(&supplied.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&sidecar.document_metadata).expect("metadata serializes"),
+        );
+        assert_eq!(sidecar.document.as_ref()["x"], json!(1));
     }
 
     /// A genesis document the caller does not supply is not found
