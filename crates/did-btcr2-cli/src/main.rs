@@ -2082,8 +2082,7 @@ mod tests {
             InitialDocument::from_did(&did, &ResolutionOptions::default())
                 .expect("k1 DID generates its initial document"),
         );
-        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
-        document_metadata.confirmations = Some(0);
+        let document_metadata = DocumentMetadata::new(NonZeroU64::MIN, 0);
         let mut result = ResolutionResult::new(document, document_metadata);
         result.resolution_metadata.content_type = Some("application/did".to_string());
 
@@ -4608,8 +4607,7 @@ mod tests {
                 "serviceEndpoint": format!("https://hub.example/{hostile}"),
             }));
         let document = did_btcr2::Document::from_json_value(json).expect("the document parses");
-        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
-        document_metadata.confirmations = Some(0);
+        let document_metadata = DocumentMetadata::new(NonZeroU64::MIN, 0);
         let mut result = ResolutionResult::new(document, document_metadata);
         result.resolution_metadata.content_type = Some("application/did".to_string());
 

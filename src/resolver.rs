@@ -954,10 +954,9 @@ impl<T> Resolver<T> {
     /// resolution because [`Resolver::new`] refuses to start without a chain
     /// tip.
     fn terminal_state(&self) -> ResolutionResult {
-        let confirmations = Some(
-            self.current_block_height
-                .map_or(0, |height| confirmations(self.chain_tip_height, height)),
-        );
+        let confirmations = self
+            .current_block_height
+            .map_or(0, |height| confirmations(self.chain_tip_height, height));
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
             confirmations,
@@ -3116,14 +3115,14 @@ mod tests {
                     // where every set states 0, any count. So the resolver's
                     // own count must also be the derived one.
                     replayed_confirmations(
-                        result.document_metadata.confirmations,
+                        Some(result.document_metadata.confirmations),
                         *confirmations,
                         vector.signals.as_ref(),
                         result.document_metadata.version_id.get(),
                     )
                     .unwrap_or_else(|e| panic!("{ctx}: {e} (replayed at tip {})", f.tip_height));
                 }
-                result.document_metadata.confirmations
+                Some(result.document_metadata.confirmations)
             }
         }
     }
@@ -5776,7 +5775,7 @@ mod tests {
         assert!(!document_metadata.deactivated);
         // The tip is required, so confirmations is always present; no update
         // applied → 0.
-        assert_eq!(document_metadata.confirmations, Some(0));
+        assert_eq!(document_metadata.confirmations, 0);
     }
 
     /// The regtest k1 qgpakaw4 initial document `resolver_with` builds over,
@@ -5866,7 +5865,7 @@ mod tests {
     fn genesis_resolve_with_a_tip_reports_zero_confirmations() {
         let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
-        assert_eq!(result.document_metadata.confirmations, Some(0));
+        assert_eq!(result.document_metadata.confirmations, 0);
         let json =
             serde_json::to_string(&result.document_metadata).expect("document metadata serializes");
         assert!(
@@ -5941,7 +5940,7 @@ mod tests {
             NonZeroU64::MIN,
             "the signal above the tip is not applied"
         );
-        assert_eq!(result.document_metadata.confirmations, Some(0));
+        assert_eq!(result.document_metadata.confirmations, 0);
     }
 
     /// `confirmations == tip - current_block_height + 1` for a block at or
@@ -5966,30 +5965,21 @@ mod tests {
         resolver.current_block_height = Some(90);
         assert_eq!(
             resolver.terminal_state().document_metadata.confirmations,
-            Some(11)
+            11
         );
 
         // tip == h: 100 - 100 + 1 = 1.
         resolver.current_block_height = Some(100);
-        assert_eq!(
-            resolver.terminal_state().document_metadata.confirmations,
-            Some(1)
-        );
+        assert_eq!(resolver.terminal_state().document_metadata.confirmations, 1);
 
         // tip < h: the block is above the caller's tip and counts zero.
         resolver.current_block_height = Some(150);
-        assert_eq!(
-            resolver.terminal_state().document_metadata.confirmations,
-            Some(0)
-        );
+        assert_eq!(resolver.terminal_state().document_metadata.confirmations, 0);
 
         // No applied update → confirmations 0: the spec's starting value, and
         // REQUIRED in the metadata, so it is emitted rather than omitted.
         resolver.current_block_height = None;
-        assert_eq!(
-            resolver.terminal_state().document_metadata.confirmations,
-            Some(0)
-        );
+        assert_eq!(resolver.terminal_state().document_metadata.confirmations, 0);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -7566,8 +7556,7 @@ mod tests {
             );
             if expected_version == 2 {
                 assert_eq!(
-                    result.document_metadata.confirmations,
-                    Some(1),
+                    result.document_metadata.confirmations, 1,
                     "the applied signal sits in the tip block"
                 );
             }
@@ -7755,8 +7744,7 @@ mod tests {
             "both updates apply -> version 3"
         );
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(101),
+            result.document_metadata.confirmations, 101,
             "confirmations must derive from the most-recently-applied update's height (200), \
              not the running min (100)"
         );
@@ -7813,8 +7801,7 @@ mod tests {
             "the single update applies -> version 2"
         );
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(201),
+            result.document_metadata.confirmations, 201,
             "confirmations must derive from the lowest-height (first-applied) announcement (100), \
              not raised by the later higher-height duplicate (200)"
         );
@@ -8035,11 +8022,9 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(
-                f.tip_height
-                    .saturating_sub(latest.block_height)
-                    .saturating_add(1)
-            ),
+            f.tip_height
+                .saturating_sub(latest.block_height)
+                .saturating_add(1),
             "{id}: confirmations must derive from the MOST-RECENTLY-APPLIED update's block \
              ({} at tip {}), not the first applied update's block and not the tip",
             latest.block_height,
@@ -9603,7 +9588,7 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block; the lower announcement \
              on the added beacon is never found"
         );
@@ -9691,7 +9676,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert_eq!(
@@ -9731,7 +9716,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert_eq!(
@@ -9771,7 +9756,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert_eq!(
@@ -9810,7 +9795,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 3);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from v3's block"
         );
         assert_eq!(
@@ -9997,7 +9982,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 3);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 300 + 1),
+            TEST_CHAIN_TIP - 300 + 1,
             "confirmations derive from v3's block"
         );
         assert_eq!(
@@ -10066,7 +10051,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 3);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 100 + 1),
+            TEST_CHAIN_TIP - 100 + 1,
             "confirmations derive from v3's block"
         );
         assert_eq!(
@@ -10701,7 +10686,7 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from v2's block; the ignored tuple set nothing"
         );
         assert_eq!(
@@ -10778,7 +10763,7 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from v2's block"
         );
         assert_eq!(rounds.len(), 2, "rounds: {rounds:?}");
@@ -10917,7 +10902,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert!(
@@ -11019,7 +11004,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the real announcement"
         );
     }
@@ -11090,7 +11075,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the real announcement at 200, not the copy at 150"
         );
     }
@@ -11411,7 +11396,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the shared transaction's block"
         );
         assert_eq!(rounds.len(), 1, "both beacons are scanned in one round");
@@ -11825,8 +11810,7 @@ mod tests {
                 .expect("wrong-length pushes are skipped, not an error");
         assert_eq!(u64::from(result.document_metadata.version_id), 1);
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(0),
+            result.document_metadata.confirmations, 0,
             "no announcement was taken"
         );
     }
