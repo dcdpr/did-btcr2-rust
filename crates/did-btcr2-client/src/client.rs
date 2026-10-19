@@ -199,8 +199,8 @@ impl<T: BtcTransport> Client<T> {
     /// Resolve a `did:btcr2` identifier to the spec resolution triple.
     ///
     /// Fetches the chain-tip height unless the caller pinned one (a hard,
-    /// propagated fetch — a None tip would stop the resolver at the first
-    /// confirmed signal and weaken confirmation reporting), then drives the
+    /// propagated fetch: the core refuses a resolution without a tip as
+    /// `INVALID_OPTIONS`), then drives the
     /// sans-I/O resolver FSM to completion, issuing each beacon request —
     /// and, when an update's proof carries `expires`, each block request —
     /// through the injected transport.

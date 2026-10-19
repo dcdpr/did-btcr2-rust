@@ -1484,10 +1484,6 @@ mod tests {
             DriverError::MissingBlockMediantime {
                 block_hash: BlockHash::all_zeros(),
             },
-            DriverError::MissingChainTip {
-                txid: Txid::all_zeros(),
-                block_height: 1,
-            },
             DriverError::UnrequestedBeaconHistory {
                 address: "bc1qexample".into(),
             },

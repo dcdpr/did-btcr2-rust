@@ -170,13 +170,15 @@ pub enum CaptureError {
 /// in-memory initial document by hand. If capture and replay assembled options
 /// differently, capture would validate a path replay never takes, and the
 /// refuse-to-write gate could bless a fixture the suite then fails on.
+///
+/// The tip is required: the core refuses a resolution without one.
 pub fn resolution_options_for(
     sidecar: &Value,
-    chain_tip_height: Option<u32>,
+    chain_tip_height: u32,
 ) -> Result<ResolutionOptions, CaptureError> {
     let mut options = ResolutionOptions::default();
     options.sidecar_data = Some(SidecarData::from_json_value(sidecar.clone())?);
-    options.chain_tip_height = chain_tip_height;
+    options.chain_tip_height = Some(chain_tip_height);
     Ok(options)
 }
 
@@ -424,7 +426,7 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
         base_url.to_string(),
         RecordingTransport::sharing(paced(), Rc::clone(&recording)),
     );
-    let options = resolution_options_for(&target.sidecar, Some(recorded_tip))?;
+    let options = resolution_options_for(&target.sidecar, recorded_tip)?;
     let resolved = client.resolve(&target.did, options);
 
     // The expected-output check. This is where a real chain is contacted on every
@@ -978,7 +980,7 @@ mod tests {
     fn an_empty_sidecar_yields_no_updates_and_no_genesis_document() {
         // The loader reads an absent sidecar as `{}`, and no set in the tree
         // ships an empty one, so the shape is built here.
-        let options = resolution_options_for(&json!({}), None)
+        let options = resolution_options_for(&json!({}), 212)
             .expect("an empty sidecar object is valid sidecar data");
         let (wire, debug) = sidecar_views(&options);
 
@@ -991,7 +993,7 @@ mod tests {
             debug.contains("update_lookup_table: {}"),
             "the lookup table is empty: {debug}"
         );
-        assert_eq!(options.chain_tip_height, None);
+        assert_eq!(options.chain_tip_height, Some(212));
     }
 
     #[test]
@@ -1005,7 +1007,7 @@ mod tests {
             "this test is about a sidecar carrying only a genesis document"
         );
         let options =
-            resolution_options_for(&sidecar, None).expect("a genesis-document sidecar is valid");
+            resolution_options_for(&sidecar, 212).expect("a genesis-document sidecar is valid");
         let (wire, debug) = sidecar_views(&options);
 
         assert_eq!(
@@ -1032,7 +1034,7 @@ mod tests {
         }
         let id = "regtest/k1/qgph7nre";
         let sidecar = vendor_sidecar(id);
-        let options = resolution_options_for(&sidecar, Some(212)).expect("an updates sidecar");
+        let options = resolution_options_for(&sidecar, 212).expect("an updates sidecar");
         let (wire, debug) = sidecar_views(&options);
 
         assert_eq!(
@@ -1060,7 +1062,7 @@ mod tests {
         }
         let id = "regtest/x1/q2z78yxz";
         let sidecar = vendor_sidecar(id);
-        let options = resolution_options_for(&sidecar, None).expect("a full sidecar is valid");
+        let options = resolution_options_for(&sidecar, 212).expect("a full sidecar is valid");
         let (wire, debug) = sidecar_views(&options);
 
         assert_eq!(wire["genesisDocument"], sidecar["genesisDocument"]);
@@ -2683,8 +2685,7 @@ mod tests {
                 Client::new(BASE.to_string(), replay)
                     .resolve(
                         &self.did,
-                        resolution_options_for(&self.sidecar, Some(tip))
-                            .expect("the sidecar is valid"),
+                        resolution_options_for(&self.sidecar, tip).expect("the sidecar is valid"),
                     )
                     .expect("the fixture replays offline")
             }
