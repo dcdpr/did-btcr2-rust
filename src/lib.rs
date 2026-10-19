@@ -21,6 +21,7 @@
 #![deny(unnameable_types)]
 
 pub mod beacon;
+pub mod cid;
 pub mod document;
 pub mod error;
 pub mod identifier;
