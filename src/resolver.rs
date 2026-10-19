@@ -167,6 +167,12 @@ pub struct Resolver<T = ()> {
     /// beacon is scanned first. The next round's tuples are merged into these
     /// and the merged pool re-sorted before processing resumes.
     pending_signals: Vec<AppliedSignal>,
+    /// The hashes the current content round asked for
+    /// ([`ResolverState::ContentRequests`]); empty between rounds.
+    content_requested: Vec<Sha256Hash>,
+    /// The caller's answer to the current content round, judged by the next
+    /// [`Resolver::resolve`].
+    content_answers: HashMap<Sha256Hash, Vec<u8>>,
 
     // Finite State Machine
     fsm: ResolverFsm,
@@ -226,6 +232,8 @@ impl Resolver {
             round_addresses: Vec::new(),
             block_mediantimes: HashMap::new(),
             pending_signals: Vec::new(),
+            content_requested: Vec::new(),
+            content_answers: HashMap::new(),
             fsm: ResolverFsm::Init,
             _type_state: (),
         })
@@ -241,8 +249,10 @@ impl Resolver {
 
     /// Advance the resolution FSM one step, returning either a
     /// [`ResolverState::Requests`] (blockchain data the caller must fetch and
-    /// feed back), a [`ResolverState::BlockRequests`], or a
-    /// [`ResolverState::Resolved`] result (did:btcr2 spec section 7.2.2.1).
+    /// feed back), a [`ResolverState::BlockRequests`], a
+    /// [`ResolverState::ContentRequests`] (content the sidecar lacks, by
+    /// hash), or a [`ResolverState::Resolved`] result (did:btcr2 spec section
+    /// 7.2.2.1).
     ///
     /// The loop is the spec's (resolve.md:43-49): scan every beacon not yet
     /// scanned, then take ONE tuple, apply it, and scan again. Each round's
@@ -281,50 +291,100 @@ impl Resolver {
                 // Step 4. (Assignment)
                 let next_signals = self.find_next_signals(responses)?;
 
-                // Tuples parked when an applied update introduced the beacon
-                // this round scanned. They and the new round form ONE pool.
-                let mut signals = std::mem::take(&mut self.pending_signals);
-
                 // Process Next Update step 2 on the MERGED pool: an empty
-                // round ends the walk only when nothing is parked behind it.
-                if next_signals.is_empty() && signals.is_empty() {
+                // round ends the walk only when nothing is parked behind it
+                // (tuples parked when an applied update introduced the beacon
+                // this round scanned; they and the new round form ONE pool).
+                if next_signals.is_empty() && self.pending_signals.is_empty() {
                     return self.history_exhausted();
                 }
 
-                // Find Beacon Signals (resolve.md:131-163): build the tuples
-                // (raises MISSING_UPDATE_DATA here, before the version_time bound —
-                // resolve.md:159-161).
-                signals.extend(self.process_beacon_signals(next_signals)?);
+                // Find Beacon Signals builds the tuples, retrieving each
+                // update from the sidecar's lookup table or, failing that,
+                // from the caller (resolve.md:159-161). Every update this
+                // pass needs and the table lacks is asked for in one round,
+                // before any tuple is built, so MISSING_UPDATE_DATA is still
+                // raised while the tuples are built, before the versionTime
+                // bound. The parked tuples stay in `pending_signals` while
+                // the caller answers.
+                let missing = self.missing_updates(&next_signals);
+                if !missing.is_empty() {
+                    self.content_requested = missing.clone();
+                    self.fsm = ResolverFsm::BuildTuples(next_signals);
+                    return Ok(ResolverState::ContentRequests(
+                        self.with_state(WaitingForContent),
+                        missing,
+                    ));
+                }
+                self.build_and_apply(next_signals, HashMap::new())
+            }
 
-                // Process Next Update step 3 (resolve.md:190): sort the union
-                // of parked and new tuples by targetVersionId (ascending), then
-                // block height; the spec removes the FIRST tuple, and that is
-                // what the version_time bound is evaluated against. The spec
-                // says nothing past block height, and two announcements for one
-                // targetVersionId in one block can lead to different results
-                // depending on which is taken first. Ties are broken by txid
-                // in display byte order, then by beacon address (one
-                // transaction spending from two declared beacons yields two
-                // tuples with the same txid). The sort is stable and the key
-                // is complete, so the order does not depend on the order the
-                // histories arrived in. The tiebreak is an open question to the
-                // spec authors.
-                signals.sort_by_cached_key(|s| {
-                    (
-                        s.update.target_version_id,
-                        s.block_height,
-                        txid_display_key(&s.txid),
-                        s.beacon_address.to_string(),
-                    )
-                });
-
-                // `may_request` is true: a parked tuple may need its block's
-                // mediantime, and this is the first pass over the merged pool.
-                self.apply_signals(signals, true)
+            ResolverFsm::BuildTuples(next_signals) => {
+                let answers = std::mem::take(&mut self.content_answers);
+                self.content_requested.clear();
+                self.build_and_apply(next_signals, answers)
             }
 
             ResolverFsm::ApplySignals(signals) => self.apply_signals(signals, false),
         }
+    }
+
+    /// Build this pass's tuples, retrieving each update from the lookup
+    /// table or from `answers` (the caller's answer to this pass's content
+    /// round, empty when there was none), merge them with the parked tuples,
+    /// sort the pool and apply it.
+    fn build_and_apply(
+        mut self,
+        next_signals: Vec<NextSignal>,
+        answers: HashMap<Sha256Hash, Vec<u8>>,
+    ) -> Result<ResolverState, Btcr2Error> {
+        // Find Beacon Signals (resolve.md:131-163): build the tuples
+        // (raises MISSING_UPDATE_DATA here, before the version_time bound —
+        // resolve.md:159-161).
+        let built = self.process_beacon_signals(next_signals, answers)?;
+        let mut signals = std::mem::take(&mut self.pending_signals);
+        signals.extend(built);
+
+        // Process Next Update step 3 (resolve.md:190): sort the union
+        // of parked and new tuples by targetVersionId (ascending), then
+        // block height; the spec removes the FIRST tuple, and that is
+        // what the version_time bound is evaluated against. The spec
+        // says nothing past block height, and two announcements for one
+        // targetVersionId in one block can lead to different results
+        // depending on which is taken first. Ties are broken by txid
+        // in display byte order, then by beacon address (one
+        // transaction spending from two declared beacons yields two
+        // tuples with the same txid). The sort is stable and the key
+        // is complete, so the order does not depend on the order the
+        // histories arrived in. The tiebreak is an open question to the
+        // spec authors.
+        signals.sort_by_cached_key(|s| {
+            (
+                s.update.target_version_id,
+                s.block_height,
+                txid_display_key(&s.txid),
+                s.beacon_address.to_string(),
+            )
+        });
+
+        // `may_request` is true: a parked tuple may need its block's
+        // mediantime, and this is the first pass over the merged pool.
+        self.apply_signals(signals, true)
+    }
+
+    /// The update hashes `signals` announce that the lookup table lacks:
+    /// the content round of this pass, distinct and sorted by their bytes so
+    /// the round does not depend on the order the histories arrived in.
+    fn missing_updates(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
+        let mut missing: Vec<Sha256Hash> = signals
+            .iter()
+            .filter(|signal| signal.beacon_type == BeaconType::Singleton)
+            .map(|signal| signal.signal_bytes)
+            .filter(|hash| !self.update_lookup_table.contains_key(hash))
+            .collect();
+        missing.sort_by_key(|hash| *hash.as_bytes());
+        missing.dedup();
+        missing
     }
 
     /// Process a sorted pool of matched signals one tuple at a time
@@ -855,49 +915,61 @@ impl Resolver {
     }
 
     // Spec section 7.2.2.3
+    //
+    // Signals are judged in `beacon_signals` order, the order of the
+    // histories, so of several updates that cannot be found the first one
+    // the histories announce is the one reported.
     fn process_beacon_signals(
-        &self,
+        &mut self,
         beacon_signals: Vec<NextSignal>,
+        mut answers: HashMap<Sha256Hash, Vec<u8>>,
     ) -> Result<Vec<AppliedSignal>, Btcr2Error> {
-        beacon_signals
-            .into_iter()
-            .map(|beacon_signal| {
-                let update = match beacon_signal.beacon_type {
-                    BeaconType::Singleton => {
-                        // the spec-form sidecar is keyed by JSON
-                        // Document Hash; the beacon signal's pushed bytes ARE
-                        // that hash. O(1) lookup on the hot path.
-                        //
-                        // raise the spec error directly here,
-                        // where `signal_bytes` (the missed update hash) is in
-                        // scope — a sentinel mapped later would lose the hash.
-                        self.update_lookup_table
-                            .get(&beacon_signal.signal_bytes)
-                            .cloned()
-                            .ok_or(Btcr2Error::missing_update_data(beacon_signal.signal_bytes))?
+        let mut applied = Vec::with_capacity(beacon_signals.len());
+        for beacon_signal in beacon_signals {
+            let update = match beacon_signal.beacon_type {
+                BeaconType::Singleton => {
+                    // The spec-form sidecar is keyed by JSON Document Hash;
+                    // the beacon signal's pushed bytes ARE that hash, so the
+                    // sidecar is consulted first (resolve.md:160) and the
+                    // caller's answer only for what it lacks.
+                    //
+                    // The spec error is raised here, where `signal_bytes`
+                    // (the missed update hash) is in scope; a sentinel
+                    // mapped later would lose the hash.
+                    let hash = beacon_signal.signal_bytes;
+                    if let Some(update) = self.update_lookup_table.get(&hash) {
+                        update.clone()
+                    } else {
+                        match answers.remove(&hash) {
+                            None => return Err(Btcr2Error::missing_update_data(hash)),
+                            Some(_bytes) => {
+                                todo!("judge the content a caller supplied for an update")
+                            }
+                        }
                     }
-                    BeaconType::Cas => {
-                        return Err(Btcr2Error::unsupported_beacon(
-                            "CAS Map beacon resolution is not yet implemented",
-                        ));
-                    }
-                    BeaconType::SparseMerkleTree => {
-                        return Err(Btcr2Error::unsupported_beacon(
-                            "sparse Merkle tree beacon resolution is not yet implemented",
-                        ));
-                    }
-                };
+                }
+                BeaconType::Cas => {
+                    return Err(Btcr2Error::unsupported_beacon(
+                        "CAS Map beacon resolution is not yet implemented",
+                    ));
+                }
+                BeaconType::SparseMerkleTree => {
+                    return Err(Btcr2Error::unsupported_beacon(
+                        "sparse Merkle tree beacon resolution is not yet implemented",
+                    ));
+                }
+            };
 
-                Ok(AppliedSignal {
-                    update,
-                    block_height: beacon_signal.block_height,
-                    block_time: beacon_signal.block_time,
-                    block_hash: beacon_signal.block_hash,
-                    beacon_address: beacon_signal.beacon_address,
-                    txid: beacon_signal.txid,
-                })
-            })
-            .collect()
+            applied.push(AppliedSignal {
+                update,
+                block_height: beacon_signal.block_height,
+                block_time: beacon_signal.block_time,
+                block_hash: beacon_signal.block_hash,
+                beacon_address: beacon_signal.beacon_address,
+                txid: beacon_signal.txid,
+            });
+        }
+        Ok(applied)
     }
 }
 
@@ -936,6 +1008,8 @@ impl<T> Resolver<T> {
             round_addresses: self.round_addresses,
             block_mediantimes: self.block_mediantimes,
             pending_signals: self.pending_signals,
+            content_requested: self.content_requested,
+            content_answers: self.content_answers,
             fsm: self.fsm,
             _type_state: state,
         }
@@ -1228,6 +1302,16 @@ impl Resolver<WaitingForResponses> {
     }
 }
 
+impl Resolver<WaitingForContent> {
+    /// Feed back the content a [`ResolverState::ContentRequests`] asked for,
+    /// keyed by the requested hash; the next [`Resolver::resolve`] judges it.
+    /// A requested hash left out of the map is not available.
+    pub fn process_content(mut self, content: HashMap<Sha256Hash, Vec<u8>>) -> Resolver {
+        self.content_answers = content;
+        self.with_state(())
+    }
+}
+
 impl Resolver<WaitingForBlockTimes> {
     /// Feed back the mediantimes a [`ResolverState::BlockRequests`] asked for,
     /// keyed by block hash.
@@ -1249,6 +1333,10 @@ pub struct WaitingForResponses;
 #[derive(Debug)]
 pub struct WaitingForBlockTimes;
 
+/// Marker: the FSM has asked for content by SHA-256 hash.
+#[derive(Debug)]
+pub struct WaitingForContent;
+
 #[derive(Debug)]
 enum ResolverFsm {
     /// FSM just initialized.
@@ -1261,10 +1349,15 @@ enum ResolverFsm {
     /// Signals already matched to sidecar updates, held while the caller
     /// fetches the block mediantimes the proof checks need.
     ApplySignals(Vec<AppliedSignal>),
+
+    /// The signals of this Find Beacon Signals pass, held while the caller
+    /// looks up the updates the sidecar lacks.
+    BuildTuples(Vec<NextSignal>),
 }
 
 /// The result of advancing the resolver FSM one step: either outstanding
-/// blockchain requests the caller must satisfy, or the fully resolved DID.
+/// requests the caller must satisfy (blockchain data or content), or the
+/// fully resolved DID.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum ResolverState {
@@ -1327,6 +1420,22 @@ pub enum ResolverState {
     /// [`Resolver::<WaitingForBlockTimes>::process_block_times`]. A walk with
     /// neither never asks.
     BlockRequests(Resolver<WaitingForBlockTimes>, Vec<esploda::Req>),
+
+    /// Content the resolver needs and the sidecar lacks, by SHA-256 hash: a
+    /// signed update a Singleton Beacon Signal announces whose `update_hash`
+    /// is not among the sidecar's updates (resolve.md:159-161). One round per
+    /// Find Beacon Signals pass carries every such hash of that pass; the
+    /// hashes are distinct and sorted by their bytes. A round can arrive in
+    /// the middle of a batch, like [`ResolverState::Requests`]; the tuples
+    /// waiting behind it are kept.
+    ///
+    /// Answer with [`Resolver::<WaitingForContent>::process_content`]: a map
+    /// from a requested hash to the raw bytes retrieved for it, for instance
+    /// from a content-addressed store (update-data-distribution.md:43-56). A
+    /// requested hash left out of the map is not available, and the resolver
+    /// raises the spec error for missing data (`MISSING_UPDATE_DATA`). A
+    /// driver with no content source answers with an empty map.
+    ContentRequests(Resolver<WaitingForContent>, Vec<Sha256Hash>),
 
     /// Document is fully resolved. Carries the spec resolution triple
     /// (`didResolutionMetadata`, `didDocument`, `didDocumentMetadata`) as a
@@ -2986,6 +3095,9 @@ mod tests {
             ResolverState::Requests(..) => panic!("expected Resolved with no signals"),
             ResolverState::BlockRequests(..) => {
                 panic!("unexpected block request: no signal was fed, so no update applied")
+            }
+            ResolverState::ContentRequests(..) => {
+                panic!("unexpected content request: no signal was fed, so no update is missing")
             }
         }
     }
@@ -6340,6 +6452,9 @@ mod tests {
                 ResolverState::Requests(next, _requests) => {
                     state = next.process_responses(HashMap::new()).resolve()?;
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next.process_content(HashMap::new()).resolve()?;
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("the resolver asked for a block it was already given")
                 }
@@ -6437,6 +6552,9 @@ mod tests {
             }
             other @ ResolverState::BlockRequests(..) => {
                 panic!("a duplicate announcement must not ask for its block, got {other:?}")
+            }
+            ResolverState::ContentRequests(..) => {
+                panic!("the duplicate announces an update the sidecar holds, so nothing is missing")
             }
         };
         assert_eq!(result.document_metadata.version_id.get(), 2);
@@ -6756,6 +6874,16 @@ mod tests {
                     };
                     continue;
                 }
+                ResolverState::ContentRequests(next_state, _hashes) => {
+                    // A capture holds no content store: every requested hash
+                    // is answered not available, and the round is not a
+                    // beacon round, so it is not logged.
+                    state = match next_state.process_content(HashMap::new()).resolve() {
+                        Ok(state) => state,
+                        Err(e) => return (Err(e), rounds),
+                    };
+                    continue;
+                }
             };
 
             if rounds.len() >= max_rounds {
@@ -6844,6 +6972,9 @@ mod tests {
                 ResolverState::Resolved(result) => break Ok(result),
                 ResolverState::Requests(next, _requests) => {
                     state = next.process_responses(HashMap::new()).resolve()?;
+                }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next.process_content(HashMap::new()).resolve()?;
                 }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
@@ -6936,6 +7067,12 @@ mod tests {
                         answers.insert(hash, mediantime);
                     }
                     match next.process_block_times(answers).resolve() {
+                        Ok(state) => state,
+                        Err(e) => return (Err(e), requested),
+                    }
+                }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    match next.process_content(HashMap::new()).resolve() {
                         Ok(state) => state,
                         Err(e) => return (Err(e), requested),
                     }
@@ -8458,7 +8595,7 @@ mod tests {
         let sidecar = SidecarData::from_json_value(value).expect("sidecar deserializes");
         assert!(sidecar.update_lookup_table.is_empty());
 
-        let resolver = resolver_with(sidecar, TEST_CHAIN_TIP);
+        let mut resolver = resolver_with(sidecar, TEST_CHAIN_TIP);
 
         // Synthesize a beacon signal whose hash is absent from the (empty) table.
         let missing_hash = Sha256Hash::from([7u8; 32]);
@@ -8473,7 +8610,7 @@ mod tests {
         };
 
         let err = resolver
-            .process_beacon_signals(vec![signal])
+            .process_beacon_signals(vec![signal], HashMap::new())
             .expect_err("missing update must error");
 
         match err {
@@ -8493,7 +8630,7 @@ mod tests {
     /// instead of panicking — no remote DoS.
     #[test]
     fn cas_signal_returns_unsupported() {
-        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
 
         let signal = NextSignal {
             beacon_type: BeaconType::Cas,
@@ -8506,7 +8643,7 @@ mod tests {
         };
 
         let err = resolver
-            .process_beacon_signals(vec![signal])
+            .process_beacon_signals(vec![signal], HashMap::new())
             .expect_err("CAS beacon must error, not panic");
         assert!(
             err.code() == ErrorCode::UnsupportedBeacon,
@@ -8518,7 +8655,7 @@ mod tests {
     /// the typed `ErrorCode::UnsupportedBeacon` instead of panicking.
     #[test]
     fn smt_signal_returns_unsupported() {
-        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
 
         let signal = NextSignal {
             beacon_type: BeaconType::SparseMerkleTree,
@@ -8531,7 +8668,7 @@ mod tests {
         };
 
         let err = resolver
-            .process_beacon_signals(vec![signal])
+            .process_beacon_signals(vec![signal], HashMap::new())
             .expect_err("SMT beacon must error, not panic");
         assert!(
             err.code() == ErrorCode::UnsupportedBeacon,
@@ -11874,5 +12011,168 @@ mod tests {
             }
             other => panic!("expected InvalidOptions, got {other:?}"),
         }
+    }
+
+    /// Drive a resolver to its terminal state, serving `txs` as the history
+    /// of the first beacon the first round requests and every later beacon
+    /// round empty, and answering every content round from `content` (only
+    /// the hashes the round requested; a requested hash `content` lacks is
+    /// left out, i.e. not available). Returns the content rounds seen. A
+    /// block request is a test failure.
+    fn drive_answering_content(
+        resolver: Resolver,
+        txs: Vec<Transaction>,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let mut rounds = Vec::new();
+        let mut first_round = Some(txs);
+        let mut state = match resolver.resolve() {
+            Ok(state) => state,
+            Err(e) => return (Err(e), rounds),
+        };
+        loop {
+            let next = match state {
+                ResolverState::Resolved(result) => return (Ok(result), rounds),
+                ResolverState::Requests(next, requests) => {
+                    let histories = match first_round.take() {
+                        Some(txs) => history_under_first_request(&requests, txs),
+                        None => HashMap::new(),
+                    };
+                    next.process_responses(histories)
+                }
+                ResolverState::ContentRequests(next, hashes) => {
+                    let answer = hashes
+                        .iter()
+                        .filter_map(|hash| content.get(hash).map(|bytes| (*hash, bytes.clone())))
+                        .collect();
+                    rounds.push(hashes);
+                    next.process_content(answer)
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
+                }
+            };
+            state = match next.resolve() {
+                Ok(state) => state,
+                Err(e) => return (Err(e), rounds),
+            };
+        }
+    }
+
+    /// A resolver over `initial` with no sidecar updates.
+    fn resolver_without_updates(initial: InitialDocument) -> Resolver {
+        Resolver::new(initial, test_options()).expect("the options are valid")
+    }
+
+    /// A Singleton Beacon Signal whose update the sidecar does not hold is
+    /// asked for by its `update_hash`: the first Find Beacon Signals step
+    /// returns a content round naming exactly that hash (resolve.md:159-161).
+    #[test]
+    fn an_update_the_sidecar_lacks_is_requested_by_hash() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xc1, &chain_first_beacon(&initial));
+
+        let resolver = resolver_without_updates(initial.clone());
+        let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let histories = history_under_first_request(&requests, vec![tx.clone()]);
+        match next.process_responses(histories).resolve() {
+            Ok(ResolverState::ContentRequests(_, hashes)) => assert_eq!(hashes, vec![h2]),
+            other => panic!("expected a content round for v2, got {other:?}"),
+        }
+
+        let (_result, rounds) =
+            drive_answering_content(resolver_without_updates(initial), vec![tx], &HashMap::new());
+        assert_eq!(rounds, vec![vec![h2]], "one content round, naming v2");
+    }
+
+    /// Sidecar first (resolve.md:160): an update the sidecar holds is never
+    /// asked for.
+    #[test]
+    fn the_sidecar_is_consulted_before_the_caller() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            v2.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xc2,
+            &chain_first_beacon(&initial),
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("the sidecar's v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// A requested update the caller leaves out of its answer is not
+    /// available: MISSING_UPDATE_DATA naming its hash (resolve.md:161).
+    #[test]
+    fn an_update_answered_not_available_is_missing_update_data() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xc3, &chain_first_beacon(&initial));
+
+        let (result, rounds) =
+            drive_answering_content(resolver_without_updates(initial), vec![tx], &HashMap::new());
+        assert_eq!(rounds, vec![vec![h2]]);
+        let err = result.expect_err("an update not available fails resolution");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h2.as_bytes()))
+        );
+    }
+
+    /// One pass's missing updates are asked for in ONE round, distinct and
+    /// sorted by their bytes, whatever order the history lists them in. The
+    /// error for an update not available still names the first one the
+    /// history announces: the round's order and the error's order are
+    /// separate. The history lists the larger hash first, so a resolver that
+    /// raised in the round's order would name the smaller one.
+    #[test]
+    fn missing_updates_are_requested_once_per_pass_in_byte_order() {
+        let (initial, v2, v3) = chained_two_updates();
+        let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
+        let (smaller, larger) = if h2.as_bytes() < h3.as_bytes() {
+            (h2, h3)
+        } else {
+            (h3, h2)
+        };
+        let beacon = chain_first_beacon(&initial);
+        let history = vec![
+            confirmed_signal_tx(larger, 100, 1_700_000_000, 0xc4, &beacon),
+            confirmed_signal_tx(smaller, 110, 1_700_000_100, 0xc5, &beacon),
+            confirmed_signal_tx(larger, 120, 1_700_000_200, 0xc6, &beacon),
+        ];
+
+        let (result, rounds) =
+            drive_answering_content(resolver_without_updates(initial), history, &HashMap::new());
+        assert_eq!(
+            rounds.len(),
+            1,
+            "one content round for the pass: {rounds:?}"
+        );
+        assert_eq!(
+            rounds[0],
+            vec![smaller, larger],
+            "distinct, ascending by bytes"
+        );
+        assert!(rounds[0][0].as_bytes() < rounds[0][1].as_bytes());
+
+        let err = result.expect_err("neither update is available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(larger.as_bytes())),
+            "the error names the update the history announces first"
+        );
     }
 }

@@ -267,6 +267,12 @@ impl<T: BtcTransport> Client<T> {
                     }
                     fsm = next_state.process_responses(responses);
                 }
+                ResolverState::ContentRequests(next_state, _hashes) => {
+                    // This client has no content source: every requested hash
+                    // is answered not available, and the core raises the spec
+                    // error for missing data.
+                    fsm = next_state.process_content(HashMap::new());
+                }
                 ResolverState::BlockRequests(next_state, requests) => {
                     // The body's `id` must be the block that was requested. A
                     // mismatch is the transport misbehaving (an Esplora that
