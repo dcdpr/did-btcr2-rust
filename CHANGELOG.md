@@ -143,9 +143,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   BTCR2 Signed Update `INVALID_DID_UPDATE`; answered updates join the update
   lookup table, so a hash is asked for once. Genesis bytes that are not JSON
   are `INVALID_DID`, and parsed ones are judged exactly as a sidecar
-  `genesisDocument`. The client answers every content round not available,
-  since it has no content source yet, so the CLI, the HTTP binding and
-  chain-capture, which resolve through it, return the results they did.
+  `genesisDocument`. A client without a content source answers every content
+  round not available; the CLI, the HTTP binding and chain-capture give it
+  none, so they return the results they did.
 - `did-btcr2`: `resolver::DriverError::UnrequestedContent`: an answer to a
   content round that holds a hash the round did not request.
 - `did-btcr2`: `identifier::is_did_url`, whether a string is a DID URL (a DID
@@ -166,6 +166,20 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   service id as a person would type it, resolving a relative DID URL such as
   `#initialP2WPKH` against the document's DID before comparing, and yields
   every match.
+- `did-btcr2`: `cid::Cid`, the CIDv1 (raw codec, sha2-256) of content stored
+  by its SHA-256 (update-data-distribution.md:80-104): `From<Sha256Hash>`,
+  `Cid::sha256`, `Cid::to_bytes` (36 bytes, `cid::CID_LEN`),
+  `TryFrom<Vec<u8>>` refusing a wrong length or prefix byte as
+  `cid::CidError`, and `Display` as multibase base32 (`b…`).
+- `did-btcr2-client`: `ContentSource` and `NoContentSource`, and
+  `Client::with_content_source`: `Client::resolve` answers each content round
+  by fetching every requested hash by its CID through the source, in the
+  round's order. Content the source does not hold is answered not available,
+  and a source that fails fails the resolve as `Error::ContentSource` (no
+  specification code: an outage is not missing data). Each content fetch
+  spends one request from the request budget before it is made. `Client`
+  gains a second type parameter, defaulted, so `Client<T>` is a client with
+  no content source.
 
 ### Changed
 
@@ -315,6 +329,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The external (`x1`) genesis document is hashed as shipped, then the
   `did:btcr2:_` placeholder is replaced by a literal text replacement
   (every occurrence, including inside longer strings).
+- `did-btcr2`: the genesis placeholder is substituted on the genesis
+  document's JCS (RFC 8785) text (resolve.md:98), on the one path the sidecar
+  and content genesis documents share, so a number in an `x1` genesis
+  document is spelled in the resolved or created document as JCS writes it
+  (`1.0` is `1`, `1e2` is `100`). The sidecar path kept serde_json's
+  spelling, so the same document resolved differently from the sidecar and
+  from content.
 - A document's `controller` may be a string or a set of strings, each a DID of
   any method.
 - The two minted chain fixtures are re-minted with settled tips (six

@@ -1552,13 +1552,15 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "serialize the [genesis document], from `sidecar.genesisdocument` or from [cas],",
-        // Every placeholder is replaced by the DID in the serialized document,
-        // one written with a JSON escape too; a genesis document that names
-        // another DID, or does not conform once rendered, is refused.
-        // With no sidecar genesis document the resolver asks its caller for
-        // the genesis document by hash and checks the answered bytes. No
-        // driver in this workspace has a content source yet, so they answer
-        // not available and the resolution is NOT_FOUND.
+        // Every placeholder is replaced by the DID in the genesis document's
+        // JCS text, one written with a JSON escape too; a genesis document
+        // that names another DID, or does not conform once rendered, is
+        // refused. With no sidecar genesis document the resolver asks its
+        // caller for the genesis document by hash and checks the answered
+        // bytes. The client fetches the genesis document by its CID from a
+        // content source when it has one (tested against an in-process
+        // content store); the CLI, the HTTP binding and chain-capture give it
+        // none, so they answer not available and the resolution is NOT_FOUND.
         status: Status::Covered {
             tests: &[
                 "document::tests::test_from_external_intermediate",
@@ -1635,16 +1637,17 @@ const CURATED: &[ConformanceRow] = &[
         // `unconfirmed_needed_signal_is_skipped`) is test-only. The core
         // raises INVALID_SIGNAL_DATA for content its caller supplies for an
         // update whose JSON Document Hash is not the signal. The
-        // CAS-retrieval arm, where that content would come from CAS, is the
-        // row's missing clause.
+        // CAS-retrieval arm is reached through the client against an
+        // in-process content store; no CAS test vector drives it yet, which
+        // is the row's missing clause.
         status: Status::Partial {
             tests: &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
             ],
             missing: "INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for \
-                 content its caller supplies, but no driver retrieves from CAS yet, so the arm is not \
-                 exercised end to end",
+                 content its caller supplies and the client reaches it through an in-process content \
+                 store, but no CAS test vector drives it yet",
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
@@ -2110,10 +2113,10 @@ fn render_matrix() -> String {
     out.push_str(
         "`cc96c580` adds two more:\n\n\
          - did-btcr2#387: the Genesis Document is serialized with JCS and every `did:btcr2:_` in that\n  \
-         text is replaced (resolve.md:98). The crate replaces in its own serialization, which writes\n  \
-         the placeholder as JCS does (Covered below), and a genesis document the sidecar lacks is asked\n  \
-         of the caller by hash; no driver in this workspace has a content source yet, so it is\n  \
-         `NOT_FOUND` (resolve.md:84, :86).\n\
+         text is replaced (resolve.md:98). The crate replaces in that JCS text (Covered below). A\n  \
+         genesis document the sidecar lacks is asked of the caller by hash; the client fetches it from\n  \
+         a content source when it has one, and the CLI, the HTTP binding and chain-capture give it\n  \
+         none, so for them it is `NOT_FOUND` (resolve.md:84, :86).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
          (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit\n  \
