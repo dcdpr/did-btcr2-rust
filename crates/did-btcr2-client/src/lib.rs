@@ -5,7 +5,8 @@
 //! standard `did:btcr2` operations, however, imply I/O — `resolve` fetches beacon
 //! signals from an Esplora endpoint, `update`/`deactivate` broadcast a beacon
 //! announcement. This crate composes those operations on top of the core,
-//! routing every HTTP call through the [`BtcTransport`] seam so the same
+//! routing every HTTP call through the [`BtcTransport`] seam, and every fetch
+//! of content by its CID through the [`ContentSource`] seam, so the same
 //! composition is shared by the CLI and a future HTTP front-end, and so offline
 //! tests can inject an in-process fake transport.
 //!
@@ -14,7 +15,9 @@
 //! - [`Client::create`] mints a DID from a public key, or from an intermediate
 //!   document for the external (`x1`) form. Performs no I/O.
 //! - [`Client::resolve`] drives the core resolver FSM, serving each round of
-//!   beacon-signal requests through the transport.
+//!   beacon-signal requests through the transport and each content request (a
+//!   genesis document or an update the sidecar lacks) through a
+//!   [`ContentSource`], when the client has one.
 //! - [`Client::update`] and [`Client::deactivate`] build a signed update, fund
 //!   and construct its beacon announcement, then broadcast it.
 //!
@@ -40,6 +43,7 @@
 #![deny(missing_docs)]
 
 mod client;
+mod content;
 mod error;
 mod esplora;
 mod funding;
@@ -48,6 +52,7 @@ mod transport;
 mod url;
 
 pub use client::{Client, DEFAULT_REQUEST_BUDGET};
+pub use content::{ContentSource, NoContentSource};
 pub use error::{Error, TransportError, spec_code_in_chain};
 pub use funding::{
     DEFAULT_CONF_TARGET, EsploraUtxo, Fee, UtxoStatus, confirmed_total, fetch_fee_estimates,

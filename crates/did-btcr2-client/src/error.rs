@@ -3,11 +3,11 @@
 //! Two layers, mirroring the CLI's `CliRunError` shape: [`TransportError`] for
 //! the HTTP seam (a genuine network failure, an I/O read error, a typed
 //! non-2xx status, or a well-formed response whose body has the wrong shape),
-//! and [`Error`] for the facade as a whole (transport, JSON parsing, the
-//! sans-I/O core's document and resolution errors, and the endpoint-selection
-//! rejections: an unknown network name, a network with no hosted endpoint,
-//! an Esplora base URL request URIs cannot be formed from, or a `--network`
-//! that contradicts the DID).
+//! and [`Error`] for the facade as a whole (transport, a content source that
+//! failed, JSON parsing, the sans-I/O core's document and resolution errors,
+//! and the endpoint-selection rejections: an unknown network name, a network
+//! with no hosted endpoint, an Esplora base URL request URIs cannot be formed
+//! from, or a `--network` that contradicts the DID).
 
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use onlyerror::Error;
@@ -56,6 +56,14 @@ pub enum Error {
     /// An error crossing the HTTP transport seam.
     #[error("an Esplora request failed")]
     Transport(#[from] TransportError),
+
+    /// A content source failed while fetching content the resolver requested
+    /// (see [`ContentSource`](crate::ContentSource)). The source could not say
+    /// whether it holds the content, so this is not a resolution outcome and
+    /// carries no specification code; content a source does not hold is
+    /// answered not available instead.
+    #[error("a content-addressed storage request failed")]
+    ContentSource(#[source] TransportError),
 
     /// A JSON (de)serialization error (response body parsing).
     #[error("JSON (de)serialization failed")]
@@ -348,6 +356,9 @@ mod tests {
     fn facade_failures_have_no_code() {
         let transport = Error::Transport(TransportError::Malformed("x".to_string()));
         assert_eq!(transport.spec_code(), None);
+        let content = Error::ContentSource(TransportError::Io(std::io::Error::other("x")));
+        assert!(content.spec_error().is_none(), "{content:?}");
+        assert_eq!(content.spec_code(), None);
         assert_eq!(Error::UnknownNetwork("x".to_string()).spec_code(), None);
         let mismatch = Error::NetworkMismatch {
             flag: "signet".to_string(),
@@ -429,6 +440,40 @@ mod tests {
         );
     }
 
+    /// A failed content source displays its own message only; the transport
+    /// failure is the source, printed once by a chain printer, and the outage
+    /// carries no specification code.
+    #[test]
+    fn content_source_failure_keeps_its_cause() {
+        use std::error::Error as _;
+
+        let err = Error::ContentSource(TransportError::Io(std::io::Error::other("x")));
+        assert_eq!(
+            err.to_string(),
+            "a content-addressed storage request failed"
+        );
+        assert!(
+            err.source().is_some_and(|s| s.is::<TransportError>()),
+            "{err:?}"
+        );
+        assert_eq!(err.spec_code(), None);
+        let chain: Vec<String> =
+            std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |&e| {
+                e.source()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            chain,
+            [
+                "a content-addressed storage request failed",
+                "I/O error reading the response body",
+                "x",
+            ],
+            "each cause is printed once"
+        );
+    }
+
     /// The variants of the top-level `enum {name}` in `src`, each paired with
     /// whether an `#[error` attribute precedes it.
     ///
@@ -470,7 +515,7 @@ mod tests {
     /// a message and a sample.
     #[test]
     fn every_error_variant_has_an_explicit_message() {
-        for (name, count) in [("Error", 19), ("TransportError", 4)] {
+        for (name, count) in [("Error", 20), ("TransportError", 4)] {
             let variants = error_variants(include_str!("error.rs"), name);
             let missing: Vec<&str> = variants
                 .iter()
@@ -522,6 +567,7 @@ mod tests {
         };
         let errors = [
             Error::Transport(TransportError::Malformed("x".to_string())),
+            Error::ContentSource(TransportError::Io(std::io::Error::other("x"))),
             Error::Json(serde_json::from_str::<serde_json::Value>("{").expect_err("truncated")),
             Error::Btcr2(Btcr2Error::not_found("x")),
             Error::UnknownNetwork("x".to_string()),
