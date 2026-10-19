@@ -7,6 +7,7 @@ use crate::document::{
     AnnouncingBlock, InitialDocument, ResolutionOptions, ResolutionResult, SidecarData,
 };
 use crate::error::Btcr2Error;
+use crate::limits::{LimitBreach, MAX_DOCUMENT_BYTES};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
@@ -15,6 +16,7 @@ use esploda::bitcoin::hashes::Hash as _;
 use esploda::bitcoin::{BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
 use onlyerror::Error;
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -940,11 +942,20 @@ impl Resolver {
                     if let Some(update) = self.update_lookup_table.get(&hash) {
                         update.clone()
                     } else {
-                        match answers.remove(&hash) {
-                            None => return Err(Btcr2Error::missing_update_data(hash)),
-                            Some(_bytes) => {
-                                todo!("judge the content a caller supplied for an update")
+                        // An answered update that passes every check joins
+                        // the lookup table, so a repeat of `hash` later in
+                        // this pass, or in a later pass, is not asked for
+                        // again.
+                        let found = match answers.remove(&hash) {
+                            Some(bytes) => update_from_content(hash, &bytes)?,
+                            None => None,
+                        };
+                        match found {
+                            Some(update) => {
+                                self.update_lookup_table.insert(hash, update.clone());
+                                update
                             }
+                            None => return Err(Btcr2Error::missing_update_data(hash)),
                         }
                     }
                 }
@@ -1435,6 +1446,16 @@ pub enum ResolverState {
     /// requested hash left out of the map is not available, and the resolver
     /// raises the spec error for missing data (`MISSING_UPDATE_DATA`). A
     /// driver with no content source answers with an empty map.
+    ///
+    /// Every answered byte is checked before use: content whose SHA-256 is
+    /// not the requested hash is not used, the same as not available
+    /// (update-data-distribution.md:50); an update over
+    /// [`crate::limits::MAX_DOCUMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`; an
+    /// update that is not JSON, gives a member name twice, is not I-JSON, or
+    /// whose JSON Document Hash is not the requested hash is
+    /// `INVALID_SIGNAL_DATA` (resolve.md:162); one that is not a BTCR2 Signed
+    /// Update is `INVALID_DID_UPDATE`. An update that passes joins the
+    /// updates the sidecar supplied, so it is not asked for again.
     ContentRequests(Resolver<WaitingForContent>, Vec<Sha256Hash>),
 
     /// Document is fully resolved. Carries the spec resolution triple
@@ -1471,6 +1492,99 @@ fn txid_display_key(txid: &Txid) -> [u8; 32] {
     let mut bytes = txid.to_byte_array();
     bytes.reverse();
     bytes
+}
+
+/// What bytes a caller supplied under a hash are, judged before they are
+/// parsed.
+#[derive(Debug, PartialEq, Eq)]
+enum RawContent {
+    /// Their SHA-256 is not the hash: not the content, so not used
+    /// (update-data-distribution.md:50).
+    Other,
+    /// The content, longer than [`MAX_DOCUMENT_BYTES`].
+    OverBound {
+        /// The length of the supplied bytes.
+        len: usize,
+    },
+    /// The content, within the size bound.
+    Within,
+}
+
+/// The SHA-256 of the raw bytes first, then the document size bound. Content
+/// that passes both hash checks is JCS, so its raw length is its canonical
+/// length and the bound is exact. Builds no error: each kind of content maps
+/// an over-bound outcome to its own code.
+fn raw_content(hash: Sha256Hash, bytes: &[u8]) -> RawContent {
+    let digest = Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(bytes)));
+    if digest != hash {
+        RawContent::Other
+    } else if bytes.len() > MAX_DOCUMENT_BYTES {
+        RawContent::OverBound { len: bytes.len() }
+    } else {
+        RawContent::Within
+    }
+}
+
+/// An update the caller supplied for `hash`, judged in the spec's order
+/// (resolve.md:159-162). `Ok(None)`: the bytes are not the content, so the
+/// update is not available.
+fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>, Btcr2Error> {
+    let hex = hex::encode(hash.as_bytes());
+    match raw_content(hash, bytes) {
+        RawContent::Other => return Ok(None),
+        // A limit on fetched content: the core bounds no sidecar update's
+        // size, but bytes a caller retrieved are read only within the
+        // document bound.
+        RawContent::OverBound { len } => {
+            return Err(Btcr2Error::resource_limit_exceeded(format!(
+                "update_hash={hex}: the supplied content is {len} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}"
+            ))
+            .with_source(LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES,
+            }));
+        }
+        RawContent::Within => {}
+    }
+
+    // The raw SHA-256 matched, so these are the bytes the controller
+    // committed to; what remains is whether their JSON Document Hash is the
+    // signal's `update_hash` (resolve.md:162). The repeated-name and number
+    // checks only name the fault earlier: parsing keeps the last of two
+    // equal names and JCS rewrites an inexact number, so either would
+    // otherwise end in a JSON Document Hash mismatch, the same code. Which
+    // error a resolver raises for content that cannot be hashed at all is an
+    // open question to the spec authors.
+    let not_json = || {
+        Btcr2Error::invalid_signal_data(format!(
+            "update_hash={hex}: the supplied content is not JSON"
+        ))
+    };
+    match crate::json::first_repeat(bytes) {
+        Err(e) => return Err(not_json().with_source(e)),
+        Ok(Some(pointer)) => {
+            return Err(Btcr2Error::invalid_signal_data(format!(
+                "update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
+            )));
+        }
+        Ok(None) => {}
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| not_json().with_source(e))?;
+    let not_i_json = |e| {
+        Btcr2Error::invalid_signal_data(format!(
+            "update_hash={hex}: the supplied content is not I-JSON"
+        ))
+        .with_source(e)
+    };
+    crate::jcs::check_numbers(&value).map_err(not_i_json)?;
+    let json_document_hash = crate::jcs::hash(&value).map_err(not_i_json)?;
+    if json_document_hash != hash {
+        return Err(Btcr2Error::invalid_signal_data(format!(
+            "update_hash={hex}: the JSON Document Hash of the supplied content is {}",
+            hex::encode(json_document_hash.as_bytes())
+        )));
+    }
+    Update::from_json_value(value).map(Some)
 }
 
 /// Where the walk stops, from `resolutionOptions` (resolve.md "Process Next
@@ -12174,5 +12288,348 @@ mod tests {
             format!("update_hash={}", hex::encode(larger.as_bytes())),
             "the error names the update the history announces first"
         );
+    }
+
+    /// The JCS bytes of `update`: what a content store holds under its
+    /// `update_hash`.
+    fn jcs_bytes(update: &Update) -> Vec<u8> {
+        crate::jcs::canonicalize(&update.json)
+            .expect("a signed update canonicalizes")
+            .into_bytes()
+    }
+
+    /// The SHA-256 of `bytes`: the hash a content store keys them under.
+    fn sha256_of(bytes: &[u8]) -> Sha256Hash {
+        Sha256Hash::from(<[u8; 32]>::from(sha2::Sha256::digest(bytes)))
+    }
+
+    /// Resolve over `chained_two_updates`'s initial document with an empty
+    /// sidecar and one signal announcing `hash`, answering the content round
+    /// with `bytes` under `hash`.
+    fn answer_one_signal(
+        hash: Sha256Hash,
+        bytes: Vec<u8>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            hash,
+            100,
+            1_700_000_000,
+            0xe1,
+            &chain_first_beacon(&initial),
+        );
+        drive_answering_content(
+            resolver_without_updates(initial),
+            vec![tx],
+            &HashMap::from([(hash, bytes)]),
+        )
+    }
+
+    /// Answer a signal announcing the SHA-256 of `bytes` with `bytes`, so
+    /// the raw hash check passes and what follows is judged, and return the
+    /// error.
+    fn judged_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+        let hash = sha256_of(bytes);
+        let (result, rounds) = answer_one_signal(hash, bytes.to_vec());
+        assert_eq!(rounds, vec![vec![hash]]);
+        (hash, result.expect_err("the supplied content is refused"))
+    }
+
+    /// An `INVALID_SIGNAL_DATA` whose detail names the requested hash and
+    /// contains `phrase`, which only one raise site writes.
+    fn assert_invalid_signal_data(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.starts_with(&format!("update_hash={}: ", hex::encode(hash.as_bytes()))),
+            "the detail names the requested hash: {detail}"
+        );
+        assert!(detail.contains(phrase), "expected {phrase:?} in: {detail}");
+    }
+
+    /// An update the caller supplies resolves exactly as the same update in
+    /// the sidecar does.
+    #[test]
+    fn an_answered_update_resolves_like_a_sidecar_one() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xe2, &chain_first_beacon(&initial));
+
+        let (answered, rounds) = drive_answering_content(
+            resolver_without_updates(initial.clone()),
+            vec![tx.clone()],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]]);
+        let answered = answered.expect("the answered v2 applies");
+        assert_eq!(answered.document_metadata.version_id.get(), 2);
+
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (from_sidecar, _) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        let from_sidecar = from_sidecar.expect("the sidecar's v2 applies");
+        assert_eq!(answered.document, from_sidecar.document);
+        assert_eq!(
+            serde_json::to_value(&answered.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&from_sidecar.document_metadata).expect("metadata serializes"),
+        );
+    }
+
+    /// Bytes whose SHA-256 is not the requested hash are not the content and
+    /// are not used (update-data-distribution.md:50): the update is not
+    /// available.
+    #[test]
+    fn content_whose_raw_hash_differs_is_not_used() {
+        let (_initial, v2, v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let (result, _rounds) = answer_one_signal(h2, jcs_bytes(&v3));
+        let err = result.expect_err("another update's bytes are not v2");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h2.as_bytes()))
+        );
+    }
+
+    /// The raw hash is checked before the size: an oversized blob that is
+    /// not the content is not available, not a resource limit.
+    #[test]
+    fn an_oversized_answer_that_is_not_the_content_is_not_available() {
+        let (_initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let (result, _rounds) = answer_one_signal(h2, vec![b' '; MAX_DOCUMENT_BYTES + 1]);
+        let err = result.expect_err("the blob is not v2");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+    }
+
+    /// The content itself past the document bound is refused before it is
+    /// parsed, as a limit of this resolver, keeping the breach as its cause.
+    #[test]
+    fn an_answered_update_over_the_document_bound_is_resource_limit_exceeded() {
+        let bytes = vec![b' '; MAX_DOCUMENT_BYTES + 1];
+        let (hash, err) = judged_content_error(&bytes);
+        assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "update_hash={}: the supplied content is {} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}",
+                hex::encode(hash.as_bytes()),
+                MAX_DOCUMENT_BYTES + 1
+            )
+        );
+        let breach = crate::error::assert_keeps_cause::<LimitBreach>(&err);
+        assert_eq!(
+            *breach,
+            LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES
+            }
+        );
+    }
+
+    /// Supplied content that is not JSON cannot have the signal's JSON
+    /// Document Hash (resolve.md:162).
+    #[test]
+    fn an_answered_update_that_is_not_json_is_invalid_signal_data() {
+        let (hash, err) = judged_content_error(b"not json");
+        assert_invalid_signal_data(hash, &err, "is not JSON");
+    }
+
+    /// A repeated member name is named at its pointer before the parse keeps
+    /// only the last value.
+    #[test]
+    fn an_answered_update_repeating_a_member_name_is_invalid_signal_data() {
+        let (hash, err) = judged_content_error(br#"{"a":1,"a":2}"#);
+        assert_invalid_signal_data(hash, &err, "more than once");
+        assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
+    }
+
+    /// A number no IEEE 754 double holds exactly is not I-JSON. The integer
+    /// fits a `u64`, so it is refused the same way with or without
+    /// serde_json's `arbitrary_precision`.
+    #[test]
+    fn an_answered_update_that_is_not_i_json_is_invalid_signal_data() {
+        let (hash, err) = judged_content_error(br#"{"a":9007199254740993}"#);
+        assert_invalid_signal_data(hash, &err, "is not I-JSON");
+    }
+
+    /// The update's own JSON, pretty-printed: the raw hash matches the bytes,
+    /// but their JSON Document Hash is v2's, not the announced hash.
+    #[test]
+    fn an_answered_update_not_in_jcs_form_is_invalid_signal_data() {
+        let (_initial, v2, _v3) = chained_two_updates();
+        let pretty = serde_json::to_vec_pretty(&v2.json).expect("the update serializes");
+        let (hash, err) = judged_content_error(&pretty);
+        assert_invalid_signal_data(hash, &err, "JSON Document Hash of the supplied content");
+        assert!(
+            err.detail()
+                .ends_with(&hex::encode(v2.json_document_hash().as_bytes())),
+            "names the JSON Document Hash: {err:?}"
+        );
+    }
+
+    /// Content whose hashes both match but which is not a BTCR2 Signed Update
+    /// is judged like any update (resolve.md:248).
+    #[test]
+    fn an_answered_document_that_is_not_a_signed_update_is_invalid_did_update() {
+        let (_hash, err) = judged_content_error(br#"{"a":1}"#);
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+    }
+
+    /// Drive a resolver to its terminal state, serving each requested
+    /// address the history `histories` holds for it (an address it lacks is
+    /// an empty history) and answering every content round from `content`
+    /// (only the requested hashes). Returns the content rounds seen. A block
+    /// request is a test failure.
+    fn drive_histories_answering_content(
+        resolver: Resolver,
+        mut histories: HashMap<String, Vec<Transaction>>,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let mut rounds = Vec::new();
+        let mut state = match resolver.resolve() {
+            Ok(state) => state,
+            Err(e) => return (Err(e), rounds),
+        };
+        loop {
+            let next = match state {
+                ResolverState::Resolved(result) => return (Ok(result), rounds),
+                ResolverState::Requests(next, requests) => {
+                    let served = requests
+                        .values()
+                        .flatten()
+                        .map(|req| {
+                            let address = address_from_txs_uri(req.uri()).to_string();
+                            let txs = histories.remove(&address).unwrap_or_default();
+                            (address, txs)
+                        })
+                        .collect();
+                    next.process_responses(served)
+                }
+                ResolverState::ContentRequests(next, hashes) => {
+                    let answer = hashes
+                        .iter()
+                        .filter_map(|hash| content.get(hash).map(|bytes| (*hash, bytes.clone())))
+                        .collect();
+                    rounds.push(hashes);
+                    next.process_content(answer)
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
+                }
+            };
+            state = match next.resolve() {
+                Ok(state) => state,
+                Err(e) => return (Err(e), rounds),
+            };
+        }
+    }
+
+    /// An answered update joins the lookup table: v2 is announced from a
+    /// genesis beacon and again from the beacon v2 adds, and only the first
+    /// pass asks for it.
+    #[test]
+    fn answered_content_is_not_requested_twice() {
+        let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
+        let addresses = chain_beacon_addresses(&initial);
+        let h2 = update_v2.json_document_hash();
+        let histories = HashMap::from([
+            (
+                addresses[0].clone(),
+                vec![confirmed_signal_tx(
+                    h2,
+                    200,
+                    1_700_000_000,
+                    0xe3,
+                    &addresses[0],
+                )],
+            ),
+            (
+                ROTATED_BEACON_ADDRESS.to_string(),
+                vec![confirmed_signal_tx(
+                    h2,
+                    250,
+                    1_700_000_050,
+                    0xe4,
+                    ROTATED_BEACON_ADDRESS,
+                )],
+            ),
+        ]);
+
+        let (result, rounds) = drive_histories_answering_content(
+            resolver_without_updates(initial),
+            histories,
+            &HashMap::from([(h2, jcs_bytes(&update_v2))]),
+        );
+        let result = result.expect("v2 applies and its repeat is a duplicate");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(
+            rounds,
+            vec![vec![h2]],
+            "the added beacon's pass finds v2 in the table and asks for nothing"
+        );
+    }
+
+    /// v2 (from a genesis beacon) adds a beacon, so v4 (also from a genesis
+    /// beacon) is parked while the added beacon is scanned. That beacon
+    /// announces v3, which the sidecar lacks: the content round arrives with
+    /// v4 parked, and once v3 is answered both apply in order.
+    #[test]
+    fn a_content_round_mid_batch_keeps_the_parked_tuples() {
+        let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
+        let addresses = chain_beacon_addresses(&initial);
+        let h3 = update_v3.json_document_hash();
+        let histories = HashMap::from([
+            (
+                addresses[0].clone(),
+                vec![
+                    confirmed_signal_tx(
+                        update_v4.json_document_hash(),
+                        400,
+                        1_700_000_200,
+                        0xe5,
+                        &addresses[0],
+                    ),
+                    confirmed_signal_tx(
+                        update_v2.json_document_hash(),
+                        200,
+                        1_700_000_000,
+                        0xe6,
+                        &addresses[0],
+                    ),
+                ],
+            ),
+            (
+                ROTATED_BEACON_ADDRESS.to_string(),
+                vec![confirmed_signal_tx(
+                    h3,
+                    300,
+                    1_700_000_100,
+                    0xe7,
+                    ROTATED_BEACON_ADDRESS,
+                )],
+            ),
+        ]);
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(
+                None,
+                vec![update_v2, update_v4],
+                None,
+                None,
+            )),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_histories_answering_content(
+            resolver,
+            histories,
+            &HashMap::from([(h3, jcs_bytes(&update_v3))]),
+        );
+        assert_eq!(rounds, vec![vec![h3]], "only v3 is asked for");
+        let result = result.expect("the parked v4 applies after the answered v3");
+        assert_eq!(result.document_metadata.version_id.get(), 4);
     }
 }
