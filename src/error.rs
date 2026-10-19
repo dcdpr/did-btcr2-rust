@@ -133,9 +133,10 @@ pub enum ErrorCode {
     ResourceLimitExceeded,
     /// `INVALID_SIGNAL_DATA`: the data for a beacon signal does not agree
     /// with its signal bytes: an update the caller supplied for a signal that
-    /// is not JSON or whose JSON Document Hash is not the signal's
-    /// `update_hash` (resolve.md:162). The SMT arm (a proof that does not
-    /// verify) is not resolved yet.
+    /// is not JSON, gives a member name more than once, is not I-JSON, or
+    /// whose JSON Document Hash is not the signal's `update_hash`
+    /// (resolve.md:162). The SMT arm (a proof that does not verify) is not
+    /// resolved yet.
     InvalidSignalData,
 }
 
