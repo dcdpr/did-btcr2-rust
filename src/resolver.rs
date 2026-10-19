@@ -1615,7 +1615,9 @@ pub enum ResolverState {
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
     /// the same document in the sidecar does; genesis bytes that are not JSON
     /// raise `INVALID_DID`, and parsed ones are judged as a sidecar
-    /// `genesisDocument`.
+    /// `genesisDocument`, except that bytes repeating a member name raise
+    /// `INVALID_DID` through the JSON Document Hash comparison where the
+    /// sidecar text raises `INVALID_DID_DOCUMENT`.
     ///
     /// Answer with [`Resolver::<WaitingForContent>::process_content`]: a map
     /// from a requested hash to the raw bytes retrieved for it, for instance
@@ -1742,9 +1744,11 @@ fn genesis_from_content(
     }
     // No repeated-name check: bytes whose raw SHA-256 matched are the exact
     // preimage of `genesis_bytes`, so a repeated member name is reachable
-    // only for a DID minted over non-canonical text, and the JSON Document
-    // Hash comparison of the sidecar path refuses it as INVALID_DID (parsing
-    // keeps the last of two equal names).
+    // only for a DID minted over non-canonical text. Parsing keeps the last
+    // of two equal names, so the JSON Document Hash comparison refuses it as
+    // INVALID_DID. The same text in a sidecar `genesisDocument` is
+    // INVALID_DID_DOCUMENT instead, because the sidecar text is checked for
+    // repeats before it is parsed.
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
         Btcr2Error::invalid_did(format!(
             "genesis_bytes={hex}: the supplied Genesis Document is not JSON"
