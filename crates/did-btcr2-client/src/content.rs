@@ -26,8 +26,10 @@ pub trait ContentSource {
     ///   it.
     /// - `Err`: the source failed (unreachable, timed out, or answered with
     ///   neither content nor its absence), and the resolve fails with that
-    ///   error, because an outage is not evidence that the content does not
-    ///   exist.
+    ///   error, with no specification code. This is the client's choice, not
+    ///   a specification rule: resolve.md:84 raises `NOT_FOUND` when a genesis
+    ///   document "cannot be retrieved", and the client keeps that for content
+    ///   the source reports it does not hold.
     fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, TransportError>;
 }
 

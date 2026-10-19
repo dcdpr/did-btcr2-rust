@@ -176,7 +176,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   by fetching every requested hash by its CID through the source, in the
   round's order. Content the source does not hold is answered not available,
   and a source that fails fails the resolve as `Error::ContentSource` (no
-  specification code: an outage is not missing data). Each content fetch
+  specification code: the client keeps resolve.md:84's `NOT_FOUND` for a
+  genesis document the source reports it does not hold, an implementation
+  choice). Each content fetch
   spends one request from the request budget before it is made. `Client`
   gains a second type parameter, defaulted, so `Client<T>` is a client with
   no content source.
