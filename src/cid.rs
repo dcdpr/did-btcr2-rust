@@ -253,6 +253,26 @@ mod tests {
         }
     }
 
+    /// With more than one thing wrong, the refusal names the first in check
+    /// order: the length before any prefix byte, and an earlier prefix byte
+    /// before a later one.
+    #[test]
+    fn a_refusal_names_the_first_thing_that_is_wrong() {
+        let mut two_wrong_bytes = with_byte(1, 0x70);
+        two_wrong_bytes[2] = 0x13;
+        assert_eq!(
+            Cid::try_from(two_wrong_bytes),
+            Err(CidError::Codec { found: 0x70 })
+        );
+
+        let mut wrong_length_and_version = with_byte(0, 0x00);
+        wrong_length_and_version.pop();
+        assert_eq!(
+            Cid::try_from(wrong_length_and_version),
+            Err(CidError::Length { found: 35 })
+        );
+    }
+
     /// Each refusal keeps its message as its `Display`.
     #[test]
     fn every_cid_error_keeps_its_message() {
