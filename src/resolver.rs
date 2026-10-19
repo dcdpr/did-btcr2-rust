@@ -7,6 +7,7 @@ use crate::document::{
     AnnouncingBlock, InitialDocument, ResolutionOptions, ResolutionResult, SidecarData,
 };
 use crate::error::Btcr2Error;
+use crate::identifier::Did;
 use crate::limits::{LimitBreach, MAX_DOCUMENT_BYTES};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
@@ -165,7 +166,9 @@ impl std::error::Error for DriverError {}
 #[derive(Debug)]
 pub struct Resolver<T = ()> {
     /// The genesis document as the walk's applied updates change it; read
-    /// through [`Self::doc`] and [`Self::doc_mut`].
+    /// through [`Self::doc`] and [`Self::doc_mut`]. `None` only while the
+    /// genesis document is being asked for (`ResolverFsm::RequestGenesis` /
+    /// `CheckGenesis`); neither state calls [`Self::doc`].
     contemporary_doc: Option<InitialDocument>,
     current_version_id: NonZeroU64,
     target_condition: TargetCondition,
@@ -238,6 +241,36 @@ impl Resolver {
             return Err(Btcr2Error::invalid_options(VERSION_CONFLICT));
         }
         Self::with_options(Some(initial_doc), ResolverFsm::Init, resolution_options)
+    }
+
+    /// Build a resolver for an `x1` DID whose genesis document the caller
+    /// must be asked for: its first step is a
+    /// [`ResolverState::ContentRequests`] naming `genesis_hash`
+    /// (`genesis_bytes`).
+    ///
+    /// `esplora_url` and the chain tip are preconditions of the resolution,
+    /// so they are checked here, as in [`Resolver::new`], and their refusal
+    /// is `INVALID_OPTIONS` before any round. The `versionId`/`versionTime`
+    /// conflict is checked once the genesis document is established, because
+    /// the spec retrieves the genesis document (resolve.md:84) before it
+    /// checks those options (resolve.md:23-25): a genesis document that is
+    /// not available is `NOT_FOUND` whatever the options.
+    pub(crate) fn awaiting_genesis(
+        did: Did,
+        genesis_hash: Sha256Hash,
+        resolution_options: ResolutionOptions,
+    ) -> Result<Self, Btcr2Error> {
+        let version_conflict =
+            resolution_options.version_id.is_some() && resolution_options.version_time.is_some();
+        Self::with_options(
+            None,
+            ResolverFsm::RequestGenesis(PendingGenesis {
+                did,
+                hash: genesis_hash,
+                version_conflict,
+            }),
+            resolution_options,
+        )
     }
 
     /// The options checks other than the version conflict (`esplora_url`,
@@ -317,6 +350,32 @@ impl Resolver {
         std::mem::swap(&mut self.fsm, &mut fsm);
 
         match fsm {
+            ResolverFsm::RequestGenesis(pending) => {
+                // resolve.md:84: the sidecar has no genesis document, so the
+                // caller is asked for the content `genesis_bytes` names,
+                // alone, before any beacon is scanned.
+                let hash = pending.hash;
+                self.content_requested = vec![hash];
+                self.fsm = ResolverFsm::CheckGenesis(pending);
+                Ok(ResolverState::ContentRequests(
+                    self.with_state(WaitingForContent),
+                    vec![hash],
+                ))
+            }
+
+            ResolverFsm::CheckGenesis(pending) => {
+                let mut answers = self.take_content_answers()?;
+                let initial = genesis_from_content(&pending, answers.remove(&pending.hash))?;
+                // The option check the constructor deferred: the genesis
+                // document is established, so the options are judged now
+                // (resolve.md:23-25), before any beacon is read.
+                if pending.version_conflict {
+                    return Err(Btcr2Error::invalid_options(VERSION_CONFLICT));
+                }
+                self.contemporary_doc = Some(initial);
+                self.next_signals_requests()
+            }
+
             ResolverFsm::Init => {
                 // Find Beacon Signals runs before the first Process Next
                 // Update (resolve.md:46-49), and the versionId and
@@ -1437,10 +1496,31 @@ pub struct WaitingForBlockTimes;
 #[derive(Debug)]
 pub struct WaitingForContent;
 
+/// An `x1` DID whose genesis document the caller is asked for, and the
+/// option check that waits for it.
+#[derive(Debug)]
+struct PendingGenesis {
+    /// The DID being resolved.
+    did: Did,
+    /// Its `genesis_bytes`: the SHA-256 the genesis document must have.
+    hash: Sha256Hash,
+    /// Both `versionId` and `versionTime` were supplied: `INVALID_OPTIONS`
+    /// once the genesis document is established.
+    version_conflict: bool,
+}
+
 #[derive(Debug)]
 enum ResolverFsm {
     /// FSM just initialized.
     Init,
+
+    /// The sidecar has no genesis document: the next step asks the caller
+    /// for it by `genesis_bytes`.
+    RequestGenesis(PendingGenesis),
+
+    /// The caller was asked for the genesis document: the next step judges
+    /// its answer and, if the document is established, scans the beacons.
+    CheckGenesis(PendingGenesis),
 
     /// FSM is ready to find the next beacon signals, holding each requested
     /// address's history under the address as the request path names it.
@@ -1529,6 +1609,14 @@ pub enum ResolverState {
     /// the middle of a batch, like [`ResolverState::Requests`]; the tuples
     /// waiting behind it are kept.
     ///
+    /// Or the Genesis Document of an `x1` DID whose sidecar has no
+    /// `genesisDocument` (resolve.md:84), always alone in the first round;
+    /// not available raises `NOT_FOUND`; genesis bytes over
+    /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
+    /// the same document in the sidecar does; genesis bytes that are not JSON
+    /// raise `INVALID_DID`, and parsed ones are judged as a sidecar
+    /// `genesisDocument`.
+    ///
     /// Answer with [`Resolver::<WaitingForContent>::process_content`]: a map
     /// from a requested hash to the raw bytes retrieved for it, for instance
     /// from a content-addressed store (update-data-distribution.md:43-56). A
@@ -1615,6 +1703,55 @@ fn raw_content(hash: Sha256Hash, bytes: &[u8]) -> RawContent {
     } else {
         RawContent::Within
     }
+}
+
+/// The genesis document the caller supplied for `pending` (resolve.md:84),
+/// judged in the spec's order: bytes whose SHA-256 is not `genesis_bytes` are
+/// not used (update-data-distribution.md:50), the same as not available
+/// (`NOT_FOUND`); then the document size bound; then the parse; then the
+/// checks a sidecar `genesisDocument` gets.
+fn genesis_from_content(
+    pending: &PendingGenesis,
+    bytes: Option<Vec<u8>>,
+) -> Result<InitialDocument, Btcr2Error> {
+    let hex = hex::encode(pending.hash.as_bytes());
+    let not_available = || {
+        Btcr2Error::not_found(format!(
+            "genesis_bytes={hex}: the Genesis Document is in neither the sidecar nor the content the caller supplied"
+        ))
+    };
+    let Some(bytes) = bytes else {
+        return Err(not_available());
+    };
+    match raw_content(pending.hash, &bytes) {
+        RawContent::Other => return Err(not_available()),
+        // The document bounds are validity rules (the `limits` module), so a
+        // DID gets one code whatever the source of its genesis document: the
+        // code the same document gets in the sidecar. An update past the
+        // bound is instead a limit on fetched content
+        // (RESOURCE_LIMIT_EXCEEDED).
+        RawContent::OverBound { .. } => {
+            return Err(Btcr2Error::invalid_did_document(format!(
+                "genesis_bytes={hex}: the genesis document is past a document bound"
+            ))
+            .with_source(LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES,
+            }));
+        }
+        RawContent::Within => {}
+    }
+    // No repeated-name check: bytes whose raw SHA-256 matched are the exact
+    // preimage of `genesis_bytes`, so a repeated member name is reachable
+    // only for a DID minted over non-canonical text, and the JSON Document
+    // Hash comparison of the sidecar path refuses it as INVALID_DID (parsing
+    // keeps the last of two equal names).
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        Btcr2Error::invalid_did(format!(
+            "genesis_bytes={hex}: the supplied Genesis Document is not JSON"
+        ))
+        .with_source(e)
+    })?;
+    InitialDocument::from_supplied_genesis(&pending.did, pending.hash, &value)
 }
 
 /// An update the caller supplied for `hash`, judged in the spec's order
@@ -3293,7 +3430,15 @@ mod tests {
     /// [`resolve_with_no_signals`] surfacing a walk error instead of panicking,
     /// for a case that expects one.
     fn try_resolve_with_no_signals(resolver: Resolver) -> Result<ResolutionResult, Btcr2Error> {
-        let ResolverState::Requests(next_state, _beacons) = resolver.resolve()? else {
+        // An x1 DID whose sidecar has no genesis document asks for it first;
+        // this driver has no content source, so it is not available.
+        let first = match resolver.resolve()? {
+            ResolverState::ContentRequests(waiting, _hashes) => {
+                waiting.process_content(HashMap::new()).resolve()?
+            }
+            other => other,
+        };
+        let ResolverState::Requests(next_state, _beacons) = first else {
             panic!("expected Requests from Init step");
         };
         match next_state.process_responses(HashMap::new()).resolve()? {
