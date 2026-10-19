@@ -61,11 +61,11 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 502 lib + 9 conformance + 1 doctest |
-| `did-btcr2-client` | 66 + 1 e2e |
-| `did-btcr2-cli` | 45 + 2 broken-pipe |
-| `chain-capture` | 286 |
-| `did-btcr2-resolver-http` | 62 lib + 9 bin + 47 conformance + 10 fixtures + 12 guard + 11 post + 5 schema + 6 smoke |
+| `did-btcr2` | 785 lib + 35 conformance + 30 doctests |
+| `did-btcr2-client` | 108 + 1 e2e |
+| `did-btcr2-cli` | 97 + 2 broken-pipe + 2 version-and-help |
+| `chain-capture` | 324 |
+| `did-btcr2-resolver-http` | 76 lib + 14 bin + 51 conformance + 10 fixtures + 13 guard + 19 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -604,6 +604,12 @@ the hash; value: the `/block/{hash}` body) and fails by name with a re-capture
 hint if the map lacks the block. Every committed capture carries the map; the
 n25–n27 scenarios' proofs carry `created` / `expires`.
 
+A step may also return `ResolverState::ContentRequests` — content by SHA-256
+hash: an update the sidecar lacks, or the genesis document of an `x1` DID.
+Every harness answers it with an empty map, as a driver with no content source
+does, and does not record it as a beacon round, so the round logs are
+unchanged.
+
 Tests worth grepping for:
 
 | Test | What it guards |
@@ -615,7 +621,7 @@ Tests worth grepping for:
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
 | `*_returns_unsupported` (`src/resolver.rs`, `src/document.rs`) | CAS and SMT beacons return `Unsupported` |
 
-`src/resolver.rs` holds 131 `#[test]` functions; `src/test_vectors.rs` holds 175.
+`src/resolver.rs` holds 189 `#[test]` functions; `src/test_vectors.rs` holds 179.
 
 ## 8. When `test-suite/` is absent
 

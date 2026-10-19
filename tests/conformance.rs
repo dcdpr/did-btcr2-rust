@@ -1467,6 +1467,16 @@ const CURATED: &[ConformanceRow] = &[
         // Resolution reads its updates from the sidecar lookup table and its
         // genesis document from the sidecar, refusing one whose hash is not
         // the DID's genesis bytes.
+        // For an `x1` DID whose sidecar lacks the genesis document, the chain
+        // tip and `esplora_url` are checked when the resolver is built, before
+        // the genesis document is established, so a resolution missing either
+        // is INVALID_OPTIONS before Process Sidecar Data runs. They are
+        // preconditions of this implementation, not steps of the
+        // specification; a sidecar genesis document is still judged first.
+        // Ordering tests:
+        // `document::tests::a_pending_genesis_without_a_chain_tip_is_invalid_options`,
+        // `document::tests::a_pending_genesis_without_an_esplora_url_is_invalid_options`,
+        // `document::tests::a_sidecar_genesis_is_judged_before_the_options`.
         status: Status::Covered {
             tests: &[
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
@@ -1545,9 +1555,10 @@ const CURATED: &[ConformanceRow] = &[
         // Every placeholder is replaced by the DID in the serialized document,
         // one written with a JSON escape too; a genesis document that names
         // another DID, or does not conform once rendered, is refused.
-        // Retrieving the genesis document from CAS is the RECOMMENDED fallback
-        // this crate does not implement: with no sidecar genesis document the
-        // resolver answers NOT_FOUND.
+        // With no sidecar genesis document the resolver asks its caller for
+        // the genesis document by hash and checks the answered bytes. No
+        // driver in this workspace has a content source yet, so they answer
+        // not available and the resolution is NOT_FOUND.
         status: Status::Covered {
             tests: &[
                 "document::tests::test_from_external_intermediate",
@@ -1621,17 +1632,19 @@ const CURATED: &[ConformanceRow] = &[
         // update that does not hash to the signal bytes is absent from the
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.
         // Test code that inserts under a foreign hash (e.g.
-        // `unconfirmed_needed_signal_is_skipped`) is test-only. The
-        // CAS-retrieval arm, where INVALID_SIGNAL_DATA applies, is the row's
-        // missing clause.
+        // `unconfirmed_needed_signal_is_skipped`) is test-only. The core
+        // raises INVALID_SIGNAL_DATA for content its caller supplies for an
+        // update whose JSON Document Hash is not the signal. The
+        // CAS-retrieval arm, where that content would come from CAS, is the
+        // row's missing clause.
         status: Status::Partial {
             tests: &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
             ],
-            missing: "INVALID_SIGNAL_DATA for an update retrieved from CAS that does not hash to the \
-                 signal: CAS retrieval returns `Unsupported`, so that arm is deferred to the future \
-                 CAS/SMT milestone",
+            missing: "INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for \
+                 content its caller supplies, but no driver retrieves from CAS yet, so the arm is not \
+                 exercised end to end",
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::MissingUpdateData",
@@ -2098,8 +2111,9 @@ fn render_matrix() -> String {
         "`cc96c580` adds two more:\n\n\
          - did-btcr2#387: the Genesis Document is serialized with JCS and every `did:btcr2:_` in that\n  \
          text is replaced (resolve.md:98). The crate replaces in its own serialization, which writes\n  \
-         the placeholder as JCS does (Covered below), but it has no CAS fetcher: a genesis document the\n  \
-         sidecar lacks is `NOT_FOUND` (resolve.md:84, :86).\n\
+         the placeholder as JCS does (Covered below), and a genesis document the sidecar lacks is asked\n  \
+         of the caller by hash; no driver in this workspace has a content source yet, so it is\n  \
+         `NOT_FOUND` (resolve.md:84, :86).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
          (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit\n  \

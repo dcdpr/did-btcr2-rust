@@ -113,8 +113,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   several rejections, each with the tests that assert it.
 - `did-btcr2`: `error::ErrorCode`, one value for every error code the crate or
   a binding raises: the DID Resolution codes (`INVALID_DID_URL` included) and
-  the method's own (`INVALID_SIGNAL_DATA` included, which no resolution path
-  raises yet). Each has `name` (the wire name), `type_uri`, `title` and
+  the method's own (`INVALID_SIGNAL_DATA` included, which only content a
+  caller supplies for an update raises so far). Each has `name` (the wire name), `type_uri`, `title` and
   `refines` (the DID Resolution code a method code refines, per the method's
   error registry); `ErrorCode::ALL` lists them.
 - `did-btcr2`: `Btcr2Error::code`, `detail`, `with_source`, `problem_details`
@@ -122,8 +122,32 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `invalid_options`, ... `invalid_signal_data`; `missing_update_data` takes
   the update hash and `method_not_supported` the method name).
 - `did-btcr2`: `resolver::DriverError`, the driver preconditions
-  (`MissingBlockMediantime`, `UnrequestedBeaconHistory`, `MissingPrevout`). Each is reported as the source of an `INTERNAL_ERROR`
-  and read back with `Btcr2Error::driver_error`.
+  (`MissingBlockMediantime`, `UnrequestedBeaconHistory`, `MissingPrevout`,
+  `UnrequestedContent`). Each is reported as the source of an
+  `INTERNAL_ERROR` and read back with `Btcr2Error::driver_error`.
+- `did-btcr2`: content requests. `ResolverState::ContentRequests` and
+  `Resolver::<resolver::WaitingForContent>::process_content`: the resolver
+  asks its caller, by SHA-256 hash, for a signed update the sidecar lacks
+  (once per Find Beacon Signals pass, the hashes distinct and sorted) and for
+  the Genesis Document of an `x1` DID whose sidecar has none (the first
+  round). A hash left out of the answer is not available:
+  `MISSING_UPDATE_DATA` for an update, `NOT_FOUND` for a genesis document.
+  Answered bytes are checked first against the requested hash by raw
+  SHA-256, and content that does not match is not used; then against the
+  document size bound, before they are parsed: an update over it is
+  `RESOURCE_LIMIT_EXCEEDED` (a limit on fetched content), a genesis document
+  over it `INVALID_DID_DOCUMENT`, the code the same document gets as a sidecar
+  `genesisDocument`. An update that is not JSON, repeats a member name, is not
+  I-JSON or whose JSON Document Hash is not the signal's `update_hash` is
+  `INVALID_SIGNAL_DATA` (the code's first raise sites), and one that is not a
+  BTCR2 Signed Update `INVALID_DID_UPDATE`; answered updates join the update
+  lookup table, so a hash is asked for once. Genesis bytes that are not JSON
+  are `INVALID_DID`, and parsed ones are judged exactly as a sidecar
+  `genesisDocument`. The client answers every content round not available,
+  since it has no content source yet, so the CLI, the HTTP binding and
+  chain-capture, which resolve through it, return the results they did.
+- `did-btcr2`: `resolver::DriverError::UnrequestedContent`: an answer to a
+  content round that holds a hash the round did not request.
 - `did-btcr2`: `identifier::is_did_url`, whether a string is a DID URL (a DID
   followed by a path, query or fragment), decided by the parser `Did` uses.
   The HTTP binding routes a DID URL by it.
@@ -263,7 +287,27 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `didDocumentMetadata.confirmations` is REQUIRED (resolve.md:57) and present
   on every resolution: `DocumentMetadata.confirmations` is a `u32` (was
   `Option<u32>`), `0` when no update was applied, always serialized, and
-  metadata without it does not deserialize.
+  metadata without it does not deserialize. `DocumentMetadata::new` takes the
+  count.
+- `Document::resolve` returns a resolver for an `x1` DID whose sidecar has no
+  genesis document; the resolver's first round asks the caller for it, and
+  `NOT_FOUND` comes after the caller answers it not available
+  (`InitialDocument::from_did` still returns `NOT_FOUND` at once). The detail
+  reads `genesis_bytes=<hex>: the Genesis Document is in neither the sidecar
+  nor the content the caller supplied`; it said the resolver had no CAS
+  fetcher. For such a DID the `versionId`/`versionTime` conflict is reported
+  once the genesis document is established, the order of the specification's
+  steps, while `esplora_url` and `chain_tip_height` are still checked when
+  the resolver is built. One result changes for callers of the library
+  itself: such a DID with no `chain_tip_height` or no `esplora_url` is
+  `INVALID_OPTIONS`, where it was `NOT_FOUND`. The client always supplies
+  both, so the CLI and the HTTP binding are unaffected.
+- `did-btcr2`: the detail of an `INVALID_DID` for a genesis document that does
+  not match the DID's genesis hash reads `the genesisDocument does not match
+  the DID's genesis hash: …` (it began `sidecar genesisDocument`), since the
+  document may come from the sidecar or from the caller.
+- `did-btcr2`: `resolver::DriverError`'s messages are written by hand rather
+  than derived; their text is unchanged.
 - Method-specific problem-details `type` URIs use
   `https://btcr2.dev/context/v1#…`, the same host as the document context.
 - The external (`x1`) genesis document is hashed as shipped, then the
