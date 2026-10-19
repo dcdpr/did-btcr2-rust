@@ -1376,9 +1376,11 @@ mod tests {
     }
 
     /// A content source that fails fails the resolve as the client's own
-    /// error, with no specification code: an outage is not evidence that the
-    /// genesis document does not exist (update-data-distribution.md:43-57), so
-    /// it is not `NOT_FOUND`, and no beacon is scanned after it (resolve.md:84).
+    /// error, with no specification code, and no beacon is scanned after it.
+    /// resolve.md:84 raises `NOT_FOUND` when the Genesis Document "cannot be
+    /// retrieved"; this client reserves that for content the source reports it
+    /// does not hold, and reports a source that failed as a client error
+    /// instead (an implementation choice, not a specification rule).
     #[test]
     fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {
         let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
