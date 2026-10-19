@@ -39,6 +39,10 @@ pub const MAX_BEACONS: usize = 32;
 /// supported", does not change it.
 const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 
+/// The refusal of a resolution that sets both `versionId` and `versionTime`.
+const VERSION_CONFLICT: &str =
+    "versionId and versionTime are mutually exclusive; supply at most one";
+
 /// A precondition the driver of the sans-I/O loop did not meet: it did not
 /// supply what a request asked for, or supplied something no request asked
 /// for. A bug in the driver, not a statement about the DID. Reported as an
@@ -160,7 +164,9 @@ impl std::error::Error for DriverError {}
 /// State machine for Bitcoin blockchain resolver.
 #[derive(Debug)]
 pub struct Resolver<T = ()> {
-    contemporary_doc: InitialDocument,
+    /// The genesis document as the walk's applied updates change it; read
+    /// through [`Self::doc`] and [`Self::doc_mut`].
+    contemporary_doc: Option<InitialDocument>,
     current_version_id: NonZeroU64,
     target_condition: TargetCondition,
     update_hash_history: Vec<Sha256Hash>,
@@ -229,10 +235,19 @@ impl Resolver {
         resolution_options: ResolutionOptions,
     ) -> Result<Self, Btcr2Error> {
         if resolution_options.version_id.is_some() && resolution_options.version_time.is_some() {
-            return Err(Btcr2Error::invalid_options(
-                "versionId and versionTime are mutually exclusive; supply at most one",
-            ));
+            return Err(Btcr2Error::invalid_options(VERSION_CONFLICT));
         }
+        Self::with_options(Some(initial_doc), ResolverFsm::Init, resolution_options)
+    }
+
+    /// The options checks other than the version conflict (`esplora_url`,
+    /// then the chain tip), and the resolver built from them, starting at
+    /// `fsm` over `initial_doc`.
+    fn with_options(
+        initial_doc: Option<InitialDocument>,
+        fsm: ResolverFsm,
+        resolution_options: ResolutionOptions,
+    ) -> Result<Self, Btcr2Error> {
         let target_condition = TargetCondition::from(&resolution_options);
         let min_conf = resolution_options
             .min_conf
@@ -267,7 +282,7 @@ impl Resolver {
             pending_signals: Vec::new(),
             content_requested: Vec::new(),
             content_answers: HashMap::new(),
-            fsm: ResolverFsm::Init,
+            fsm,
             _type_state: (),
         })
     }
@@ -527,7 +542,7 @@ impl Resolver {
         }
 
         // Step 10.
-        let mut contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
+        let mut contemporary_hash = contemporary_document_hash(self.doc())?;
 
         // Taken one at a time so the unprocessed remainder can be parked when
         // an applied update introduces a beacon.
@@ -549,7 +564,7 @@ impl Resolver {
             // it. A key that once controlled a removed beacon cannot advance
             // the document past the version that removed it.
             if !self
-                .contemporary_doc
+                .doc()
                 .fields
                 .service
                 .iter()
@@ -641,8 +656,7 @@ impl Resolver {
                     timestamp: block_time,
                     mediantime: self.block_mediantimes.get(&block_hash).copied(),
                 };
-                self.contemporary_doc
-                    .apply_update(&update, &announcing_block)?;
+                self.doc_mut().apply_update(&update, &announcing_block)?;
 
                 // Step 10.2.4.
                 self.current_version_id = next_update_version_id;
@@ -664,7 +678,7 @@ impl Resolver {
                     })?);
 
                 // Step 10.2.9.
-                contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
+                contemporary_hash = contemporary_document_hash(self.doc())?;
 
                 // Find Beacon Signals runs before every Process Next Update
                 // (resolve.md:43-49): a beacon this update introduced is
@@ -744,7 +758,7 @@ impl Resolver {
         {
             return Some(Stop::Resolve);
         }
-        if self.contemporary_doc.fields.deactivated {
+        if self.doc().fields.deactivated {
             return Some(Stop::Exhausted);
         }
         None
@@ -774,7 +788,7 @@ impl Resolver {
             return Err(Btcr2Error::not_found(format!(
                 "versionId {version_id} was requested but the DID's history ends at version {}{}",
                 self.current_version_id,
-                if self.contemporary_doc.fields.deactivated {
+                if self.doc().fields.deactivated {
                     ", where it is deactivated"
                 } else {
                     ""
@@ -821,7 +835,7 @@ impl Resolver {
             // Every requested address was a beacon of the document when the
             // round was built, and nothing applies before the answer arrives.
             let Some(beacon) = self
-                .contemporary_doc
+                .doc()
                 .fields
                 .service
                 .iter()
@@ -921,31 +935,38 @@ impl Resolver {
     /// document declaring more than [`MAX_BEACONS`] beacons fails here, before
     /// any request is built.
     fn next_signals_requests(mut self) -> Result<ResolverState, Btcr2Error> {
-        let declared = self.contemporary_doc.fields.service.len();
+        let declared = self.doc().fields.service.len();
         if declared > MAX_BEACONS {
             return Err(Btcr2Error::resource_limit_exceeded(format!(
                 "the DID document declares {declared} beacons; this resolver processes at most {MAX_BEACONS}"
             )));
         }
 
+        // The round's addresses must be exactly the ones its requests name:
+        // the driver keys each history by the address segment of the request
+        // it answered, and a key missing from `round_addresses` is refused as
+        // `UnrequestedBeaconHistory`. One string serves both. Collected
+        // before the loop, which updates the request cache.
+        let beacons: Vec<(BeaconType, String)> = self
+            .doc()
+            .fields
+            .service
+            .iter()
+            .map(|beacon| (beacon.ty, beacon.address().to_string()))
+            .collect();
+
         let mut map: HashMap<_, Vec<_>> = HashMap::new();
         let mut round_addresses = Vec::new();
 
-        for beacon in &self.contemporary_doc.fields.service {
-            match beacon.ty {
+        for (ty, address) in beacons {
+            match ty {
                 BeaconType::Singleton => {
-                    // The round's addresses must be exactly the ones its
-                    // requests name: the driver keys each history by the
-                    // address segment of the request it answered, and a key
-                    // missing from `round_addresses` is refused as
-                    // `UnrequestedBeaconHistory`. One string serves both.
-                    let address = beacon.address().to_string();
                     // TODO: Move this to Esploda
                     let req = self.request(&format!("/address/{address}/txs"))?;
 
                     if !self.request_cache.contains(req.uri()) {
                         self.request_cache.insert(req.uri().clone());
-                        map.entry(beacon.ty).or_default().push(req);
+                        map.entry(ty).or_default().push(req);
                         round_addresses.push(address);
                     }
                 }
@@ -1052,6 +1073,21 @@ impl<T> Resolver<T> {
             })
     }
 
+    /// The current document. Present from the moment the genesis document is
+    /// established, before anything reads it.
+    fn doc(&self) -> &InitialDocument {
+        self.contemporary_doc
+            .as_ref()
+            .expect("the genesis document is established before the walk reads it")
+    }
+
+    /// The current document, for an applied update to change.
+    fn doc_mut(&mut self) -> &mut InitialDocument {
+        self.contemporary_doc
+            .as_mut()
+            .expect("the genesis document is established before the walk reads it")
+    }
+
     /// Move every field into a resolver in type state `state`. The type-state
     /// marker is the only thing that changes between FSM steps.
     fn with_state<U>(self, state: U) -> Resolver<U> {
@@ -1095,7 +1131,7 @@ impl<T> Resolver<T> {
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
             confirmations,
-            deactivated: self.contemporary_doc.fields.deactivated,
+            deactivated: self.doc().fields.deactivated,
             // spec-OPTIONAL; populated by future operations.
             updated: None,
         };
@@ -1103,7 +1139,7 @@ impl<T> Resolver<T> {
             resolution_metadata: crate::document::ResolutionMetadata {
                 content_type: Some(DOCUMENT_MEDIA_TYPE.to_string()),
             },
-            document: self.contemporary_doc.clone().into(),
+            document: self.doc().clone().into(),
             document_metadata,
         }
     }
@@ -5388,9 +5424,7 @@ mod tests {
     /// unit tests give a synthetic signal when which beacon announced it does
     /// not matter, only that a declared one did.
     fn first_beacon_address(resolver: &Resolver) -> Address {
-        resolver.contemporary_doc.fields.service[0]
-            .address()
-            .clone()
+        resolver.doc().fields.service[0].address().clone()
     }
 
     /// An unconfirmed announcement is skipped even when the sidecar holds the
@@ -8685,7 +8719,7 @@ mod tests {
 
         // A deactivated contemporary document → metadata.deactivated == true.
         let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        resolver.contemporary_doc.fields.deactivated = true;
+        resolver.doc_mut().fields.deactivated = true;
         assert!(resolver.terminal_state().document_metadata.deactivated);
     }
 
@@ -8699,7 +8733,7 @@ mod tests {
     fn singleton_history_request_and_round_address_are_one_string() {
         let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let declared: Vec<String> = resolver
-            .contemporary_doc
+            .doc()
             .fields
             .service
             .iter()
@@ -8749,7 +8783,7 @@ mod tests {
         // that round and preserves version_id == 1 (no further update is
         // applied past the short-circuit point).
         let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        resolver.contemporary_doc.fields.deactivated = true;
+        resolver.doc_mut().fields.deactivated = true;
         let version_before = resolver.current_version_id;
 
         let result = resolve_with_no_signals(resolver);
@@ -8871,7 +8905,7 @@ mod tests {
                 version_id,
                 ..test_options()
             });
-            resolver.contemporary_doc.fields.service.head.ty = ty;
+            resolver.doc_mut().fields.service.head.ty = ty;
 
             let err = resolver
                 .resolve()
@@ -9347,14 +9381,9 @@ mod tests {
     #[test]
     fn a_document_with_more_beacons_than_the_cap_fails_before_any_request() {
         let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        let head = resolver.contemporary_doc.fields.service.head.clone();
-        while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS + 1 {
-            resolver
-                .contemporary_doc
-                .fields
-                .service
-                .tail
-                .push(head.clone());
+        let head = resolver.doc().fields.service.head.clone();
+        while resolver.doc().fields.service.len() < MAX_BEACONS + 1 {
+            resolver.doc_mut().fields.service.tail.push(head.clone());
         }
 
         let result = resolver.resolve().map(|_| ());
@@ -9365,14 +9394,9 @@ mod tests {
     #[test]
     fn a_document_at_the_beacon_cap_is_scanned() {
         let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        let head = resolver.contemporary_doc.fields.service.head.clone();
-        while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS {
-            resolver
-                .contemporary_doc
-                .fields
-                .service
-                .tail
-                .push(head.clone());
+        let head = resolver.doc().fields.service.head.clone();
+        while resolver.doc().fields.service.len() < MAX_BEACONS {
+            resolver.doc_mut().fields.service.tail.push(head.clone());
         }
 
         match resolver.resolve() {
@@ -9501,7 +9525,7 @@ mod tests {
             ..test_options()
         };
         let mut resolver = Resolver::new(initial, options).expect("the options are valid");
-        resolver.contemporary_doc.fields.deactivated = true;
+        resolver.doc_mut().fields.deactivated = true;
 
         let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/deactivated-genesis");
         let result = result.expect("a deactivated genesis document resolves");
