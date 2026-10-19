@@ -1565,6 +1565,8 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::test_from_external_intermediate",
                 "document::tests::an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one",
+                "document::tests::a_genesis_number_is_resolved_in_its_rfc_8785_spelling",
+                "document::tests::a_genesis_with_numbers_resolves_alike_from_the_sidecar_and_from_content",
                 "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                 "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                 "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
