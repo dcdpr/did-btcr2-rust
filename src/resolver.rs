@@ -3357,7 +3357,7 @@ mod tests {
     /// `resolve/NN/` cases carry them; those are replayed, never captured.
     /// `SidecarData::from_json_value` always builds `update_lookup_table` and
     /// sets `genesis_document` from the wire `genesisDocument` field;
-    /// `resolve_external` bridges that into the initial document itself
+    /// `external_genesis` bridges that into the initial document itself
     /// (`document.rs`'s `resolve_external_bridges_genesis_document_from_serde_path`
     /// proves it, and `SidecarData::initial_document` is documented there as
     /// the legacy in-memory shortcut). The capture tool assembles options
