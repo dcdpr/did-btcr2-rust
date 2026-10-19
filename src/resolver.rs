@@ -501,6 +501,15 @@ impl Resolver {
     /// The update hashes `signals` announce that the lookup table lacks:
     /// the content round of this pass, distinct and sorted by their bytes so
     /// the round does not depend on the order the histories arrived in.
+    ///
+    /// Only Singleton signals are collected, and a pass never holds a signal
+    /// of a beacon this resolver refuses: `next_signals_requests` refuses a
+    /// document declaring a CAS or SMT beacon while it builds the request
+    /// round, before any history is fetched, and signals come only from the
+    /// addresses that round requested. A beacon an applied update adds is
+    /// refused at the next request build, after this pass's content round,
+    /// which the spec builds with every other tuple of the pass before any is
+    /// processed (did-btcr2/src/operations/resolve.md:156-163).
     fn missing_updates(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
         let mut missing: Vec<Sha256Hash> = signals
             .iter()
@@ -9167,10 +9176,21 @@ mod tests {
         fragment: &str,
         address: &str,
     ) -> json_patch::Patch {
+        chain_typed_beacon_addition_patch(did, "SingletonBeacon", fragment, address)
+    }
+
+    /// A patch that APPENDS a beacon of service type `ty` (its wire name,
+    /// e.g. `"SMTBeacon"`) with service id `{did}#{fragment}` at `address`.
+    fn chain_typed_beacon_addition_patch(
+        did: &crate::identifier::Did,
+        ty: &str,
+        fragment: &str,
+        address: &str,
+    ) -> json_patch::Patch {
         serde_json::from_value(serde_json::json!([
             {"op": "add", "path": "/service/-", "value": {
                 "id": format!("{}#{fragment}", did.encode()),
-                "type": "SingletonBeacon",
+                "type": ty,
                 "serviceEndpoint": format!("bitcoin:{address}"),
             }}
         ]))
@@ -12533,6 +12553,107 @@ mod tests {
             err.detail(),
             format!("update_hash={}", hex::encode(larger.as_bytes())),
             "the error names the update the history announces first"
+        );
+    }
+
+    /// A document declaring a Singleton and an SMT beacon fails at the
+    /// request build, before any history arrives, so a missing update the
+    /// history would announce never becomes a content round
+    /// (did-btcr2/src/operations/resolve.md:46).
+    #[test]
+    fn a_pass_never_asks_for_content_while_a_declared_beacon_is_unsupported() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            v2.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xd1,
+            &chain_first_beacon(&initial),
+        );
+        let mut resolver = resolver_without_updates(initial);
+        resolver.doc_mut().fields.service.tail[0].ty = BeaconType::SparseMerkleTree;
+
+        let (result, rounds) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let err = result.expect_err("a declared SMT beacon is refused");
+        assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
+        assert!(
+            err.detail()
+                .contains("sparse Merkle tree beacon resolution is not yet implemented"),
+            "{err:?}"
+        );
+    }
+
+    /// One pass holds U1, which the sidecar holds and which adds an SMT
+    /// beacon, and U2, which the sidecar lacks. Find Beacon Signals builds
+    /// every tuple of the pass, retrieving U2 included, before Process Next
+    /// Update applies any (did-btcr2/src/operations/resolve.md:43-49 and
+    /// :156-163). So the pass asks for U2 first; once U1 has added the SMT
+    /// beacon, the next request build refuses it. Left unanswered, U2 fails
+    /// the pass as `MISSING_UPDATE_DATA` before U1 applies.
+    #[test]
+    fn a_pass_asks_for_its_missing_update_before_an_smt_beacon_an_earlier_update_adds_is_refused() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let u1 = Document::from(initial.clone())
+            .construct_signed_update(
+                chain_typed_beacon_addition_patch(
+                    &did,
+                    "SMTBeacon",
+                    "smtBeacon",
+                    ROTATED_BEACON_ADDRESS,
+                ),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the update adding an SMT beacon constructs");
+        let mut after_u1 = initial.clone();
+        after_u1
+            .apply_update(&u1, &AnnouncingBlock::fixed())
+            .expect("the update adding an SMT beacon applies");
+        let u2 = Document::from(after_u1)
+            .construct_signed_update(
+                chain_benign_patch(&vm_id),
+                NonZeroU64::new(3).expect("3 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the second update constructs against the post-U1 document");
+        let (h_u1, h_u2) = (u1.json_document_hash(), u2.json_document_hash());
+        let beacon = chain_first_beacon(&initial);
+        let history = vec![
+            confirmed_signal_tx(h_u1, 100, 1_700_000_000, 0xd2, &beacon),
+            confirmed_signal_tx(h_u2, 110, 1_700_000_100, 0xd3, &beacon),
+        ];
+        let options = || ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![u1.clone()], None, None)),
+            ..test_options()
+        };
+
+        let resolver = Resolver::new(initial.clone(), options()).expect("the options are valid");
+        let (result, rounds) = drive_answering_content(
+            resolver,
+            history.clone(),
+            &HashMap::from([(h_u2, jcs_bytes(&u2))]),
+        );
+        assert_eq!(rounds, vec![vec![h_u2]], "the pass asks for U2 alone");
+        let err = result.expect_err("the SMT beacon U1 adds is refused at the next request build");
+        assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
+        assert!(
+            err.detail()
+                .contains("sparse Merkle tree beacon resolution is not yet implemented"),
+            "{err:?}"
+        );
+
+        let resolver = Resolver::new(initial, options()).expect("the options are valid");
+        let (result, rounds) = drive_answering_content(resolver, history, &HashMap::new());
+        assert_eq!(rounds, vec![vec![h_u2]], "the pass asks for U2 alone");
+        let err = result.expect_err("U2 is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h_u2.as_bytes()))
         );
     }
 
