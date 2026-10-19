@@ -1,8 +1,10 @@
 //! The four-operation facade `Client`.
 //!
 //! Composes the sans-I/O core with the injected [`BtcTransport`](crate::transport::BtcTransport)
-//! seam. `create` (no I/O), `resolve` (drives the resolver FSM through the
-//! transport), and `update`/`deactivate` (construct → fund → announce →
+//! seam and an optional [`ContentSource`](crate::content::ContentSource).
+//! `create` (no I/O), `resolve` (drives the resolver FSM through the
+//! transport, and fetches the content the sidecar lacks through the content
+//! source), and `update`/`deactivate` (construct → fund → announce →
 //! broadcast, split into a build half [`Client::build_update_tx`] and a broadcast
 //! half so a `--dry-run` / offline path can stop after build).
 
@@ -10,6 +12,7 @@ use std::collections::HashMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use did_btcr2::beacon::{BeaconType, ServiceId};
+use did_btcr2::cid::Cid;
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
 };
@@ -23,6 +26,7 @@ use esploda::esplora::Transaction;
 use json_patch::Patch;
 use secp256k1::SecretKey;
 
+use crate::content::{ContentSource, NoContentSource};
 use crate::error::{Error, TransportError};
 use crate::esplora;
 use crate::funding::{self, Fee};
@@ -40,13 +44,15 @@ pub const DEFAULT_REQUEST_BUDGET: NonZeroUsize = match NonZeroUsize::new(1000) {
 
 /// The `did:btcr2` client facade.
 ///
-/// Holds the Esplora base URL, an injected [`BtcTransport`] and the
-/// per-resolve request budget. The transport is a type parameter so a
-/// production [`UreqTransport`](crate::transport::UreqTransport) and an
-/// in-process fake share one code path.
-pub struct Client<T: BtcTransport> {
+/// Holds the Esplora base URL, an injected [`BtcTransport`], an optional
+/// [`ContentSource`] (none by default) and the per-resolve request budget. The
+/// transport is a type parameter so a production
+/// [`UreqTransport`](crate::transport::UreqTransport) and an in-process fake
+/// share one code path; the content source is one for the same reason.
+pub struct Client<T: BtcTransport, C: ContentSource = NoContentSource> {
     base_url: String,
     transport: T,
+    content_source: Option<C>,
     request_budget: NonZeroUsize,
 }
 
@@ -70,30 +76,9 @@ impl<T: BtcTransport> Client<T> {
         Self {
             base_url,
             transport,
+            content_source: None,
             request_budget: DEFAULT_REQUEST_BUDGET,
         }
-    }
-
-    /// Set the per-resolve request budget (default [`DEFAULT_REQUEST_BUDGET`]).
-    ///
-    /// It is operational policy: a resolve that needs more upstream requests
-    /// fails with `RESOURCE_LIMIT_EXCEEDED`; it never changes which document a
-    /// successful resolve returns. It bounds one resolve, not the total
-    /// traffic of many.
-    pub fn with_request_budget(mut self, budget: NonZeroUsize) -> Self {
-        self.request_budget = budget;
-        self
-    }
-
-    /// The per-resolve request budget.
-    pub fn request_budget(&self) -> NonZeroUsize {
-        self.request_budget
-    }
-
-    /// The Esplora base URL, checked by the core's rule. Every request the
-    /// client forms starts from this, so none is built from an unchecked base.
-    fn checked_base_url(&self) -> Result<String, Error> {
-        Ok(did_btcr2::resolver::esplora_base_url(&self.base_url)?)
     }
 
     /// Create a client by selecting the Esplora base URL from a network name,
@@ -146,6 +131,44 @@ impl<T: BtcTransport> Client<T> {
             None => Err(Error::NoDefaultEndpoint(name)),
         }
     }
+}
+
+impl<T: BtcTransport, C: ContentSource> Client<T, C> {
+    /// Set the per-resolve request budget (default [`DEFAULT_REQUEST_BUDGET`]).
+    ///
+    /// It is operational policy: a resolve that needs more upstream requests
+    /// fails with `RESOURCE_LIMIT_EXCEEDED`; it never changes which document a
+    /// successful resolve returns. It bounds one resolve, not the total
+    /// traffic of many.
+    pub fn with_request_budget(mut self, budget: NonZeroUsize) -> Self {
+        self.request_budget = budget;
+        self
+    }
+
+    /// Fetch the content the sidecar lacks (a genesis document, or a signed
+    /// update the resolver asks for by hash) from `source`, by its CID. A
+    /// fetch `source` answers with nothing is content that is not available;
+    /// a fetch that fails fails the resolve ([`Error::ContentSource`]).
+    /// Replaces any source set before.
+    pub fn with_content_source<D: ContentSource>(self, source: D) -> Client<T, D> {
+        Client {
+            base_url: self.base_url,
+            transport: self.transport,
+            content_source: Some(source),
+            request_budget: self.request_budget,
+        }
+    }
+
+    /// The per-resolve request budget.
+    pub fn request_budget(&self) -> NonZeroUsize {
+        self.request_budget
+    }
+
+    /// The Esplora base URL, checked by the core's rule. Every request the
+    /// client forms starts from this, so none is built from an unchecked base.
+    fn checked_base_url(&self) -> Result<String, Error> {
+        Ok(did_btcr2::resolver::esplora_base_url(&self.base_url)?)
+    }
 
     /// Create a key-based singleton DID document from a public key.
     ///
@@ -181,8 +204,8 @@ impl<T: BtcTransport> Client<T> {
     /// number, but this implementation's resolver would not resolve the DID.
     ///
     /// The resulting `x1` DID is NOT deterministically resolvable: resolving it
-    /// requires the genesis (intermediate) document to be supplied as sidecar
-    /// data (`resolve --sidecar <file>`).
+    /// requires the genesis (intermediate) document, as sidecar data
+    /// (`resolve --sidecar <file>`) or from the client's content source.
     pub fn create_external(
         &self,
         intermediate_document: IntermediateDocument,
@@ -267,11 +290,28 @@ impl<T: BtcTransport> Client<T> {
                     }
                     fsm = next_state.process_responses(responses);
                 }
-                ResolverState::ContentRequests(next_state, _hashes) => {
-                    // This client has no content source: every requested hash
-                    // is answered not available, and the core raises the spec
-                    // error for missing data.
-                    fsm = next_state.process_content(HashMap::new());
+                ResolverState::ContentRequests(next_state, hashes) => {
+                    // Each requested hash is fetched by its CID, in the round's
+                    // order (distinct and ascending by bytes), so the fetches
+                    // are deterministic. Each fetch spends one request from the
+                    // budget first, whatever it returns, and the fetch that
+                    // would exceed the budget is not made, so where the budget
+                    // runs out is deterministic too. Content the source does
+                    // not hold is left out of the answer, which the core reads
+                    // as not available, and the core judges every answered
+                    // byte. A client without a source answers every hash not
+                    // available, makes no request and spends nothing.
+                    let mut answers = HashMap::new();
+                    if let Some(source) = &self.content_source {
+                        for hash in hashes {
+                            budget.spend()?;
+                            let cid = Cid::from(hash);
+                            if let Some(bytes) = source.fetch(&cid).map_err(Error::ContentSource)? {
+                                answers.insert(hash, bytes);
+                            }
+                        }
+                    }
+                    fsm = next_state.process_content(answers);
                 }
                 ResolverState::BlockRequests(next_state, requests) => {
                     // The body's `id` must be the block that was requested. A
@@ -626,7 +666,10 @@ mod tests {
     use secp256k1::{Secp256k1, SecretKey};
 
     use super::*;
+    use crate::content::ContentSource;
     use crate::transport::BtcTransport;
+    use did_btcr2::cid::Cid;
+    use did_btcr2::identifier::Sha256Hash;
 
     /// A transport that panics on any call, for tests that a refusal comes
     /// before any request: if the code under test issues one, the test fails.
@@ -639,6 +682,89 @@ mod tests {
         ) -> Result<http::Response<Vec<u8>>, TransportError> {
             panic!("no request may be issued: {}", req.uri());
         }
+    }
+
+    /// An in-process content store keyed by CID: records every CID fetched,
+    /// in order, before answering, and answers nothing for a CID it does not
+    /// hold.
+    struct FakeCas {
+        store: HashMap<Cid, Vec<u8>>,
+        fetched: RefCell<Vec<Cid>>,
+    }
+
+    impl FakeCas {
+        fn new(entries: impl IntoIterator<Item = (Cid, Vec<u8>)>) -> Self {
+            Self {
+                store: entries.into_iter().collect(),
+                fetched: RefCell::new(Vec::new()),
+            }
+        }
+
+        /// Every CID fetched, in order.
+        fn fetched(&self) -> Vec<Cid> {
+            self.fetched.borrow().clone()
+        }
+    }
+
+    impl ContentSource for FakeCas {
+        fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, TransportError> {
+            self.fetched.borrow_mut().push(*cid);
+            Ok(self.store.get(cid).cloned())
+        }
+    }
+
+    /// A content store that is down: every fetch fails.
+    struct FailingCas;
+
+    impl ContentSource for FailingCas {
+        fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, TransportError> {
+            Err(TransportError::Io(std::io::Error::other(
+                "the content store is unreachable",
+            )))
+        }
+    }
+
+    /// The CIDs a client's content store was asked for, in order.
+    fn fetched<T: BtcTransport>(client: &Client<T, FakeCas>) -> Vec<Cid> {
+        client
+            .content_source
+            .as_ref()
+            .expect("the client has a content store")
+            .fetched()
+    }
+
+    /// The raw SHA-256 of `bytes`.
+    fn sha256_of(bytes: &[u8]) -> Sha256Hash {
+        use esploda::bitcoin::hashes::{Hash as _, sha256};
+        Sha256Hash::from(sha256::Hash::hash(bytes).to_byte_array())
+    }
+
+    /// The genesis hash an external (`x1`) DID encodes.
+    fn genesis_bytes_of(did: &Did) -> Sha256Hash {
+        match did.components().id_type() {
+            IdType::External(hash) => hash,
+            other => panic!("expected an external DID, got {other:?}"),
+        }
+    }
+
+    /// An x1 regtest DID over `genesis`, the CID its genesis document is
+    /// stored under, and the bytes stored there: the genesis document's JCS
+    /// bytes, which hash to the DID's genesis hash.
+    fn x1_genesis_from_cas(genesis: &serde_json::Value) -> (Did, Cid, Vec<u8>) {
+        let client = Client::new("http://unused".to_string(), Untouchable);
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, _doc) = client
+            .create_external(intermediate, Network::Regtest)
+            .expect("create_external succeeds");
+        let genesis_bytes = genesis_bytes_of(&did);
+        let bytes = serde_json::to_vec(genesis).expect("the genesis document serializes");
+        assert_eq!(
+            sha256_of(&bytes),
+            genesis_bytes,
+            "the stored bytes are the genesis document's JCS bytes"
+        );
+        (did, Cid::from(genesis_bytes), bytes)
     }
 
     /// An in-process fake transport. Routes by request path + method and records
@@ -1214,6 +1340,61 @@ mod tests {
             "genesis resolves to version 1",
         );
         assert!(!result.document_metadata.deactivated);
+    }
+
+    /// An x1 DID whose sidecar has no genesis document resolves from the
+    /// content source: the client asks for the genesis document by the CID of
+    /// the DID's genesis hash (resolve.md:84; update-data-distribution.md:43-57),
+    /// once, and the beacon it declares is scanned after it.
+    #[test]
+    fn resolve_fetches_an_x1_genesis_document_from_the_content_source() {
+        let (did, cid, bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(cid, bytes)]));
+
+        let result = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect("the genesis document comes from the content source");
+
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        assert_eq!(
+            result.document.as_ref()["id"].as_str(),
+            Some(did.encode()),
+            "the resolved document is bound to the DID"
+        );
+        assert_eq!(fetched(&client), vec![Cid::from(genesis_bytes_of(&did))]);
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec![
+                "/blocks/tip/height".to_string(),
+                "/address/mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF/txs".to_string(),
+            ]
+        );
+    }
+
+    /// A content source that fails fails the resolve as the client's own
+    /// error, with no specification code: an outage is not evidence that the
+    /// genesis document does not exist (update-data-distribution.md:43-57), so
+    /// it is not `NOT_FOUND`, and no beacon is scanned after it (resolve.md:84).
+    #[test]
+    fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {
+        let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FailingCas);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the content store is down");
+
+        assert!(
+            matches!(err, Error::ContentSource(TransportError::Io(_))),
+            "{err:?}"
+        );
+        assert_eq!(err.spec_code(), None);
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
     }
 
     /// A key-based DID anchored to `network`, built from its components and
@@ -2090,6 +2271,30 @@ mod tests {
         let paths = client.transport.seen_paths();
         assert_eq!(paths.len(), 1, "{paths:?}");
         assert!(paths[0].ends_with("/blocks/tip/height"), "{paths:?}");
+    }
+
+    /// A content fetch spends from the request budget before it is made: with
+    /// a budget of one and no pinned tip, the tip fetch spends the only
+    /// request, so the genesis fetch is refused without being made and the
+    /// resolve fails `RESOURCE_LIMIT_EXCEEDED` naming the budget.
+    #[test]
+    fn a_content_fetch_past_the_request_budget_is_not_made() {
+        let (did, cid, bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(cid, bytes)]))
+            .with_request_budget(NonZeroUsize::MIN);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("a budget of one covers only the tip");
+
+        let detail = resource_limit_detail(err);
+        assert!(detail.contains("request budget"), "{detail}");
+        assert!(fetched(&client).is_empty(), "{:?}", fetched(&client));
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
     }
 
     /// The budget is an exact bound, not an approximate one: a resolve that
