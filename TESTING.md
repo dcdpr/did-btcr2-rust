@@ -61,7 +61,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 795 lib + 35 conformance + 32 doctests |
+| `did-btcr2` | 796 lib + 35 conformance + 32 doctests |
 | `did-btcr2-client` | 127 + 1 e2e |
 | `did-btcr2-cli` | 97 + 2 broken-pipe + 2 version-and-help |
 | `chain-capture` | 324 |
