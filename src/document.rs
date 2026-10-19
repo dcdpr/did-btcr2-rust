@@ -766,15 +766,13 @@ pub struct ResolutionOptions {
     /// Chain tip height, the basis for every confirmation count: the
     /// `minConf` gate on each beacon signal (`tip - height + 1` against
     /// [`ResolutionOptions::min_conf`]) and `DocumentMetadata.confirmations`.
-    /// `None` means the caller did not supply the tip: a walk that meets no
-    /// confirmed signal still resolves (with `confirmations: None`, fail-closed
-    /// rather than misleadingly `0`), but the first confirmed signal is an
-    /// `INTERNAL_ERROR` whose driver error is
-    /// [`DriverError::MissingChainTip`](crate::resolver::DriverError::MissingChainTip),
-    /// because its confirmations cannot be counted.
+    /// Required by [`Document::resolve`]: a resolution without it is refused
+    /// as `INVALID_OPTIONS` before any request, so `confirmations` is present
+    /// on every resolution (did-btcr2/src/operations/resolve.md:57).
     ///
-    /// Sans-I/O: the resolver does NOT fetch the tip. The
-    /// did-btcr2-client crate owns the `/blocks/tip/height` call.
+    /// Sans-I/O: the resolver does not fetch the tip. `None` is for a driver
+    /// that fetches it first: the did-btcr2-client crate's `Client::resolve`
+    /// asks Esplora's `/blocks/tip/height` when it is `None`.
     pub chain_tip_height: Option<u32>,
 
     /// `resolutionOptions.minConf`: the confirmations a beacon signal's
@@ -890,9 +888,9 @@ pub struct ResolutionMetadata {
 /// - `version_id`: REQUIRED per resolve.md:55-56 and
 ///   data-structures.md:402. Always emitted.
 /// - `confirmations`: REQUIRED per resolve.md:57 and
-///   data-structures.md:399. `0` when the tip is known and no update was
-///   applied (the spec's starting value); `None` only when the caller did
-///   not supply `chain_tip_height` (fail-closed).
+///   data-structures.md:399. `0` when no update was applied (the spec's
+///   starting value). Present on every resolution: the resolver refuses to
+///   start without a chain tip.
 /// - `deactivated`: REQUIRED per both sources.
 /// - `updated`: OPTIONAL per data-structures.md; ABSENT in resolve.md.
 ///   Always emitted as a UNION.
@@ -929,8 +927,8 @@ pub struct DocumentMetadata {
     pub version_id: std::num::NonZeroU64,
 
     /// Confirmations of the block holding the most recently applied unique
-    /// update; `0` when none was applied. `None` (omitted on the wire) only
-    /// when the caller did not supply `ResolutionOptions::chain_tip_height`.
+    /// update; `0` when none was applied. Present on every resolution: the
+    /// resolver refuses to start without a chain tip.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub confirmations: Option<u32>,
 
