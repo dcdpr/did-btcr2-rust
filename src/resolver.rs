@@ -1623,8 +1623,9 @@ pub enum ResolverState {
     /// from a requested hash to the raw bytes retrieved for it, for instance
     /// from a content-addressed store (update-data-distribution.md:43-56). A
     /// requested hash left out of the map is not available, and the resolver
-    /// raises the spec error for missing data (`MISSING_UPDATE_DATA`). A
-    /// driver with no content source answers with an empty map.
+    /// raises the spec error for missing data: `MISSING_UPDATE_DATA` for an
+    /// update, `NOT_FOUND` for the genesis document. A driver with no content
+    /// source answers with an empty map.
     ///
     /// Every answered byte is checked before use: content whose SHA-256 is
     /// not the requested hash is not used, the same as not available
