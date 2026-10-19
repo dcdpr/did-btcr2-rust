@@ -3583,7 +3583,7 @@ mod tests {
                     // where every set states 0, any count. So the resolver's
                     // own count must also be the derived one.
                     replayed_confirmations(
-                        Some(result.document_metadata.confirmations),
+                        result.document_metadata.confirmations,
                         *confirmations,
                         vector.signals.as_ref(),
                         result.document_metadata.version_id.get(),
@@ -3940,7 +3940,13 @@ mod tests {
                     fixture.as_ref(),
                     ERROR_CODE_DIVERGENCES,
                     &mut causes,
-                );
+                )
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} {case_dir}: a positive outcome reports its confirmations",
+                        vector.id
+                    )
+                });
                 confirmations_exact(resolved, *confirmations)
                     .unwrap_or_else(|e| panic!("{} {case_dir}: {e}", vector.id));
                 checked.push((case_dir, *confirmations));
