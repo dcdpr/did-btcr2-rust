@@ -12657,6 +12657,157 @@ mod tests {
         );
     }
 
+    /// An x1 genesis document the chain key can update: one Multikey
+    /// verification method, `did:btcr2:_#key-0`, holding the public key of
+    /// [`chain_secret_key`], and one Singleton beacon.
+    fn x1_genesis_signed_by_the_chain_key() -> serde_json::Value {
+        use crate::key::PublicKeyExt as _;
+        use secp256k1::Secp256k1;
+
+        let public_key = chain_secret_key().as_inner().public_key(&Secp256k1::new());
+        serde_json::json!({
+            "id": "did:btcr2:_",
+            "@context": [
+                "https://www.w3.org/ns/did/v1.1",
+                "https://btcr2.dev/context/v1"
+            ],
+            "verificationMethod": [{
+                "id": "did:btcr2:_#key-0",
+                "type": "Multikey",
+                "controller": "did:btcr2:_",
+                "publicKeyMultibase": public_key.to_multikey()
+            }],
+            "authentication": ["did:btcr2:_#key-0"],
+            "assertionMethod": ["did:btcr2:_#key-0"],
+            "capabilityInvocation": ["did:btcr2:_#key-0"],
+            "capabilityDelegation": ["did:btcr2:_#key-0"],
+            "service": [{
+                "id": "did:btcr2:_#service-0",
+                "serviceEndpoint": format!("bitcoin:{X1_GENESIS_BEACON_ADDRESS}"),
+                "type": "SingletonBeacon"
+            }]
+        })
+    }
+
+    /// The beacon address of [`x1_genesis_signed_by_the_chain_key`].
+    const X1_GENESIS_BEACON_ADDRESS: &str = "mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF";
+
+    /// The genesis document of [`x1_genesis_signed_by_the_chain_key`], its
+    /// DID on regtest, its JCS bytes and their hash (`genesis_bytes`), and a
+    /// v2 update signed by its `#key-0` together with a history announcing
+    /// that update from its beacon.
+    fn x1_genesis_and_one_update() -> (
+        crate::identifier::Did,
+        Vec<u8>,
+        Sha256Hash,
+        Update,
+        Transaction,
+    ) {
+        use crate::document::IntermediateDocument;
+        use crate::identifier::Network;
+
+        let genesis = x1_genesis_signed_by_the_chain_key();
+        let (did, initial) = InitialDocument::from_external_intermediate(
+            IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+                .expect("the genesis document is an intermediate document"),
+            None,
+            Some(Network::Regtest),
+        )
+        .expect("the genesis document becomes an initial document");
+        let genesis_jcs = crate::jcs::canonicalize(&genesis)
+            .expect("the genesis document canonicalizes")
+            .into_bytes();
+        let genesis_bytes = crate::jcs::hash(&genesis).expect("the genesis document hashes");
+        let vm_id = format!("{}#key-0", did.encode());
+        let update = Document::from(initial)
+            .construct_signed_update(
+                chain_benign_patch(&vm_id),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the update constructs against the initial document");
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xd4,
+            X1_GENESIS_BEACON_ADDRESS,
+        );
+        (did, genesis_jcs, genesis_bytes, update, tx)
+    }
+
+    /// The genesis document and an update the sidecar lacks are each asked
+    /// for in their own content round, in that order, and the answers of the
+    /// first round stay in force through the second
+    /// (did-btcr2/src/operations/resolve.md:84 and :160-161).
+    #[test]
+    fn a_genesis_round_then_an_update_round_resolve_in_one_resolution() {
+        let (did, genesis_jcs, genesis_bytes, update, tx) = x1_genesis_and_one_update();
+        let h_u = update.json_document_hash();
+        assert_eq!(
+            sha256_of(&genesis_jcs),
+            genesis_bytes,
+            "the content store keys the genesis JCS bytes by the DID's genesis_bytes"
+        );
+        let content = HashMap::from([(genesis_bytes, genesis_jcs), (h_u, jcs_bytes(&update))]);
+
+        let resolver = Document::resolve(&did, test_options()).expect("the options are valid");
+        let (result, rounds) = drive_answering_content(resolver, vec![tx], &content);
+        assert_eq!(
+            rounds,
+            vec![vec![genesis_bytes], vec![h_u]],
+            "the genesis round, then the update round"
+        );
+        let result = result.expect("the genesis document and the update both apply");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(result.document.as_ref()["id"], did.encode());
+    }
+
+    /// The genesis hash was requested in the first round only, so answering
+    /// it again in the update round is a driver error, not a second genesis.
+    #[test]
+    fn content_for_the_genesis_hash_in_the_update_round_is_unrequested() {
+        let (did, genesis_jcs, genesis_bytes, update, tx) = x1_genesis_and_one_update();
+        let h_u = update.json_document_hash();
+
+        let resolver = Document::resolve(&did, test_options()).expect("the options are valid");
+        let Ok(ResolverState::ContentRequests(next, hashes)) = resolver.resolve() else {
+            panic!("expected the genesis content round");
+        };
+        assert_eq!(hashes, vec![genesis_bytes]);
+        let Ok(ResolverState::Requests(next, requests)) = next
+            .process_content(HashMap::from([(genesis_bytes, genesis_jcs.clone())]))
+            .resolve()
+        else {
+            panic!("expected the beacon request round after the genesis document");
+        };
+        let histories = history_under_first_request(&requests, vec![tx]);
+        let Ok(ResolverState::ContentRequests(next, hashes)) =
+            next.process_responses(histories).resolve()
+        else {
+            panic!("expected the update content round");
+        };
+        assert_eq!(hashes, vec![h_u]);
+
+        let err = next
+            .process_content(HashMap::from([(genesis_bytes, genesis_jcs)]))
+            .resolve()
+            .expect_err("the genesis hash is not requested in the update round");
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        let driver = match err.driver_error() {
+            Some(driver @ DriverError::UnrequestedContent { hash }) => {
+                assert_eq!(*hash, genesis_bytes, "the genesis hash is reported");
+                driver
+            }
+            other => panic!("expected UnrequestedContent, got {other:?} from {err:?}"),
+        };
+        assert_eq!(
+            err.problem_details()["detail"],
+            format!("the driver did not follow the resolver's request protocol: {driver}"),
+        );
+    }
+
     /// The JCS bytes of `update`: what a content store holds under its
     /// `update_hash`.
     fn jcs_bytes(update: &Update) -> Vec<u8> {
