@@ -67,10 +67,10 @@ them:
 `cc96c580` adds two more:
 
 - did-btcr2#387: the Genesis Document is serialized with JCS and every `did:btcr2:_` in that
-  text is replaced (resolve.md:98). The crate replaces in its own serialization, which writes
-  the placeholder as JCS does (Covered below), and a genesis document the sidecar lacks is asked
-  of the caller by hash; no driver in this workspace has a content source yet, so it is
-  `NOT_FOUND` (resolve.md:84, :86).
+  text is replaced (resolve.md:98). The crate replaces in that JCS text (Covered below). A
+  genesis document the sidecar lacks is asked of the caller by hash; the client fetches it from
+  a content source when it has one, and the CLI, the HTTP binding and chain-capture give it
+  none, so for them it is `NOT_FOUND` (resolve.md:84, :86).
 - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has
   non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values
   (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit
@@ -155,7 +155,7 @@ them:
 | `resolve.md:render-initial-did-document-bitcoin-uri` | MUST | Covered | `document::tests::beacons_accessor` | — |
 | `resolve.md:parse-rendered-template-conformant-doc` | MUST | Covered | `document::tests::deterministically_generate` | — |
 | `resolve.md:signal-confirmed-min-conf` | MUST NOT | Covered | `resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies`, `resolver::tests::min_conf_one_applies_a_one_confirmation_signal`, `resolver::tests::unconfirmed_needed_signal_is_skipped`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`, `resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one`, `resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one` | — |
-| `resolve.md:update-hash-compared-to-signal` | MUST | Partial | `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data`, `resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash`; missing: INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for content its caller supplies, but no driver retrieves from CAS yet, so the arm is not exercised end to end | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` |
+| `resolve.md:update-hash-compared-to-signal` | MUST | Partial | `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data`, `resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash`; missing: INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for content its caller supplies and the client reaches it through an in-process content store, but no CAS test vector drives it yet | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` |
 | `resolve.md:late-publishing-raised` | MUST | Covered | `resolver::tests::version_time_after_a_skipped_version_is_late_publishing`, `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation` | rejects `https://btcr2.dev/context/v1#LATE_PUBLISHING`, asserted by `resolver::tests::version_time_after_a_skipped_version_is_late_publishing`, `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation` |
 | `resolve.md:capability-invocation-entry-identifies-proof-vm` | MUST | Covered | `document::tests::apply_update_accepts_embedded_capability_invocation`, `document::tests::apply_update_rejects_vm_not_in_capability_invocation`, `document::tests::apply_update_rejects_embedded_object_with_foreign_id` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_vm_not_in_capability_invocation`, `document::tests::apply_update_rejects_embedded_object_with_foreign_id` |
 | `update.md:apply-patch-invalid-did-update-on-failure` | MUST | Covered | `document::tests::construct_signed_update_rejects_failing_patch`, `document::tests::update_rejects_id_change`, `document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::construct_signed_update_rejects_failing_patch`, `document::tests::update_rejects_id_change`, `document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method` |
@@ -187,7 +187,7 @@ this matrix does not overstate conformance:
 - `beacons.md:resolvers-support-beacon-types` (MUST) — Partial: missing CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document with either service type; their resolution is deferred to the future CAS/SMT milestone
 - `data-structures.md:did-doc-required-properties` (MUST) — Partial: missing `@context` membership: the parse requires `@context` but does not check that it holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet implemented, tracked for a later release
 - `data-structures.md:data-integrity-config-properties` (MUST) — Partial: missing `invocationTarget`, the DID: `construct_signed_update` writes the other seven members and not this one (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
-- `resolve.md:update-hash-compared-to-signal` (MUST) — Partial: missing INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for content its caller supplies, but no driver retrieves from CAS yet, so the arm is not exercised end to end
+- `resolve.md:update-hash-compared-to-signal` (MUST) — Partial: missing INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for content its caller supplies and the client reaches it through an in-process content store, but no CAS test vector drives it yet
 - `update.md:data-integrity-config-conformant` (MUST) — Partial: missing `invocationTarget`, the DID (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
 
 The justified non-gaps are:
