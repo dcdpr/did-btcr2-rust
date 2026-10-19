@@ -1362,6 +1362,7 @@ mod tests {
     #[test]
     fn error_messages_follow_the_rust_convention() {
         use crate::beacon::AnnounceError;
+        use crate::cid::CidError;
         use crate::json::MemberNameError;
         use crate::json_tools::{ExpectedType, JsonError};
         use crate::limits::LimitBreach;
@@ -1507,6 +1508,13 @@ mod tests {
             LimitBreach::Size { limit: 1 },
             LimitBreach::Depth { limit: 1 },
         ];
+        let cid = [
+            CidError::Length { found: 35 },
+            CidError::Version { found: 0 },
+            CidError::Codec { found: 0x70 },
+            CidError::Multihash { found: 0x13 },
+            CidError::DigestLength { found: 0x40 },
+        ];
         let esplora_url: Vec<EsploraUrlError> = [
             "http://h/a b",
             "/api",
@@ -1540,6 +1548,7 @@ mod tests {
             .chain(driver.iter().map(ToString::to_string))
             .chain(member_name.iter().map(ToString::to_string))
             .chain(limits.iter().map(ToString::to_string))
+            .chain(cid.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
             .chain(std::iter::once(uri_error.to_string()))
             .collect();
