@@ -5407,7 +5407,7 @@ mod tests {
     /// `ResolutionResult::new` keeps the document and metadata it is given
     /// and starts from default resolution metadata.
     #[test]
-    fn resolution_constructors_start_from_the_unset_values() {
+    fn resolution_constructors_keep_what_they_are_given() {
         use std::num::NonZeroU64;
         let metadata = DocumentMetadata::new(NonZeroU64::MIN, 0);
         assert_eq!(metadata.version_id, NonZeroU64::MIN);

@@ -1257,37 +1257,29 @@ pub(crate) fn signals_match(
 /// failure and above is not. `recorded` absent asserts nothing here: the
 /// older layout states no number on some sets, and the driver checks those by
 /// provenance instead.
-pub(crate) fn confirmations_at_least(
-    resolved: Option<u32>,
-    recorded: Option<u64>,
-) -> Result<(), String> {
+pub(crate) fn confirmations_at_least(resolved: u32, recorded: Option<u64>) -> Result<(), String> {
     let Some(recorded) = recorded else {
         return Ok(());
     };
-    match resolved {
-        Some(resolved) if u64::from(resolved) >= recorded => Ok(()),
-        Some(resolved) => Err(format!(
+    if u64::from(resolved) >= recorded {
+        Ok(())
+    } else {
+        Err(format!(
             "resolved confirmations {resolved} is below the recorded {recorded}"
-        )),
-        None => Err(format!(
-            "resolved confirmations is absent; the output records {recorded}"
-        )),
+        ))
     }
 }
 
 /// A resolved `confirmations` equals the recorded one: the stricter check for a
 /// set whose replay tip is pinned to the recorded tip, where the value is fixed
-/// and an over-report is as wrong as an under-report.
-pub(crate) fn confirmations_exact(
-    resolved: Option<u32>,
-    recorded: Option<u64>,
-) -> Result<(), String> {
-    if resolved.map(u64::from) == recorded {
+/// and an over-report is as wrong as an under-report. An output that records no
+/// count matches no resolution, which always reports one.
+pub(crate) fn confirmations_exact(resolved: u32, recorded: Option<u64>) -> Result<(), String> {
+    if Some(u64::from(resolved)) == recorded {
         Ok(())
     } else {
         Err(format!(
-            "resolved confirmations {} must equal the recorded {}",
-            resolved.map_or("absent".to_string(), |r| r.to_string()),
+            "resolved confirmations {resolved} must equal the recorded {}",
             recorded.map_or("absent".to_string(), |r| r.to_string()),
         ))
     }
@@ -1360,7 +1352,7 @@ pub(crate) fn derived_confirmations(
 /// count at genesis — is refused as a set inconsistent with its own record,
 /// so it does not read as a resolver reporting too few.
 pub(crate) fn replayed_confirmations(
-    resolved: Option<u32>,
+    resolved: u32,
     stated: Option<u64>,
     signals: Option<&Signals>,
     version_id: u64,
@@ -8016,13 +8008,13 @@ fn discovery_rejects_a_number_encoded_version_id_by_path() {
 
 #[test]
 fn confirmations_at_least_accepts_equal_and_above() {
-    assert_eq!(confirmations_at_least(Some(7), Some(7)), Ok(()));
-    assert_eq!(confirmations_at_least(Some(8), Some(7)), Ok(()));
+    assert_eq!(confirmations_at_least(7, Some(7)), Ok(()));
+    assert_eq!(confirmations_at_least(8, Some(7)), Ok(()));
 }
 
 #[test]
 fn confirmations_at_least_rejects_below_naming_both_values() {
-    let err = confirmations_at_least(Some(6), Some(7)).expect_err("6 is below the recorded 7");
+    let err = confirmations_at_least(6, Some(7)).expect_err("6 is below the recorded 7");
     assert!(
         err.contains("confirmations") && err.contains('6') && err.contains('7'),
         "the message names both values: {err}"
@@ -8030,18 +8022,9 @@ fn confirmations_at_least_rejects_below_naming_both_values() {
 }
 
 #[test]
-fn confirmations_at_least_rejects_an_absent_resolved_value() {
-    let err = confirmations_at_least(None, Some(7)).expect_err("absent is not at least 7");
-    assert!(
-        err.contains('7'),
-        "the message names the recorded value: {err}"
-    );
-}
-
-#[test]
 fn confirmations_at_least_asserts_nothing_without_a_recorded_value() {
-    assert_eq!(confirmations_at_least(None, None), Ok(()));
-    assert_eq!(confirmations_at_least(Some(3), None), Ok(()));
+    assert_eq!(confirmations_at_least(0, None), Ok(()));
+    assert_eq!(confirmations_at_least(3, None), Ok(()));
 }
 
 /// A version's count starts at the block announcing the update that produced
@@ -8088,8 +8071,8 @@ fn replayed_confirmations_refuse_a_nonzero_count_at_genesis() {
         entries: vec![parsed_entry(1, false, &"a1".repeat(32), 300)],
     };
     for record in [Some(&signals), None] {
-        assert_eq!(replayed_confirmations(Some(0), Some(0), record, 1), Ok(()));
-        let err = replayed_confirmations(Some(21), Some(0), record, 1)
+        assert_eq!(replayed_confirmations(0, Some(0), record, 1), Ok(()));
+        let err = replayed_confirmations(21, Some(0), record, 1)
             .expect_err("a genesis resolve applied no update, so it counts 0");
         assert!(
             err.contains("21") && err.contains("applies no update"),
@@ -8108,15 +8091,15 @@ fn replayed_confirmations_past_genesis_require_the_derived_count() {
         entries: vec![parsed_entry(1, false, &"a1".repeat(32), 300)],
     };
     assert_eq!(
-        replayed_confirmations(Some(21), Some(20), Some(&signals), 2),
+        replayed_confirmations(21, Some(20), Some(&signals), 2),
         Ok(())
     );
-    let above = replayed_confirmations(Some(25), Some(20), Some(&signals), 2)
+    let above = replayed_confirmations(25, Some(20), Some(&signals), 2)
         .expect_err("25 is not the derived 21");
     assert!(above.contains("recordedTip 320"), "got: {above}");
-    assert!(replayed_confirmations(Some(19), Some(20), Some(&signals), 2).is_err());
-    assert_eq!(replayed_confirmations(Some(25), Some(20), None, 2), Ok(()));
-    assert!(replayed_confirmations(Some(19), Some(20), None, 2).is_err());
+    assert!(replayed_confirmations(19, Some(20), Some(&signals), 2).is_err());
+    assert_eq!(replayed_confirmations(25, Some(20), None, 2), Ok(()));
+    assert!(replayed_confirmations(19, Some(20), None, 2).is_err());
 }
 
 /// A set that states more than its record gives is refused as a set defect,
@@ -8128,7 +8111,7 @@ fn replayed_confirmations_refuse_a_stated_count_above_the_derived_one() {
         recorded_tip: 320,
         entries: vec![parsed_entry(1, false, &"a1".repeat(32), 300)],
     };
-    for resolved in [Some(21), Some(20), None] {
+    for resolved in [21, 20, 0] {
         let err = replayed_confirmations(resolved, Some(22), Some(&signals), 2)
             .expect_err("the set states 22 but its record gives 21");
         assert!(
@@ -8150,7 +8133,7 @@ fn replayed_confirmations_refuse_a_nonzero_stated_count_at_genesis() {
         entries: vec![parsed_entry(1, false, &"a1".repeat(32), 300)],
     };
     for record in [Some(&signals), None] {
-        for resolved in [Some(0), Some(2)] {
+        for resolved in [0, 2] {
             let err = replayed_confirmations(resolved, Some(3), record, 1)
                 .expect_err("a genesis set may not state more than 0");
             assert!(
@@ -8166,14 +8149,14 @@ fn replayed_confirmations_refuse_a_nonzero_stated_count_at_genesis() {
 
 #[test]
 fn exact_confirmations_reject_above_and_below() {
-    assert_eq!(confirmations_exact(Some(6), Some(6)), Ok(()));
-    let above = confirmations_exact(Some(6), Some(5)).expect_err("6 is not 5");
+    assert_eq!(confirmations_exact(6, Some(6)), Ok(()));
+    let above = confirmations_exact(6, Some(5)).expect_err("6 is not 5");
     assert!(
         above.contains("confirmations") && above.contains('6') && above.contains('5'),
         "{above}"
     );
-    assert!(confirmations_exact(Some(4), Some(5)).is_err());
-    assert!(confirmations_exact(None, Some(0)).is_err());
+    assert!(confirmations_exact(4, Some(5)).is_err());
+    assert!(confirmations_exact(0, None).is_err());
 }
 
 /// A positive outcome with the given numeric and recorded `versionId`.
