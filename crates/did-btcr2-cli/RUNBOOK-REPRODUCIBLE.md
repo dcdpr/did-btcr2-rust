@@ -145,11 +145,11 @@ cargo run -p did-btcr2-cli -- resolve --sidecar ./sidecar.json <the-x1-did>
 `--intermediate-document` is mutually exclusive with `--generate` and every key
 source (`--key-file`/`--key-stdin`/`DIDBTCR2_KEY`); combining them is an error and
 no key is read. With no sidecar at all, resolving an `x1` DID errors: the
-resolver asks the client for the genesis document by hash, the client has no
-content source and answers it not available, and the resolver raises
-`NOT_FOUND` (problem-details type `https://www.w3.org/ns/did#NOT_FOUND`) with
-the detail `genesis_bytes=<hex>: the Genesis Document is in neither the sidecar
-nor the content the caller supplied`.
+resolver asks the client for the genesis document by hash, the CLI gives the
+client no content source, so it answers it not available, and the resolver
+raises `NOT_FOUND` (problem-details type `https://www.w3.org/ns/did#NOT_FOUND`)
+with the detail `genesis_bytes=<hex>: the Genesis Document is in neither the
+sidecar nor the content the caller supplied`.
 
 #### `x1` on `regtest` — create → resolve round-trip against a local esplora
 
