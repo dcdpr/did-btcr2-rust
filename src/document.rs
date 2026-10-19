@@ -5444,6 +5444,12 @@ mod tests {
                         .resolve()
                         .expect("empty-signal step resolves");
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next
+                        .process_content(HashMap::new())
+                        .resolve()
+                        .expect("the sidecar holds every update this test announces");
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
                 }
@@ -5601,6 +5607,12 @@ mod tests {
                         .resolve()
                         .expect("empty-signal step resolves without a false late-publishing");
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next
+                        .process_content(HashMap::new())
+                        .resolve()
+                        .expect("the sidecar holds every update this test announces");
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
                 }
@@ -5732,6 +5744,12 @@ mod tests {
                         .process_responses(HashMap::new())
                         .resolve()
                         .expect("empty-signal step resolves");
+                }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next
+                        .process_content(HashMap::new())
+                        .resolve()
+                        .expect("the sidecar holds every update this test announces");
                 }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
