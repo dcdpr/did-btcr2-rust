@@ -3,8 +3,8 @@
 //! Each helper builds a typed `http::Request<Vec<u8>>`, runs it through the
 //! injected [`BtcTransport`], inspects the status, and parses the body: the
 //! chain-tip height, a beacon address's paged history, and a block's
-//! `mediantime`. [`RequestBudget`] counts the transport calls one resolve
-//! makes.
+//! `mediantime`. [`RequestBudget`] counts the upstream calls one resolve
+//! makes (transport calls and content fetches).
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -26,10 +26,11 @@ use crate::transport::BtcTransport;
 pub const ESPLORA_PAGE_SIZE: usize = 25;
 
 /// Upstream requests one resolve may still make. Spent before each transport
-/// call; the call that would exceed the limit is not made. One counted call
-/// is one `BtcTransport::execute`; the production transport follows HTTP
-/// redirects inside it (up to ten), so one counted call can be several HTTP
-/// requests to the configured endpoint.
+/// call and each content fetch; the call that would exceed the limit is not
+/// made. One counted call is one `BtcTransport::execute` or one
+/// `ContentSource::fetch`; the production transport follows HTTP redirects
+/// inside it (up to ten), so one counted call can be several HTTP requests to
+/// the configured endpoint.
 pub struct RequestBudget {
     limit: usize,
     used: usize,

@@ -35,8 +35,8 @@ use crate::transport::BtcTransport;
 use crate::url::{network_base_url, network_from_name, network_name, resolve_base_url};
 
 /// Upstream requests one [`Client::resolve`] may make by default: the
-/// chain-tip fetch, every address-history page and every block request each
-/// count one. A typical resolve makes a handful.
+/// chain-tip fetch, every address-history page, every block request and
+/// every content fetch each count one. A typical resolve makes a handful.
 pub const DEFAULT_REQUEST_BUDGET: NonZeroUsize = match NonZeroUsize::new(1000) {
     Some(n) => n,
     None => panic!("the default request budget is non-zero"),
@@ -226,11 +226,14 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// `INVALID_OPTIONS`), then drives the
     /// sans-I/O resolver FSM to completion, issuing each beacon request —
     /// and, when an update's proof carries `expires`, each block request —
-    /// through the injected transport.
+    /// through the injected transport, and fetching each content request (a
+    /// genesis document or an update the sidecar lacks) through the content
+    /// source, when the client has one.
     ///
-    /// Every transport call it makes — the chain-tip fetch, each page of each
-    /// beacon address's history, each block request — spends one request from
-    /// the [request budget](Client::with_request_budget). The call that would
+    /// Every upstream call it makes — the chain-tip fetch, each page of each
+    /// beacon address's history, each block request, each content fetch —
+    /// spends one request from the
+    /// [request budget](Client::with_request_budget). The call that would
     /// exceed it is not made; the resolve fails with
     /// [`ErrorCode::ResourceLimitExceeded`](did_btcr2::error::ErrorCode::ResourceLimitExceeded)
     /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
@@ -2291,6 +2294,73 @@ mod tests {
         let detail = resource_limit_detail(err);
         assert!(detail.contains("request budget"), "{detail}");
         assert!(fetched(&client).is_empty(), "{:?}", fetched(&client));
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// Content fetches count against the budget like transport calls
+    /// (`RESOURCE_LIMIT_EXCEEDED`): a resolve that fetches its genesis
+    /// document needs three requests (the tip, the genesis fetch, the beacon's
+    /// history page), succeeds with a budget of three, and with two fails
+    /// after the genesis fetch, before the history page. Without the fetch
+    /// counted, two would have sufficed.
+    #[test]
+    fn content_fetches_fit_a_budget_equal_to_the_requests_and_fail_one_below() {
+        let (did, cid, bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = |budget: usize| {
+            Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+                .with_content_source(FakeCas::new([(cid, bytes.clone())]))
+                .with_request_budget(NonZeroUsize::new(budget).expect("a non-zero budget"))
+        };
+
+        let measured = client(DEFAULT_REQUEST_BUDGET.get());
+        let result = measured
+            .resolve(&did, ResolutionOptions::default())
+            .expect("the genesis document comes from the content source");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        let needed = measured.transport.call_count() + fetched(&measured).len();
+        assert_eq!(needed, 3, "{:?}", measured.transport.seen_paths());
+
+        let exact = client(needed);
+        let result = exact
+            .resolve(&did, ResolutionOptions::default())
+            .expect("a budget equal to the requests needed suffices");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+
+        let short = client(needed - 1);
+        let err = short
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("one request short of the need fails");
+        let detail = resource_limit_detail(err);
+        assert!(
+            detail.contains(" 2 ") && detail.contains("request budget"),
+            "{detail}"
+        );
+        assert_eq!(fetched(&short), vec![cid], "the genesis fetch was made");
+        assert_eq!(
+            short.transport.call_count(),
+            1,
+            "only the tip was fetched: the genesis fetch spent the second request"
+        );
+    }
+
+    /// A client without a content source spends nothing on content: with a
+    /// budget of one and no pinned tip, the tip fetch spends the only request,
+    /// yet the genesis round is answered not available and the resolve is
+    /// `NOT_FOUND`, not `RESOURCE_LIMIT_EXCEEDED`.
+    #[test]
+    fn a_client_without_a_content_source_spends_no_request_on_content() {
+        let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_request_budget(NonZeroUsize::MIN);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
         assert_eq!(
             client.transport.seen_paths(),
             vec!["/blocks/tip/height".to_string()]
