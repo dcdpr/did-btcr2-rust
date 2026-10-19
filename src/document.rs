@@ -267,6 +267,50 @@ fn check_genesis_bounds(initial: &InitialDocument) -> Result<(), Btcr2Error> {
     })
 }
 
+/// The checks an `x1` genesis document gets once it is a JSON value, in the
+/// spec's order: its numbers (I-JSON), then its hash against the identifier's
+/// `genesis_bytes` (resolve.md:84, `INVALID_DID`), then its structure
+/// (`INVALID_DID_DOCUMENT`); then its bridging into the initial document by
+/// substituting the DID for the placeholder.
+fn initial_from_genesis_value(
+    did: &Did,
+    hash: Sha256Hash,
+    genesis: &Value,
+) -> Result<InitialDocument, Btcr2Error> {
+    // resolve.md:84: hash `sidecar.genesisDocument` AS SHIPPED and
+    // compare it to `genesis_bytes` before anything else reads it, so a
+    // document the identifier did not commit to is INVALID_DID whatever
+    // its shape. The hash is of the bytes the identifier committed to,
+    // before any substitution, so a genesis document that spells its
+    // own full DID somewhere is not judged on a reverse-substituted
+    // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
+    // could otherwise match the hash.
+    crate::jcs::check_numbers(genesis).map_err(|e| {
+        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
+    })?;
+    let shipped = crate::jcs::hash(genesis).map_err(|e| {
+        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
+    })?;
+    if shipped != hash {
+        return Err(Btcr2Error::invalid_did(
+            "sidecar genesisDocument does not match the DID's genesis hash: the \
+             document's JCS SHA-256 differs from the hash committed in the identifier"
+                .to_string(),
+        ));
+    }
+    // resolve.md:98 and resolve.md:133: the committed document must be a
+    // conformant DID document whose beacon endpoints are Beacon
+    // Addresses; the spec names no error, and committed document
+    // content that fails is INVALID_DID_DOCUMENT. The network is this
+    // DID's own.
+    let intermediate =
+        IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
+            .map_err(not_conformant)?;
+    // Then "Establish current_document": every placeholder replaced
+    // with the DID in the serialized document.
+    intermediate.into_initial(did)
+}
+
 /// Sealed marker trait that selects the sequence type for fields constrained
 /// by the spec's "updatable document" invariant (≥1 capabilityInvocation and
 /// ≥1 service for resolved DIDs; unconstrained for intermediate placeholder-DID
@@ -1862,51 +1906,17 @@ impl InitialDocument {
         // Document cannot be retrieved: this crate has no CAS fetcher, and the
         // resolve algorithm names that outcome NOT_FOUND
         // (did-btcr2/src/operations/resolve.md, Process Sidecar Data).
-        let initial_document = if let Some(doc) =
-            sidecar.and_then(|data| data.initial_document.as_ref())
-        {
-            doc.sidecar_initial_validation(did, hash)?
-        } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // resolve.md:84: hash `sidecar.genesisDocument` AS SHIPPED and
-            // compare it to `genesis_bytes` before anything else reads it, so a
-            // document the identifier did not commit to is INVALID_DID whatever
-            // its shape. The hash is of the bytes the identifier committed to,
-            // before any substitution, so a genesis document that spells its
-            // own full DID somewhere is not judged on a reverse-substituted
-            // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
-            // could otherwise match the hash.
-            crate::jcs::check_numbers(genesis).map_err(|e| {
-                Btcr2Error::invalid_did_document("the genesis document is not I-JSON")
-                    .with_source(e)
-            })?;
-            let shipped = crate::jcs::hash(genesis).map_err(|e| {
-                Btcr2Error::invalid_did_document("the genesis document is not I-JSON")
-                    .with_source(e)
-            })?;
-            if shipped != hash {
-                return Err(Btcr2Error::invalid_did(
-                    "sidecar genesisDocument does not match the DID's genesis hash: the \
-                     document's JCS SHA-256 differs from the hash committed in the identifier"
-                        .to_string(),
-                ));
-            }
-            // resolve.md:98 and resolve.md:133: the committed document must be a
-            // conformant DID document whose beacon endpoints are Beacon
-            // Addresses; the spec names no error, and committed document
-            // content that fails is INVALID_DID_DOCUMENT. The network is this
-            // DID's own.
-            let intermediate =
-                IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
-                    .map_err(not_conformant)?;
-            // Then "Establish current_document": every placeholder replaced
-            // with the DID in the serialized document.
-            intermediate.into_initial(did)?
-        } else {
-            return Err(Btcr2Error::not_found(
-                "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher; \
+        let initial_document =
+            if let Some(doc) = sidecar.and_then(|data| data.initial_document.as_ref()) {
+                doc.sidecar_initial_validation(did, hash)?
+            } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
+                initial_from_genesis_value(did, hash, genesis)?
+            } else {
+                return Err(Btcr2Error::not_found(
+                    "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher; \
                  the Genesis Document cannot be retrieved",
-            ));
-        };
+                ));
+            };
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
         // The document bounds are checked twice: `into_initial` refuses an
