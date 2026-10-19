@@ -162,7 +162,7 @@ pub enum CaptureError {
 /// necessary AND sufficient for every vector shape: its manual `Deserialize`
 /// always builds the update lookup table, and it sets `genesisDocument` from the
 /// wire field, which the external-resolve path bridges into the initial document
-/// itself (`resolve_external`; the core crate's
+/// itself (`external_genesis`; the core crate's
 /// `resolve_external_bridges_genesis_document_from_serde_path` proves it, and the
 /// in-memory `initial_document` field is documented there as the legacy shortcut).
 ///
