@@ -2461,8 +2461,7 @@ mod tests {
         );
         assert_eq!(result.document_metadata.version_id.get(), 2);
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(10),
+            result.document_metadata.confirmations, 10,
             "confirmations are measured against the pinned tip"
         );
 

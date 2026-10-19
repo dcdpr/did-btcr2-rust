@@ -21,11 +21,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   beacon signal is processed only once its transaction has that many
   confirmations against `chain_tip_height`; the CLI takes `--min-conf <n>`.
 - `INVALID_OPTIONS` (`https://www.w3.org/ns/did#INVALID_OPTIONS`):
-  `versionId` and `versionTime` together, or an `esplora_url` that is absent
-  or cannot form request URIs.
-- `resolver::DriverError::MissingChainTip`: a confirmed signal met with no
-  `chain_tip_height` supplied. A driver precondition, like
-  `MissingBlockMediantime`, reported as `INTERNAL_ERROR`.
+  `versionId` and `versionTime` together, an `esplora_url` that is absent
+  or cannot form request URIs, or no `chain_tip_height`.
 - The `did-btcr2-client` facade pages through Esplora's address history
   (`/txs/chain/{last_seen_txid}`) so the resolver sees a beacon's complete
   confirmed history, and fetches the chain tip only when the caller did not
@@ -125,15 +122,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `invalid_options`, ... `invalid_signal_data`; `missing_update_data` takes
   the update hash and `method_not_supported` the method name).
 - `did-btcr2`: `resolver::DriverError`, the driver preconditions
-  (`MissingBlockMediantime`, `MissingChainTip`, `UnrequestedBeaconHistory`,
-  `MissingPrevout`). Each is reported as the source of an `INTERNAL_ERROR`
+  (`MissingBlockMediantime`, `UnrequestedBeaconHistory`, `MissingPrevout`). Each is reported as the source of an `INTERNAL_ERROR`
   and read back with `Btcr2Error::driver_error`.
 - `did-btcr2`: `identifier::is_did_url`, whether a string is a DID URL (a DID
   followed by a path, query or fragment), decided by the parser `Did` uses.
   The HTTP binding routes a DID URL by it.
 - `did-btcr2`: `Network::bitcoin_network`, the Bitcoin network whose addresses
   a DID network's beacons use (`None` for a custom network).
-- `did-btcr2`: `DocumentMetadata::new(version_id)` and
+- `did-btcr2`: `DocumentMetadata::new(version_id, confirmations)` and
   `ResolutionResult::new(document, document_metadata)`, to build the two
   outside the crate.
 - `did-btcr2`: `beacon::Error::NoBitcoinNetwork` (replaces `IdentifierParse`):
@@ -210,8 +206,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   it.
 - A beacon signal is read only from a transaction that spends from the Beacon
   Address (resolve.md:138). A payment to a beacon address, whatever its last
-  output holds, no longer raises `MISSING_UPDATE_DATA`, demands a chain tip or
-  moves `confirmations`.
+  output holds, no longer raises `MISSING_UPDATE_DATA` or moves
+  `confirmations`.
 - A driver must pass each history transaction with `prevout` on every input.
   A signal-shaped transaction that no supplied prevout ties to the beacon and
   that has an input other than a coinbase input without one is refused as
@@ -259,8 +255,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   document is deactivated — is `NOT_FOUND` instead of the latest document.
 - An unconfirmed announcement is skipped whether or not the sidecar holds its
   update; it is never an error.
-- `didDocumentMetadata.confirmations` is `0` (not omitted) when the tip is
-  known and no update was applied.
+- Resolution requires `ResolutionOptions::chain_tip_height`: without it,
+  `Document::resolve` refuses as `INVALID_OPTIONS` before any request, after
+  the `versionId`/`versionTime` and `esplora_url` checks. A missing tip used
+  to stop the walk at the first confirmed signal. `None` remains the way to
+  ask `did-btcr2-client` to fetch the tip.
+- `didDocumentMetadata.confirmations` is REQUIRED (resolve.md:57) and present
+  on every resolution: `DocumentMetadata.confirmations` is a `u32` (was
+  `Option<u32>`), `0` when no update was applied, always serialized, and
+  metadata without it does not deserialize.
 - Method-specific problem-details `type` URIs use
   `https://btcr2.dev/context/v1#…`, the same host as the document context.
 - The external (`x1`) genesis document is hashed as shipped, then the

@@ -76,8 +76,7 @@ fn ok_result(did: &Did, deactivated: bool) -> ResolutionResult {
         InitialDocument::from_did(did, &ResolutionOptions::default())
             .expect("a k1 DID generates its initial document"),
     );
-    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
-    document_metadata.confirmations = Some(0);
+    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN, 0);
     document_metadata.deactivated = deactivated;
     let mut result = ResolutionResult::new(document, document_metadata);
     result.resolution_metadata.content_type = Some("application/did".to_string());
