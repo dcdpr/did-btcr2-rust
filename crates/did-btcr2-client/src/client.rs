@@ -2608,12 +2608,13 @@ mod tests {
         }
     }
 
-    /// An externally-created (`x1`) DID whose genesis document is supplied
-    /// neither in the sidecar nor by a CAS fetcher cannot be resolved: the
-    /// core raises the standard DID Resolution `NOT_FOUND` while constructing
-    /// the resolver, and the client surfaces it unchanged inside
-    /// `Error::Btcr2`. The check happens before any beacon request is issued,
-    /// so the transport body is never consulted.
+    /// An externally-created (`x1`) DID whose sidecar has no genesis document
+    /// cannot be resolved by this client: the core asks for the genesis
+    /// document by its hash, the client has no content source and answers not
+    /// available, and the core raises the standard DID Resolution `NOT_FOUND`,
+    /// which the client surfaces unchanged inside `Error::Btcr2`. The genesis
+    /// document is asked for before any beacon is scanned, so no beacon
+    /// request is issued and the history body is never consulted.
     #[test]
     fn resolve_external_without_genesis_is_not_found() {
         let transport = FakeTransport::new("[]");

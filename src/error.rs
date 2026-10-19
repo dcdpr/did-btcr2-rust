@@ -902,7 +902,7 @@ mod tests {
     #[test]
     fn not_found_problem_details_shape() {
         for message in [
-            "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher",
+            "genesis_bytes=00ff: the Genesis Document is in neither the sidecar nor the content the caller supplied",
             "versionId 5 was requested but the DID's history ends at version 3",
         ] {
             let err = Btcr2Error::not_found(message);
