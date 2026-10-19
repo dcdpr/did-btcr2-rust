@@ -1065,7 +1065,7 @@ where
 #[derive(Debug, Default)]
 pub struct SidecarData {
     /// Spec wire-form `genesisDocument` field: the intermediate (placeholder-DID)
-    /// document for an external (`x`-HRP) DID. Consumed by `resolve_external`,
+    /// document for an external (`x`-HRP) DID. Consumed by `external_genesis`,
     /// which bridges it into an initial document (substituting the DID and
     /// validating against the External `genesisBytes`) when no in-memory
     /// `initial_document` is supplied.
@@ -1096,9 +1096,9 @@ pub struct SidecarData {
     pub(crate) update_lookup_table: HashMap<Sha256Hash, Update>,
 
     /// Legacy in-memory initial document used by the `x`-HRP
-    /// `resolve_external` path. Not populated from the spec wire form (that is
+    /// `external_genesis` path. Not populated from the spec wire form (that is
     /// `genesis_document`); set programmatically by callers/tests. To be
-    /// removed once `resolve_external` consumes `genesis_document`.
+    /// removed once `external_genesis` consumes `genesis_document`.
     pub(crate) initial_document: Option<InitialDocument>,
 }
 
@@ -1879,18 +1879,16 @@ impl InitialDocument {
     /// DID whose sidecar has no genesis document is `NOT_FOUND` here, while
     /// [`Document::resolve`] asks the caller for it.
     pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Btcr2Error> {
-        let initial = match did.components().id_type() {
-            IdType::Key(_) => Self::deterministically_generate(did, resolution_options)?,
-            IdType::External(hash) => Self::resolve_external(did, hash, resolution_options)?,
-        };
-        check_genesis_bounds(&initial)?;
-        Ok(initial)
+        match Self::genesis_for_resolve(did, resolution_options)? {
+            GenesisSource::Established(initial) => Ok(initial),
+            GenesisSource::Pending(_) => Err(genesis_not_supplied()),
+        }
     }
 
     /// The genesis document of a resolution of `did`: generated (k1), or
-    /// supplied by the sidecar (x1), then bounded as in [`Self::from_did`];
-    /// or, for an x1 DID whose sidecar has no genesis document, its
-    /// `genesis_bytes`, for the resolver to ask the caller for.
+    /// supplied by the sidecar (x1), then bounded; or, for an x1 DID whose
+    /// sidecar has no genesis document, its `genesis_bytes`, for the resolver
+    /// to ask the caller for ([`Self::from_did`] refuses it instead).
     pub(crate) fn genesis_for_resolve(
         did: &Did,
         resolution_options: &ResolutionOptions,
@@ -1949,17 +1947,6 @@ impl InitialDocument {
     }
 
     // Spec section 7.2.1.2
-    /// The genesis document of an x1 DID now: `NOT_FOUND` when the sidecar
-    /// holds none, since nothing here can retrieve it
-    /// ([`Document::resolve`] asks the caller instead).
-    fn resolve_external(
-        did: &Did,
-        hash: Sha256Hash,
-        resolution_options: &ResolutionOptions,
-    ) -> Result<Self, Btcr2Error> {
-        Self::external_genesis(did, hash, resolution_options)?.ok_or_else(genesis_not_supplied)
-    }
-
     /// The genesis document of an x1 DID from the sidecar, judged; `None`
     /// when the sidecar holds none.
     fn external_genesis(
@@ -1983,8 +1970,8 @@ impl InitialDocument {
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
         //      `genesis_document: Some(..)`).
         // If neither is present (no sidecar, or both fields None) the genesis
-        // document cannot be built from the sidecar: `resolve_external` names
-        // that outcome NOT_FOUND (did-btcr2/src/operations/resolve.md, Process
+        // document cannot be built from the sidecar: `from_did` names that
+        // outcome NOT_FOUND (did-btcr2/src/operations/resolve.md, Process
         // Sidecar Data), while `Document::resolve` asks the caller for the
         // content `genesis_bytes` names.
         let initial_document =
@@ -1999,7 +1986,7 @@ impl InitialDocument {
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
         // The document bounds are checked twice: `into_initial` refuses an
         // intermediate document already past them before substitution, and
-        // `from_did` (or `genesis_for_resolve`) checks the initial document
+        // `genesis_for_resolve` checks the initial document
         // returned here exactly (`check_genesis_bounds`, also covering the
         // in-memory shortcut).
 
@@ -2015,7 +2002,7 @@ impl InitialDocument {
     /// the document's own `id`, so a genesis document substituted with another
     /// DID passes the hash check and is refused by the second. The spec-form
     /// `genesisDocument` path hashes the shipped document itself in
-    /// `resolve_external`.
+    /// `external_genesis`.
     fn sidecar_initial_validation(&self, did: &Did, hash: Sha256Hash) -> Result<Self, Btcr2Error> {
         let intermediate_doc = IntermediateDocument::from_initial(self)?;
 
@@ -2546,6 +2533,19 @@ mod tests {
                 IdType::Key(_) => unreachable!(), // todo: parse don't validate
                 IdType::External(hash) => hash,
             }
+        }
+    }
+
+    impl InitialDocument {
+        /// The sidecar path of an x1 DID alone, before the document bounds:
+        /// the genesis document the sidecar supplies, judged, or the
+        /// `NOT_FOUND` [`InitialDocument::from_did`] raises when it holds none.
+        fn resolve_external(
+            did: &Did,
+            hash: Sha256Hash,
+            resolution_options: &ResolutionOptions,
+        ) -> Result<Self, Btcr2Error> {
+            Self::external_genesis(did, hash, resolution_options)?.ok_or_else(genesis_not_supplied)
         }
     }
 
@@ -3598,7 +3598,7 @@ mod tests {
         }
     }
 
-    // When `resolve_external` is given no sidecar genesis source at all, it
+    // When `from_did` is given no sidecar genesis source at all, it
     // cannot build the Genesis Document and names that outcome NOT_FOUND, as
     // the resolve algorithm does (`Document::resolve` instead asks the caller
     // for the content `genesis_bytes` names). It must return the
@@ -3615,8 +3615,7 @@ mod tests {
         // None and the not-found branch fires.
         let resolution_options = ResolutionOptions::default();
 
-        let hash = did.hash_unchecked();
-        let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
+        let result = InitialDocument::from_did(&did, &resolution_options);
         let err = result.expect_err("an x1 DID with no genesis source is not found");
         assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
         assert_eq!(
