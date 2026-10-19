@@ -1492,6 +1492,9 @@ mod tests {
                 txid: Txid::all_zeros(),
                 address: "bc1qexample".into(),
             },
+            DriverError::UnrequestedContent {
+                hash: Sha256Hash::from([0; 32]),
+            },
         ];
         let member_name = [
             MemberNameError::Duplicate {

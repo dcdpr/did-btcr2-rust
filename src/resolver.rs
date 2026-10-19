@@ -15,7 +15,6 @@ use esploda::bitcoin::address::Address;
 use esploda::bitcoin::hashes::Hash as _;
 use esploda::bitcoin::{BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
-use onlyerror::Error;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -57,6 +56,7 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 ///         DriverError::MissingBlockMediantime { .. } => 0,
 ///         DriverError::UnrequestedBeaconHistory { .. } => 1,
 ///         DriverError::MissingPrevout { .. } => 2,
+///         DriverError::UnrequestedContent { .. } => 3,
 ///     }
 /// }
 /// ```
@@ -69,14 +69,14 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 ///         DriverError::MissingBlockMediantime { .. } => 0,
 ///         DriverError::UnrequestedBeaconHistory { .. } => 1,
 ///         DriverError::MissingPrevout { .. } => 2,
-///         _ => 3,
+///         DriverError::UnrequestedContent { .. } => 3,
+///         _ => 4,
 ///     }
 /// }
 /// ```
-// Each `#[error]` message is a single-line literal: the derive copies the
-// literal without processing a `\` line continuation, so a wrapped message
-// would print the backslash, the newline and the indentation.
-#[derive(Error, Debug)]
+// `Display` is written by hand: a content hash has no `Display` of its own,
+// and its message carries the hash as lowercase hex.
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum DriverError {
     /// The resolver asked for the `mediantime` of the block that confirmed a
@@ -85,7 +85,6 @@ pub enum DriverError {
     /// include it. The check cannot run, so resolution stops rather than
     /// applying an update it could not check. A driver precondition, not a
     /// spec error: the update has not been judged.
-    #[error("mediantime of block {block_hash} was requested but not supplied")]
     MissingBlockMediantime {
         /// Hash of the block whose mediantime is missing.
         block_hash: BlockHash,
@@ -98,9 +97,6 @@ pub enum DriverError {
     /// history announced it (resolve.md:158), and each beacon's history is
     /// read once, in the round that requested it. A driver precondition, not
     /// a spec error: the history is not judged, it is refused.
-    #[error(
-        "a history for address {address} was supplied, but the resolver did not request that address in this round"
-    )]
     UnrequestedBeaconHistory {
         /// The address the supplied history was keyed by.
         address: String,
@@ -115,16 +111,51 @@ pub enum DriverError {
     /// no signal could silently resolve to an older document. A driver
     /// precondition, not a spec error: every history transaction must carry
     /// each input's `prevout`.
-    #[error(
-        "transaction {txid} in the history of beacon {address} has the shape of a beacon signal, but an input came without its prevout, so whether it spends from the beacon cannot be decided"
-    )]
     MissingPrevout {
         /// Transaction id of the transaction that cannot be judged.
         txid: Txid,
         /// The beacon address whose history carried it.
         address: String,
     },
+
+    /// The caller answered a [`ResolverState::ContentRequests`] with content
+    /// keyed by a hash that round did not request. Content is read only
+    /// under a requested hash, and an answer to a question the resolver did
+    /// not ask is refused rather than kept. A driver precondition, not a spec
+    /// error: the content is not judged.
+    UnrequestedContent {
+        /// The hash the supplied content was keyed by.
+        hash: Sha256Hash,
+    },
 }
+
+impl std::fmt::Display for DriverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingBlockMediantime { block_hash } => {
+                write!(
+                    f,
+                    "mediantime of block {block_hash} was requested but not supplied"
+                )
+            }
+            Self::UnrequestedBeaconHistory { address } => write!(
+                f,
+                "a history for address {address} was supplied, but the resolver did not request that address in this round"
+            ),
+            Self::MissingPrevout { txid, address } => write!(
+                f,
+                "transaction {txid} in the history of beacon {address} has the shape of a beacon signal, but an input came without its prevout, so whether it spends from the beacon cannot be decided"
+            ),
+            Self::UnrequestedContent { hash } => write!(
+                f,
+                "content for hash {} was supplied, but the resolver did not request that hash in this round",
+                hex::encode(hash.as_bytes())
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DriverError {}
 
 /// State machine for Bitcoin blockchain resolver.
 #[derive(Debug)]
@@ -322,8 +353,7 @@ impl Resolver {
             }
 
             ResolverFsm::BuildTuples(next_signals) => {
-                let answers = std::mem::take(&mut self.content_answers);
-                self.content_requested.clear();
+                let answers = self.take_content_answers()?;
                 self.build_and_apply(next_signals, answers)
             }
 
@@ -372,6 +402,26 @@ impl Resolver {
         // `may_request` is true: a parked tuple may need its block's
         // mediantime, and this is the first pass over the merged pool.
         self.apply_signals(signals, true)
+    }
+
+    /// The caller's answer to the current content round, refused as
+    /// [`DriverError::UnrequestedContent`] if it holds a hash the round did
+    /// not request, before any answered byte is read. Of several such
+    /// hashes, the smallest by bytes is reported, so the report does not
+    /// depend on the map's iteration order. Ends the round either way.
+    fn take_content_answers(&mut self) -> Result<HashMap<Sha256Hash, Vec<u8>>, Btcr2Error> {
+        let answers = std::mem::take(&mut self.content_answers);
+        let requested = std::mem::take(&mut self.content_requested);
+        let mut unrequested: Vec<Sha256Hash> = answers
+            .keys()
+            .filter(|hash| !requested.contains(hash))
+            .copied()
+            .collect();
+        unrequested.sort_by_key(|hash| *hash.as_bytes());
+        if let Some(hash) = unrequested.first() {
+            return Err(DriverError::UnrequestedContent { hash: *hash }.into());
+        }
+        Ok(answers)
     }
 
     /// The update hashes `signals` announce that the lookup table lacks:
@@ -1316,7 +1366,10 @@ impl Resolver<WaitingForResponses> {
 impl Resolver<WaitingForContent> {
     /// Feed back the content a [`ResolverState::ContentRequests`] asked for,
     /// keyed by the requested hash; the next [`Resolver::resolve`] judges it.
-    /// A requested hash left out of the map is not available.
+    /// A requested hash left out of the map is not available. Any other key
+    /// was not requested in this round, and the next [`Resolver::resolve`]
+    /// reports it as [`DriverError::UnrequestedContent`] before any answered
+    /// byte is read.
     pub fn process_content(mut self, content: HashMap<Sha256Hash, Vec<u8>>) -> Resolver {
         self.content_answers = content;
         self.with_state(())
@@ -1455,7 +1508,10 @@ pub enum ResolverState {
     /// whose JSON Document Hash is not the requested hash is
     /// `INVALID_SIGNAL_DATA` (resolve.md:162); one that is not a BTCR2 Signed
     /// Update is `INVALID_DID_UPDATE`. An update that passes joins the
-    /// updates the sidecar supplied, so it is not asked for again.
+    /// updates the sidecar supplied, so it is not asked for again. A hash no
+    /// request of this round named is a driver error
+    /// ([`DriverError::UnrequestedContent`]), reported by the next
+    /// [`Resolver::resolve`] before any answered byte is read.
     ContentRequests(Resolver<WaitingForContent>, Vec<Sha256Hash>),
 
     /// Document is fully resolved. Carries the spec resolution triple
@@ -7941,6 +7997,16 @@ mod tests {
                      spends from the beacon cannot be decided"
                 ),
             ),
+            (
+                DriverError::UnrequestedContent {
+                    hash: Sha256Hash::from([0x11; 32]),
+                },
+                format!(
+                    "content for hash {} was supplied, but the resolver did not request that \
+                     hash in this round",
+                    "11".repeat(32)
+                ),
+            ),
         ];
         for (driver, message) in cases {
             assert_eq!(driver.to_string(), message);
@@ -12631,5 +12697,66 @@ mod tests {
         assert_eq!(rounds, vec![vec![h3]], "only v3 is asked for");
         let result = result.expect("the parked v4 applies after the answered v3");
         assert_eq!(result.document_metadata.version_id.get(), 4);
+    }
+
+    /// Content keyed by a hash the round did not request is refused as a
+    /// driver error before any answered byte is read, even next to a valid
+    /// answer to the requested hash. Of two such keys the smaller by bytes
+    /// is reported, whatever the map's order.
+    #[test]
+    fn content_the_round_did_not_request_is_a_driver_error() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xe8, &chain_first_beacon(&initial));
+        let smaller = Sha256Hash::from([0x11; 32]);
+        let larger = Sha256Hash::from([0x22; 32]);
+
+        let (result, rounds) = drive_answering_content(
+            resolver_without_updates(initial.clone()),
+            vec![tx.clone()],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]]);
+        assert_eq!(
+            result
+                .expect("the requested answer alone applies")
+                .document_metadata
+                .version_id
+                .get(),
+            2,
+            "the same answer without the extra keys resolves"
+        );
+
+        let resolver = resolver_without_updates(initial);
+        let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let histories = history_under_first_request(&requests, vec![tx]);
+        let Ok(ResolverState::ContentRequests(next, hashes)) =
+            next.process_responses(histories).resolve()
+        else {
+            panic!("expected a content round for v2");
+        };
+        assert_eq!(hashes, vec![h2]);
+        let err = next
+            .process_content(HashMap::from([
+                (h2, jcs_bytes(&v2)),
+                (larger, b"{}".to_vec()),
+                (smaller, b"{}".to_vec()),
+            ]))
+            .resolve()
+            .expect_err("content the round did not request must not be read");
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        let driver = match err.driver_error() {
+            Some(driver @ DriverError::UnrequestedContent { hash }) => {
+                assert_eq!(*hash, smaller, "the smaller unrequested hash is reported");
+                driver
+            }
+            other => panic!("expected UnrequestedContent, got {other:?} from {err:?}"),
+        };
+        assert_eq!(
+            err.problem_details()["detail"],
+            format!("the driver did not follow the resolver's request protocol: {driver}"),
+        );
     }
 }
