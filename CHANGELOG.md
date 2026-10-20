@@ -335,8 +335,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: the genesis placeholder is substituted on the genesis
   document's JCS (RFC 8785) text (resolve.md:98), on the one path the sidecar
   and content genesis documents share, so a number in an `x1` genesis
-  document is spelled in the resolved or created document as JCS writes it
-  (`1.0` is `1`, `1e2` is `100`). The sidecar path kept serde_json's
+  document resolves, and is created, as the value JCS writes for it (`1.0`
+  is the integer `1`, `1e2` is `100`). The sidecar path kept serde_json's
   spelling, so the same document resolved differently from the sidecar and
   from content.
 - A document's `controller` may be a string or a set of strings, each a DID of
