@@ -4255,6 +4255,104 @@ mod tests {
         assert_eq!(fetched(&client), vec![Cid::from(h)]);
     }
 
+    /// A Singleton beacon address no test DID declares (a valid testnet,
+    /// signet and mutinynet P2WPKH address).
+    const ADDED_BEACON_ADDRESS: &str = "tb1q7mss0haz2pjzh6kry4ythrat3mpk4rj5hhgy4l";
+
+    /// [`k1_with_update`]'s DID and announcing beacon, an update U1 to version
+    /// 2 that adds a Singleton beacon at [`ADDED_BEACON_ADDRESS`], and an
+    /// update U2 to version 3 signed against the version-2 document. The
+    /// version-2 document is reached by resolving U1 from the sidecar, since
+    /// applying an update is not public API.
+    fn k1_beacon_addition_then_update() -> (Did, Update, Update, Address) {
+        let (doc, did, vm_id) = created_doc(&Client::new("http://unused".to_string(), Untouchable));
+        let addition: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/service/-", "value": {
+                "id": format!("{}#addedBeacon", did.encode()),
+                "type": "SingletonBeacon",
+                "serviceEndpoint": format!("bitcoin:{ADDED_BEACON_ADDRESS}"),
+            }}
+        ]))
+        .expect("the patch is valid RFC 6902");
+        let u1 = doc
+            .construct_signed_update(
+                addition,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                test_update_sk(),
+            )
+            .expect("the beacon addition signs against the genesis document");
+        let beacon = doc
+            .beacons()
+            .next()
+            .expect("the genesis document declares a beacon")
+            .address()
+            .clone();
+
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(
+                0x700b,
+                100,
+                &beacon,
+                u1.json_document_hash(),
+            )])),
+        );
+        let after_u1 = client
+            .resolve(&did, options_with_updates(vec![u1.clone()]))
+            .expect("the beacon addition applies from the sidecar");
+        assert_eq!(after_u1.document_metadata.version_id.get(), 2);
+        let u2 = after_u1
+            .document
+            .construct_signed_update(
+                benign_patch(&vm_id),
+                NonZeroU64::new(3).expect("3 is non-zero"),
+                &vm_id,
+                test_update_sk(),
+            )
+            .expect("the second update signs against the version-2 document");
+        (did, u1, u2, beacon)
+    }
+
+    /// Content fetched in one pass is not fetched again in a later pass
+    /// (resolve.md:160). U1, from the sidecar, adds a beacon, so U2, fetched in
+    /// the same pass's content round, is parked while the added beacon is
+    /// scanned. The added beacon announces U2 again, and the later pass builds
+    /// that tuple from the lookup table the fetched U2 joined. (A parked
+    /// tuple keeps the update it was built with, so the repeat is what makes
+    /// the later pass consult the table.)
+    #[test]
+    fn an_update_fetched_before_a_beacon_addition_is_not_fetched_again() {
+        let (did, u1, u2, beacon) = k1_beacon_addition_then_update();
+        let h2 = u2.json_document_hash();
+        let added_beacon = ADDED_BEACON_ADDRESS
+            .parse::<Address<NetworkUnchecked>>()
+            .expect("the address parses")
+            .assume_checked();
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![
+                signal_tx_json(0x700c, 100, &beacon, u1.json_document_hash()),
+                signal_tx_json(0x700d, 101, &beacon, h2),
+                signal_tx_json(0x700e, 102, &added_beacon, h2),
+            ])),
+        )
+        .with_content_source(FakeCas::new([(Cid::from(h2), update_bytes(&u2))]));
+
+        let result = client
+            .resolve(&did, options_with_updates(vec![u1]))
+            .expect("U1 applies from the sidecar and U2 from the content store");
+
+        assert_eq!(result.document_metadata.version_id.get(), 3);
+        let added = format!("/address/{ADDED_BEACON_ADDRESS}/txs");
+        let seen = client.transport.seen_paths();
+        assert!(
+            seen.contains(&added),
+            "a later pass scans the added beacon: {seen:?}"
+        );
+        assert_eq!(fetched(&client), vec![Cid::from(h2)]);
+    }
+
     /// A content source that fails while fetching an update, not only a
     /// genesis document, fails the resolve as the client's own error with no
     /// specification code. The DID is key-based, so its genesis document is
