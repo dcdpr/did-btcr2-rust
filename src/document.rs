@@ -2233,8 +2233,12 @@ impl IntermediateDocument {
     /// serializes the Genesis Document with JCS (RFC 8785), replaces every
     /// occurrence of `did:btcr2:_` in that text with the DID, and parses the
     /// result, on the one path the sidecar and the content genesis documents
-    /// share. A number in the genesis document is therefore spelled in the
-    /// resolved document as RFC 8785 writes it (`1.0` becomes `1`).
+    /// share. A number in the genesis document therefore resolves to the
+    /// value RFC 8785 writes for it (`1.0` becomes the integer `1`). The text
+    /// is parsed back into a `serde_json::Value`, so without serde_json's
+    /// `arbitrary_precision` a number held as an `f64` is printed serde_json's
+    /// way, not RFC 8785's (`1e-6` for RFC 8785's `0.000001`, `1e+20` for its
+    /// `100000000000000000000`).
     ///
     /// Literal, on the serialized document: every occurrence of the
     /// placeholder text is replaced — as a whole value, as a `#fragment`
@@ -4153,9 +4157,9 @@ mod tests {
     }
 
     /// resolve.md:98 serializes the Genesis Document with JCS before the
-    /// placeholder is replaced, so a number in it is spelled in the resolved
-    /// document as RFC 8785 writes it: `1.0` is `1` and `1e2` is `100`, in
-    /// every build of serde_json. The create path builds the initial document
+    /// placeholder is replaced, so these numbers resolve to the values RFC
+    /// 8785 writes for them: `1.0` is `1` and `1e2` is `100`, in every build
+    /// of serde_json. The create path builds the initial document
     /// the same way.
     #[test]
     fn a_genesis_number_is_resolved_in_its_rfc_8785_spelling() {
