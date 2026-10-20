@@ -11,7 +11,7 @@
 
 use did_btcr2::cid::Cid;
 
-use crate::error::TransportError;
+use crate::error::ContentSourceError;
 
 /// Fetches content from content-addressed storage by its CID.
 ///
@@ -25,12 +25,14 @@ pub trait ContentSource {
     ///   content as not available and raises the specification's error for
     ///   it.
     /// - `Err`: the source failed (unreachable, timed out, or answered with
-    ///   neither content nor its absence), and the resolve fails with that
-    ///   error, with no specification code. This is the client's choice, not
+    ///   neither content nor its absence), and the resolve fails as
+    ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
+    ///   error as its source and no specification code. This is the client's
+    ///   choice, not
     ///   a specification rule: resolve.md:84 raises `NOT_FOUND` when a genesis
     ///   document "cannot be retrieved", and the client keeps that for content
     ///   the source reports it does not hold.
-    fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, TransportError>;
+    fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError>;
 }
 
 /// The content source of a client that has none. It has no values, so such a
@@ -39,7 +41,7 @@ pub trait ContentSource {
 pub enum NoContentSource {}
 
 impl ContentSource for NoContentSource {
-    fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, TransportError> {
+    fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
         match *self {}
     }
 }
