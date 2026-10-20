@@ -109,11 +109,12 @@ Expected body: `"didDocument":null`, `"didDocumentMetadata":{}`, and under
 `didResolutionMetadata.error` the exact URI `"type":"https://www.w3.org/ns/did#NOT_FOUND"` —
 the string `tests/10-bindings.js` compares — with a `title` and a `detail`. From this version
 the resolver asks the client for the genesis document by hash, the binding gives the client no
-content source, so it answers it not available, and the `detail` reads `genesis_bytes=<hex>: the Genesis Document
-is in neither the sidecar nor the content the caller supplied`. An endpoint still running an
-older build gives the older detail, which says that no sidecar `genesisDocument` was supplied
-and that the Genesis Document cannot be retrieved; it changes once the endpoint runs this
-version. Neither the status nor the type differs.
+content source, so it answers it not available, and the `detail` reads
+`genesis_bytes=<hex>: the Genesis Document is in neither the sidecar nor the content the
+caller supplied`. An endpoint still running an older build gives the older detail, which says
+that no sidecar `genesisDocument` was supplied and that the Genesis Document cannot be
+retrieved; it changes once the endpoint runs this version. Neither the status nor the type
+differs.
 
 Verification line: status `404`, `Content-Type: application/did-resolution`, `"didDocument":null`
 and the `NOT_FOUND` type URI present verbatim.

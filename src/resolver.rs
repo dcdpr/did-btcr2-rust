@@ -12557,9 +12557,10 @@ mod tests {
     }
 
     /// A document declaring a Singleton and an SMT beacon fails at the
-    /// request build, before any history arrives, so a missing update the
-    /// history would announce never becomes a content round
-    /// (did-btcr2/src/operations/resolve.md:46).
+    /// request build, where Find Beacon Signals identifies the beacons
+    /// (did-btcr2/src/operations/resolve.md:133): the first step returns the
+    /// error, not a `Requests` round, so no history arrives and a missing
+    /// update the history would announce never becomes a content round.
     #[test]
     fn a_pass_never_asks_for_content_while_a_declared_beacon_is_unsupported() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -12570,18 +12571,28 @@ mod tests {
             0xd1,
             &chain_first_beacon(&initial),
         );
-        let mut resolver = resolver_without_updates(initial);
-        resolver.doc_mut().fields.service.tail[0].ty = BeaconType::SparseMerkleTree;
+        let resolver = || {
+            let mut resolver = resolver_without_updates(initial.clone());
+            resolver.doc_mut().fields.service.tail[0].ty = BeaconType::SparseMerkleTree;
+            resolver
+        };
+        let assert_smt_refusal = |err: &Btcr2Error| {
+            assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
+            assert!(
+                err.detail()
+                    .contains("sparse Merkle tree beacon resolution is not yet implemented"),
+                "{err:?}"
+            );
+        };
 
-        let (result, rounds) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        let Err(err) = resolver().resolve() else {
+            panic!("the first step refuses the SMT beacon instead of returning a round");
+        };
+        assert_smt_refusal(&err);
+
+        let (result, rounds) = drive_answering_content(resolver(), vec![tx], &HashMap::new());
         assert!(rounds.is_empty(), "no content round: {rounds:?}");
-        let err = result.expect_err("a declared SMT beacon is refused");
-        assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
-        assert!(
-            err.detail()
-                .contains("sparse Merkle tree beacon resolution is not yet implemented"),
-            "{err:?}"
-        );
+        assert_smt_refusal(&result.expect_err("a declared SMT beacon is refused"));
     }
 
     /// One pass holds U1, which the sidecar holds and which adds an SMT
