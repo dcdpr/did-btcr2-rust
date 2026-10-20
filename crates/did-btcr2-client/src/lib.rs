@@ -53,7 +53,7 @@ mod url;
 
 pub use client::{Client, DEFAULT_REQUEST_BUDGET};
 pub use content::{ContentSource, NoContentSource};
-pub use error::{Error, TransportError, spec_code_in_chain};
+pub use error::{ContentSourceError, Error, TransportError, spec_code_in_chain};
 pub use funding::{
     DEFAULT_CONF_TARGET, EsploraUtxo, Fee, UtxoStatus, confirmed_total, fetch_fee_estimates,
     fetch_utxos, rate_from_estimates, resolve_fee, select,
