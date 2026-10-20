@@ -1,13 +1,15 @@
 //! Error types for the `did-btcr2-client` facade.
 //!
-//! Two layers, mirroring the CLI's `CliRunError` shape: [`TransportError`] for
-//! the HTTP seam (a genuine network failure, an I/O read error, a typed
-//! non-2xx status, or a well-formed response whose body has the wrong shape),
-//! and [`Error`] for the facade as a whole (transport, a content source that
-//! failed, JSON parsing, the sans-I/O core's document and resolution errors,
-//! and the endpoint-selection rejections: an unknown network name, a network
-//! with no hosted endpoint, an Esplora base URL request URIs cannot be formed
-//! from, or a `--network` that contradicts the DID).
+//! Two layers, mirroring the CLI's `CliRunError` shape. The seams have their
+//! own errors: [`TransportError`] for the HTTP seam (a genuine network
+//! failure, an I/O read error, a typed non-2xx status, or a well-formed
+//! response whose body has the wrong shape) and [`ContentSourceError`] for the
+//! content-source seam. [`Error`] is the facade as a whole (transport, a
+//! content source that failed, JSON parsing, the sans-I/O core's document and
+//! resolution errors, and the endpoint-selection rejections: an unknown
+//! network name, a network with no hosted endpoint, an Esplora base URL
+//! request URIs cannot be formed from, or a `--network` that contradicts the
+//! DID).
 
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use onlyerror::Error;
@@ -50,6 +52,46 @@ pub enum TransportError {
     },
 }
 
+/// A content source that failed: it could not say whether it holds the
+/// content it was asked for (unreachable, timed out, or an answer that is
+/// neither the content nor its absence). Content the source does not hold is
+/// not an error; [`ContentSource::fetch`](crate::ContentSource::fetch)
+/// answers it `Ok(None)`.
+///
+/// Opaque, because sources are heterogeneous (an IPFS gateway, a local store,
+/// a test fake), so the cause can be any error. It displays the cause's own
+/// message and reports the cause's source as its own, so a chain printer
+/// shows the cause once, below [`Error::ContentSource`]'s message;
+/// [`ContentSourceError::get_ref`] reaches the cause itself, for a caller that
+/// downcasts it.
+#[derive(Debug)]
+pub struct ContentSourceError(Box<dyn std::error::Error + Send + Sync + 'static>);
+
+impl ContentSourceError {
+    /// A content source failure caused by `cause`. A `&str` or a `String`
+    /// gives a cause with that message and no source of its own.
+    pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>) -> Self {
+        Self(cause.into())
+    }
+
+    /// The cause this failure was built from.
+    pub fn get_ref(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        &*self.0
+    }
+}
+
+impl std::fmt::Display for ContentSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for ContentSourceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 /// An error from any facade operation.
 #[derive(Debug, Error)]
 pub enum Error {
@@ -63,7 +105,7 @@ pub enum Error {
     /// carries no specification code; content a source does not hold is
     /// answered not available instead.
     #[error("a content-addressed storage request failed")]
-    ContentSource(#[source] TransportError),
+    ContentSource(#[from] ContentSourceError),
 
     /// A JSON (de)serialization error (response body parsing).
     #[error("JSON (de)serialization failed")]
@@ -356,7 +398,7 @@ mod tests {
     fn facade_failures_have_no_code() {
         let transport = Error::Transport(TransportError::Malformed("x".to_string()));
         assert_eq!(transport.spec_code(), None);
-        let content = Error::ContentSource(TransportError::Io(std::io::Error::other("x")));
+        let content = Error::ContentSource(ContentSourceError::new("x"));
         assert!(content.spec_error().is_none(), "{content:?}");
         assert_eq!(content.spec_code(), None);
         assert_eq!(Error::UnknownNetwork("x".to_string()).spec_code(), None);
@@ -440,37 +482,75 @@ mod tests {
         );
     }
 
-    /// A failed content source displays its own message only; the transport
-    /// failure is the source, printed once by a chain printer, and the outage
-    /// carries no specification code.
+    /// A content source's own failure, with a cause of its own.
+    #[derive(Debug)]
+    struct GatewayDown(std::io::Error);
+
+    impl std::fmt::Display for GatewayDown {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the gateway did not answer")
+        }
+    }
+
+    impl std::error::Error for GatewayDown {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// Every message in `err`'s chain, starting with `err`.
+    fn chain(err: &(dyn std::error::Error + 'static)) -> Vec<String> {
+        std::iter::successors(Some(err), |&e| e.source())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// A failed content source displays its own message only; the source's
+    /// failure follows it, then that failure's own causes, each printed once
+    /// by a chain printer with no HTTP wording the source did not write. The
+    /// failure carries no specification code, and the cause itself stays
+    /// reachable for a caller that downcasts it.
     #[test]
     fn content_source_failure_keeps_its_cause() {
         use std::error::Error as _;
 
-        let err = Error::ContentSource(TransportError::Io(std::io::Error::other("x")));
+        let err = Error::from(ContentSourceError::new(GatewayDown(std::io::Error::other(
+            "connection refused",
+        ))));
+        let Error::ContentSource(source) = &err else {
+            panic!("a content source failure is Error::ContentSource: {err:?}")
+        };
+        assert!(source.get_ref().is::<GatewayDown>(), "{source:?}");
         assert_eq!(
             err.to_string(),
             "a content-addressed storage request failed"
         );
         assert!(
-            err.source().is_some_and(|s| s.is::<TransportError>()),
+            err.source().is_some_and(|s| s.is::<ContentSourceError>()),
             "{err:?}"
         );
         assert_eq!(err.spec_code(), None);
-        let chain: Vec<String> =
-            std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |&e| {
-                e.source()
-            })
-            .map(ToString::to_string)
-            .collect();
         assert_eq!(
-            chain,
+            chain(&err),
             [
                 "a content-addressed storage request failed",
-                "I/O error reading the response body",
-                "x",
+                "the gateway did not answer",
+                "connection refused",
             ],
             "each cause is printed once"
+        );
+    }
+
+    /// A failure built from a message is that message, with nothing below it.
+    #[test]
+    fn a_content_source_failure_from_a_message_ends_the_chain() {
+        let err = Error::from(ContentSourceError::new("the content store is unreachable"));
+        assert_eq!(
+            chain(&err),
+            [
+                "a content-addressed storage request failed",
+                "the content store is unreachable",
+            ]
         );
     }
 
@@ -567,7 +647,7 @@ mod tests {
         };
         let errors = [
             Error::Transport(TransportError::Malformed("x".to_string())),
-            Error::ContentSource(TransportError::Io(std::io::Error::other("x"))),
+            Error::ContentSource(ContentSourceError::new("x")),
             Error::Json(serde_json::from_str::<serde_json::Value>("{").expect_err("truncated")),
             Error::Btcr2(Btcr2Error::not_found("x")),
             Error::UnknownNetwork("x".to_string()),

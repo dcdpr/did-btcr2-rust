@@ -302,14 +302,16 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // runs out is deterministic too. Content the source does
                     // not hold is left out of the answer, which the core reads
                     // as not available, and the core judges every answered
-                    // byte. A client without a source answers every hash not
+                    // byte. A source that fails fails the resolve as
+                    // `Error::ContentSource` (the only conversion from its
+                    // error). A client without a source answers every hash not
                     // available, makes no request and spends nothing.
                     let mut answers = HashMap::new();
                     if let Some(source) = &self.content_source {
                         for hash in hashes {
                             budget.spend()?;
                             let cid = Cid::from(hash);
-                            if let Some(bytes) = source.fetch(&cid).map_err(Error::ContentSource)? {
+                            if let Some(bytes) = source.fetch(&cid)? {
                                 answers.insert(hash, bytes);
                             }
                         }
@@ -670,6 +672,7 @@ mod tests {
 
     use super::*;
     use crate::content::ContentSource;
+    use crate::error::ContentSourceError;
     use crate::transport::BtcTransport;
     use did_btcr2::cid::Cid;
     use did_btcr2::identifier::Sha256Hash;
@@ -710,7 +713,7 @@ mod tests {
     }
 
     impl ContentSource for FakeCas {
-        fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, TransportError> {
+        fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
             self.fetched.borrow_mut().push(*cid);
             Ok(self.store.get(cid).cloned())
         }
@@ -720,10 +723,8 @@ mod tests {
     struct FailingCas;
 
     impl ContentSource for FailingCas {
-        fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, TransportError> {
-            Err(TransportError::Io(std::io::Error::other(
-                "the content store is unreachable",
-            )))
+        fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+            Err(ContentSourceError::new("the content store is unreachable"))
         }
     }
 
@@ -1391,14 +1392,31 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("the content store is down");
 
-        assert!(
-            matches!(err, Error::ContentSource(TransportError::Io(_))),
-            "{err:?}"
-        );
-        assert_eq!(err.spec_code(), None);
+        assert_is_the_failing_content_source(&err);
         assert_eq!(
             client.transport.seen_paths(),
             vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// `err` is [`FailingCas`]'s failure: `Error::ContentSource`, with no
+    /// specification code, whose chain is the client's message and then the
+    /// store's, with nothing between them.
+    fn assert_is_the_failing_content_source(err: &Error) {
+        assert!(matches!(err, Error::ContentSource(_)), "{err:?}");
+        assert_eq!(err.spec_code(), None);
+        let chain: Vec<String> =
+            std::iter::successors(Some(err as &(dyn std::error::Error + 'static)), |&e| {
+                e.source()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            chain,
+            [
+                "a content-addressed storage request failed",
+                "the content store is unreachable",
+            ]
         );
     }
 
@@ -4235,6 +4253,34 @@ mod tests {
 
         assert_eq!(result.document_metadata.version_id.get(), 2);
         assert_eq!(fetched(&client), vec![Cid::from(h)]);
+    }
+
+    /// A content source that fails while fetching an update, not only a
+    /// genesis document, fails the resolve as the client's own error with no
+    /// specification code. The DID is key-based, so its genesis document is
+    /// never fetched: the one content round is the update's, after the beacon
+    /// history that announced it.
+    #[test]
+    fn a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code() {
+        let (did, update, beacon) = k1_with_update();
+        let h = update.json_document_hash();
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(0x700a, 100, &beacon, h)])),
+        )
+        .with_content_source(FailingCas);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the content store is down");
+
+        assert_is_the_failing_content_source(&err);
+        let announcing = format!("/address/{beacon}/txs");
+        assert!(
+            client.transport.seen_paths().contains(&announcing),
+            "{:?}",
+            client.transport.seen_paths()
+        );
     }
 
     /// An update in neither the sidecar nor the content store is
