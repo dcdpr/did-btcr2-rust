@@ -28,10 +28,9 @@ pub trait ContentSource {
     ///   neither content nor its absence), and the resolve fails as
     ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
     ///   error as its source and no specification code. This is the client's
-    ///   choice, not
-    ///   a specification rule: resolve.md:84 raises `NOT_FOUND` when a genesis
-    ///   document "cannot be retrieved", and the client keeps that for content
-    ///   the source reports it does not hold.
+    ///   choice, not a specification rule: resolve.md:84 raises `NOT_FOUND`
+    ///   when a genesis document "cannot be retrieved", and the client keeps
+    ///   that for content the source reports it does not hold.
     fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError>;
 }
 
