@@ -14084,6 +14084,44 @@ mod tests {
         );
     }
 
+    /// An announcement's entry is read as the update's JSON Document Hash
+    /// (did-btcr2/src/data-structures.md:426). An entry naming the raw
+    /// SHA-256 of a non-canonical text of v2 fetches that text, whose raw
+    /// hash matches, but its JSON Document Hash is v2's, not the entry, so
+    /// the update is refused as INVALID_SIGNAL_DATA (resolve.md:162). The
+    /// sidecar's v2, keyed by its JSON Document Hash, is not that entry
+    /// either.
+    #[test]
+    fn an_announcement_entry_is_compared_with_the_update_json_document_hash() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let pretty = serde_json::to_vec_pretty(&v2.json).expect("an update serializes");
+        let raw = sha256_of(&pretty);
+        assert_ne!(raw, h2, "the pretty text is not the canonical one");
+        let announcement = announcement_naming(&chained_did(&initial), raw);
+        let map_update_hash = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![v2], Some(vec![announcement]), None);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::from([(raw, pretty)]),
+        );
+        assert_eq!(rounds, vec![vec![raw]], "the sidecar's v2 is not the entry");
+        let err = result.expect_err("the entry is not v2's JSON Document Hash");
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "update_hash={}: the JSON Document Hash of the supplied content is {}",
+                hex::encode(raw.as_bytes()),
+                hex::encode(h2.as_bytes())
+            )
+        );
+    }
+
     /// An announcement in the sidecar naming an update only the caller holds:
     /// the first round is empty and skipped, so the pass makes one round,
     /// for the update (resolve.md:159-161, :170).
