@@ -1123,7 +1123,6 @@ pub struct SidecarData {
     /// Built with the sidecar; not part of the wire form. Each `casUpdates`
     /// entry under its JSON Document Hash
     /// (did-btcr2/src/operations/resolve.md:79).
-    #[allow(dead_code)]
     pub(crate) cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
 
     /// Legacy in-memory initial document used by the `x`-HRP
