@@ -1,6 +1,7 @@
 #![warn(clippy::unwrap_used)]
 //! Panic-sweep policy: test code is exempted via clippy.toml.
 
+use crate::aggregate::CasAnnouncement;
 use crate::beacon::{BeaconSpend, BeaconType};
 use crate::canonical_hash::CanonicalHash as _;
 use crate::document::{
@@ -177,6 +178,10 @@ pub struct Resolver<T = ()> {
     /// Replaces the old txid-keyed `signals_metadata` HashMap. The hot path is
     /// `update_lookup_table.get(&signal_bytes)`.
     update_lookup_table: HashMap<Sha256Hash, Update>,
+    /// CAS Announcements by JSON Document Hash: the sidecar's `casUpdates`
+    /// (did-btcr2/src/operations/resolve.md:79) and every announcement the
+    /// caller supplied that passed its checks.
+    cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
     /// Caller-supplied chain tip height, required ([`Resolver::new`] refuses a
     /// resolution without one): the basis for every confirmation count, the
     /// `minConf` gate in `find_next_signals` and the terminal
@@ -291,12 +296,13 @@ impl Resolver {
                 "chain_tip_height is required: the resolver counts the confirmations of every beacon signal, and of the resolution, against it",
             ));
         };
-        let update_lookup_table = match resolution_options.sidecar_data {
+        let (update_lookup_table, cas_lookup_table) = match resolution_options.sidecar_data {
             Some(SidecarData {
                 update_lookup_table,
+                cas_lookup_table,
                 ..
-            }) => update_lookup_table,
-            None => HashMap::new(),
+            }) => (update_lookup_table, cas_lookup_table),
+            None => (HashMap::new(), HashMap::new()),
         };
 
         Ok(Self {
@@ -305,6 +311,7 @@ impl Resolver {
             target_condition,
             update_hash_history: vec![],
             update_lookup_table,
+            cas_lookup_table,
             chain_tip_height,
             min_conf,
             current_block_height: None,
@@ -407,47 +414,73 @@ impl Resolver {
                 }
 
                 // Find Beacon Signals builds the tuples, retrieving each
-                // update from the sidecar's lookup table or, failing that,
-                // from the caller (resolve.md:159-161). Every update this
-                // pass needs and the table lacks is asked for in one round,
-                // before any tuple is built, so MISSING_UPDATE_DATA is still
-                // raised while the tuples are built, before the versionTime
-                // bound. The parked tuples stay in `pending_signals` while
-                // the caller answers.
-                let missing = self.missing_updates(&next_signals);
-                if !missing.is_empty() {
-                    self.content_requested = missing.clone();
-                    self.fsm = ResolverFsm::BuildTuples(next_signals);
+                // CAS Announcement and each update from the sidecar's lookup
+                // tables or, failing that, from the caller
+                // (resolve.md:159-161, :168). Every announcement and update
+                // the pass's signals name and the sidecar lacks is asked for
+                // in one round before any tuple is built, so
+                // MISSING_UPDATE_DATA is still raised while the tuples are
+                // built, before the versionTime bound. An update an
+                // announcement names is known only once the announcement is
+                // in hand, so it can need a second round. The parked tuples
+                // stay in `pending_signals` while the caller answers.
+                let round = self.first_content_round(&next_signals);
+                let pass = Pass {
+                    signals: next_signals,
+                    answers: HashMap::new(),
+                    asked: HashSet::new(),
+                };
+                if !round.is_empty() {
+                    self.content_requested = round.clone();
+                    self.fsm = ResolverFsm::BuildTuples(pass);
                     return Ok(ResolverState::ContentRequests(
                         self.with_state(WaitingForContent),
-                        missing,
+                        round,
                     ));
                 }
-                self.build_and_apply(next_signals, HashMap::new())
+                self.judge_pass(pass, false)
             }
 
-            ResolverFsm::BuildTuples(next_signals) => {
-                let answers = self.take_content_answers()?;
-                self.build_and_apply(next_signals, answers)
+            ResolverFsm::BuildTuples(mut pass) => {
+                pass.asked.extend(self.content_requested.iter().copied());
+                pass.answers.extend(self.take_content_answers()?);
+                self.judge_pass(pass, false)
+            }
+
+            ResolverFsm::FinishTuples(mut pass) => {
+                pass.asked.extend(self.content_requested.iter().copied());
+                pass.answers.extend(self.take_content_answers()?);
+                self.judge_pass(pass, true)
             }
 
             ResolverFsm::ApplySignals(signals) => self.apply_signals(signals, false),
         }
     }
 
-    /// Build this pass's tuples, retrieving each update from the lookup
-    /// table or from `answers` (the caller's answer to this pass's content
-    /// round, empty when there was none), merge them with the parked tuples,
-    /// sort the pool and apply it.
-    fn build_and_apply(
-        mut self,
-        next_signals: Vec<NextSignal>,
-        answers: HashMap<Sha256Hash, Vec<u8>>,
-    ) -> Result<ResolverState, Btcr2Error> {
+    /// Judge this pass's signals against the lookup tables and the caller's
+    /// answers to the pass's content rounds. If every tuple is built, merge
+    /// them with the parked tuples, sort the pool and apply it; if the walk
+    /// collected updates its CAS Announcements name that no round asked for,
+    /// ask the caller for them in the pass's second content round.
+    /// `final_round` is true once that round is answered.
+    fn judge_pass(mut self, pass: Pass, final_round: bool) -> Result<ResolverState, Btcr2Error> {
         // Find Beacon Signals (resolve.md:131-163): build the tuples
         // (raises MISSING_UPDATE_DATA here, before the version_time bound —
         // resolve.md:159-161).
-        let built = self.process_beacon_signals(next_signals, answers)?;
+        let built = match self.process_beacon_signals(&pass, final_round)? {
+            Tuples::Built(built) => built,
+            Tuples::NeedUpdates(round) => {
+                // The final walk never collects, so this is reached only
+                // before the second round.
+                debug_assert!(!final_round, "the final walk collects no round");
+                self.content_requested = round.clone();
+                self.fsm = ResolverFsm::FinishTuples(pass);
+                return Ok(ResolverState::ContentRequests(
+                    self.with_state(WaitingForContent),
+                    round,
+                ));
+            }
+        };
         let mut signals = std::mem::take(&mut self.pending_signals);
         signals.extend(built);
 
@@ -498,28 +531,36 @@ impl Resolver {
         Ok(answers)
     }
 
-    /// The update hashes `signals` announce that the lookup table lacks:
-    /// the content round of this pass, distinct and sorted by their bytes so
-    /// the round does not depend on the order the histories arrived in.
+    /// The first of a pass's two content rounds: the update hashes the
+    /// Singleton signals of `signals` carry that the update table lacks, and
+    /// the CAS Announcement hashes the CAS signals carry that the
+    /// announcement table lacks (did-btcr2/src/operations/resolve.md:159-161,
+    /// :168). Distinct and sorted by their bytes, so the round does not
+    /// depend on the order the histories arrived in.
     ///
-    /// Only Singleton signals are collected, and a pass never holds a signal
-    /// of a beacon this resolver refuses: `next_signals_requests` refuses a
-    /// document declaring a CAS or SMT beacon while it builds the request
-    /// round, before any history is fetched, and signals come only from the
-    /// addresses that round requested. A beacon an applied update adds is
-    /// refused at the next request build, after this pass's content round,
-    /// which the spec builds with every other tuple of the pass before any is
-    /// processed (did-btcr2/src/operations/resolve.md:156-163).
-    fn missing_updates(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
-        let mut missing: Vec<Sha256Hash> = signals
+    /// Only an SMT beacon is refused at request build now:
+    /// `next_signals_requests` refuses a document declaring one before any
+    /// history is fetched, and signals come only from the addresses that
+    /// round requested. A beacon an applied update adds is refused at the
+    /// next request build, after this pass's content rounds, which the spec
+    /// builds with every other tuple of the pass before any is processed
+    /// (did-btcr2/src/operations/resolve.md:156-163).
+    fn first_content_round(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
+        let mut round: Vec<Sha256Hash> = signals
             .iter()
-            .filter(|signal| signal.beacon_type == BeaconType::Singleton)
-            .map(|signal| signal.signal_bytes)
-            .filter(|hash| !self.update_lookup_table.contains_key(hash))
+            .filter_map(|signal| {
+                let hash = signal.signal_bytes;
+                let held = match signal.beacon_type {
+                    BeaconType::Singleton => self.update_lookup_table.contains_key(&hash),
+                    BeaconType::Cas => self.cas_lookup_table.contains_key(&hash),
+                    BeaconType::SparseMerkleTree => return None,
+                };
+                (!held).then_some(hash)
+            })
             .collect();
-        missing.sort_by_key(|hash| *hash.as_bytes());
-        missing.dedup();
-        missing
+        round.sort_by_key(|hash| *hash.as_bytes());
+        round.dedup();
+        round
     }
 
     /// Process a sorted pool of matched signals one tuple at a time
@@ -1028,7 +1069,12 @@ impl Resolver {
 
         for (ty, address) in beacons {
             match ty {
-                BeaconType::Singleton => {
+                // A CAS Beacon's signals are found as a Singleton Beacon's
+                // are, as the transactions spending from its address
+                // (did-btcr2/src/operations/resolve.md:138); only how their
+                // signal bytes are read differs (Process CAS Beacon,
+                // resolve.md:166-170).
+                BeaconType::Singleton | BeaconType::Cas => {
                     // TODO: Move this to Esploda
                     let req = self.request(&format!("/address/{address}/txs"))?;
 
@@ -1037,11 +1083,6 @@ impl Resolver {
                         map.entry(ty).or_default().push(req);
                         round_addresses.push(address);
                     }
-                }
-                BeaconType::Cas => {
-                    return Err(Btcr2Error::unsupported_beacon(
-                        "CAS Map beacon resolution is not yet implemented",
-                    ));
                 }
                 BeaconType::SparseMerkleTree => {
                     return Err(Btcr2Error::unsupported_beacon(
@@ -1055,71 +1096,158 @@ impl Resolver {
         Ok(ResolverState::Requests(Resolver::from_init(self), map))
     }
 
-    // Spec section 7.2.2.3
-    //
-    // Signals are judged in `beacon_signals` order, the order of the
-    // histories, so of several updates that cannot be found the first one
-    // the histories announce is the one reported.
+    /// Find Beacon Signals' tuple building (resolve.md:149-163): the pass's
+    /// signals are walked in history order (beacon by beacon in document
+    /// order, each beacon's transactions in history order), each yielding
+    /// the update it announces for the DID, if any, and that update.
+    ///
+    /// Before the second content round (`final_round` false), the walk adds
+    /// each update hash a CAS Announcement names that the update table lacks
+    /// and no content round of this pass asked for to the second round, and
+    /// goes on. The first error ends the walk: if the second round is still
+    /// empty the error is the pass's result, otherwise the second round is
+    /// asked as collected. A walk that reaches the end with nothing collected
+    /// returns every tuple. The final walk (`final_round` true) collects
+    /// nothing and builds every tuple, or raises the first error.
+    ///
+    /// The result is the spec's per-transaction result: the first tuple that
+    /// fails is reached in history order in both walks, because a hash
+    /// answered or found missing in one round stays so (each round's answer
+    /// is checked against that round's request on its own, and a hash is
+    /// never asked twice). And no content round is fetched for a tuple
+    /// behind one already known to fail.
     fn process_beacon_signals(
         &mut self,
-        beacon_signals: Vec<NextSignal>,
-        mut answers: HashMap<Sha256Hash, Vec<u8>>,
-    ) -> Result<Vec<AppliedSignal>, Btcr2Error> {
-        let mut applied = Vec::with_capacity(beacon_signals.len());
-        for beacon_signal in beacon_signals {
-            let update = match beacon_signal.beacon_type {
-                BeaconType::Singleton => {
-                    // The spec-form sidecar is keyed by JSON Document Hash;
-                    // the beacon signal's pushed bytes ARE that hash, so the
-                    // sidecar is consulted first (resolve.md:160) and the
-                    // caller's answer only for what it lacks.
-                    //
-                    // The spec error is raised here, where `signal_bytes`
-                    // (the missed update hash) is in scope; a sentinel
-                    // mapped later would lose the hash.
-                    let hash = beacon_signal.signal_bytes;
-                    if let Some(update) = self.update_lookup_table.get(&hash) {
-                        update.clone()
+        pass: &Pass,
+        final_round: bool,
+    ) -> Result<Tuples, Btcr2Error> {
+        // The document's id is the DID being resolved, and no update can
+        // change it; an announcement's keys are compared with it as an exact
+        // string.
+        let did = self.doc().fields.id.encode().to_owned();
+        let mut built = Vec::with_capacity(pass.signals.len());
+        let mut second_round: Vec<Sha256Hash> = Vec::new();
+        for signal in &pass.signals {
+            let judged = match self.announced_update(signal, &did, &pass.answers) {
+                // No update for this DID: on to the next transaction
+                // (resolve.md:155).
+                Ok(Announced::Nothing) => continue,
+                // An update an announcement names that no round of this pass
+                // asked for is collected for the second round, and the walk
+                // goes on.
+                Ok(Announced::Update(update_hash))
+                    if !final_round
+                        && !self.update_lookup_table.contains_key(&update_hash)
+                        && !pass.asked.contains(&update_hash) =>
+                {
+                    second_round.push(update_hash);
+                    continue;
+                }
+                Ok(Announced::Update(update_hash)) => self.update_for(update_hash, &pass.answers),
+                Err(e) => Err(e),
+            };
+            // The first tuple known to fail ends the walk: with nothing
+            // collected its error is the pass's result; otherwise the second
+            // round is asked as collected, and no tuple behind this one is
+            // looked at.
+            match judged {
+                Ok(update) => built.push(AppliedSignal {
+                    update,
+                    block_height: signal.block_height,
+                    block_time: signal.block_time,
+                    block_hash: signal.block_hash,
+                    beacon_address: signal.beacon_address.clone(),
+                    txid: signal.txid,
+                }),
+                Err(e) if second_round.is_empty() => return Err(e),
+                Err(_) => break,
+            }
+        }
+        if second_round.is_empty() {
+            return Ok(Tuples::Built(built));
+        }
+        // `built` is dropped deliberately: the final walk rebuilds every
+        // tuple from the lookup tables, which hold everything this walk
+        // judged, so nothing judged here is lost or judged differently.
+        second_round.sort_by_key(|hash| *hash.as_bytes());
+        second_round.dedup();
+        Ok(Tuples::NeedUpdates(second_round))
+    }
+
+    /// What `signal` announces for `did` (resolve.md:151-155). A Singleton
+    /// signal's bytes are the update hash (resolve.md:153). A CAS signal's
+    /// bytes are the JSON Document Hash of a CAS Announcement, taken from the
+    /// announcement table or from `answers`, and the announcement's entry for
+    /// `did` is the update hash (resolve.md:166-170).
+    fn announced_update(
+        &mut self,
+        signal: &NextSignal,
+        did: &str,
+        answers: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> Result<Announced, Btcr2Error> {
+        match signal.beacon_type {
+            BeaconType::Singleton => Ok(Announced::Update(signal.signal_bytes)),
+            BeaconType::Cas => {
+                // The spec error is raised here, where `map_update_hash` is
+                // in scope; a sentinel mapped later would lose the hash.
+                let map_update_hash = signal.signal_bytes;
+                let update_hash =
+                    if let Some(announcement) = self.cas_lookup_table.get(&map_update_hash) {
+                        announcement.update_hash(did)
                     } else {
-                        // An answered update that passes every check joins
-                        // the lookup table, so a repeat of `hash` later in
-                        // this pass, or in a later pass, is not asked for
-                        // again.
-                        let found = match answers.remove(&hash) {
-                            Some(bytes) => update_from_content(hash, &bytes)?,
+                        // An answered announcement that passes every check joins
+                        // the announcement table, so it is not asked for again
+                        // in this resolution.
+                        let found = match answers.get(&map_update_hash) {
+                            Some(bytes) => announcement_from_content(map_update_hash, bytes)?,
                             None => None,
                         };
-                        match found {
-                            Some(update) => {
-                                self.update_lookup_table.insert(hash, update.clone());
-                                update
-                            }
-                            None => return Err(Btcr2Error::missing_update_data(hash)),
-                        }
-                    }
-                }
-                BeaconType::Cas => {
-                    return Err(Btcr2Error::unsupported_beacon(
-                        "CAS Map beacon resolution is not yet implemented",
-                    ));
-                }
-                BeaconType::SparseMerkleTree => {
-                    return Err(Btcr2Error::unsupported_beacon(
-                        "sparse Merkle tree beacon resolution is not yet implemented",
-                    ));
-                }
-            };
-
-            applied.push(AppliedSignal {
-                update,
-                block_height: beacon_signal.block_height,
-                block_time: beacon_signal.block_time,
-                block_hash: beacon_signal.block_hash,
-                beacon_address: beacon_signal.beacon_address,
-                txid: beacon_signal.txid,
-            });
+                        let Some(announcement) = found else {
+                            return Err(Btcr2Error::missing_cas_announcement(map_update_hash));
+                        };
+                        let update_hash = announcement.update_hash(did);
+                        self.cas_lookup_table.insert(map_update_hash, announcement);
+                        update_hash
+                    };
+                Ok(update_hash.map_or(Announced::Nothing, Announced::Update))
+            }
+            BeaconType::SparseMerkleTree => Err(Btcr2Error::unsupported_beacon(
+                "sparse Merkle tree beacon resolution is not yet implemented",
+            )),
         }
-        Ok(applied)
+    }
+
+    /// The update whose JSON Document Hash is `update_hash`, from the update
+    /// table or from `answers` (resolve.md:159-162).
+    fn update_for(
+        &mut self,
+        update_hash: Sha256Hash,
+        answers: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> Result<Update, Btcr2Error> {
+        // The spec-form sidecar is keyed by JSON Document Hash; the update
+        // hash a signal announces IS that hash, so the sidecar is consulted
+        // first (resolve.md:160) and the caller's answer only for what it
+        // lacks.
+        //
+        // The spec error is raised here, where the missed update hash is in
+        // scope; a sentinel mapped later would lose the hash.
+        if let Some(update) = self.update_lookup_table.get(&update_hash) {
+            return Ok(update.clone());
+        }
+        // An answered update that passes every check joins the lookup table,
+        // so a repeat of `update_hash` later in this pass, or in a later
+        // pass, is not asked for again.
+        let found = match answers.get(&update_hash) {
+            Some(bytes) => update_from_content(update_hash, bytes)?,
+            None => None,
+        };
+        match found {
+            Some(update) => {
+                self.update_lookup_table.insert(update_hash, update.clone());
+                Ok(update)
+            }
+            None => Err(Btcr2Error::missing_update_data(update_hash)),
+        }
     }
 }
 
@@ -1165,6 +1293,7 @@ impl<T> Resolver<T> {
             target_condition: self.target_condition,
             update_hash_history: self.update_hash_history,
             update_lookup_table: self.update_lookup_table,
+            cas_lookup_table: self.cas_lookup_table,
             chain_tip_height: self.chain_tip_height,
             min_conf: self.min_conf,
             current_block_height: self.current_block_height,
@@ -1540,8 +1669,49 @@ enum ResolverFsm {
     ApplySignals(Vec<AppliedSignal>),
 
     /// The signals of this Find Beacon Signals pass, held while the caller
-    /// looks up the updates the sidecar lacks.
-    BuildTuples(Vec<NextSignal>),
+    /// looks up the announcements and updates the sidecar lacks.
+    BuildTuples(Pass),
+
+    /// The pass, held while the caller looks up the updates its CAS
+    /// Announcements name that neither the sidecar nor the pass's first
+    /// content round held.
+    FinishTuples(Pass),
+}
+
+/// One Find Beacon Signals pass, carried across its content rounds.
+#[derive(Debug)]
+struct Pass {
+    /// The pass's signals, in history order.
+    signals: Vec<NextSignal>,
+    /// The caller's answers to every content round of the pass, by requested
+    /// hash. Read and never consumed: one hash can be named by several
+    /// signals, and a round asks for it once.
+    answers: HashMap<Sha256Hash, Vec<u8>>,
+    /// Every hash a content round of this pass requested. A hash asked once
+    /// is not asked again in the pass, because content not available in one
+    /// round is not available.
+    asked: HashSet<Sha256Hash>,
+}
+
+/// What one walk of a pass's signals yields.
+#[derive(Debug)]
+enum Tuples {
+    /// Every tuple of the pass, in history order.
+    Built(Vec<AppliedSignal>),
+    /// The pass's second content round: updates its CAS Announcements name
+    /// that no round asked for, distinct and sorted by their bytes.
+    NeedUpdates(Vec<Sha256Hash>),
+}
+
+/// What a Beacon Signal announces for the DID being resolved
+/// (did-btcr2/src/operations/resolve.md:151-155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Announced {
+    /// The JSON Document Hash of the update the signal announces.
+    Update(Sha256Hash),
+    /// No update for the DID: a CAS Announcement with no entry for it
+    /// (resolve.md:170).
+    Nothing,
 }
 
 /// The result of advancing the resolver FSM one step: either outstanding
@@ -1551,8 +1721,8 @@ enum ResolverFsm {
 #[derive(Debug)]
 pub enum ResolverState {
     /// Requests need to be sent to the blockchain: one
-    /// `GET {esplora_url}/address/{address}/txs` per beacon address not yet
-    /// scanned, grouped by beacon type. A round can arrive in the middle of
+    /// `GET {esplora_url}/address/{address}/txs` per Singleton or CAS beacon
+    /// address not yet scanned, grouped by beacon type. A round can arrive in the middle of
     /// a batch: when an applied update adds a beacon, that beacon is scanned
     /// before the next tuple is processed, and the remaining tuples wait for
     /// the answer. The driver's contract is the same for every round.
@@ -1611,12 +1781,23 @@ pub enum ResolverState {
     BlockRequests(Resolver<WaitingForBlockTimes>, Vec<esploda::Req>),
 
     /// Content the resolver needs and the sidecar lacks, by SHA-256 hash: a
-    /// signed update a Singleton Beacon Signal announces whose `update_hash`
-    /// is not among the sidecar's updates (resolve.md:159-161). One round per
-    /// Find Beacon Signals pass carries every such hash of that pass; the
-    /// hashes are distinct and sorted by their bytes. A round can arrive in
-    /// the middle of a batch, like [`ResolverState::Requests`]; the tuples
-    /// waiting behind it are kept.
+    /// CAS Announcement a CAS Beacon Signal names (resolve.md:168), or a
+    /// signed update a Beacon Signal announces whose `update_hash` is not
+    /// among the sidecar's updates (resolve.md:159-161).
+    ///
+    /// A Find Beacon Signals pass asks at most two rounds. The first carries
+    /// every CAS Announcement and every update the pass's signals name that
+    /// the sidecar lacks. The second carries the updates CAS Announcements
+    /// name for the DID that neither the sidecar nor the first round held,
+    /// collected by walking the pass's signals in history order up to the
+    /// first tuple known to fail, and is asked only if that walk collected
+    /// one. So no content round is fetched for a tuple behind one already
+    /// known to fail. Within one round the hashes are distinct and sorted by
+    /// their bytes, not by history order, so a driver that spends a budget
+    /// per fetch can run out on a hash later in history than one that fails.
+    /// Each round's answer is checked against that round's request. A round
+    /// can arrive in the middle of a batch, like [`ResolverState::Requests`];
+    /// the tuples waiting behind it are kept.
     ///
     /// Or the Genesis Document of an `x1` DID whose sidecar has no
     /// `genesisDocument` (resolve.md:84), always alone in the first round;
@@ -1644,7 +1825,13 @@ pub enum ResolverState {
     /// whose JSON Document Hash is not the requested hash is
     /// `INVALID_SIGNAL_DATA` (resolve.md:162); one that is not a BTCR2 Signed
     /// Update is `INVALID_DID_UPDATE`. An update that passes joins the
-    /// updates the sidecar supplied, so it is not asked for again. A hash no
+    /// updates the sidecar supplied, so it is not asked for again. A CAS
+    /// Announcement is checked the same way: not available is
+    /// `MISSING_UPDATE_DATA`; over the bound is `RESOURCE_LIMIT_EXCEEDED`;
+    /// one that is not JSON, gives a member name twice, is not a CAS
+    /// Announcement, or whose JSON Document Hash is not the requested hash is
+    /// `INVALID_SIGNAL_DATA`; one that passes joins the announcements the
+    /// sidecar supplied. A hash no
     /// request of this round named is a driver error
     /// ([`DriverError::UnrequestedContent`]), reported by the next
     /// [`Resolver::resolve`] before any answered byte is read.
@@ -1828,6 +2015,67 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
         )));
     }
     Update::from_json_value(value).map(Some)
+}
+
+/// A CAS Announcement the caller supplied for `map_update_hash`, judged in
+/// this order (did-btcr2/src/operations/resolve.md:168): bytes whose SHA-256
+/// is not `map_update_hash` are not the content, so `Ok(None)`, not available
+/// (update-data-distribution.md:50); over [`MAX_DOCUMENT_BYTES`] is
+/// `RESOURCE_LIMIT_EXCEEDED`; text that is not JSON, gives a member name
+/// twice, is not a CAS Announcement, or whose JSON Document Hash is not
+/// `map_update_hash` is `INVALID_SIGNAL_DATA`.
+fn announcement_from_content(
+    map_update_hash: Sha256Hash,
+    bytes: &[u8],
+) -> Result<Option<CasAnnouncement>, Btcr2Error> {
+    let hex = hex::encode(map_update_hash.as_bytes());
+    match raw_content(map_update_hash, bytes) {
+        RawContent::Other => return Ok(None),
+        // A limit on fetched content, as for an update.
+        RawContent::OverBound { len } => {
+            return Err(Btcr2Error::resource_limit_exceeded(format!(
+                "map_update_hash={hex}: the supplied content is {len} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}"
+            ))
+            .with_source(LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES,
+            }));
+        }
+        RawContent::Within => {}
+    }
+
+    // The spec is silent on content that matches the raw hash but is not an
+    // announcement; these codes mirror resolve.md:162 for an update: the
+    // content does not agree with its Signal Bytes (errors.md:23). No number
+    // check is needed, since an announcement holds only strings.
+    let not_json = || {
+        Btcr2Error::invalid_signal_data(format!(
+            "map_update_hash={hex}: the supplied content is not JSON"
+        ))
+    };
+    match crate::json::first_repeat(bytes) {
+        Err(e) => return Err(not_json().with_source(e)),
+        Ok(Some(pointer)) => {
+            return Err(Btcr2Error::invalid_signal_data(format!(
+                "map_update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
+            )));
+        }
+        Ok(None) => {}
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| not_json().with_source(e))?;
+    let announcement = CasAnnouncement::from_json_value(value).map_err(|e| {
+        Btcr2Error::invalid_signal_data(format!(
+            "map_update_hash={hex}: the supplied content is not a CAS Announcement"
+        ))
+        .with_source(e)
+    })?;
+    if announcement.json_document_hash() != map_update_hash {
+        return Err(Btcr2Error::invalid_signal_data(format!(
+            "map_update_hash={hex}: the JSON Document Hash of the supplied content is {}",
+            hex::encode(announcement.json_document_hash().as_bytes())
+        )));
+    }
+    Ok(Some(announcement))
 }
 
 /// Where the walk stops, from `resolutionOptions` (resolve.md "Process Next
@@ -8988,8 +9236,13 @@ mod tests {
             txid: Txid::all_zeros(),
         };
 
+        let pass = Pass {
+            signals: vec![signal],
+            answers: HashMap::new(),
+            asked: HashSet::new(),
+        };
         let err = resolver
-            .process_beacon_signals(vec![signal], HashMap::new())
+            .process_beacon_signals(&pass, true)
             .expect_err("missing update must error");
 
         match err {
@@ -9002,32 +9255,6 @@ mod tests {
             }
             other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
-    }
-
-    /// a `CASBeacon` signal reaching `process_beacon_signals` (a
-    /// subject-controlled beacon type) returns the typed `ErrorCode::UnsupportedBeacon`
-    /// instead of panicking — no remote DoS.
-    #[test]
-    fn cas_signal_returns_unsupported() {
-        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-
-        let signal = NextSignal {
-            beacon_type: BeaconType::Cas,
-            beacon_address: first_beacon_address(&resolver),
-            signal_bytes: Sha256Hash::from([1u8; 32]),
-            block_time: Utc::now(),
-            block_height: 1,
-            block_hash: zero_block_hash(),
-            txid: Txid::all_zeros(),
-        };
-
-        let err = resolver
-            .process_beacon_signals(vec![signal], HashMap::new())
-            .expect_err("CAS beacon must error, not panic");
-        assert!(
-            err.code() == ErrorCode::UnsupportedBeacon,
-            "expected Unsupported, got {err:?}"
-        );
     }
 
     /// an `SMTBeacon` signal reaching `process_beacon_signals` returns
@@ -9046,8 +9273,13 @@ mod tests {
             txid: Txid::all_zeros(),
         };
 
+        let pass = Pass {
+            signals: vec![signal],
+            answers: HashMap::new(),
+            asked: HashSet::new(),
+        };
         let err = resolver
-            .process_beacon_signals(vec![signal], HashMap::new())
+            .process_beacon_signals(&pass, true)
             .expect_err("SMT beacon must error, not panic");
         assert!(
             err.code() == ErrorCode::UnsupportedBeacon,
@@ -9055,47 +9287,73 @@ mod tests {
         );
     }
 
-    /// Resolve the regtest k1 qgpakaw4 document with its first beacon flipped
-    /// to `ty` (subject-controlled: the document names the beacon type), once
-    /// with no requested version and once at `versionId=1`. Both fail at the
-    /// Init step's request build (`next_signals_requests`) with the typed
-    /// `ErrorCode::UnsupportedBeacon`, not a panic. `versionId=1` scans the
-    /// genesis beacons too: a beacon this crate cannot scan cannot be shown to
-    /// be empty, so even the genesis version cannot be returned.
+    /// A contemporary document carrying an `SMTBeacon` service is
+    /// `Unsupported` at the request build (`next_signals_requests`), with or
+    /// without `versionId=1`, as a typed error rather than a panic: the
+    /// document names the beacon type, so it is subject-controlled.
+    /// `versionId=1` scans the genesis beacons too: a beacon this crate
+    /// cannot scan cannot be shown to be empty, so even the genesis version
+    /// cannot be returned.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md:46.
-    fn assert_a_genesis_beacon_of_type_is_unsupported(ty: BeaconType) {
+    #[test]
+    fn smt_service_request_returns_unsupported() {
         for version_id in [None, Some(NonZeroU64::MIN)] {
             let mut resolver = resolver_from_options(ResolutionOptions {
                 version_id,
                 ..test_options()
             });
-            resolver.doc_mut().fields.service.head.ty = ty;
+            resolver.doc_mut().fields.service.head.ty = BeaconType::SparseMerkleTree;
 
             let err = resolver
                 .resolve()
                 .expect_err("an unscannable beacon's request build must error, not panic");
             assert!(
                 err.code() == ErrorCode::UnsupportedBeacon,
-                "{ty:?} beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
+                "SMT beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
             );
         }
     }
 
-    /// A contemporary document carrying a `CASBeacon` service is
-    /// `Unsupported` at the request build, with or without `versionId=1`; see
-    /// [`assert_a_genesis_beacon_of_type_is_unsupported`].
+    /// A CAS Beacon's signals are found as a Singleton Beacon's are, from the
+    /// transactions spending from its address
+    /// (did-btcr2/src/operations/resolve.md:138): with or without
+    /// `versionId=1`, the request build gives it the same
+    /// `/address/{address}/txs` request, grouped under its own type.
     #[test]
-    fn cas_service_request_returns_unsupported() {
-        assert_a_genesis_beacon_of_type_is_unsupported(BeaconType::Cas);
-    }
+    fn a_cas_beacon_is_requested_like_a_singleton_beacon() {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
+        for version_id in [None, Some(NonZeroU64::MIN)] {
+            let options = ResolutionOptions {
+                version_id,
+                ..test_options()
+            };
+            let mut resolver =
+                Resolver::new(initial.clone(), options).expect("the options are valid");
+            resolver.doc_mut().fields.service.head.ty = BeaconType::Cas;
 
-    /// A contemporary document carrying an `SMTBeacon` service is
-    /// `Unsupported` at the request build, with or without `versionId=1`; see
-    /// [`assert_a_genesis_beacon_of_type_is_unsupported`].
-    #[test]
-    fn smt_service_request_returns_unsupported() {
-        assert_a_genesis_beacon_of_type_is_unsupported(BeaconType::SparseMerkleTree);
+            let Ok(ResolverState::Requests(_, map)) = resolver.resolve() else {
+                panic!("versionId {version_id:?}: expected a request round");
+            };
+            let uris = |ty: BeaconType| -> Vec<String> {
+                map[&ty].iter().map(|req| req.uri().to_string()).collect()
+            };
+            assert_eq!(map.len(), 2, "versionId {version_id:?}: {map:?}");
+            assert_eq!(
+                uris(BeaconType::Cas),
+                vec![format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[0])],
+                "versionId {version_id:?}"
+            );
+            assert_eq!(
+                uris(BeaconType::Singleton),
+                vec![
+                    format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[1]),
+                    format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[2]),
+                ],
+                "versionId {version_id:?}"
+            );
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -13220,6 +13478,713 @@ mod tests {
         assert_eq!(
             err.problem_details()["detail"],
             format!("the driver did not follow the resolver's request protocol: {driver}"),
+        );
+    }
+
+    /// Retype the beacon at `index` (0 is the first the document declares)
+    /// as a CAS Beacon.
+    ///
+    /// This changes the typed `fields` only. The document's `json_data`
+    /// still declares a Singleton beacon, and applying an update re-parses
+    /// `fields` from `json_data`, so the retype holds only within the first
+    /// Find Beacon Signals pass, before any update applies; a test whose CAS
+    /// signal is found in a later pass would run it as a Singleton signal.
+    /// `json_data` is deliberately not retyped: the document is a k1 DID's,
+    /// whose genesis document the resolver rebuilds from the key, and
+    /// changing `json_data` breaks update 1's `sourceHash` (see
+    /// `chained_two_updates`). Every test using it finds all its CAS signals
+    /// in the first pass.
+    fn retype_as_cas(resolver: &mut Resolver, index: usize) {
+        let service = &mut resolver.doc_mut().fields.service;
+        match index {
+            0 => service.head.ty = BeaconType::Cas,
+            n => service.tail[n - 1].ty = BeaconType::Cas,
+        }
+    }
+
+    /// A CAS Announcement naming `update_hash` for `did` alone.
+    fn announcement_naming(did: &str, update_hash: Sha256Hash) -> CasAnnouncement {
+        let value = serde_json::json!({ did: update_hash });
+        CasAnnouncement::from_json_value(value).expect("a DID and a hash form an announcement")
+    }
+
+    /// The JCS bytes of `announcement`: what a content store holds under its
+    /// JSON Document Hash, which is their SHA-256.
+    fn announcement_bytes(announcement: &CasAnnouncement) -> Vec<u8> {
+        let bytes = crate::jcs::canonicalize(announcement.as_ref())
+            .expect("an announcement canonicalizes")
+            .into_bytes();
+        assert_eq!(sha256_of(&bytes), announcement.json_document_hash());
+        bytes
+    }
+
+    /// Resolve `initial` with `sidecar`, the beacons at `cas_beacons` retyped
+    /// as CAS Beacons (see [`retype_as_cas`]), and one confirmed signal per
+    /// `(beacon index, signal bytes, block height)` in the history of that
+    /// beacon, answering every content round from `content`. Returns the
+    /// result and the content rounds seen.
+    fn drive_beacon_signals(
+        initial: InitialDocument,
+        sidecar: Option<SidecarData>,
+        cas_beacons: &[usize],
+        signals: &[(usize, Sha256Hash, u32)],
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let addresses = chain_beacon_addresses(&initial);
+        let options = ResolutionOptions {
+            sidecar_data: sidecar,
+            ..test_options()
+        };
+        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
+        for &index in cas_beacons {
+            retype_as_cas(&mut resolver, index);
+        }
+        let mut histories: HashMap<String, Vec<Transaction>> = HashMap::new();
+        for (seed, &(index, hash, height)) in (0x40u8..).zip(signals) {
+            let tx = confirmed_signal_tx(
+                hash,
+                height,
+                1_700_000_000 + i64::from(height),
+                seed,
+                &addresses[index],
+            );
+            histories
+                .entry(addresses[index].clone())
+                .or_default()
+                .push(tx);
+        }
+        drive_histories_answering_content(resolver, histories, content)
+    }
+
+    /// The DID `chained_two_updates` builds its documents for.
+    fn chained_did(initial: &InitialDocument) -> String {
+        initial.fields.id.encode().to_string()
+    }
+
+    /// A CAS signal whose announcement is in `casUpdates` and whose update is
+    /// in `updates` resolves from the sidecar alone
+    /// (did-btcr2/src/operations/resolve.md:79, :168-170).
+    #[test]
+    fn a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
+        let map_update_hash = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![v2], Some(vec![announcement]), None);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("the announced v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An announcement the sidecar lacks is asked for by the signal bytes,
+    /// its `map_update_hash` (resolve.md:168); the update it names is then
+    /// taken from the sidecar.
+    #[test]
+    fn a_cas_announcement_the_sidecar_lacks_is_asked_for_by_the_signal_bytes() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
+        let map_update_hash = announcement.json_document_hash();
+        let content = HashMap::from([(map_update_hash, announcement_bytes(&announcement))]);
+        let sidecar = SidecarData::new(None, vec![v2], None, None);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &content,
+        );
+        assert_eq!(rounds, vec![vec![map_update_hash]]);
+        let result = result.expect("the answered announcement's v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An announcement with no entry for the DID announces no update for it:
+    /// no tuple is built and resolution goes on with the next transaction
+    /// (resolve.md:155, :170). A later CAS signal whose announcement does
+    /// name the DID is still processed.
+    #[test]
+    fn a_cas_announcement_with_no_entry_for_the_did_announces_no_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let others = announcement_naming(QGPAKAW4_DID, h2);
+        let others_hash = others.json_document_hash();
+
+        let sidecar = SidecarData::new(None, vec![v2.clone()], Some(vec![others.clone()]), None);
+        let (result, rounds) = drive_beacon_signals(
+            initial.clone(),
+            Some(sidecar),
+            &[0],
+            &[(0, others_hash, 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("an announcement for another DID is not an error");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+
+        let ours = announcement_naming(&chained_did(&initial), h2);
+        let ours_hash = ours.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![v2], Some(vec![others, ours]), None);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, others_hash, 100), (0, ours_hash, 200)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("the later announcement's v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An announcement in neither the sidecar nor the caller's content is
+    /// MISSING_UPDATE_DATA naming the signal bytes (resolve.md:168).
+    #[test]
+    fn a_cas_announcement_in_neither_the_sidecar_nor_the_content_is_missing_update_data() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
+        let map_update_hash = announcement.json_document_hash();
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::new(),
+        );
+        assert_eq!(rounds, vec![vec![map_update_hash]]);
+        let err = result.expect_err("the announcement is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "map_update_hash={}",
+                hex::encode(map_update_hash.as_bytes())
+            )
+        );
+    }
+
+    /// Resolve over `chained_two_updates`'s initial document, its first
+    /// beacon a CAS Beacon, with no sidecar and one CAS signal carrying
+    /// `map_update_hash`, answering the content round with `bytes` under it.
+    fn answer_one_cas_signal(
+        map_update_hash: Sha256Hash,
+        bytes: Vec<u8>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let (initial, _v2, _v3) = chained_two_updates();
+        drive_beacon_signals(
+            initial,
+            None,
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::from([(map_update_hash, bytes)]),
+        )
+    }
+
+    /// Answer a CAS signal carrying the SHA-256 of `bytes` with `bytes`, so
+    /// the raw hash check passes and what follows is judged, and return the
+    /// error.
+    fn judged_cas_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+        let hash = sha256_of(bytes);
+        let (result, rounds) = answer_one_cas_signal(hash, bytes.to_vec());
+        assert_eq!(rounds, vec![vec![hash]]);
+        (
+            hash,
+            result.expect_err("the supplied announcement is refused"),
+        )
+    }
+
+    /// An `INVALID_SIGNAL_DATA` whose detail names the requested
+    /// announcement and contains `phrase`.
+    fn assert_invalid_cas_signal_data(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.starts_with(&format!(
+                "map_update_hash={}: ",
+                hex::encode(hash.as_bytes())
+            )),
+            "the detail names the requested announcement: {detail}"
+        );
+        assert!(detail.contains(phrase), "expected {phrase:?} in: {detail}");
+    }
+
+    /// Bytes whose SHA-256 is not the requested `map_update_hash` are not the
+    /// announcement and are not used (update-data-distribution.md:50): it is
+    /// not available, MISSING_UPDATE_DATA (resolve.md:168).
+    #[test]
+    fn cas_content_under_another_hash_is_missing_update_data() {
+        let (initial, v2, v3) = chained_two_updates();
+        let did = chained_did(&initial);
+        let wanted = announcement_naming(&did, v2.json_document_hash()).json_document_hash();
+        let other = announcement_naming(&did, v3.json_document_hash());
+        let (result, rounds) = answer_one_cas_signal(wanted, announcement_bytes(&other));
+        assert_eq!(rounds, vec![vec![wanted]]);
+        let err = result.expect_err("another announcement's bytes are not the one asked for");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("map_update_hash={}", hex::encode(wanted.as_bytes()))
+        );
+    }
+
+    /// The raw hash is checked before the size: an oversized blob that is
+    /// not the announcement is not available, not a resource limit.
+    #[test]
+    fn oversized_cas_content_under_another_hash_is_missing_update_data() {
+        let wanted = Sha256Hash::from([0x3c; 32]);
+        let (result, _rounds) = answer_one_cas_signal(wanted, vec![b' '; MAX_DOCUMENT_BYTES + 1]);
+        let err = result.expect_err("the blob is not the announcement");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("map_update_hash={}", hex::encode(wanted.as_bytes()))
+        );
+    }
+
+    /// The announcement itself past the document bound is refused before it
+    /// is parsed, as a limit of this resolver, keeping the breach as its
+    /// cause.
+    #[test]
+    fn cas_content_over_the_document_bound_is_resource_limit_exceeded() {
+        let bytes = vec![b' '; MAX_DOCUMENT_BYTES + 1];
+        let (hash, err) = judged_cas_content_error(&bytes);
+        assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
+        let prefix = format!(
+            "map_update_hash={}: the supplied content is ",
+            hex::encode(hash.as_bytes())
+        );
+        assert!(err.detail().starts_with(&prefix), "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "{prefix}{} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}",
+                MAX_DOCUMENT_BYTES + 1
+            )
+        );
+        let breach = crate::error::assert_keeps_cause::<LimitBreach>(&err);
+        assert_eq!(
+            *breach,
+            LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES
+            }
+        );
+    }
+
+    /// Supplied content that is not JSON does not agree with its Signal
+    /// Bytes (errors.md:23).
+    #[test]
+    fn cas_content_that_is_not_json_is_invalid_signal_data() {
+        let (hash, err) = judged_cas_content_error(b"not json");
+        assert_invalid_cas_signal_data(hash, &err, "is not JSON");
+    }
+
+    /// A repeated member name is named at its pointer before the parse keeps
+    /// only the last value.
+    #[test]
+    fn cas_content_repeating_a_member_name_is_invalid_signal_data() {
+        let (hash, err) = judged_cas_content_error(br#"{"a":"x","a":"y"}"#);
+        assert_invalid_cas_signal_data(hash, &err, "more than once");
+        assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
+    }
+
+    /// JSON that is not a CAS Announcement (data-structures.md:422-424) is
+    /// INVALID_SIGNAL_DATA, keeping the announcement's own refusal as its
+    /// cause.
+    #[test]
+    fn cas_content_that_is_not_an_announcement_is_invalid_signal_data() {
+        use crate::aggregate::CasAnnouncementError;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        let k = || "k".to_string();
+        let padded = format!("{}=", URL_SAFE_NO_PAD.encode([0u8; 32]));
+        let short = URL_SAFE_NO_PAD.encode([0u8; 31]);
+        let cases = [
+            (serde_json::json!([1]), CasAnnouncementError::NotAnObject),
+            (
+                serde_json::json!({"k": 1}),
+                CasAnnouncementError::NotAString { name: k() },
+            ),
+            (
+                serde_json::json!({ "k": padded }),
+                CasAnnouncementError::NotBase64url { name: k() },
+            ),
+            (
+                serde_json::json!({ "k": short }),
+                CasAnnouncementError::WrongLength { name: k(), len: 31 },
+            ),
+        ];
+        for (value, expected) in cases {
+            let bytes = crate::jcs::canonicalize(&value)
+                .expect("the case canonicalizes")
+                .into_bytes();
+            let (hash, err) = judged_cas_content_error(&bytes);
+            assert_invalid_cas_signal_data(hash, &err, "is not a CAS Announcement");
+            let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
+            assert_eq!(*cause, expected, "{value}");
+        }
+    }
+
+    /// The announcement's own JSON, pretty-printed: the raw hash matches the
+    /// bytes, but their JSON Document Hash is the announcement's, not the
+    /// requested hash.
+    #[test]
+    fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
+        let pretty =
+            serde_json::to_vec_pretty(announcement.as_ref()).expect("the announcement serializes");
+        let (hash, err) = judged_cas_content_error(&pretty);
+        assert_invalid_cas_signal_data(
+            hash,
+            &err,
+            &format!(
+                "the JSON Document Hash of the supplied content is {}",
+                hex::encode(announcement.json_document_hash().as_bytes())
+            ),
+        );
+    }
+
+    /// `hashes` sorted by their bytes: the order of one content round.
+    fn byte_order(mut hashes: Vec<Sha256Hash>) -> Vec<Sha256Hash> {
+        hashes.sort_by_key(|hash| *hash.as_bytes());
+        hashes
+    }
+
+    /// An update hash held nowhere: neither the sidecar nor any content
+    /// answer holds it.
+    const HELD_NOWHERE: [u8; 32] = [0x5a; 32];
+
+    /// The update a sidecar announcement names, in no store: asked for in
+    /// the pass's second content round and, left out, MISSING_UPDATE_DATA
+    /// naming the update (did-btcr2/src/operations/resolve.md:159-161,
+    /// :170).
+    #[test]
+    fn an_update_a_cas_announcement_names_that_is_not_available_is_missing_update_data() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let map_update_hash = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![], Some(vec![announcement]), None);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::new(),
+        );
+        assert_eq!(rounds, vec![vec![h2]], "the named update is asked for");
+        let err = result.expect_err("the named update is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h2.as_bytes()))
+        );
+    }
+
+    /// An announcement in the sidecar naming an update only the caller holds:
+    /// the first round is empty and skipped, so the pass makes one round,
+    /// for the update (resolve.md:159-161, :170).
+    #[test]
+    fn an_update_a_sidecar_announcement_names_is_asked_for_in_one_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let map_update_hash = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![], Some(vec![announcement]), None);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]]);
+        let result = result.expect("the answered v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An announcement and the update it names both only with the caller: the
+    /// update is known once the announcement is in hand, so the pass asks two
+    /// rounds, the announcement first (resolve.md:166-170).
+    #[test]
+    fn an_announcement_and_its_update_only_in_content_take_two_content_rounds() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let map_update_hash = announcement.json_document_hash();
+        let content = HashMap::from([
+            (map_update_hash, announcement_bytes(&announcement)),
+            (h2, jcs_bytes(&v2)),
+        ]);
+
+        let (result, rounds) =
+            drive_beacon_signals(initial, None, &[0], &[(0, map_update_hash, 100)], &content);
+        assert_eq!(rounds, vec![vec![map_update_hash], vec![h2]]);
+        let result = result.expect("the answered v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// A Singleton signal earlier in history than a CAS signal, its update
+    /// left out of the first round: that tuple fails first in history order
+    /// (resolve.md:149-163), so its MISSING_UPDATE_DATA is the result and the
+    /// update the later announcement names is never asked for.
+    #[test]
+    fn a_missing_update_earlier_in_history_fails_before_the_second_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let x = Sha256Hash::from(HELD_NOWHERE);
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let m = announcement.json_document_hash();
+        let content = HashMap::from([(m, announcement_bytes(&announcement)), (h2, jcs_bytes(&v2))]);
+
+        let (result, rounds) =
+            drive_beacon_signals(initial, None, &[1], &[(0, x, 100), (1, m, 110)], &content);
+        assert_eq!(
+            rounds,
+            vec![byte_order(vec![x, m])],
+            "no second content round"
+        );
+        let err = result.expect_err("the earlier update is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(x.as_bytes()))
+        );
+    }
+
+    /// The same two signals with the CAS signal first in history: its tuple
+    /// needs the update its announcement names, so the second round is asked;
+    /// the CAS tuple is then sound and the Singleton one fails.
+    #[test]
+    fn a_cas_signal_earlier_in_history_fetches_the_second_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let x = Sha256Hash::from(HELD_NOWHERE);
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let m = announcement.json_document_hash();
+        let content = HashMap::from([(m, announcement_bytes(&announcement)), (h2, jcs_bytes(&v2))]);
+
+        let (result, rounds) =
+            drive_beacon_signals(initial, None, &[0], &[(0, m, 100), (1, x, 110)], &content);
+        assert_eq!(rounds, vec![byte_order(vec![x, m]), vec![h2]]);
+        let err = result.expect_err("the Singleton signal's update is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(x.as_bytes()))
+        );
+    }
+
+    /// The caller's first-round answers stay with the pass: v2, answered in
+    /// the first round for a Singleton signal, is not asked again in the
+    /// second, which asks only for v3, named by a sidecar announcement.
+    /// Both apply, v2 first by targetVersionId (resolve.md:190).
+    #[test]
+    fn first_round_answers_are_kept_for_the_second_round() {
+        let (initial, v2, v3) = chained_two_updates();
+        let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
+        let announcement = announcement_naming(&chained_did(&initial), h3);
+        let m = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![], Some(vec![announcement]), None);
+        let content = HashMap::from([(h2, jcs_bytes(&v2)), (h3, jcs_bytes(&v3))]);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, m, 100), (1, h2, 110)],
+            &content,
+        );
+        assert_eq!(rounds, vec![vec![h2], vec![h3]], "v2 is not asked again");
+        let result = result.expect("v2 then v3 apply");
+        assert_eq!(result.document_metadata.version_id.get(), 3);
+    }
+
+    /// A CAS signal whose announcement is in neither store, earlier in
+    /// history than one whose announcement names an update only the caller
+    /// holds: the earlier tuple fails first (resolve.md:168), so no second
+    /// round is asked.
+    #[test]
+    fn a_missing_announcement_earlier_in_history_fails_before_the_second_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let m1 = Sha256Hash::from([0x6b; 32]);
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let m2 = announcement.json_document_hash();
+        let content = HashMap::from([
+            (m2, announcement_bytes(&announcement)),
+            (h2, jcs_bytes(&v2)),
+        ]);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[0, 1],
+            &[(0, m1, 100), (1, m2, 110)],
+            &content,
+        );
+        assert_eq!(
+            rounds,
+            vec![byte_order(vec![m1, m2])],
+            "no second content round"
+        );
+        let err = result.expect_err("the earlier announcement is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("map_update_hash={}", hex::encode(m1.as_bytes()))
+        );
+    }
+
+    /// Each content round's answer is checked against that round's request
+    /// alone: a second-round answer carrying the announcement the first
+    /// round asked for is a driver error, before any answered byte is read.
+    #[test]
+    fn a_second_round_answer_holding_a_first_round_hash_is_a_driver_error() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let m = announcement.json_document_hash();
+        let head = chain_first_beacon(&initial);
+        let tx = confirmed_signal_tx(m, 100, 1_700_000_000, 0x71, &head);
+
+        let mut resolver = resolver_without_updates(initial);
+        retype_as_cas(&mut resolver, 0);
+        let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let mut tx = Some(tx);
+        let histories = requests
+            .values()
+            .flatten()
+            .map(|req| {
+                let address = address_from_txs_uri(req.uri()).to_string();
+                let txs = if address == head {
+                    tx.take().into_iter().collect()
+                } else {
+                    Vec::new()
+                };
+                (address, txs)
+            })
+            .collect();
+        let Ok(ResolverState::ContentRequests(next, hashes)) =
+            next.process_responses(histories).resolve()
+        else {
+            panic!("expected the first content round");
+        };
+        assert_eq!(hashes, vec![m]);
+        let Ok(ResolverState::ContentRequests(next, hashes)) = next
+            .process_content(HashMap::from([(m, announcement_bytes(&announcement))]))
+            .resolve()
+        else {
+            panic!("expected the second content round");
+        };
+        assert_eq!(hashes, vec![h2]);
+        let err = next
+            .process_content(HashMap::from([
+                (h2, jcs_bytes(&v2)),
+                (m, announcement_bytes(&announcement)),
+            ]))
+            .resolve()
+            .expect_err("the first round's hash is not requested in the second");
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        match err.driver_error() {
+            Some(DriverError::UnrequestedContent { hash }) => assert_eq!(*hash, m),
+            other => panic!("expected UnrequestedContent, got {other:?} from {err:?}"),
+        }
+    }
+
+    /// What [`drive_s1_s2_s3`] saw.
+    struct S1S2S3 {
+        /// The update S1's announcement names: v2's hash.
+        h1: Sha256Hash,
+        /// The update S2 announces, held nowhere.
+        x: Sha256Hash,
+        result: Result<ResolutionResult, Btcr2Error>,
+        rounds: Vec<Vec<Sha256Hash>>,
+    }
+
+    /// The S1/S2/S3 signals, in history order: S1 a CAS signal whose
+    /// announcement names h1 (v2's hash), S2 a Singleton signal announcing
+    /// an update held nowhere, S3 a CAS signal whose announcement names h3.
+    /// Both announcements are in the sidecar; no update is. Answers the
+    /// content rounds from the map `content_for` builds from v2.
+    fn drive_s1_s2_s3(content_for: impl FnOnce(&Update) -> HashMap<Sha256Hash, Vec<u8>>) -> S1S2S3 {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = chained_did(&initial);
+        let h1 = v2.json_document_hash();
+        let h3 = Sha256Hash::from([0x01; 32]);
+        let x = Sha256Hash::from(HELD_NOWHERE);
+        let a1 = announcement_naming(&did, h1);
+        let a3 = announcement_naming(&did, h3);
+        let (m1, m3) = (a1.json_document_hash(), a3.json_document_hash());
+        let sidecar = SidecarData::new(None, vec![], Some(vec![a1, a3]), None);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0, 2],
+            &[(0, m1, 100), (1, x, 110), (2, m3, 120)],
+            &content_for(&v2),
+        );
+        S1S2S3 {
+            h1,
+            x,
+            result,
+            rounds,
+        }
+    }
+
+    /// The second content round ends at the first tuple known to fail. In
+    /// history order, S1 (CAS) names h1, S2 (Singleton) announces an update
+    /// the first round left out, S3 (CAS) names h3. The result is S1's
+    /// outcome or S2's MISSING_UPDATE_DATA (resolve.md:149-163); h3 can never
+    /// decide it, so the second round is exactly [h1]. With h1 answered, S1
+    /// is sound and S2 fails.
+    #[test]
+    fn the_second_content_round_ends_at_the_first_tuple_known_to_fail() {
+        let S1S2S3 {
+            h1,
+            x,
+            result,
+            rounds,
+        } = drive_s1_s2_s3(|v2| HashMap::from([(v2.json_document_hash(), jcs_bytes(v2))]));
+        assert_eq!(rounds, vec![vec![x], vec![h1]]);
+        let err = result.expect_err("S2's update is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(x.as_bytes()))
+        );
+    }
+
+    /// The S1/S2/S3 signals with nothing answered: the second round is still
+    /// exactly [h1], and h1 left out is reported, because S1 precedes S2 in
+    /// history order.
+    #[test]
+    fn a_second_round_update_left_out_is_reported_before_a_later_failure() {
+        let S1S2S3 {
+            h1,
+            x,
+            result,
+            rounds,
+        } = drive_s1_s2_s3(|_| HashMap::new());
+        assert_eq!(rounds, vec![vec![x], vec![h1]]);
+        let err = result.expect_err("S1's update is not available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h1.as_bytes()))
         );
     }
 }

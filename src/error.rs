@@ -465,6 +465,20 @@ impl Btcr2Error {
         )
     }
 
+    /// A `MISSING_UPDATE_DATA` error for the CAS Announcement whose JSON
+    /// Document Hash is `map_update_hash`: in neither the sidecar nor the
+    /// content the caller supplied (did-btcr2/src/operations/resolve.md:168).
+    /// The detail is `map_update_hash=` followed by the lowercase hex of the hash.
+    pub(crate) fn missing_cas_announcement(map_update_hash: Sha256Hash) -> Self {
+        Self::new(
+            ErrorCode::MissingUpdateData,
+            format!(
+                "map_update_hash={}",
+                hex::encode(map_update_hash.as_bytes())
+            ),
+        )
+    }
+
     /// An `INVALID_UPDATE_PROOF` error with the given detail.
     pub fn invalid_update_proof(detail: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidUpdateProof, detail)
@@ -801,6 +815,16 @@ mod tests {
                 "02".repeat(32)
             )
         );
+    }
+
+    /// A CAS Announcement in neither the sidecar nor the caller's content is
+    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:168), its
+    /// detail naming the announcement's hash.
+    #[test]
+    fn missing_cas_announcement_names_the_map_update_hash() {
+        let err = Btcr2Error::missing_cas_announcement(Sha256Hash::from([0xab; 32]));
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(err.detail(), format!("map_update_hash={}", "ab".repeat(32)));
     }
 
     /// `Display` is the error's own detail, for every code: never the title,
