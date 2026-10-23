@@ -227,8 +227,11 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// sans-I/O resolver FSM to completion, issuing each beacon request —
     /// and, when an update's proof carries `expires`, each block request —
     /// through the injected transport, and fetching each content request (a
-    /// genesis document or an update the sidecar lacks) through the content
-    /// source, when the client has one.
+    /// genesis document, a CAS Announcement or an update the sidecar lacks)
+    /// through the content source, when the client has one. A round's beacon
+    /// requests are made Singleton beacons first, then CAS beacons, each
+    /// group in document order, so the requests a resolve makes do not
+    /// depend on the order a hash map iterates in.
     ///
     /// Every upstream call it makes — the chain-tip fetch, each page of each
     /// beacon address's history, each block request, each content fetch —
@@ -274,8 +277,11 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // path names: the core attributes every signal to the
                     // beacon whose history it was found in, and only the
                     // driver knows which history answered which request.
+                    // The groups are taken in a fixed order, not the map's.
+                    let mut groups: Vec<_> = beacons.into_iter().collect();
+                    groups.sort_by_key(|(beacon_type, _)| request_group_rank(*beacon_type));
                     let mut responses: HashMap<String, Vec<Transaction>> = HashMap::new();
-                    for req in beacons.into_values().flatten() {
+                    for req in groups.into_iter().flat_map(|(_, reqs)| reqs) {
                         let address = address_segment(req.uri().path())?.to_string();
                         // Only the beacon's script is compared, so the
                         // network the address encodes plays no part here.
@@ -633,6 +639,20 @@ fn block_hash_segment(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or_default()
 }
 
+/// The order a request round's beacon groups are fetched in: fixed, so
+/// the requests a resolve makes, and where a request budget runs out, do
+/// not depend on the order a hash map iterates in. Within a group the
+/// core's order (document order) is kept. The match has no wildcard arm, so
+/// a new beacon type is a compile error here rather than a group dropped or
+/// placed by chance.
+fn request_group_rank(beacon_type: BeaconType) -> u8 {
+    match beacon_type {
+        BeaconType::Singleton => 0,
+        BeaconType::Cas => 1,
+        BeaconType::SparseMerkleTree => 2,
+    }
+}
+
 /// The beacon address a `GET {base}/address/{address}/txs` request path names:
 /// the segment between a trailing `txs` and the `address` before it. The core
 /// keys the history the driver feeds back by this exact text, so it is read
@@ -674,6 +694,7 @@ mod tests {
     use crate::content::ContentSource;
     use crate::error::ContentSourceError;
     use crate::transport::BtcTransport;
+    use did_btcr2::CasAnnouncement;
     use did_btcr2::cid::Cid;
     use did_btcr2::identifier::Sha256Hash;
 
@@ -4623,6 +4644,288 @@ mod tests {
         );
         assert_eq!(fetched(&short), vec![Cid::from(smaller)]);
         assert_eq!(short.transport.call_count(), 2);
+    }
+
+    // ── CAS Beacon announcements through the client ─────────────────────────
+
+    /// The beacon of [`x1_intermediate_json`], a regtest P2PKH address.
+    const X1_BEACON: &str = "mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF";
+
+    /// A regtest address, the CAS beacon of a test-suite CAS cohort, distinct
+    /// from [`X1_BEACON`].
+    const SECOND_REGTEST_BEACON: &str = "bcrt1qnazmwtruwr7h4ag2yea3spa2nc3aal23vyw3pl";
+
+    /// A regtest address of another test-suite vector, distinct from
+    /// [`X1_BEACON`] and [`SECOND_REGTEST_BEACON`]: the third beacon of a
+    /// document declaring three.
+    const THIRD_REGTEST_BEACON: &str = "bcrt1qfw95sv44pyh404rkjsnzp8txvav5eytacekcad";
+
+    /// A DID other than any the tests resolve, as the key of an announcement
+    /// entry.
+    const OTHER_DID: &str =
+        "did:btcr2:x1qgxluz9hrdy9l46a87pw4nfgp9l5658lp5k3hvgrtnc2y6j67gfaxv6ev4d";
+
+    /// `address` as the signal helpers take it, parsed without a network
+    /// check: only its script is compared.
+    fn beacon_address(address: &str) -> Address {
+        address
+            .parse::<Address<NetworkUnchecked>>()
+            .expect("the address parses")
+            .assume_checked()
+    }
+
+    /// An x1 regtest DID whose genesis document carries the test key and one
+    /// beacon service per `(type, address)`, in order (`#service-<n>`), that
+    /// genesis document (the placeholder form a content store holds), and its
+    /// initial document. The beacons are declared in the genesis document:
+    /// a k1 DID's genesis document is rebuilt from its key with three
+    /// Singleton beacons, so it cannot declare a CAS beacon.
+    fn x1_with_beacons(beacons: &[(&str, &str)]) -> (Did, serde_json::Value, Document) {
+        use did_btcr2::key::PublicKeyExt as _;
+
+        let mut genesis = x1_intermediate_json();
+        genesis["verificationMethod"][0]["publicKeyMultibase"] =
+            serde_json::json!(test_keyed_sk_pk().1.to_multikey());
+        genesis["service"] = beacons
+            .iter()
+            .enumerate()
+            .map(|(n, (beacon_type, address))| {
+                serde_json::json!({
+                    "id": format!("did:btcr2:_#service-{n}"),
+                    "type": beacon_type,
+                    "serviceEndpoint": format!("bitcoin:{address}"),
+                })
+            })
+            .collect();
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, doc) = Client::new("http://unused".to_string(), Untouchable)
+            .create_external(intermediate, Network::Regtest)
+            .expect("create_external succeeds");
+        (did, genesis, doc)
+    }
+
+    /// [`x1_with_beacons`]'s DID and genesis document, and an update of the
+    /// genesis document to version 2 signed with `#key-0`. Signing does not
+    /// look at the beacons, so the update can be announced through any of
+    /// them.
+    fn x1_cas_with_update(beacons: &[(&str, &str)]) -> (Did, serde_json::Value, Update) {
+        let (did, genesis, doc) = x1_with_beacons(beacons);
+        let vm_id = format!("{}#key-0", did.encode());
+        let update = doc
+            .construct_signed_update(
+                benign_patch(&vm_id),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                test_update_sk(),
+            )
+            .expect("the update signs against the genesis document");
+        (did, genesis, update)
+    }
+
+    /// A CAS Announcement with one entry per `(did, update hash)`.
+    fn cas_announcement(entries: &[(&str, Sha256Hash)]) -> CasAnnouncement {
+        let object: serde_json::Map<String, serde_json::Value> = entries
+            .iter()
+            .map(|(did, hash)| ((*did).to_string(), serde_json::json!(hash)))
+            .collect();
+        CasAnnouncement::from_json_value(serde_json::Value::Object(object))
+            .expect("the announcement parses")
+    }
+
+    /// The bytes a content store holds for `announcement`: its JSON text,
+    /// which hashes to the announcement's JSON Document Hash (asserted, as
+    /// [`update_bytes`] does for an update).
+    fn announcement_bytes(announcement: &CasAnnouncement) -> Vec<u8> {
+        let bytes = serde_json::to_vec(announcement.as_ref()).expect("the announcement serializes");
+        assert_eq!(
+            sha256_of(&bytes),
+            announcement.json_document_hash(),
+            "the stored bytes are the announcement's JCS bytes"
+        );
+        bytes
+    }
+
+    /// Resolution options carrying a sidecar with `genesis`, `updates` and
+    /// `announcements` as its `casUpdates` (none when empty).
+    fn cas_sidecar_options(
+        genesis: &serde_json::Value,
+        updates: Vec<Update>,
+        announcements: Vec<CasAnnouncement>,
+    ) -> ResolutionOptions {
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(SidecarData::new(
+            Some(genesis.clone()),
+            updates,
+            (!announcements.is_empty()).then_some(announcements),
+            None,
+        ));
+        options
+    }
+
+    /// The history paths one resolve of `did` requests, with its genesis
+    /// document in the sidecar, empty histories and a pinned tip.
+    fn history_paths(did: &Did, genesis: &serde_json::Value) -> Vec<String> {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let mut options = cas_sidecar_options(genesis, Vec::new(), Vec::new());
+        options.chain_tip_height = Some(200);
+        let result = client
+            .resolve(did, options)
+            .expect("a DID with no signals resolves its genesis document");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        client.transport.seen_paths()
+    }
+
+    /// A round's beacon requests are made in a fixed order, Singleton beacons
+    /// first and then CAS beacons, each group in document order, whatever
+    /// order the document declares the groups in and whatever order the
+    /// core's request map iterates in. The requests a resolve makes, and
+    /// where a request budget runs out, are then the same on every run.
+    #[test]
+    fn request_groups_are_fetched_singleton_first_whatever_the_map_order() {
+        let path = |address: &str| format!("/address/{address}/txs");
+        for beacons in [
+            [
+                ("SingletonBeacon", X1_BEACON),
+                ("CASBeacon", SECOND_REGTEST_BEACON),
+            ],
+            [
+                ("CASBeacon", SECOND_REGTEST_BEACON),
+                ("SingletonBeacon", X1_BEACON),
+            ],
+        ] {
+            let (did, genesis, _doc) = x1_with_beacons(&beacons);
+            // The repeats catch a return to map-order fetching only by
+            // chance: each `HashMap`'s `RandomState` is seeded per map, so a
+            // reverted sort can pass some runs. The deterministic check is
+            // the two service orders, the CAS beacon declared first in the
+            // second.
+            for _ in 0..20 {
+                assert_eq!(
+                    history_paths(&did, &genesis),
+                    vec![path(X1_BEACON), path(SECOND_REGTEST_BEACON)],
+                    "{beacons:?}"
+                );
+            }
+        }
+
+        // Two CAS beacons around a Singleton one: the Singleton group comes
+        // first, and the CAS group keeps the document's order.
+        let (did, genesis, _doc) = x1_with_beacons(&[
+            ("CASBeacon", THIRD_REGTEST_BEACON),
+            ("SingletonBeacon", X1_BEACON),
+            ("CASBeacon", SECOND_REGTEST_BEACON),
+        ]);
+        assert_eq!(
+            history_paths(&did, &genesis),
+            vec![
+                path(X1_BEACON),
+                path(THIRD_REGTEST_BEACON),
+                path(SECOND_REGTEST_BEACON)
+            ]
+        );
+    }
+
+    /// A CAS beacon's signal names an announcement the sidecar holds in
+    /// `casUpdates`, built into `cas_lookup_table` (resolve.md:79), and the
+    /// announcement's entry for the DID names an update the sidecar holds
+    /// (resolve.md:166-170): the update applies, and nothing is fetched.
+    #[test]
+    fn a_cas_beacon_did_resolves_with_its_announcement_in_the_sidecar() {
+        let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
+        let m = cas_announcement(&[(did.encode(), update.json_document_hash())]);
+        let sidecar = SidecarData::from_json_value(serde_json::json!({
+            "genesisDocument": genesis,
+            "updates": [update.as_ref()],
+            "casUpdates": [m.as_ref()],
+        }))
+        .expect("the sidecar parses");
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(sidecar);
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(
+                0x7301,
+                100,
+                &beacon_address(SECOND_REGTEST_BEACON),
+                m.json_document_hash(),
+            )])),
+        )
+        .with_content_source(FakeCas::new([]));
+
+        let result = client
+            .resolve(&did, options)
+            .expect("the announcement and the update come from the sidecar");
+
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert!(fetched(&client).is_empty(), "{:?}", fetched(&client));
+    }
+
+    /// With no sidecar, the genesis document, the announcement a CAS signal
+    /// names and the update its entry names all come from the content store
+    /// (resolve.md:84, :166-170, :160), each fetched by its CID in that
+    /// order.
+    #[test]
+    fn a_cas_beacon_did_resolves_with_its_announcement_only_in_cas() {
+        let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
+        let (genesis_did, genesis_cid, genesis_bytes) = x1_genesis_from_cas(&genesis);
+        assert_eq!(genesis_did, did);
+        let h = update.json_document_hash();
+        let m = cas_announcement(&[(did.encode(), h)]);
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(
+                0x7302,
+                100,
+                &beacon_address(SECOND_REGTEST_BEACON),
+                m.json_document_hash(),
+            )])),
+        )
+        .with_content_source(FakeCas::new([
+            (genesis_cid, genesis_bytes),
+            (Cid::from(m.json_document_hash()), announcement_bytes(&m)),
+            (Cid::from(h), update_bytes(&update)),
+        ]));
+
+        let result = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect("the genesis document, the announcement and the update come from CAS");
+
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(
+            fetched(&client),
+            vec![genesis_cid, Cid::from(m.json_document_hash()), Cid::from(h)]
+        );
+    }
+
+    /// An announcement with no entry for the DID announces no update for it,
+    /// so no tuple is built and resolution continues (resolve.md:170, :155):
+    /// the DID stays at version 1, after the announcement was fetched.
+    #[test]
+    fn a_cas_announcement_with_no_entry_for_the_did_announces_no_update() {
+        let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
+        assert_ne!(did.encode(), OTHER_DID);
+        let m = cas_announcement(&[(OTHER_DID, update.json_document_hash())]);
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(
+                0x7303,
+                100,
+                &beacon_address(SECOND_REGTEST_BEACON),
+                m.json_document_hash(),
+            )])),
+        )
+        .with_content_source(FakeCas::new([(
+            Cid::from(m.json_document_hash()),
+            announcement_bytes(&m),
+        )]));
+
+        let result = client
+            .resolve(&did, cas_sidecar_options(&genesis, Vec::new(), Vec::new()))
+            .expect("an announcement for another DID announces nothing for this one");
+
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        assert_eq!(fetched(&client), vec![Cid::from(m.json_document_hash())]);
     }
 
     // ── Genesis documents from an in-process content store ──────────────────
