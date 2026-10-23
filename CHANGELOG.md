@@ -97,7 +97,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: `json::first_repeats` and its result `json::FirstRepeats`
   (non-exhaustive): the first repeated member name inside one subtree of a
   JSON text and the first outside it, so a caller that judges a repeat by
-  where it sits gets the same answer whatever the order of the members.
+  where it sits gets the same answer whatever the order of the members. A
+  text that is not JSON is a `json::JsonSyntaxError`, whose source is
+  serde_json's error.
 - `did-btcr2`: `SidecarData::from_json_str`, which reads sidecar text and
   refuses a repeated member name (`INVALID_DID_DOCUMENT` inside
   `genesisDocument`, `INVALID_OPTIONS` elsewhere) and text that is not sidecar
@@ -495,10 +497,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   parse failure as `source()`, or `METHOD_NOT_SUPPORTED` naming the method.
   The document parsers (`Document`, `InitialDocument`, `IntermediateDocument`)
   and the update parsers (`Update::from_json_string`, `from_json_value`)
-  return `Btcr2Error` too. `SidecarData::from_json_value` and
-  `json::first_repeats` still return `serde_json::Error`: they are serde
-  adapters, and each caller decides how to report the failure (the HTTP
-  binding answers `INVALID_OPTIONS` without echoing the body's text).
+  return `Btcr2Error` too. `SidecarData::from_json_value` returns `Btcr2Error`
+  too, `INVALID_OPTIONS` with serde_json's error as the source, as
+  `from_json_str` does; `json::first_repeats` returns `json::JsonSyntaxError`,
+  an opaque error whose source is serde_json's (the HTTP binding still answers
+  `INVALID_OPTIONS` without echoing the body's text).
 - `did-btcr2`: `IdType::from_sha256_hash` refuses a slice that is not 32 bytes
   with the cause `invalid genesis bytes length: 31 (expected 32)`, as a
   parsed `x` identifier of the wrong length is refused, in place of
