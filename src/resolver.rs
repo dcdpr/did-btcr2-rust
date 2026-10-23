@@ -1694,8 +1694,9 @@ enum ResolverFsm {
     BuildTuples(Pass),
 
     /// The pass, held while the caller looks up the updates its CAS
-    /// Announcements name that neither the sidecar nor the pass's first
-    /// content round held.
+    /// Announcements name that the sidecar does not hold and the pass's
+    /// first content round did not ask for. A hash the first round asked for
+    /// and the caller left out is not available and is not asked again.
     FinishTuples(Pass),
 }
 
@@ -1809,11 +1810,12 @@ pub enum ResolverState {
     /// A Find Beacon Signals pass asks at most two rounds. The first carries
     /// every CAS Announcement and every update the pass's signals name that
     /// the sidecar lacks. The second carries the updates CAS Announcements
-    /// name for the DID that neither the sidecar nor the first round held,
-    /// collected by walking the pass's signals in history order up to the
-    /// first tuple known to fail, and is asked only if that walk collected
-    /// one. So no content round is fetched for a tuple behind one already
-    /// known to fail. Within one round the hashes are distinct and sorted by
+    /// name for the DID that the sidecar does not hold and the first round
+    /// did not ask for, collected by walking the pass's signals in history
+    /// order up to the first tuple known to fail, and is asked only if that
+    /// walk collected one. So no content round is fetched for a tuple behind
+    /// one already known to fail, and a hash the first round asked for and
+    /// the caller left out is not available and is not asked again. Within one round the hashes are distinct and sorted by
     /// their bytes, not by history order, so a driver that spends a budget
     /// per fetch can run out on a hash later in history than one that fails.
     /// Each round's answer is checked against that round's request. A round
