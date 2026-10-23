@@ -9,7 +9,7 @@ use crate::document::{
 };
 use crate::error::Btcr2Error;
 use crate::identifier::Did;
-use crate::limits::{LimitBreach, MAX_DOCUMENT_BYTES};
+use crate::limits::{LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
@@ -1847,8 +1847,9 @@ pub enum ResolverState {
     /// `INVALID_SIGNAL_DATA` (resolve.md:162); one that is not a BTCR2 Signed
     /// Update is `INVALID_DID_UPDATE`. An update that passes joins the
     /// updates the sidecar supplied, so it is not asked for again. A CAS
-    /// Announcement is checked the same way: not available is
-    /// `MISSING_UPDATE_DATA`; over the bound is `RESOURCE_LIMIT_EXCEEDED`;
+    /// Announcement is checked the same way, against its own bound: not
+    /// available is `MISSING_UPDATE_DATA`; over
+    /// [`crate::limits::MAX_ANNOUNCEMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`;
     /// one that is not JSON, gives a member name twice, is not a CAS
     /// Announcement, or whose JSON Document Hash is not the requested hash is
     /// `INVALID_SIGNAL_DATA`; one that passes joins the announcements the
@@ -1901,7 +1902,7 @@ enum RawContent {
     /// Their SHA-256 is not the hash: not the content, so not used
     /// (update-data-distribution.md:50).
     Other,
-    /// The content, longer than [`MAX_DOCUMENT_BYTES`].
+    /// The content, longer than the size bound for its kind.
     OverBound {
         /// The length of the supplied bytes.
         len: usize,
@@ -1910,15 +1911,17 @@ enum RawContent {
     Within,
 }
 
-/// The SHA-256 of the raw bytes first, then the document size bound. Content
-/// that passes both hash checks is JCS, so its raw length is its canonical
-/// length and the bound is exact. Builds no error: each kind of content maps
-/// an over-bound outcome to its own code.
-fn raw_content(hash: Sha256Hash, bytes: &[u8]) -> RawContent {
+/// The SHA-256 of the raw bytes first, then the size bound `limit`: the
+/// document size bound for a genesis document or an update,
+/// [`MAX_ANNOUNCEMENT_BYTES`] for a CAS Announcement. Content that passes
+/// both hash checks is JCS, so its raw length is its canonical length and the
+/// bound is exact. Builds no error: each kind of content maps an over-bound
+/// outcome to its own code.
+fn raw_content(hash: Sha256Hash, bytes: &[u8], limit: usize) -> RawContent {
     let digest = Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(bytes)));
     if digest != hash {
         RawContent::Other
-    } else if bytes.len() > MAX_DOCUMENT_BYTES {
+    } else if bytes.len() > limit {
         RawContent::OverBound { len: bytes.len() }
     } else {
         RawContent::Within
@@ -1943,7 +1946,7 @@ fn genesis_from_content(
     let Some(bytes) = bytes else {
         return Err(not_available());
     };
-    match raw_content(pending.hash, &bytes) {
+    match raw_content(pending.hash, &bytes, MAX_DOCUMENT_BYTES) {
         RawContent::Other => return Err(not_available()),
         // The document bounds are validity rules (the `limits` module), so a
         // DID gets one code whatever the source of its genesis document: the
@@ -1981,7 +1984,7 @@ fn genesis_from_content(
 /// update is not available.
 fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>, Btcr2Error> {
     let hex = hex::encode(hash.as_bytes());
-    match raw_content(hash, bytes) {
+    match raw_content(hash, bytes, MAX_DOCUMENT_BYTES) {
         RawContent::Other => return Ok(None),
         // A limit on fetched content: the core bounds no sidecar update's
         // size, but bytes a caller retrieved are read only within the
@@ -2041,7 +2044,7 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
 /// A CAS Announcement the caller supplied for `map_update_hash`, judged in
 /// this order (did-btcr2/src/operations/resolve.md:168): bytes whose SHA-256
 /// is not `map_update_hash` are not the content, so `Ok(None)`, not available
-/// (update-data-distribution.md:50); over [`MAX_DOCUMENT_BYTES`] is
+/// (update-data-distribution.md:50); over [`MAX_ANNOUNCEMENT_BYTES`] is
 /// `RESOURCE_LIMIT_EXCEEDED`; text that is not JSON, gives a member name
 /// twice, is not a CAS Announcement, or whose JSON Document Hash is not
 /// `map_update_hash` is `INVALID_SIGNAL_DATA`.
@@ -2050,15 +2053,17 @@ fn announcement_from_content(
     bytes: &[u8],
 ) -> Result<Option<CasAnnouncement>, Btcr2Error> {
     let hex = hex::encode(map_update_hash.as_bytes());
-    match raw_content(map_update_hash, bytes) {
+    match raw_content(map_update_hash, bytes, MAX_ANNOUNCEMENT_BYTES) {
         RawContent::Other => return Ok(None),
-        // A limit on fetched content, as for an update.
+        // A limit on fetched content, as for an update, but an
+        // announcement's own: it grows with the CAS Beacon's cohort, not with
+        // a DID document. A sidecar announcement carries no byte bound.
         RawContent::OverBound { len } => {
             return Err(Btcr2Error::resource_limit_exceeded(format!(
-                "map_update_hash={hex}: the supplied content is {len} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}"
+                "map_update_hash={hex}: the supplied content is {len} bytes; this resolver accepts at most {MAX_ANNOUNCEMENT_BYTES}"
             ))
             .with_source(LimitBreach::Size {
-                limit: MAX_DOCUMENT_BYTES,
+                limit: MAX_ANNOUNCEMENT_BYTES,
             }));
         }
         RawContent::Within => {}
@@ -13879,7 +13884,8 @@ mod tests {
     #[test]
     fn oversized_cas_content_under_another_hash_is_missing_update_data() {
         let wanted = Sha256Hash::from([0x3c; 32]);
-        let (result, _rounds) = answer_one_cas_signal(wanted, vec![b' '; MAX_DOCUMENT_BYTES + 1]);
+        let (result, _rounds) =
+            answer_one_cas_signal(wanted, vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1]);
         let err = result.expect_err("the blob is not the announcement");
         assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
         assert_eq!(
@@ -13888,12 +13894,12 @@ mod tests {
         );
     }
 
-    /// The announcement itself past the document bound is refused before it
-    /// is parsed, as a limit of this resolver, keeping the breach as its
-    /// cause.
+    /// The announcement itself past [`MAX_ANNOUNCEMENT_BYTES`] is refused
+    /// before it is parsed, as a limit of this resolver, keeping the breach
+    /// as its cause.
     #[test]
-    fn cas_content_over_the_document_bound_is_resource_limit_exceeded() {
-        let bytes = vec![b' '; MAX_DOCUMENT_BYTES + 1];
+    fn cas_content_over_the_announcement_bound_is_resource_limit_exceeded() {
+        let bytes = vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1];
         let (hash, err) = judged_cas_content_error(&bytes);
         assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
         let prefix = format!(
@@ -13904,17 +13910,65 @@ mod tests {
         assert_eq!(
             err.detail(),
             format!(
-                "{prefix}{} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}",
-                MAX_DOCUMENT_BYTES + 1
+                "{prefix}{} bytes; this resolver accepts at most {MAX_ANNOUNCEMENT_BYTES}",
+                MAX_ANNOUNCEMENT_BYTES + 1
             )
         );
         let breach = crate::error::assert_keeps_cause::<LimitBreach>(&err);
         assert_eq!(
             *breach,
             LimitBreach::Size {
-                limit: MAX_DOCUMENT_BYTES
+                limit: MAX_ANNOUNCEMENT_BYTES
             }
         );
+    }
+
+    /// Announcement content of exactly [`MAX_ANNOUNCEMENT_BYTES`] passes the
+    /// bound and is parsed: blank bytes are then not JSON, where one byte
+    /// more is a resource limit.
+    #[test]
+    fn cas_content_at_the_announcement_bound_is_parsed() {
+        let (hash, err) = judged_cas_content_error(&vec![b' '; MAX_ANNOUNCEMENT_BYTES]);
+        assert_invalid_cas_signal_data(hash, &err, "is not JSON");
+
+        let (_, err) = judged_cas_content_error(&vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1]);
+        assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
+    }
+
+    /// An announcement grows with its cohort, not with a DID document: one
+    /// longer than the document size bound, fetched by its hash, still names
+    /// the DID's update, which applies.
+    #[test]
+    fn a_fetched_cas_announcement_longer_than_a_document_applies() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let mut entries = serde_json::Map::new();
+        entries.insert(chained_did(&initial), serde_json::json!(h2));
+        let filler = serde_json::json!(Sha256Hash::from([0x5a; 32]));
+        for i in 0..(MAX_DOCUMENT_BYTES / 100) {
+            entries.insert(format!("did:btcr2:x1{i:059}"), filler.clone());
+        }
+        let announcement = CasAnnouncement::from_json_value(serde_json::Value::Object(entries))
+            .expect("DIDs and hashes form an announcement");
+        let bytes = announcement_bytes(&announcement);
+        assert!(bytes.len() > MAX_DOCUMENT_BYTES, "{} bytes", bytes.len());
+        assert!(
+            bytes.len() <= MAX_ANNOUNCEMENT_BYTES,
+            "{} bytes",
+            bytes.len()
+        );
+        let map_update_hash = announcement.json_document_hash();
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(SidecarData::new(None, vec![v2], None, None)),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::from([(map_update_hash, bytes)]),
+        );
+        assert_eq!(rounds, vec![vec![map_update_hash]]);
+        let result = result.expect("the large announcement's v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
     }
 
     /// Supplied content that is not JSON does not agree with its Signal
