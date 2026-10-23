@@ -1143,9 +1143,9 @@ impl Resolver {
         final_round: bool,
     ) -> Result<Tuples, Btcr2Error> {
         // The document's id is the DID being resolved, and no update can
-        // change it; an announcement's keys are compared with it as an exact
-        // string.
-        let did = self.doc().fields.id.encode().to_owned();
+        // change it; an announcement's keys are compared with its encoding as
+        // an exact string.
+        let did = self.doc().fields.id.clone();
         let mut built = Vec::with_capacity(pass.signals.len());
         let mut second_round: Vec<Sha256Hash> = Vec::new();
         for signal in &pass.signals {
@@ -1203,7 +1203,7 @@ impl Resolver {
     fn announced_update(
         &mut self,
         signal: &NextSignal,
-        did: &str,
+        did: &Did,
         answers: &HashMap<Sha256Hash, Vec<u8>>,
     ) -> Result<Announced, Btcr2Error> {
         match signal.beacon_type {

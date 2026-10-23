@@ -6,7 +6,7 @@
 //! did-btcr2/src/operations/resolve.md:166-170).
 #![warn(clippy::unwrap_used)]
 
-use crate::identifier::{HashTextError, Sha256Hash, decode_hash_text};
+use crate::identifier::{Did, HashTextError, Sha256Hash, decode_hash_text};
 use onlyerror::Error;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -132,12 +132,13 @@ impl CasAnnouncement {
     /// of the BTCR2 Signed Update the announcement names for `did`
     /// (did-btcr2/src/operations/resolve.md:170).
     ///
-    /// The key is compared as an exact string. A method-specific-id is
-    /// lowercase (did-btcr2/src/algorithms.md:58), so a DID has one spelling,
-    /// and a key that is not a DID matches no DID. `None` means the
-    /// announcement announces no update for `did`.
-    pub fn update_hash(&self, did: &str) -> Option<Sha256Hash> {
-        self.entries.get(did).copied()
+    /// The key is compared with `did`'s encoding as an exact string. A
+    /// method-specific-id is lowercase (did-btcr2/src/algorithms.md:58), so a
+    /// DID has one spelling, and a key that is not that spelling of a DID
+    /// matches no DID. `None` means the announcement announces no update for
+    /// `did`.
+    pub fn update_hash(&self, did: &Did) -> Option<Sha256Hash> {
+        self.entries.get(did.encode()).copied()
     }
 
     /// The JSON Document Hash of the announcement (RFC 8785 canonical form,
@@ -176,6 +177,10 @@ mod tests {
         })
     }
 
+    fn did(text: &str) -> Did {
+        text.parse().unwrap()
+    }
+
     fn refusal(value: Value) -> CasAnnouncementError {
         CasAnnouncement::from_json_value(value).unwrap_err()
     }
@@ -191,21 +196,36 @@ mod tests {
             hex::encode(announcement.json_document_hash().as_bytes()),
             "973bc403622cd5a4c28ce82d53d92d1b99cb879223cbf4dcf4c2c137dd0d354d"
         );
-        let update_hash = announcement.update_hash(DID).unwrap();
+        let update_hash = announcement.update_hash(&did(DID)).unwrap();
         assert_eq!(
             hex::encode(update_hash.as_bytes()),
             "a0c3578a01cd2f6e5120f00004b5a0629134d3e90f321b59ddba87504e540879"
         );
-        assert_eq!(announcement.update_hash(&DID.to_uppercase()), None);
-        assert_eq!(announcement.update_hash("not a did"), None);
+        assert_eq!(
+            announcement.update_hash(&did(GENESIS_DID)).unwrap(),
+            decode_hash_text("HzTsXsnLOWpjbGn931-dkdi3xCQQMFy8MrXCgak3B-o").unwrap()
+        );
         assert_eq!(announcement.as_ref(), &value);
+    }
+
+    /// A key is compared with the DID's encoding as an exact string: a key
+    /// spelling the DID in uppercase, or a key that is not a DID, names no
+    /// DID.
+    #[test]
+    fn a_cas_announcement_key_matches_only_the_did_encoding() {
+        let announcement = CasAnnouncement::from_json_value(json!({
+            DID.to_uppercase(): UPDATE_HASH,
+            "not a did": UPDATE_HASH,
+        }))
+        .unwrap();
+        assert_eq!(announcement.update_hash(&did(DID)), None);
     }
 
     /// An empty object is an announcement that names no DID.
     #[test]
     fn an_empty_cas_announcement_names_no_did() {
         let announcement = CasAnnouncement::from_json_value(json!({})).unwrap();
-        assert_eq!(announcement.update_hash(DID), None);
+        assert_eq!(announcement.update_hash(&did(DID)), None);
         assert_eq!(announcement.as_ref(), &json!({}));
     }
 
