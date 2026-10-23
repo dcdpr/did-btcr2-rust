@@ -208,7 +208,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   announcement bytes are checked as an update's are: not the requested hash
   is not available (`MISSING_UPDATE_DATA` naming `map_update_hash`), over the
   document bound `RESOURCE_LIMIT_EXCEEDED`, not JSON, a repeated name, not an
-  announcement or another JSON Document Hash `INVALID_SIGNAL_DATA`.
+  announcement or another JSON Document Hash `INVALID_SIGNAL_DATA`. A document
+  declaring one Beacon Address under two beacon types (a Singleton and a CAS
+  beacon) is refused as `UNSUPPORTED_BEACON` before any request: the
+  specification scans an address once but reads its signals by beacon type,
+  and does not say which type applies.
 - `did-btcr2-client`: a request round's beacon requests are made in a fixed
   order, Singleton beacons first, then CAS (document order within each), so
   the requests made and where the request budget runs out are reproducible.

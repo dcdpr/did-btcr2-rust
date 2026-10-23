@@ -11,7 +11,9 @@
 //! The resolver follows **Singleton** and **CAS** beacons (a CAS Announcement
 //! found in the sidecar or asked of the caller by its hash); Sparse Merkle
 //! Tree beacons are refused as `UNSUPPORTED_BEACON` and are planned for a
-//! future milestone. Canonicalization is JCS (JSON
+//! future milestone. A document declaring one Beacon Address under two beacon
+//! types is refused the same way, because the specification does not say
+//! which type reads that address's signals. Canonicalization is JCS (JSON
 //! Canonicalization Scheme) with SHA-256, and update proofs use the BIP340
 //! Schnorr Data Integrity cryptosuite.
 //!

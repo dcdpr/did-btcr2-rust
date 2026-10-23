@@ -1042,7 +1042,8 @@ impl Resolver {
     /// document order. `round_addresses` is replaced on every call (empty when
     /// nothing is new), so no earlier round's set survives. A contemporary
     /// document declaring more than [`MAX_BEACONS`] beacons fails here, before
-    /// any request is built.
+    /// any request is built, and so does one declaring a Beacon Address under
+    /// two beacon types (`UNSUPPORTED_BEACON`).
     fn next_signals_requests(mut self) -> Result<ResolverState, Btcr2Error> {
         let declared = self.doc().fields.service.len();
         if declared > MAX_BEACONS {
@@ -1063,6 +1064,26 @@ impl Resolver {
             .iter()
             .map(|beacon| (beacon.ty, beacon.address().to_string()))
             .collect();
+
+        // Find Beacon Signals scans each Beacon Address once
+        // (did-btcr2/src/operations/resolve.md:135) but reads a signal's
+        // bytes by the Beacon Type (:151-154), and says nothing of an address
+        // two beacon types declare. Read as a Singleton signal, the bytes are
+        // an update hash; read as a CAS signal, the same bytes must name a
+        // CAS Announcement, so one reading can resolve the DID and the other
+        // invalidate it. Until the specification decides, such a document is
+        // refused rather than read under whichever type comes first. Two
+        // beacons of one type at one address read every signal the same way
+        // and are scanned once.
+        let mut declared_types: HashMap<&str, BeaconType> = HashMap::new();
+        for (ty, address) in &beacons {
+            let first = *declared_types.entry(address.as_str()).or_insert(*ty);
+            if first != *ty {
+                return Err(Btcr2Error::unsupported_beacon(format!(
+                    "beacon address {address} is declared as both {first} and {ty}; which type reads its signals is not specified"
+                )));
+            }
+        }
 
         let mut map: HashMap<_, Vec<_>> = HashMap::new();
         let mut round_addresses = Vec::new();
@@ -9353,6 +9374,124 @@ mod tests {
                 ],
                 "versionId {version_id:?}"
             );
+        }
+    }
+
+    /// A resolver over `initial` whose second beacon is moved onto the first
+    /// beacon's address, the first typed `first` and the second `second`.
+    /// Like [`retype_as_cas`], this changes the typed `fields` only, so it
+    /// holds until the first update applies.
+    fn resolver_sharing_the_first_address(
+        initial: InitialDocument,
+        options: ResolutionOptions,
+        first: BeaconType,
+        second: BeaconType,
+    ) -> Resolver {
+        let mut resolver = Resolver::new(initial, options).expect("the options are valid");
+        let service = &mut resolver.doc_mut().fields.service;
+        service.tail[0].descriptor = service.head.descriptor.clone();
+        service.head.ty = first;
+        service.tail[0].ty = second;
+        resolver
+    }
+
+    /// A Beacon Address declared under two beacon types is refused at the
+    /// request build as `UNSUPPORTED_BEACON`, in either declaration order and
+    /// with or without `versionId=1`: the specification scans each address
+    /// once (did-btcr2/src/operations/resolve.md:135) but reads a signal's
+    /// bytes by the Beacon Type (:151-154), and does not say which type an
+    /// address two types declare takes.
+    #[test]
+    fn a_beacon_address_declared_under_two_beacon_types_is_unsupported() {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let shared = chain_beacon_addresses(&initial)[0].clone();
+        let pairs = [
+            (BeaconType::Singleton, BeaconType::Cas),
+            (BeaconType::Cas, BeaconType::Singleton),
+        ];
+        for (first, second) in pairs {
+            for version_id in [None, Some(NonZeroU64::MIN)] {
+                let options = ResolutionOptions {
+                    version_id,
+                    ..test_options()
+                };
+                let resolver =
+                    resolver_sharing_the_first_address(initial.clone(), options, first, second);
+                let err = resolver
+                    .resolve()
+                    .expect_err("an address under two beacon types is refused");
+                assert_eq!(
+                    err.code(),
+                    ErrorCode::UnsupportedBeacon,
+                    "{first} then {second}, versionId {version_id:?}: {err:?}"
+                );
+                assert_eq!(
+                    err.detail(),
+                    format!(
+                        "beacon address {shared} is declared as both {first} and {second}; which type reads its signals is not specified"
+                    )
+                );
+            }
+        }
+    }
+
+    /// Two beacons of one type at one address read every signal the same
+    /// way: the address is requested once, under that type, and a signal
+    /// found there applies.
+    #[test]
+    fn two_beacons_of_one_type_at_one_address_are_requested_once_and_resolve() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
+        let did = chained_did(&initial);
+        let h2 = v2.json_document_hash();
+        for ty in [BeaconType::Singleton, BeaconType::Cas] {
+            let resolver =
+                resolver_sharing_the_first_address(initial.clone(), test_options(), ty, ty);
+            let Ok(ResolverState::Requests(_, map)) = resolver.resolve() else {
+                panic!("{ty}: expected a request round");
+            };
+            let uris: Vec<String> = map[&ty].iter().map(|req| req.uri().to_string()).collect();
+            let shared = format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[0]);
+            assert_eq!(
+                uris.iter().filter(|uri| **uri == shared).count(),
+                1,
+                "{ty}: the shared address is requested once: {map:?}"
+            );
+            assert_eq!(
+                map.values().flatten().count(),
+                2,
+                "{ty}: the shared address and the third beacon: {map:?}"
+            );
+
+            // A Singleton signal carries v2's hash; a CAS signal carries the
+            // hash of a sidecar announcement naming v2 for the DID.
+            let (signal_bytes, cas_updates) = match ty {
+                BeaconType::Cas => {
+                    let announcement = announcement_naming(&did, h2);
+                    (announcement.json_document_hash(), Some(vec![announcement]))
+                }
+                _ => (h2, None),
+            };
+            let options = ResolutionOptions {
+                sidecar_data: Some(SidecarData::new(None, vec![v2.clone()], cas_updates, None)),
+                ..test_options()
+            };
+            let resolver = resolver_sharing_the_first_address(initial.clone(), options, ty, ty);
+            let histories = HashMap::from([(
+                addresses[0].clone(),
+                vec![confirmed_signal_tx(
+                    signal_bytes,
+                    100,
+                    1_700_000_100,
+                    0x51,
+                    &addresses[0],
+                )],
+            )]);
+            let (result, rounds) =
+                drive_histories_answering_content(resolver, histories, &HashMap::new());
+            assert!(rounds.is_empty(), "{ty}: no content round: {rounds:?}");
+            let result = result.unwrap_or_else(|e| panic!("{ty}: v2 applies: {e:?}"));
+            assert_eq!(result.document_metadata.version_id.get(), 2, "{ty}");
         }
     }
 
