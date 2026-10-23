@@ -2247,16 +2247,29 @@ fn render_matrix() -> String {
          produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |\n\
          | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, \
          configurable (`Client::with_request_budget`, `--request-budget`) | Before each \
-         transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |\n\n",
+         transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |\n\
+         | CAS Announcement size, in bytes of the content fetched by its hash | `{announcement}` | \
+         Each announcement the caller supplies for a CAS Beacon Signal, after its SHA-256 matches \
+         and before it is parsed. An announcement grows with the CAS Beacon's cohort (about 120 \
+         bytes per `x1` DID), so this admits a cohort of about 35 000 DIDs; a DID in a larger \
+         cohort does not resolve through fetched content. Sidecar `casUpdates` entries are not \
+         bounded | `RESOURCE_LIMIT_EXCEEDED` |\n\n",
         bytes = did_btcr2::limits::MAX_DOCUMENT_BYTES,
         depth = did_btcr2::limits::MAX_DOCUMENT_DEPTH,
         ops = did_btcr2::limits::MAX_PATCH_OPERATIONS,
         beacons = did_btcr2::resolver::MAX_BEACONS,
+        announcement = did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES,
     ));
     out.push_str(
         "The size check runs after each operation, so before rejection a document can exceed the\n\
          size limit by one operation's effect: a `copy` at most doubles it, and an `add` or\n\
          `replace` adds the value the update carries.\n\n",
+    );
+    out.push_str(
+        "Content fetched by its hash is read only within a bound: an update within the document\n\
+         size, a CAS Announcement within the announcement size; past either the resolution fails\n\
+         with `RESOURCE_LIMIT_EXCEEDED`. Sidecar entries, updates and announcements alike, carry\n\
+         no byte bound: the caller supplies them already parsed.\n\n",
     );
     out.push_str(
         "From each address-history page the client keeps only transactions that carry a signal\n\
@@ -2266,13 +2279,13 @@ fn render_matrix() -> String {
     );
     out.push_str(
         "The first three limits decide validity and are fixed, so two resolvers built from this\n\
-         crate never disagree about a DID. The beacon cap and the request budget are resolver\n\
-         policy: past them the DID is not invalid, and the resolution fails with\n\
-         `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers\n\
-         with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to\n\
-         the implementation). `MISSING_UPDATE_DATA` answers 404 and `INVALID_SIGNAL_DATA` 400,\n\
-         the statuses of the DID Resolution errors they refine (did-btcr2#381). Every other\n\
-         method-specific `https://btcr2.dev/` error type answers 500.\n\n",
+         crate never disagree about a DID. The beacon cap, the request budget and the bounds on\n\
+         fetched content are resolver policy: past them the DID is not invalid, and the\n\
+         resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the\n\
+         HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent\n\
+         from its table to the implementation). `MISSING_UPDATE_DATA` answers 404 and\n\
+         `INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they refine\n\
+         (did-btcr2#381). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON

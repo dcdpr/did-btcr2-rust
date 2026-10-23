@@ -206,13 +206,21 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   asked of the caller; the DID's entry is the update hash, which
   takes the Singleton path; no entry announces no update. Answered
   announcement bytes are checked as an update's are: not the requested hash
-  is not available (`MISSING_UPDATE_DATA` naming `map_update_hash`), over the
-  document bound `RESOURCE_LIMIT_EXCEEDED`, not JSON, a repeated name, not an
-  announcement or another JSON Document Hash `INVALID_SIGNAL_DATA`. A document
+  is not available (`MISSING_UPDATE_DATA` naming `map_update_hash`), over
+  `limits::MAX_ANNOUNCEMENT_BYTES` `RESOURCE_LIMIT_EXCEEDED`, not JSON, a
+  repeated name, not an announcement or another JSON Document Hash
+  `INVALID_SIGNAL_DATA`. A document
   declaring one Beacon Address under two beacon types (a Singleton and a CAS
   beacon) is refused as `UNSUPPORTED_BEACON` before any request: the
   specification scans an address once but reads its signals by beacon type,
   and does not say which type applies.
+- `did-btcr2`: `limits::MAX_ANNOUNCEMENT_BYTES` (4 MiB), the largest CAS
+  Announcement the resolver reads from fetched content. An announcement grows
+  with its cohort (about 120 bytes per `x1` DID), so the bound admits a cohort
+  of about 35 000 DIDs; the document size bound would have admitted about
+  2 200. It is resolver policy, not validity, and `CONFORMANCE.md` lists it
+  under "Implementation limits". A sidecar `casUpdates` entry carries no byte
+  bound, as a sidecar update carries none.
 - `did-btcr2-client`: a request round's beacon requests are made in a fixed
   order, Singleton beacons first, then CAS (document order within each), so
   the requests made and where the request budget runs out are reproducible.

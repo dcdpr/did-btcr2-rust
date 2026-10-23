@@ -239,10 +239,16 @@ implementation's choices and have been raised with the spec editors.
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
+| CAS Announcement size, in bytes of the content fetched by its hash | `4194304` | Each announcement the caller supplies for a CAS Beacon Signal, after its SHA-256 matches and before it is parsed. An announcement grows with the CAS Beacon's cohort (about 120 bytes per `x1` DID), so this admits a cohort of about 35 000 DIDs; a DID in a larger cohort does not resolve through fetched content. Sidecar `casUpdates` entries are not bounded | `RESOURCE_LIMIT_EXCEEDED` |
 
 The size check runs after each operation, so before rejection a document can exceed the
 size limit by one operation's effect: a `copy` at most doubles it, and an `add` or
 `replace` adds the value the update carries.
+
+Content fetched by its hash is read only within a bound: an update within the document
+size, a CAS Announcement within the announcement size; past either the resolution fails
+with `RESOURCE_LIMIT_EXCEEDED`. Sidecar entries, updates and announcements alike, carry
+no byte bound: the caller supplies them already parsed.
 
 From each address-history page the client keeps only transactions that carry a signal
 (`OP_RETURN` with 32 bytes in the last output) and spend from the beacon, or whose spend
@@ -250,13 +256,13 @@ it cannot judge. The resolver ignores every other transaction, so the filter cha
 result.
 
 The first three limits decide validity and are fixed, so two resolvers built from this
-crate never disagree about a DID. The beacon cap and the request budget are resolver
-policy: past them the DID is not invalid, and the resolution fails with
-`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers
-with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to
-the implementation). `MISSING_UPDATE_DATA` answers 404 and `INVALID_SIGNAL_DATA` 400,
-the statuses of the DID Resolution errors they refine (did-btcr2#381). Every other
-method-specific `https://btcr2.dev/` error type answers 500.
+crate never disagree about a DID. The beacon cap, the request budget and the bounds on
+fetched content are resolver policy: past them the DID is not invalid, and the
+resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the
+HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent
+from its table to the implementation). `MISSING_UPDATE_DATA` answers 404 and
+`INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they refine
+(did-btcr2#381). Every other method-specific `https://btcr2.dev/` error type answers 500.
 
 ## Numbers RFC 8785 cannot canonicalize faithfully
 
