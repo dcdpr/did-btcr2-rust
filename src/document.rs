@@ -3,6 +3,7 @@
 //! type-system-guaranteed sites use `.expect("<invariant>")` with a structural
 //! justification. Test code is exempted via clippy.toml's `allow-unwrap-in-tests`.
 
+use crate::aggregate::CasAnnouncement;
 use crate::beacon::{AddressExt as _, Beacon, BeaconType};
 use crate::canonical_hash::CanonicalHash;
 use crate::cryptosuite::CryptoSuite;
@@ -1046,18 +1047,43 @@ where
         .collect()
 }
 
+/// Serde adapter for [`SidecarData::cas_updates`].
+///
+/// A CAS Announcement is parsed by [`CasAnnouncement::from_json_value`]
+/// rather than a `Deserialize` derive, so this bridges serde's `Deserialize`
+/// to that parser: the member is deserialized as an optional array of raw
+/// [`Value`]s, each handed to the parser. A refusal becomes a serde error
+/// carrying the parser's message, so the whole sidecar is refused. `null`
+/// reads as an absent member.
+fn deserialize_cas_updates<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<CasAnnouncement>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;
+    raw.map(|entries| {
+        entries
+            .into_iter()
+            .map(|value| CasAnnouncement::from_json_value(value).map_err(serde::de::Error::custom))
+            .collect()
+    })
+    .transpose()
+}
+
 /// Spec-form sidecar data per did-btcr2/src/data-structures.md:265-276
 /// (§sidecar-data). Keyed by JSON Document Hash, NOT by Txid.
 ///
-/// The hot-path lookup is `update_lookup_table.get(&signal_bytes)`; the table
-/// is built eagerly at the parse boundary via [`SidecarData::new`] /
-/// [`SidecarData::from_json_value`] (a public
-/// constructor). A sidecar produced by another conformant implementation is
-/// consumed without translation.
+/// The hot-path lookups are `update_lookup_table.get(&signal_bytes)` and
+/// `cas_lookup_table.get(&signal_bytes)`; both tables are built eagerly at the
+/// parse boundary via [`SidecarData::new`] / [`SidecarData::from_json_value`]
+/// (a public constructor). A sidecar produced by another conformant
+/// implementation is consumed without translation.
 ///
 /// `Deserialize` is implemented manually via a private wire type so
-/// `update_lookup_table` is rebuilt on every serde path and can never be left
-/// stale; wire fields are `pub(crate)` as defense-in-depth.
+/// `update_lookup_table` and `cas_lookup_table` are built on every serde path
+/// and can never be left stale; wire fields are `pub(crate)` as
+/// defense-in-depth.
 ///
 /// It reads a JSON object only. Read text with [`SidecarData::from_json_str`];
 /// the `Deserialize` impl and [`SidecarData::from_json_value`] see a parsed
@@ -1075,12 +1101,11 @@ pub struct SidecarData {
     /// these eagerly at the parse boundary.
     pub(crate) updates: Vec<Update>,
 
-    /// Opaque for forward-compat. a future change replaces `Vec<Value>` with a
-    /// typed CAS Announcement; the value is carried without parsing it.
-    /// `#[allow(dead_code)]` for the same pub→pub(crate) demotion reason as
-    /// `genesis_document` (consumed once that path lands).
-    #[allow(dead_code)]
-    pub(crate) cas_updates: Option<Vec<Value>>,
+    /// The sidecar's `casUpdates` (did-btcr2/src/data-structures.md:274-275),
+    /// each entry judged when the sidecar is parsed: any entry that is not a
+    /// CAS Announcement refuses the whole sidecar. Kept for re-serialization;
+    /// the resolver reads `cas_lookup_table`.
+    pub(crate) cas_updates: Option<Vec<CasAnnouncement>>,
 
     /// Opaque for forward-compat. a future change replaces `Vec<Value>` with a
     /// typed SMT Proof; the value is carried without parsing it.
@@ -1095,6 +1120,12 @@ pub struct SidecarData {
     /// SHA-256 of the full signed update, computed when the update is parsed).
     pub(crate) update_lookup_table: HashMap<Sha256Hash, Update>,
 
+    /// Built with the sidecar; not part of the wire form. Each `casUpdates`
+    /// entry under its JSON Document Hash
+    /// (did-btcr2/src/operations/resolve.md:79).
+    #[allow(dead_code)]
+    pub(crate) cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
+
     /// Legacy in-memory initial document used by the `x`-HRP
     /// `external_genesis` path. Not populated from the spec wire form (that is
     /// `genesis_document`); set programmatically by callers/tests. To be
@@ -1106,16 +1137,22 @@ pub struct SidecarData {
 /// `Deserialize` plus all wire-field serde attributes (reusing the
 /// [`deserialize_updates`] adapter for `updates`). [`SidecarData`]'s manual
 /// `Deserialize` funnels through this struct and finishes via
-/// [`SidecarData::new`], which always builds `update_lookup_table` — so NO
-/// serde path can produce a populated-`updates` / empty-table `SidecarData`
+/// [`SidecarData::new`], which always builds `update_lookup_table` and
+/// `cas_lookup_table` — so NO serde path can produce a populated-`updates` or
+/// populated-`casUpdates` `SidecarData` with an empty table. Each `casUpdates`
+/// entry is parsed by the [`deserialize_cas_updates`] adapter.
 #[derive(Deserialize)]
 struct SidecarDataWire {
     #[serde(rename = "genesisDocument", default)]
     genesis_document: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_updates")]
     updates: Vec<Update>,
-    #[serde(rename = "casUpdates", default)]
-    cas_updates: Option<Vec<Value>>,
+    #[serde(
+        rename = "casUpdates",
+        default,
+        deserialize_with = "deserialize_cas_updates"
+    )]
+    cas_updates: Option<Vec<CasAnnouncement>>,
     #[serde(rename = "smtProofs", default)]
     smt_proofs: Option<Vec<Value>>,
 }
@@ -1145,10 +1182,10 @@ impl<'de> Deserialize<'de> for SidecarData {
             }
         }
         let wire = deserializer.deserialize_map(ObjectOnly)?;
-        // SidecarData::new builds update_lookup_table from updates eagerly, so a
-        // SidecarData obtained through ANY serde path (from_value/from_str) has a
-        // table consistent with its updates — never empty when updates are present
-        // Equivalent to calling rebuild_lookup_table on a finish step.
+        // SidecarData::new builds update_lookup_table from updates and
+        // cas_lookup_table from casUpdates eagerly, so a SidecarData obtained
+        // through ANY serde path (from_value/from_str) has tables consistent
+        // with its wire members.
         Ok(SidecarData::new(
             wire.genesis_document,
             wire.updates,
@@ -1162,12 +1199,13 @@ impl<'de> Deserialize<'de> for SidecarData {
 /// `Serialize` for [`SidecarData`]. The read side ([`SidecarDataWire`]) and this
 /// emit side carry the SAME four spec wire fields in the same order, so the
 /// serialize/deserialize contract stays visibly paired: `genesisDocument`,
-/// `updates`, `casUpdates`, `smtProofs`. The two non-wire fields
-/// (`update_lookup_table`, `initial_document`) are simply absent here, so they
-/// can never leak onto the wire.
+/// `updates`, `casUpdates`, `smtProofs`. The non-wire fields
+/// (`update_lookup_table`, `cas_lookup_table`, `initial_document`) are simply
+/// absent here, so they can never leak onto the wire.
 ///
 /// Borrowing shape note: the Option fields are `Option<&'a T>` (populated via
-/// `.as_ref()`), NOT `&'a Option<T>`. With the latter, serde's
+/// `.as_ref()`) or, for `casUpdates`, `Option<Vec<&'a Value>>` (each
+/// announcement's stored JSON), NOT `&'a Option<T>`. With the latter, serde's
 /// `skip_serializing_if = "Option::is_none"` would hand `Option::is_none` a
 /// `&&Option<T>` and fail to compile.
 #[derive(Serialize)]
@@ -1179,8 +1217,10 @@ struct SidecarDataWireRef<'a> {
     /// the spec-fixed shapes (e.g. `targetVersionId` as an unquoted number)
     /// survive unchanged.
     updates: Vec<&'a Value>,
+    /// Each element is the corresponding announcement's stored JSON, surfaced
+    /// verbatim.
     #[serde(rename = "casUpdates", skip_serializing_if = "Option::is_none")]
-    cas_updates: Option<&'a Vec<Value>>,
+    cas_updates: Option<Vec<&'a Value>>,
     #[serde(rename = "smtProofs", skip_serializing_if = "Option::is_none")]
     smt_proofs: Option<&'a Vec<Value>>,
 }
@@ -1189,7 +1229,8 @@ impl Serialize for SidecarData {
     /// Emit exactly the four spec wire fields the manual `Deserialize` reads
     /// back — surfacing each `Update`'s stored wire JSON rather than
     /// re-serializing typed fields. `None` Options are omitted (never `null`);
-    /// `update_lookup_table` and `initial_document` never appear.
+    /// `update_lookup_table`, `cas_lookup_table` and `initial_document` never
+    /// appear.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -1197,7 +1238,10 @@ impl Serialize for SidecarData {
         SidecarDataWireRef {
             genesis_document: self.genesis_document.as_ref(),
             updates: self.updates.iter().map(|u| &u.json).collect(),
-            cas_updates: self.cas_updates.as_ref(),
+            cas_updates: self
+                .cas_updates
+                .as_ref()
+                .map(|entries| entries.iter().map(AsRef::as_ref).collect()),
             smt_proofs: self.smt_proofs.as_ref(),
         }
         .serialize(serializer)
@@ -1205,16 +1249,21 @@ impl Serialize for SidecarData {
 }
 
 impl SidecarData {
-    /// Construct from wire-form parts and build `update_lookup_table` eagerly
+    /// Construct from wire-form parts and build both lookup tables.
     pub fn new(
         genesis_document: Option<Value>,
         updates: Vec<Update>,
-        cas_updates: Option<Vec<Value>>,
+        cas_updates: Option<Vec<CasAnnouncement>>,
         smt_proofs: Option<Vec<Value>>,
     ) -> Self {
         let update_lookup_table = updates
             .iter()
             .map(|u| (u.json_document_hash(), u.clone()))
+            .collect();
+        let cas_lookup_table = cas_updates
+            .iter()
+            .flatten()
+            .map(|a| (a.json_document_hash(), a.clone()))
             .collect();
         Self {
             genesis_document,
@@ -1222,6 +1271,7 @@ impl SidecarData {
             cas_updates,
             smt_proofs,
             update_lookup_table,
+            cas_lookup_table,
             initial_document: None,
         }
     }
@@ -5054,20 +5104,205 @@ mod tests {
         }
     }
 
-    /// Forward-compat: populated `casUpdates` / `smtProofs` arrays
-    /// deserialize cleanly without breaking the resolver path. The resolver
-    /// treats both as opaque; typed parsing arrives later.
+    /// A sidecar with a populated `casUpdates` and `smtProofs`: the CAS
+    /// Announcement is typed and keyed in `cas_lookup_table`
+    /// (did-btcr2/src/operations/resolve.md:79); the SMT proof is carried
+    /// opaque.
     ///
     /// Fixture: `fixtures/spec-form/sidecar-forward-compat.json`.
     #[test]
-    fn sidecar_data_forward_compat_fixture_ignores_cas_and_smt() {
+    fn sidecar_data_forward_compat_fixture_types_cas_and_keeps_smt_opaque() {
         let raw = include_str!("../fixtures/spec-form/sidecar-forward-compat.json");
         let value: serde_json::Value = serde_json::from_str(raw).expect("fixture is valid JSON");
         let data = super::SidecarData::from_json_value(value)
             .expect("forward-compat fixture deserializes");
-        assert!(data.cas_updates.is_some());
+        assert_eq!(data.cas_lookup_table.len(), 1);
         assert!(data.smt_proofs.is_some());
         assert!(data.update_lookup_table.is_empty());
+    }
+
+    /// The DID of the regtest CAS vector `x1qtxu0aj9`.
+    const CAS_VECTOR_DID: &str =
+        "did:btcr2:x1qtxu0aj9a8y5ru2as7zulqcchlxj7ay8su57k9wwxakqj4pmcchk5ftpw24";
+
+    /// A DID other than [`CAS_VECTOR_DID`], with an entry in the second
+    /// announcement and in fault cases.
+    const OTHER_CAS_DID: &str =
+        "did:btcr2:k1q5pa5tq86fzrl0ez32nh8e0ks4tzzkxnnmn8tdvxk04ahzt70u09dag02h0cp";
+
+    /// The CAS Announcement of the regtest CAS vector `x1qtxu0aj9`, and a
+    /// second one for [`OTHER_CAS_DID`].
+    fn two_cas_announcements() -> (Value, Value) {
+        let vector = json!({
+            "did:btcr2:x1qgxluz9hrdy9l46a87pw4nfgp9l5658lp5k3hvgrtnc2y6j67gfaxv6ev4d":
+                "HzTsXsnLOWpjbGn931-dkdi3xCQQMFy8MrXCgak3B-o",
+            CAS_VECTOR_DID: "oMNXigHNL25RIPAABLWgYpE00-kPMhtZ3bqHUE5UCHk",
+        });
+        let other = json!({ OTHER_CAS_DID: Sha256Hash::from([7u8; 32]) });
+        (vector, other)
+    }
+
+    /// Each `casUpdates` entry is keyed in `cas_lookup_table` by its JSON
+    /// Document Hash (did-btcr2/src/operations/resolve.md:79), through the
+    /// parse and through `SidecarData::new` alike.
+    #[test]
+    fn sidecar_cas_updates_are_keyed_by_json_document_hash() {
+        let (vector, other) = two_cas_announcements();
+        let data = SidecarData::from_json_value(json!({ "casUpdates": [vector, other] }))
+            .expect("two announcements parse");
+        assert_eq!(data.cas_lookup_table.len(), 2);
+        for announcement in data.cas_updates.as_ref().expect("casUpdates is present") {
+            assert_eq!(
+                data.cas_lookup_table
+                    .get(&announcement.json_document_hash()),
+                Some(announcement)
+            );
+        }
+        let vector_hash = Sha256Hash::try_from(
+            hex::decode("973bc403622cd5a4c28ce82d53d92d1b99cb879223cbf4dcf4c2c137dd0d354d")
+                .expect("hex"),
+        )
+        .expect("32 bytes");
+        assert!(data.cas_lookup_table.contains_key(&vector_hash));
+
+        let built = SidecarData::new(None, vec![], data.cas_updates.clone(), None);
+        assert_eq!(built.cas_lookup_table, data.cas_lookup_table);
+    }
+
+    /// Every `casUpdates` entry must be a CAS Announcement
+    /// (did-btcr2/src/data-structures.md:274-275). Any fault refuses the whole
+    /// sidecar as `INVALID_OPTIONS`, through the text and the value entry
+    /// points alike, even when the bad entry is another DID's; the
+    /// announcement's own reason stays in the rendered detail.
+    #[test]
+    fn every_cas_updates_fault_refuses_the_sidecar_as_invalid_options() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let good = URL_SAFE_NO_PAD.encode([1u8; 32]);
+        let padded = format!("{}=", URL_SAFE_NO_PAD.encode([0u8; 32]));
+        let pad_bits = format!("{}B", "A".repeat(42));
+        let short = URL_SAFE_NO_PAD.encode([0u8; 31]);
+        let did = CAS_VECTOR_DID;
+        let cases = [
+            ("not an array", json!({}), None),
+            (
+                "an entry that is not an object",
+                json!([1]),
+                Some("the CAS Announcement is not a JSON object".to_string()),
+            ),
+            (
+                "a value that is not a string",
+                json!([{ did: 1 }]),
+                Some(format!(
+                    "the CAS Announcement's value for {did:?} is not a string"
+                )),
+            ),
+            (
+                "a padded value",
+                json!([{ did: padded }]),
+                Some(format!(
+                    "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
+                )),
+            ),
+            (
+                "non-zero pad bits",
+                json!([{ did: pad_bits }]),
+                Some(format!(
+                    "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
+                )),
+            ),
+            (
+                "31 bytes",
+                json!([{ did: short }]),
+                Some(format!(
+                    "the CAS Announcement's value for {did:?} decodes to 31 bytes, not 32"
+                )),
+            ),
+            (
+                "an entry for another DID",
+                json!([{ did: good, OTHER_CAS_DID: 42 }]),
+                Some(format!(
+                    "the CAS Announcement's value for {OTHER_CAS_DID:?} is not a string"
+                )),
+            ),
+        ];
+        for (label, cas_updates, reason) in cases {
+            let sidecar = json!({ "casUpdates": cas_updates });
+            let from_text = SidecarData::from_json_str(&sidecar.to_string()).expect_err(label);
+            let from_value = SidecarData::from_json_value(sidecar).expect_err(label);
+            for (entry, err) in [("text", from_text), ("value", from_value)] {
+                assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label} ({entry})");
+                assert_eq!(
+                    err.detail(),
+                    "the sidecar does not parse as sidecar data",
+                    "{label} ({entry})"
+                );
+                if let Some(reason) = &reason {
+                    let rendered = err.rendered_detail();
+                    assert!(rendered.contains(reason), "{label} ({entry}): {rendered}");
+                }
+            }
+        }
+    }
+
+    /// A member name repeated inside a `casUpdates` entry is refused before
+    /// the parse, which would keep only the last occurrence: outside
+    /// `genesisDocument`, so `INVALID_OPTIONS`
+    /// (did-btcr2/src/data-structures.md:274-275; RFC 8785 §3.1).
+    #[test]
+    fn a_repeated_member_name_in_cas_updates_is_invalid_options() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let h1 = URL_SAFE_NO_PAD.encode([1u8; 32]);
+        let h2 = URL_SAFE_NO_PAD.encode([2u8; 32]);
+        let did = CAS_VECTOR_DID;
+        let text = format!(r#"{{"casUpdates": [{{"{did}": "{h1}", "{did}": "{h2}"}}]}}"#);
+        let (err, _, detail) = sidecar_refusal(&text);
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(
+            detail,
+            format!(
+                "the sidecar is not I-JSON: the member name at `/casUpdates/0/{did}` is given more than once"
+            )
+        );
+    }
+
+    /// `"casUpdates": null` reads as an absent member: no announcements, an
+    /// empty table, and no `casUpdates` when serialized
+    /// (did-btcr2/src/data-structures.md:274: the member is OPTIONAL).
+    #[test]
+    fn cas_updates_null_or_absent_is_none() {
+        for text in [r#"{"casUpdates": null}"#, "{}"] {
+            for data in [
+                SidecarData::from_json_str(text).expect(text),
+                SidecarData::from_json_value(serde_json::from_str(text).expect(text)).expect(text),
+            ] {
+                assert!(data.cas_updates.is_none(), "{text}");
+                assert!(data.cas_lookup_table.is_empty(), "{text}");
+                let emitted = serde_json::to_value(&data).expect("serializes");
+                assert!(
+                    !emitted
+                        .as_object()
+                        .expect("an object")
+                        .contains_key("casUpdates"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    /// `casUpdates` serializes as the JSON each announcement was parsed from
+    /// (did-btcr2/src/data-structures.md:274-275), so the sidecar round-trips.
+    #[test]
+    fn cas_updates_reserialize_verbatim() {
+        let (vector, other) = two_cas_announcements();
+        let cas_updates = json!([vector, other]);
+        let text = json!({ "casUpdates": cas_updates }).to_string();
+        let data = SidecarData::from_json_str(&text).expect("two announcements parse");
+        let emitted = serde_json::to_value(&data).expect("serializes");
+        assert_eq!(emitted["casUpdates"], cas_updates);
+        let again = SidecarData::from_json_value(emitted).expect("the emitted sidecar parses");
+        assert_eq!(again.cas_lookup_table, data.cas_lookup_table);
     }
 
     /// The error `SidecarData::from_json_str` gives for `text`, with its
