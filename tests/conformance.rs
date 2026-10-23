@@ -969,13 +969,18 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/beacons.md",
         keyword: "MUST",
         prefix: "all **did:btcr2** did resolvers must support the [beacon types][beacon type] def",
-        // The Singleton clause: the cited tests resolve through Singleton
-        // Beacons end to end and fail when the Singleton arm stops processing.
+        // The Singleton and CAS clauses: the first three tests resolve through
+        // Singleton Beacons end to end and fail when the Singleton arm stops
+        // processing; the last two resolve through a CAS Beacon, its
+        // announcement naming the DID's update or naming none, and fail when
+        // the CAS arm stops processing.
         status: Status::Partial {
             tests: &[
                 "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
                 "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
                 "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
             ],
             missing: "SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring \
                  one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, \
