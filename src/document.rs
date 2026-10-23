@@ -1280,7 +1280,8 @@ impl SidecarData {
     /// A value that is not sidecar data is [`ErrorCode::InvalidOptions`] with
     /// serde_json's error as the source, as for [`SidecarData::from_json_str`]
     /// (did-btcr2/src/operations/resolve.md:76: the sidecar is a resolution
-    /// option). The update lookup table is built by the parse.
+    /// option). Both lookup tables, of updates and of CAS Announcements, are
+    /// built by the parse.
     ///
     /// `value` is already parsed, so a member name its text repeated has been
     /// reduced to its last occurrence and cannot be refused here. Read sidecar
