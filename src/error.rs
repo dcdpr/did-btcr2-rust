@@ -1361,6 +1361,7 @@ mod tests {
     /// also catches a variant that lost its explicit message.
     #[test]
     fn error_messages_follow_the_rust_convention() {
+        use crate::aggregate::CasAnnouncementError;
         use crate::beacon::AnnounceError;
         use crate::cid::CidError;
         use crate::json::MemberNameError;
@@ -1505,6 +1506,15 @@ mod tests {
             MemberNameError::Syntax(Box::new(json_error())),
         ];
         let json_syntax = crate::json::first_repeats(b"{", &[]).expect_err("truncated JSON");
+        let cas_announcement = [
+            CasAnnouncementError::NotAnObject,
+            CasAnnouncementError::NotAString { name: "k".into() },
+            CasAnnouncementError::NotBase64url { name: "k".into() },
+            CasAnnouncementError::WrongLength {
+                name: "k".into(),
+                len: 31,
+            },
+        ];
         let limits = [
             LimitBreach::Size { limit: 1 },
             LimitBreach::Depth { limit: 1 },
@@ -1551,6 +1561,7 @@ mod tests {
             .chain(std::iter::once(json_syntax.to_string()))
             .chain(limits.iter().map(ToString::to_string))
             .chain(cid.iter().map(ToString::to_string))
+            .chain(cas_announcement.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
             .chain(std::iter::once(uri_error.to_string()))
             .collect();
