@@ -1,7 +1,5 @@
 use crate::error::Btcr2Error;
-use crate::identifier::{DidSyntax, Sha256Hash, parse_did_syntax};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use crate::identifier::{DidSyntax, HashTextError, Sha256Hash, decode_hash_text, parse_did_syntax};
 use onlyerror::Error;
 use serde_json::Value;
 use std::fmt::Display;
@@ -97,21 +95,20 @@ impl Display for ExpectedType {
     }
 }
 
+/// The hash `value[key]` holds as base64url text, decoded by
+/// [`decode_hash_text`], the decoder every reader of hash text shares.
 pub(crate) fn hash_from_object(value: &Value, key: &str) -> Result<Sha256Hash, JsonError> {
     let s = string_from_object(value, key)?;
-    let bytes = URL_SAFE_NO_PAD
-        .decode(s)
-        .map_err(|source| JsonError::InvalidHashEncoding {
+    decode_hash_text(s).map_err(|e| match e {
+        HashTextError::NotBase64url(source) => JsonError::InvalidHashEncoding {
             key: key.into(),
             source,
-        })?;
-    let arr: [u8; 32] = bytes
-        .try_into()
-        .map_err(|bytes: Vec<u8>| JsonError::HashLength {
+        },
+        HashTextError::Length(len) => JsonError::HashLength {
             key: key.into(),
-            len: bytes.len(),
-        })?;
-    Ok(Sha256Hash::from(arr))
+            len,
+        },
+    })
 }
 
 /// Returns value[key] as a str if it is a JSON string.
@@ -221,7 +218,43 @@ pub(crate) fn is_did_syntax(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
+
+    /// A hash member is read by the shared hash-text decoder: 32 bytes of
+    /// base64url without padding decode; padding, a symbol outside the
+    /// URL-safe alphabet and non-zero trailing bits are not base64url; other
+    /// lengths are refused naming the length.
+    #[test]
+    fn hash_from_object_applies_the_hash_text_rules() {
+        let hash = [0x5au8; 32];
+        let text = URL_SAFE_NO_PAD.encode(hash);
+        let decoded = hash_from_object(&json!({ "targetHash": text }), "targetHash")
+            .expect("32 bytes of base64url decode");
+        assert_eq!(decoded, Sha256Hash::from(hash));
+
+        // The last symbol of 32 bytes' text carries two unused bits.
+        let mut trailing = text.clone();
+        trailing.pop();
+        trailing.push('B');
+        for bad in [format!("{text}="), format!("{}+", &text[..42]), trailing] {
+            let err = hash_from_object(&json!({ "sourceHash": bad }), "sourceHash")
+                .expect_err("not base64url without padding");
+            assert!(
+                matches!(&err, JsonError::InvalidHashEncoding { key, .. } if key == "sourceHash"),
+                "{bad}: {err:?}"
+            );
+        }
+
+        let short = URL_SAFE_NO_PAD.encode([0u8; 31]);
+        let err = hash_from_object(&json!({ "sourceHash": short }), "sourceHash")
+            .expect_err("31 bytes are not a hash");
+        assert!(
+            matches!(&err, JsonError::HashLength { key, len: 31 } if key == "sourceHash"),
+            "{err:?}"
+        );
+    }
 
     /// DID Core 1.1 §3.1: the method name is lowercase alphanumeric, the
     /// method-specific id is colon-separated `idchar` runs whose last run is
