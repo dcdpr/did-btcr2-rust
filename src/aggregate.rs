@@ -119,6 +119,12 @@ impl CasAnnouncement {
             })?;
             entries.insert(name.clone(), hash);
         }
+        // The canonicalizer fails only on a non-finite number or on a member
+        // name whose serialization does not parse back as a JSON string. An
+        // announcement holds no number, and a member name is valid UTF-8,
+        // which serializes to JSON text that parses back
+        // (`a_cas_announcement_with_escaped_member_names_parses` pins the
+        // escapes).
         let json_document_hash = crate::jcs::hash(&value)
             .expect("an announcement holds only strings, which JCS always encodes");
         Ok(Self {
@@ -219,6 +225,32 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(announcement.update_hash(&did(DID)), None);
+    }
+
+    /// Member names a JSON parser must unescape and the canonicalizer must
+    /// escape again: NUL, U+2028, a character outside the Basic
+    /// Multilingual Plane (a surrogate pair in JSON text), a quotation mark
+    /// and a backslash. The parse canonicalizes the announcement for its
+    /// JSON Document Hash and expects that to succeed for any parsed
+    /// announcement, so a canonicalizer that stopped round-tripping such a
+    /// name fails here instead of panicking a resolution.
+    #[test]
+    fn a_cas_announcement_with_escaped_member_names_parses() {
+        let text = format!(r#"{{"\u0000\u2028\ud83d\ude00\"\\": "{UPDATE_HASH}"}}"#);
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let key = "\u{0}\u{2028}\u{1F600}\"\\";
+        assert_eq!(value.as_object().unwrap().keys().next().unwrap(), key);
+
+        let announcement = CasAnnouncement::from_json_value(value.clone()).unwrap();
+        assert_eq!(announcement.as_ref(), &value);
+        assert_eq!(
+            announcement.json_document_hash(),
+            crate::jcs::hash(&value).unwrap()
+        );
+        assert_eq!(
+            announcement.entries.get(key).copied(),
+            Some(decode_hash_text(UPDATE_HASH).unwrap())
+        );
     }
 
     /// An empty object is an announcement that names no DID.
