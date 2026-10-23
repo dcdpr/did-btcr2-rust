@@ -1504,6 +1504,7 @@ mod tests {
             },
             MemberNameError::Syntax(Box::new(json_error())),
         ];
+        let json_syntax = crate::json::first_repeats(b"{", &[]).expect_err("truncated JSON");
         let limits = [
             LimitBreach::Size { limit: 1 },
             LimitBreach::Depth { limit: 1 },
@@ -1547,6 +1548,7 @@ mod tests {
             ))
             .chain(driver.iter().map(ToString::to_string))
             .chain(member_name.iter().map(ToString::to_string))
+            .chain(std::iter::once(json_syntax.to_string()))
             .chain(limits.iter().map(ToString::to_string))
             .chain(cid.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
