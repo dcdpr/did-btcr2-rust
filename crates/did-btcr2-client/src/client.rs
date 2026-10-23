@@ -4795,11 +4795,13 @@ mod tests {
             ],
         ] {
             let (did, genesis, _doc) = x1_with_beacons(&beacons);
-            // The repeats catch a return to map-order fetching only by
-            // chance: each `HashMap`'s `RandomState` is seeded per map, so a
-            // reverted sort can pass some runs. The deterministic check is
-            // the two service orders, the CAS beacon declared first in the
-            // second.
+            // A return to map-order fetching is caught only by chance, by the
+            // repeats: each `HashMap`'s `RandomState` is seeded per map, and
+            // declaration order does not move a map's iteration order, so a
+            // reverted sort can pass some runs whatever the service order.
+            // What the second service order, the CAS beacon declared first,
+            // catches deterministically is a return to document order across
+            // the groups.
             for _ in 0..20 {
                 assert_eq!(
                     history_paths(&did, &genesis),
