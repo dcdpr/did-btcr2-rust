@@ -196,7 +196,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   a client with no content source.
 - `did-btcr2`: the `aggregate` module: `CasAnnouncement`, a CAS Announcement
   (DID to update hash) that keeps its wire JSON and its JSON Document Hash,
-  read with `update_hash(did)` by exact string, and its error
+  read with `update_hash(&Did)`, which compares each key with the DID's
+  encoding as an exact string, and its error
   `CasAnnouncementError` (re-exported from the crate root, non-exhaustive: not
   an object, a value that is not a string, not base64url without padding, not
   32 bytes). It carries no specification code.
