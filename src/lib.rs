@@ -20,6 +20,7 @@
 #![deny(missing_docs)]
 #![deny(unnameable_types)]
 
+pub mod aggregate;
 pub mod beacon;
 pub mod cid;
 pub mod document;
@@ -45,6 +46,7 @@ mod test_signing;
 mod test_vectors;
 
 // Re-exports of key components
+pub use aggregate::{CasAnnouncement, CasAnnouncementError};
 pub use beacon::{
     AnnounceError, BeaconInput, BeaconInputScheme, Prevout, Sig, Sighash, SignedBeaconTx,
     UnsignedBeaconTx,
