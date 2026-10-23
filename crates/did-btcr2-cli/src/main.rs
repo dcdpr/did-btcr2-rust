@@ -3116,7 +3116,7 @@ mod tests {
     /// The test composes `select_beacon`, `Client::build_update_tx`, the
     /// conversion into `CliRunError` and `render_error`, because
     /// `execute_write` resolves the DID first and the resolver does not yet
-    /// resolve a document with a CAS or SMT service. The `?` at both
+    /// resolve a document with an SMT service. The `?` at both
     /// `build_update_tx` call sites in `execute_write` is exercised by the
     /// dry-run tests.
     #[test]
