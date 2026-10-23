@@ -821,7 +821,7 @@ pub struct ResolutionOptions {
     ///
     /// Resolution still scans every beacon declared up to that version before
     /// returning it, so an unprocessable signal (`MISSING_UPDATE_DATA`) or a
-    /// beacon type this crate cannot scan yet (CAS, SMT: `Unsupported`) fails
+    /// beacon type this crate cannot scan yet (SMT: `UNSUPPORTED_BEACON`) fails
     /// the request even for `versionId=1`.
     pub version_id: Option<NonZeroU64>,
 

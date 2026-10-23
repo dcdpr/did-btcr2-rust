@@ -73,8 +73,9 @@ them:
   none, so for them it is `NOT_FOUND` (resolve.md:84, :86).
 - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has
   non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values
-  (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit
-  MUST is DeferredAggregation below and the other lines carry no RFC 2119 keyword.
+  (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented and CAS resolution has
+  no test vector yet; the pad-bit MUST is DeferredAggregation below and the other lines carry no
+  RFC 2119 keyword.
 
 ## Requirement Matrix
 
@@ -112,7 +113,7 @@ them:
 | `aggregate-beacons.md:smt-participant-validates-index` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `beacons.md:process-each-found-signal` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found`, `resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height`, `resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal`, `resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations`, `resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one`, `resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal`, `resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error`, `resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal`, `resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::a_parked_update_below_the_introducing_height_still_applies` | — |
 | `beacons.md:active-beacons-in-service` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::a_signal_from_a_removed_beacon_is_ignored`, `resolver::tests::a_parked_update_below_the_introducing_height_still_applies`, `resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order` | — |
-| `beacons.md:resolvers-support-beacon-types` | MUST | Partial | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`; missing: CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document with either service type; their resolution is deferred to the future CAS/SMT milestone | — |
+| `beacons.md:resolvers-support-beacon-types` | MUST | Partial | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`; missing: SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, tested against in-process content stores, but no CAS test vector drives them yet | — |
 | `conformance.md:bcp14-keyword-interpretation` | MUST NOT | NotApplicable | BCP 14 boilerplate: names the RFC 2119 keywords and how to read them; imposes no requirement on an implementation | — |
 | `conformance.md:conformant-to-did-core` | MUST | NotApplicable | umbrella conformance statement over DID-Core/Resolution; covered transitively by the specific rows below, not a single testable behavior | — |
 | `data-structures.md:json-ld-conformance` | MUST | NotApplicable | JSON-LD 1.1 layer is out of scope (see PROJECT.md Out of Scope); JCS hashing needs are met without a general JSON-LD conformance layer | — |
@@ -184,7 +185,7 @@ this matrix does not overstate conformance:
 
 5 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
 
-- `beacons.md:resolvers-support-beacon-types` (MUST) — Partial: missing CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document with either service type; their resolution is deferred to the future CAS/SMT milestone
+- `beacons.md:resolvers-support-beacon-types` (MUST) — Partial: missing SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, tested against in-process content stores, but no CAS test vector drives them yet
 - `data-structures.md:did-doc-required-properties` (MUST) — Partial: missing `@context` membership: the parse requires `@context` but does not check that it holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet implemented, tracked for a later release
 - `data-structures.md:data-integrity-config-properties` (MUST) — Partial: missing `invocationTarget`, the DID: `construct_signed_update` writes the other seven members and not this one (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
 - `resolve.md:update-hash-compared-to-signal` (MUST) — Partial: missing INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for content its caller supplies and the client reaches it through an in-process content store, but no CAS test vector drives it yet

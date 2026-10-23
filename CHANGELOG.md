@@ -115,8 +115,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   several rejections, each with the tests that assert it.
 - `did-btcr2`: `error::ErrorCode`, one value for every error code the crate or
   a binding raises: the DID Resolution codes (`INVALID_DID_URL` included) and
-  the method's own (`INVALID_SIGNAL_DATA` included, which only content a
-  caller supplies for an update raises so far). Each has `name` (the wire name), `type_uri`, `title` and
+  the method's own (`INVALID_SIGNAL_DATA` included, raised for content a
+  caller supplies for an update or a CAS Announcement). Each has `name` (the
+  wire name), `type_uri`, `title` and
   `refines` (the DID Resolution code a method code refines, per the method's
   error registry); `ErrorCode::ALL` lists them.
 - `did-btcr2`: `Btcr2Error::code`, `detail`, `with_source`, `problem_details`
@@ -129,11 +130,18 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `INTERNAL_ERROR` and read back with `Btcr2Error::driver_error`.
 - `did-btcr2`: content requests. `ResolverState::ContentRequests` and
   `Resolver::<resolver::WaitingForContent>::process_content`: the resolver
-  asks its caller, by SHA-256 hash, for a signed update the sidecar lacks
-  (once per Find Beacon Signals pass, the hashes distinct and sorted) and for
-  the Genesis Document of an `x1` DID whose sidecar has none (the first
-  round). A hash left out of the answer is not available:
-  `MISSING_UPDATE_DATA` for an update, `NOT_FOUND` for a genesis document.
+  asks its caller, by SHA-256 hash, for a signed update or a CAS Announcement
+  the sidecar lacks and for the Genesis Document of an `x1` DID whose sidecar
+  has none (the first round). A Find Beacon Signals pass asks at most two
+  rounds, the hashes of each distinct and sorted: the first for the
+  announcements and updates the sidecar lacks, the second for the updates its
+  announcements name, collected by walking the pass's signals in history
+  order up to the first tuple known to fail. So no content round is fetched
+  for a tuple behind one already known to fail. Within one round the hashes
+  are fetched in byte order, not history order, so a driver spending a budget
+  per fetch can run out on a hash later in history than one that fails. A
+  hash left out of the answer is not available: `MISSING_UPDATE_DATA` for an
+  update or a CAS Announcement, `NOT_FOUND` for a genesis document.
   Answered bytes are checked first against the requested hash by raw
   SHA-256, and content that does not match is not used; then against the
   document size bound, before they are parsed: an update over it is
@@ -143,7 +151,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   I-JSON or whose JSON Document Hash is not the signal's `update_hash` is
   `INVALID_SIGNAL_DATA` (the code's first raise sites), and one that is not a
   BTCR2 Signed Update `INVALID_DID_UPDATE`; answered updates join the update
-  lookup table, so a hash is asked for once. Genesis bytes that are not JSON
+  lookup table and answered announcements the announcement table, so a hash
+  is asked for once. Genesis bytes that are not JSON
   are `INVALID_DID`, and parsed ones are judged exactly as a sidecar
   `genesisDocument`. A client without a content source answers every content
   round not available; the CLI, the HTTP binding and chain-capture give it
@@ -185,6 +194,24 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   Each content fetch spends one request from the request budget before it is
   made. `Client` gains a second type parameter, defaulted, so `Client<T>` is
   a client with no content source.
+- `did-btcr2`: the `aggregate` module: `CasAnnouncement`, a CAS Announcement
+  (DID to update hash) that keeps its wire JSON and its JSON Document Hash,
+  read with `update_hash(did)` by exact string, and its error
+  `CasAnnouncementError` (re-exported from the crate root, non-exhaustive: not
+  an object, a value that is not a string, not base64url without padding, not
+  32 bytes). It carries no specification code.
+- `did-btcr2`: CAS Beacon resolution (Process CAS Beacon). A CAS beacon is
+  scanned as a Singleton beacon is; a signal's bytes name a CAS Announcement,
+  taken from the sidecar's `casUpdates` (looked up by JSON Document Hash) or
+  asked of the caller; the DID's entry is the update hash, which
+  takes the Singleton path; no entry announces no update. Answered
+  announcement bytes are checked as an update's are: not the requested hash
+  is not available (`MISSING_UPDATE_DATA` naming `map_update_hash`), over the
+  document bound `RESOURCE_LIMIT_EXCEEDED`, not JSON, a repeated name, not an
+  announcement or another JSON Document Hash `INVALID_SIGNAL_DATA`.
+- `did-btcr2-client`: a request round's beacon requests are made in a fixed
+  order, Singleton beacons first, then CAS (document order within each), so
+  the requests made and where the request budget runs out are reproducible.
 
 ### Changed
 
@@ -282,7 +309,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `versionId=1` now requests the genesis beacons' histories instead of
   returning the genesis document at once, so an unknown-hash signal on a
   genesis beacon raises `MISSING_UPDATE_DATA` at every `versionId`, and a
-  genesis document with a CAS or SMT beacon returns `UNSUPPORTED_BEACON` for
+  genesis document with an SMT beacon returns `UNSUPPORTED_BEACON` for
   `versionId=1` as it already did for later versions. Beacons added by the
   deactivating or requested update are scanned before the document is
   returned.
@@ -528,6 +555,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   text is not JSON`, and the serde_json message is its source.
 - **Breaking:** `did-btcr2`: `Update::check_patch_operations` returns
   `PatchShapeError`.
+- **Breaking:** `did-btcr2`: `SidecarData::new` takes
+  `Option<Vec<CasAnnouncement>>` for `casUpdates`, and every `casUpdates`
+  entry is judged when the sidecar is parsed: an entry that is not a CAS
+  Announcement refuses the whole sidecar as `INVALID_OPTIONS` (it was carried
+  unparsed), through `from_json_str` and `from_json_value` alike.
+  `"casUpdates": null` still reads as absent.
 - **Breaking:** `#[non_exhaustive]` on `ErrorCode`, `resolver::DriverError`,
   `AnnounceError`, `LimitBreach`, `EsploraUrlError`, `MemberNameError`,
   `PatchShapeError`, `key::Error` and `beacon::Error`, and
@@ -647,6 +680,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   after the text. `--help` lists every flag each command
   accepts: `update --sidecar-out`, each of `deactivate`'s flags, and the
   `regtest` network were missing.
+- `did-btcr2`: a DID document declaring a CAS beacon resolves; it was
+  `UNSUPPORTED_BEACON`. An SMT beacon still is.
 
 ### Deprecated
 
