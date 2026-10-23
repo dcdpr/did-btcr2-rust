@@ -894,7 +894,7 @@ mod tests {
     /// message.
     #[test]
     fn unsupported_problem_details_carries_provisional_code_and_detail() {
-        let message = "CAS Map beacon resolution is not yet implemented";
+        let message = "sparse Merkle tree beacon resolution is not yet implemented";
         let details = Btcr2Error::unsupported_beacon(message).problem_details();
         assert_eq!(
             details["type"],

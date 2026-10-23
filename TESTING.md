@@ -135,10 +135,10 @@ operation-vector coverage: 236 vectors, 1161 rows
   end-state          108       92
   resolve-option      53        0
   skipped rows by reason (a row may carry several):
-    CAS-aggregated delivery not implemented                                          40
-    SMT-aggregated delivery not implemented                                          40
-    resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)   56
-    the set's expected result is an error; there is no end state to reproduce        92
+    CAS-aggregated delivery not implemented                                      40
+    SMT-aggregated delivery not implemented                                      40
+    resolver cannot query this beacon type (SMT beacon requests unimplemented)   40
+    the set's expected result is an error; there is no end state to reproduce    92
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
   minted/clean-rotating-beacons (minted on mutinynet)
@@ -172,10 +172,11 @@ match, which is why the counts above sum to more than the skipped rows.
   / `SMTBeacon` service, or the delivery derived from the set's files is CAS
   (see "Delivery is derived from the files" below). That aggregation is
   unimplemented.
-- **`UnsupportedBeaconType`** — the genesis document declares a CAS or SMT
-  beacon, so building the next round of requests returns `Unsupported` before any
-  transaction is read. Distinct from the delivery reasons: different problem,
-  different code. Both are recorded when both apply.
+- **`UnsupportedBeaconType`** — the genesis document declares an SMT beacon, so
+  building the next round of requests returns `UNSUPPORTED_BEACON` before any
+  transaction is read. A CAS beacon is requested like a Singleton one, so it
+  carries only `CasDelivery`. Distinct from the delivery reasons: different
+  problem, different code. Both are recorded when both apply.
 - **`ExpectedError`** — the set's main `resolve/output.json` carries
   `didResolutionMetadata.error`. **`end-state` only**: the set is built to fail
   resolution, so there is no end state to reproduce. Its `resolve` row asserts
@@ -310,9 +311,9 @@ corpus grows.
 row moved when the Resolve count does: it pins the driven Resolve set, 41 per
 network, as every set except the 14 CAS/SMT-beacon scenarios and the four
 CAS-delivered ones (05, 06, 08, 20).
-`live_vectors_name_the_beacon_types_the_resolver_cannot_query` and
-`live_vectors_derive_exactly_the_cas_delivery_set` pin those two groups by
-scenario on every network.
+`live_vectors_name_the_beacon_types_the_resolver_cannot_query` pins the 10
+SMT-beacon scenarios and `live_vectors_derive_exactly_the_cas_delivery_set` the
+CAS-delivered ones, by scenario on every network.
 
 ### `versionId` is read strictly
 
@@ -394,7 +395,7 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 | 02, 04, 07, 13–19, 21–24, 26 | v2–v4 | Singleton beacons, captured | driven off the capture | driven |
 | 05 | v1 | external, no sidecar genesis, no beacon | `CasDelivery` | none |
 | 06, 08, 20 | v2–v4 | CAS-delivered updates | `CasDelivery` | driven |
-| 09a/b, 10a/b | v2 | `CASBeacon` | `CasDelivery`, `UnsupportedBeaconType` | driven |
+| 09a/b, 10a/b | v2 | `CASBeacon` | `CasDelivery` | driven |
 | 11a/b | v2 | `SMTBeacon`, CAS-delivered update | `CasDelivery`, `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 12a/b, 25a | v2 | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 25b, 25c | v1 | `SMTBeacon`, genesis-only | `SmtDelivery`, `UnsupportedBeaconType` | none |
@@ -621,7 +622,7 @@ Tests worth grepping for:
 | `ledger_summary_never_mentions_a_minted_scenario` | minted scenarios stay out of the upstream ledger |
 | `capture_pump_*` (`src/resolver.rs`) | replay routing and its fail-loud behaviour |
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
-| `*_returns_unsupported` (`src/resolver.rs`, `src/document.rs`) | CAS and SMT beacons return `Unsupported` |
+| `*_returns_unsupported` (`src/resolver.rs`) | SMT beacons return `UNSUPPORTED_BEACON` |
 
 `src/resolver.rs` holds 189 `#[test]` functions; `src/test_vectors.rs` holds 179.
 
