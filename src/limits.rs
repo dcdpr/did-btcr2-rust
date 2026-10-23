@@ -1,9 +1,11 @@
-//! Fixed limits on the DID documents the resolver holds and the updates it
-//! applies.
+//! Fixed limits on the DID documents the resolver holds, the updates it
+//! applies and the CAS Announcements it fetches.
 //!
-//! The limits decide whether a document or an update is valid, so they are
-//! constants, not configuration: two resolvers built from this crate must
-//! never disagree about one DID.
+//! The document and update limits decide whether a document or an update is
+//! valid, so they are constants, not configuration: two resolvers built from
+//! this crate must never disagree about one DID. [`MAX_ANNOUNCEMENT_BYTES`]
+//! bounds the CAS Announcements the resolver reads from fetched content; it
+//! is resolver policy, not a validity rule.
 //!
 //! Document size is measured on the JCS serialization (RFC 8785, as produced by
 //! the canonicalizer this crate hashes with): the bytes every implementation
@@ -24,6 +26,20 @@ pub const MAX_DOCUMENT_DEPTH: usize = 64;
 
 /// Most JSON Patch operations one update may carry.
 pub const MAX_PATCH_OPERATIONS: usize = 1000;
+
+/// Largest CAS Announcement the resolver reads from content a caller
+/// retrieved by hash, in bytes (4 MiB).
+///
+/// A CAS Announcement maps every DID of a CAS Beacon's cohort to an update
+/// hash, so it grows with the cohort, not with any DID document: an `x1`
+/// DID's entry is about 120 bytes of JCS, so this bound admits a cohort of
+/// about 35 000 DIDs. A larger announcement fetched for a resolution fails it
+/// with `RESOURCE_LIMIT_EXCEEDED`, before it is parsed. Unlike the bounds
+/// above, this one is resolver policy, not validity: past it the DID is not
+/// invalid. Announcements in the sidecar's `casUpdates` carry no byte bound,
+/// as sidecar updates carry none: the caller supplies sidecar data already
+/// parsed.
+pub const MAX_ANNOUNCEMENT_BYTES: usize = 4 * 1024 * 1024;
 
 /// A document past one of the bounds.
 ///
