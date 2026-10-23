@@ -370,18 +370,40 @@ impl Serialize for Sha256Hash {
 impl<'de> Deserialize<'de> for Sha256Hash {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(s)
-            .map_err(|e| D::Error::custom(format!("invalid base64url-no-pad hash: {e}")))?;
-        let arr: [u8; SHA256_HASH_LEN] = bytes.try_into().map_err(|v: Vec<u8>| {
-            D::Error::custom(format!(
-                "expected {} bytes, got {}",
-                SHA256_HASH_LEN,
-                v.len()
-            ))
-        })?;
-        Ok(Sha256Hash(arr))
+        decode_hash_text(&s).map_err(|e| match e {
+            HashTextError::NotBase64url(e) => {
+                D::Error::custom(format!("invalid base64url-no-pad hash: {e}"))
+            }
+            HashTextError::Length(len) => {
+                D::Error::custom(format!("expected {} bytes, got {}", SHA256_HASH_LEN, len))
+            }
+        })
     }
+}
+
+/// Why a hash's base64url text was refused.
+#[derive(Debug)]
+pub(crate) enum HashTextError {
+    /// Not base64url without padding (padding, a symbol outside the URL-safe
+    /// alphabet, or non-zero trailing bits).
+    NotBase64url(base64::DecodeError),
+    /// Decodes, but not to 32 bytes: the decoded length.
+    Length(usize),
+}
+
+/// Decode a hash written as base64url without padding
+/// (did-btcr2/src/data-structures.md:14-15). The one decoder for hash text,
+/// so every reader applies the same rules: padding, a symbol outside the
+/// URL-safe alphabet and non-zero trailing bits are refused, and the bytes
+/// must number 32.
+pub(crate) fn decode_hash_text(text: &str) -> Result<Sha256Hash, HashTextError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(text)
+        .map_err(HashTextError::NotBase64url)?;
+    let arr: [u8; SHA256_HASH_LEN] = bytes
+        .try_into()
+        .map_err(|v: Vec<u8>| HashTextError::Length(v.len()))?;
+    Ok(Sha256Hash(arr))
 }
 
 /// The identifier type of a decoded Bech32m payload, validating the HRP,
@@ -1705,6 +1727,42 @@ mod sha256_hash_serde_tests {
         // 16-byte hash should be rejected (wrong length).
         let short = "\"QkJCQkJCQkJCQkJCQkJCQg\""; // 16 bytes of 0x42
         assert!(serde_json::from_str::<Sha256Hash>(short).is_err());
+    }
+
+    /// The refusals keep the messages they had before the decoder was shared.
+    #[test]
+    fn sha256_hash_refusals_keep_their_messages() {
+        let padded = "\"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=\"";
+        let message = serde_json::from_str::<Sha256Hash>(padded)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("invalid base64url-no-pad hash: "),
+            "{message}"
+        );
+        let short = "\"QkJCQkJCQkJCQkJCQkJCQg\"";
+        let message = serde_json::from_str::<Sha256Hash>(short)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("expected 32 bytes, got 16"),
+            "{message}"
+        );
+    }
+
+    /// 43 symbols carry 258 bits; the last two are padding bits and must be
+    /// zero. `B` sets one of them, so the text names no 32-byte value.
+    #[test]
+    fn sha256_hash_rejects_non_zero_pad_bits() {
+        let text = format!("\"{}B\"", "A".repeat(42));
+        let message = serde_json::from_str::<Sha256Hash>(&text)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("invalid base64url-no-pad hash: "),
+            "{message}"
+        );
+        assert!(serde_json::from_str::<Sha256Hash>(&format!("\"{}A\"", "A".repeat(42))).is_ok());
     }
 
     #[test]
