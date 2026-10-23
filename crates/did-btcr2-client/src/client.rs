@@ -4898,6 +4898,57 @@ mod tests {
         );
     }
 
+    /// An announcement fetched from the content store joins the announcement
+    /// table (resolve.md:168), so a later pass that meets the same signal
+    /// bytes reads it from there and does not fetch it again. The
+    /// announcement names v2, which adds a second CAS beacon; that beacon's
+    /// history carries the same announcement, scanned in the pass after v2
+    /// applies, and its tuple is v2 again, a duplicate.
+    #[test]
+    fn a_cas_announcement_fetched_before_a_beacon_addition_is_not_fetched_again() {
+        let (did, genesis, doc) = x1_with_beacons(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
+        let vm_id = format!("{}#key-0", did.encode());
+        let addition: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/service/-", "value": {
+                "id": format!("{}#addedCasBeacon", did.encode()),
+                "type": "CASBeacon",
+                "serviceEndpoint": format!("bitcoin:{THIRD_REGTEST_BEACON}"),
+            }}
+        ]))
+        .expect("the patch is valid RFC 6902");
+        let v2 = doc
+            .construct_signed_update(
+                addition,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                test_update_sk(),
+            )
+            .expect("the beacon addition signs against the genesis document");
+        let m = cas_announcement(&[(did.encode(), v2.json_document_hash())]);
+        let m_hash = m.json_document_hash();
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![
+                signal_tx_json(0x7310, 100, &beacon_address(SECOND_REGTEST_BEACON), m_hash),
+                signal_tx_json(0x7311, 101, &beacon_address(THIRD_REGTEST_BEACON), m_hash),
+            ])),
+        )
+        .with_content_source(FakeCas::new([(Cid::from(m_hash), announcement_bytes(&m))]));
+
+        let result = client
+            .resolve(&did, cas_sidecar_options(&genesis, vec![v2], Vec::new()))
+            .expect("v2 applies through the fetched announcement");
+
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        let added = format!("/address/{THIRD_REGTEST_BEACON}/txs");
+        let seen = client.transport.seen_paths();
+        assert!(
+            seen.contains(&added),
+            "a later pass scans the added beacon: {seen:?}"
+        );
+        assert_eq!(fetched(&client), vec![Cid::from(m_hash)]);
+    }
+
     /// An announcement with no entry for the DID announces no update for it,
     /// so no tuple is built and resolution continues (resolve.md:170, :155):
     /// the DID stays at version 1, after the announcement was fetched.
