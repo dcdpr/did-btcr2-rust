@@ -233,9 +233,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   its error; a statement that the matrix covers the `did-btcr2` crate; every
   Covered row re-cited to tests that fail when its requirement is broken; and
   the rows that describe a controller obligation or a Root Capability
-  structure the crate never builds marked NotApplicable. The sidecar row
-  `data-structures.md:sidecar-maps-dids-to-update-hashes` moves from Covered
-  to DeferredAggregation.
+  structure the crate never builds marked NotApplicable. The CAS
+  Announcement row `data-structures.md:sidecar-maps-dids-to-update-hashes`
+  moves from Covered to Partial, and
+  `update-data-distribution.md:cas-retrieval-hash-verified` from
+  DeferredAggregation to Partial: CAS Beacons resolve, but no CAS test vector
+  drives them yet.
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written
