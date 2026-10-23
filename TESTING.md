@@ -63,7 +63,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 |---|---|
 | `did-btcr2` | 838 lib + 35 conformance + 34 doctests |
 | `did-btcr2-client` | 144 + 1 e2e |
-| `did-btcr2-cli` | 97 + 2 broken-pipe + 2 version-and-help |
+| `did-btcr2-cli` | 98 + 2 broken-pipe + 2 version-and-help |
 | `chain-capture` | 325 |
 | `did-btcr2-resolver-http` | 76 lib + 14 bin + 51 conformance + 10 fixtures + 13 guard + 19 post + 5 schema + 6 smoke + 5 doctests |
 

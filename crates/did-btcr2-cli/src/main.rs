@@ -3116,7 +3116,9 @@ mod tests {
     /// The test composes `select_beacon`, `Client::build_update_tx`, the
     /// conversion into `CliRunError` and `render_error`, because
     /// `execute_write` resolves the DID first and the resolver does not yet
-    /// resolve a document with an SMT service. The `?` at both
+    /// resolve a document with an SMT service. A CAS beacon resolves, so
+    /// `cli_beacon_onto_a_cas_beacon_is_refused_through_execute_write` drives
+    /// that refusal through `execute_write` itself. The `?` at both
     /// `build_update_tx` call sites in `execute_write` is exercised by the
     /// dry-run tests.
     #[test]
@@ -3244,6 +3246,20 @@ mod tests {
         beacons: &[&esploda::bitcoin::Address],
         tag: &str,
     ) -> (did_btcr2::identifier::Did, PathBuf, PathBuf) {
+        let typed: Vec<(&str, &esploda::bitcoin::Address)> = beacons
+            .iter()
+            .map(|address| ("SingletonBeacon", *address))
+            .collect();
+        x1_did_with_typed_beacons(client, &typed, tag)
+    }
+
+    /// [`x1_did_with_beacons`] with one beacon service per
+    /// `(beacon type, address)`, in order.
+    fn x1_did_with_typed_beacons<T: BtcTransport>(
+        client: &Client<T>,
+        beacons: &[(&str, &esploda::bitcoin::Address)],
+        tag: &str,
+    ) -> (did_btcr2::identifier::Did, PathBuf, PathBuf) {
         let pk = test_secret_key().public_key(&secp256k1::Secp256k1::new());
         let mut intermediate = x1_intermediate_json();
         intermediate["verificationMethod"][0]["publicKeyMultibase"] =
@@ -3251,10 +3267,10 @@ mod tests {
         intermediate["service"] = beacons
             .iter()
             .enumerate()
-            .map(|(n, address)| {
+            .map(|(n, (beacon_type, address))| {
                 serde_json::json!({
                     "id": format!("did:btcr2:_#service-{n}"),
-                    "type": "SingletonBeacon",
+                    "type": beacon_type,
                     "serviceEndpoint": format!("bitcoin:{address}"),
                 })
             })
@@ -3397,6 +3413,70 @@ mod tests {
             (1, 0),
             "the control funds once and broadcasts nothing"
         );
+    }
+
+    /// `--beacon` naming a CAS beacon of a DID that resolves is refused by
+    /// the client through `execute_write`, for an update dry run and for a
+    /// deactivation: the error names the service id and `CASBeacon`, prints
+    /// no `Code:` line, and comes before any funding request or broadcast.
+    /// The DID's Singleton beacon is not chosen in its place.
+    #[test]
+    fn cli_beacon_onto_a_cas_beacon_is_refused_through_execute_write() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[("SingletonBeacon", &p2pkh), ("CASBeacon", &p2wpkh)],
+            "cas-beacon",
+        );
+
+        let update = execute_write(
+            &client,
+            x1_write_params(
+                &did,
+                &sidecar_path,
+                Some(patch_path.clone()),
+                Some("#service-1"),
+                true,
+            ),
+            || unreachable!("the refusal comes before the confirm"),
+        );
+        let deactivate = execute_write(
+            &client,
+            x1_write_params(&did, &sidecar_path, None, Some("#service-1"), false),
+            || unreachable!("the refusal comes before the confirm"),
+        );
+        let counters = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        let id = format!("{}#service-1", did.encode());
+        for (label, result) in [("update --dry-run", update), ("deactivate", deactivate)] {
+            let err = result.expect_err("a CAS beacon cannot carry the announcement");
+            match &err {
+                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                    id: refused_id,
+                    beacon_type,
+                }) => {
+                    assert_eq!(refused_id, &id, "{label}");
+                    assert_eq!(beacon_type.to_string(), "CASBeacon", "{label}");
+                }
+                other => panic!("{label}: expected UnsupportedBeacon, got {other:?}"),
+            }
+            let printed = render_error(&err);
+            assert!(printed.starts_with("Error: "), "{label}: {printed}");
+            assert!(printed.contains(&id), "{label}: {printed}");
+            assert!(printed.contains("CASBeacon"), "{label}: {printed}");
+            assert!(!printed.contains("Code:"), "{label}: {printed}");
+        }
+        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
     }
 
     /// Without `--beacon`, a dry run funds the P2WPKH beacon's address, read
