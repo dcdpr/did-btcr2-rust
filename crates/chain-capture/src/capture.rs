@@ -48,9 +48,11 @@ pub enum CaptureError {
     Fixture(#[from] fixture::FixtureError),
 
     /// The vector's sidecar object is not resolution sidecar data: the core's
-    /// `INVALID_OPTIONS` refusal is the cause.
+    /// `INVALID_OPTIONS` refusal is the cause. Built only where the sidecar
+    /// is parsed, with no `From` conversion, so another core error passed up
+    /// with `?` cannot be reported as a sidecar refusal.
     #[error("the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts")]
-    Sidecar(#[from] Btcr2Error),
+    Sidecar(#[source] Btcr2Error),
 
     /// `--vector` names a vector filed under a different chain than `--network`.
     #[error(
@@ -178,7 +180,8 @@ pub fn resolution_options_for(
     chain_tip_height: u32,
 ) -> Result<ResolutionOptions, CaptureError> {
     let mut options = ResolutionOptions::default();
-    options.sidecar_data = Some(SidecarData::from_json_value(sidecar.clone())?);
+    options.sidecar_data =
+        Some(SidecarData::from_json_value(sidecar.clone()).map_err(CaptureError::Sidecar)?);
     options.chain_tip_height = Some(chain_tip_height);
     Ok(options)
 }
@@ -995,6 +998,23 @@ mod tests {
             "the lookup table is empty: {debug}"
         );
         assert_eq!(options.chain_tip_height, Some(212));
+    }
+
+    /// A sidecar the core refuses is reported as `CaptureError::Sidecar`,
+    /// the core's `INVALID_OPTIONS` refusal kept as its source.
+    #[test]
+    fn a_sidecar_the_core_refuses_is_a_sidecar_error_with_the_refusal_as_source() {
+        let err =
+            resolution_options_for(&json!([]), 212).expect_err("an array is not sidecar data");
+        let CaptureError::Sidecar(refusal) = &err else {
+            panic!("expected CaptureError::Sidecar, got {err:?}");
+        };
+        assert_eq!(refusal.code(), ErrorCode::InvalidOptions, "{refusal:?}");
+        let source = std::error::Error::source(&err).expect("the refusal is the source");
+        assert!(
+            source.downcast_ref::<Btcr2Error>().is_some(),
+            "the source is the core's error: {source:?}"
+        );
     }
 
     #[test]
