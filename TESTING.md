@@ -61,8 +61,8 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 796 lib + 35 conformance + 32 doctests |
-| `did-btcr2-client` | 130 + 1 e2e |
+| `did-btcr2` | 831 lib + 35 conformance + 34 doctests |
+| `did-btcr2-client` | 143 + 1 e2e |
 | `did-btcr2-cli` | 97 + 2 broken-pipe + 2 version-and-help |
 | `chain-capture` | 324 |
 | `did-btcr2-resolver-http` | 76 lib + 14 bin + 51 conformance + 10 fixtures + 13 guard + 19 post + 5 schema + 6 smoke + 5 doctests |
@@ -71,9 +71,10 @@ Counts are copied from `cargo test` output; re-measure before editing them.
 
 No live-network test ships. There is no HTTP client anywhere in `src/` —
 `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing. Everything
-on-chain replays from a captured fixture. Content retrieval is tested in
-`did-btcr2-client` against an in-process content store keyed by CID; no test
-contacts a CAS gateway.
+on-chain replays from a captured fixture. Content retrieval (genesis
+documents, CAS Announcements and updates) is tested in `did-btcr2-client`
+against an in-process content store keyed by CID; no test contacts a CAS
+gateway.
 
 ## 3. The operation-vector ledger
 
@@ -624,7 +625,7 @@ Tests worth grepping for:
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
 | `*_returns_unsupported` (`src/resolver.rs`) | SMT beacons return `UNSUPPORTED_BEACON` |
 
-`src/resolver.rs` holds 189 `#[test]` functions; `src/test_vectors.rs` holds 179.
+`src/resolver.rs` holds 213 `#[test]` functions; `src/test_vectors.rs` holds 178.
 
 ## 8. When `test-suite/` is absent
 

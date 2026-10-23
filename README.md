@@ -15,9 +15,10 @@ itself not finalized; the on-wire format and API may change without a semver
 bump while the spec stabilizes (see [CHANGELOG.md](./CHANGELOG.md) for the
 held-version policy).
 
-Conformance is currently limited to the **Singleton beacon** resolution path
-(single-party, single beacon). The CAS and Sparse Merkle Tree beacon paths, and
-multi-party aggregation, are not yet implemented. See
+Conformance is currently shown for the **Singleton beacon** resolution path. CAS
+beacons resolve against in-process content stores, but no CAS test vector drives
+them yet; Sparse Merkle Tree beacons and multi-party aggregation are not yet
+implemented. See
 [CONFORMANCE.md](./CONFORMANCE.md) for the conformance matrix and the gap list
 mapping spec requirements to implementation status.
 

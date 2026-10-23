@@ -911,8 +911,9 @@ const CURATED: &[ConformanceRow] = &[
         // transaction below the `current_block_height` in force when its beacon
         // is scanned is not found, so it is not processed. The same line's
         // "the Beacon Type defines how Beacon Signals MUST be processed" is
-        // exercised by the Singleton path only; the CAS and SMT arms are the
-        // missing clause of `beacons.md:resolvers-support-beacon-types`.
+        // exercised by the Singleton path only; the CAS arm, which no test
+        // vector drives yet, and the SMT arm are the missing clause of
+        // `beacons.md:resolvers-support-beacon-types`.
         //
         // What Find Beacon Signals finds is only a transaction that spends
         // from the Beacon Address (resolve.md:138): the four acceptance tests
@@ -976,9 +977,9 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
                 "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
             ],
-            missing: "CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document \
-                 with either service type; their resolution is deferred to the future CAS/SMT \
-                 milestone",
+            missing: "SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring \
+                 one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, \
+                 tested against in-process content stores, but no CAS test vector drives them yet",
             rejection: Rejection::NotARejection,
         },
     },
@@ -2121,8 +2122,9 @@ fn render_matrix() -> String {
          none, so for them it is `NOT_FOUND` (resolve.md:84, :86).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
-         (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit\n  \
-         MUST is DeferredAggregation below and the other lines carry no RFC 2119 keyword.\n\n",
+         (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented and CAS resolution has\n  \
+         no test vector yet; the pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
+         RFC 2119 keyword.\n\n",
     );
 
     // Matrix table
