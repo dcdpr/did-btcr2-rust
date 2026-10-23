@@ -1333,7 +1333,28 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "a data structure that maps dids to [btcr2 signed update] hashes. all [btcr2 sign",
-        status: Status::DeferredAggregation,
+        // The CAS Announcement. The resolver reads each entry as the JSON
+        // Document Hash of the update it names: the sidecar's update table
+        // is keyed by that hash, and fetched update content is checked
+        // against it (`update_for`), so an entry that is another hash of the
+        // update is refused.
+        status: Status::Partial {
+            tests: &[
+                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
+                "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+            ],
+            missing: "a CAS test vector: the resolver is tested against announcements in the \
+                 sidecar and in content its caller supplies, but no CAS test vector drives one yet",
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidSignalData",
+                    &[
+                        "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:root-capability-map-only-properties",
@@ -1939,7 +1960,19 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/update-data-distribution.md",
         keyword: "MUST NOT",
         prefix: "for each retrieval from [cas], the resolver must compute the sha-256 hash of the",
-        status: Status::DeferredAggregation,
+        // The core checks the raw SHA-256 of every answer to a content
+        // request (`raw_content`), for an update, a CAS Announcement and a
+        // genesis document alike; content that does not match is not used,
+        // the same as not available.
+        status: Status::Partial {
+            tests: &[
+                "resolver::tests::content_whose_raw_hash_differs_is_not_used",
+                "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
+            ],
+            missing: "a CAS test vector: the resolver checks every retrieval its caller answers, \
+                 but no CAS test vector drives one yet",
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "update-data-distribution.md:ipfs-chunking",
