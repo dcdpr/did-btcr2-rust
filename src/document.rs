@@ -8573,15 +8573,24 @@ mod tests {
             "{breach:?}"
         );
 
-        for (text, own) in [
-            ("{", "the sidecar is not JSON"),
-            ("[]", "the sidecar does not parse as sidecar data"),
-        ] {
-            let err = SidecarData::from_json_str(text).expect_err("not sidecar data");
-            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
-            assert_eq!(err.detail(), own);
-            crate::error::assert_keeps_cause::<serde_json::Error>(&err);
-        }
+        // Text that is not JSON keeps the walk's syntax error as its cause,
+        // and that error keeps serde_json's.
+        let err = SidecarData::from_json_str("{").expect_err("not JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(err.detail(), "the sidecar is not JSON");
+        crate::error::assert_keeps_cause::<crate::json::JsonSyntaxError>(&err);
+        assert!(
+            err.rendered_detail()
+                .starts_with("the sidecar is not JSON: the JSON parser refused the text: "),
+            "{}",
+            err.rendered_detail()
+        );
+
+        // JSON that is not sidecar data keeps serde_json's error.
+        let err = SidecarData::from_json_str("[]").expect_err("not sidecar data");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(err.detail(), "the sidecar does not parse as sidecar data");
+        crate::error::assert_keeps_cause::<serde_json::Error>(&err);
     }
 
     /// A `publicKeyMultibase` that is not a secp256k1 Multikey is
