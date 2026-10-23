@@ -14179,12 +14179,16 @@ mod tests {
         );
     }
 
-    /// The caller's first-round answers stay with the pass: v2, answered in
-    /// the first round for a Singleton signal, is not asked again in the
-    /// second, which asks only for v3, named by a sidecar announcement.
-    /// Both apply, v2 first by targetVersionId (resolve.md:190).
+    /// An update the first round answered is not asked again in the second:
+    /// v2, answered in the first round for a Singleton signal, joins the
+    /// update table, and the second round asks only for v3, named by a
+    /// sidecar announcement. Both apply, v2 first by targetVersionId
+    /// (resolve.md:190). The final walk finds v2 in the update table, so this
+    /// test passes whether or not the first round's answers are kept;
+    /// `a_first_round_answer_that_fails_is_judged_again_in_the_final_walk`
+    /// pins that they are.
     #[test]
-    fn first_round_answers_are_kept_for_the_second_round() {
+    fn an_update_the_first_round_answered_is_not_asked_in_the_second() {
         let (initial, v2, v3) = chained_two_updates();
         let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
         let announcement = announcement_naming(&chained_did(&initial), h3);
@@ -14202,6 +14206,43 @@ mod tests {
         assert_eq!(rounds, vec![vec![h2], vec![h3]], "v2 is not asked again");
         let result = result.expect("v2 then v3 apply");
         assert_eq!(result.document_metadata.version_id.get(), 3);
+    }
+
+    /// The first round's answers stay with the pass into the final walk. A
+    /// CAS signal's sidecar announcement names v2, which only the second
+    /// round asks for; a later Singleton signal's update is answered in the
+    /// first round with bytes that are not JSON. The first walk collects v2
+    /// and stops at the Singleton tuple; the final walk judges those bytes
+    /// again and raises the same INVALID_SIGNAL_DATA (resolve.md:162). Had
+    /// the second round's answers replaced the first's, the bytes would be
+    /// gone and the result MISSING_UPDATE_DATA.
+    #[test]
+    fn a_first_round_answer_that_fails_is_judged_again_in_the_final_walk() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let announcement = announcement_naming(&chained_did(&initial), h2);
+        let m = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![], Some(vec![announcement]), None);
+        let y = sha256_of(b"not json");
+        let content = HashMap::from([(y, b"not json".to_vec()), (h2, jcs_bytes(&v2))]);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, m, 100), (1, y, 110)],
+            &content,
+        );
+        assert_eq!(rounds, vec![vec![y], vec![h2]]);
+        let err = result.expect_err("the Singleton signal's content is not JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "update_hash={}: the supplied content is not JSON",
+                hex::encode(y.as_bytes())
+            )
+        );
     }
 
     /// A CAS signal whose announcement is in neither store, earlier in
