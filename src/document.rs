@@ -1226,20 +1226,20 @@ impl SidecarData {
         }
     }
 
-    /// Deserialize from a JSON [`Value`] and build the `update_lookup_table`.
+    /// Read sidecar data from a parsed JSON [`Value`].
     ///
-    /// The manual `Deserialize` (via the private wire type → [`SidecarData::new`])
-    /// already builds the table on the serde path, so the trailing
-    /// `rebuild_lookup_table()` is a harmless no-op kept to document intent and
-    /// to satisfy the table-rebuild key-link.
+    /// A value that is not sidecar data is [`ErrorCode::InvalidOptions`] with
+    /// serde_json's error as the source, as for [`SidecarData::from_json_str`]
+    /// (did-btcr2/src/operations/resolve.md:76: the sidecar is a resolution
+    /// option). The update lookup table is built by the parse.
     ///
     /// `value` is already parsed, so a member name its text repeated has been
     /// reduced to its last occurrence and cannot be refused here. Read sidecar
     /// text with [`SidecarData::from_json_str`].
-    pub fn from_json_value(value: Value) -> Result<Self, serde_json::Error> {
-        let mut data: Self = serde_json::from_value(value)?;
-        data.rebuild_lookup_table();
-        Ok(data)
+    pub fn from_json_value(value: Value) -> Result<Self, Btcr2Error> {
+        serde_json::from_value(value).map_err(|e| {
+            Btcr2Error::invalid_options("the sidecar does not parse as sidecar data").with_source(e)
+        })
     }
 
     /// Read sidecar data from JSON text.
@@ -1283,8 +1283,9 @@ impl SidecarData {
         Ok(data)
     }
 
-    /// Rebuild the lookup table from `self.updates`. Call after constructing via
-    /// `serde_json::from_value::<SidecarData>` directly (which skips the table).
+    /// Rebuild the lookup table from `self.updates`, after `updates` changed
+    /// ([`SidecarData::push_update`] calls it). Every constructor and serde
+    /// path already builds it.
     pub fn rebuild_lookup_table(&mut self) {
         self.update_lookup_table = self
             .updates
@@ -5019,9 +5020,10 @@ mod tests {
     }
 
     /// A sidecar update the update parser refuses fails the sidecar parse
-    /// with the parser's reason in the message, not only its own detail: a
-    /// serde error carries a message alone, so the refusal's cause chain is
-    /// rendered into it.
+    /// with the parser's reason in the cause chain, not only the sidecar's
+    /// own detail: a serde error carries a message alone, so the update
+    /// refusal's chain is rendered into serde_json's error, which is the
+    /// sidecar refusal's source.
     #[test]
     fn sidecar_update_refusal_keeps_its_reason() {
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
@@ -5047,7 +5049,7 @@ mod tests {
         ] {
             let message = SidecarData::from_json_value(sidecar)
                 .expect_err(label)
-                .to_string();
+                .rendered_detail();
             assert!(message.contains(reason), "{label}: {message}");
         }
     }
@@ -5253,6 +5255,31 @@ mod tests {
         assert!(serde_json::from_str::<SidecarData>("[]").is_err());
         assert!(serde_json::from_str::<SidecarData>(&positional.to_string()).is_err());
         SidecarData::from_json_value(json!({})).expect("an empty object is sidecar data");
+    }
+
+    /// A parsed value that is not sidecar data is `INVALID_OPTIONS`, the code
+    /// and detail the text entry point gives
+    /// (did-btcr2/src/operations/resolve.md:76: the sidecar is a resolution
+    /// option), with serde_json's error as the source.
+    #[test]
+    fn sidecar_value_that_is_not_sidecar_data_is_invalid_options() {
+        for (label, value) in [
+            ("an array", json!([])),
+            ("a member of the wrong type", json!({ "updates": "x" })),
+        ] {
+            let err = SidecarData::from_json_value(value).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                "the sidecar does not parse as sidecar data",
+                "{label}"
+            );
+            crate::error::assert_keeps_cause::<serde_json::Error>(&err);
+        }
+
+        let text = SidecarData::from_json_str("[]").expect_err("an array");
+        assert_eq!(text.code(), ErrorCode::InvalidOptions, "{text:?}");
+        assert_eq!(text.detail(), "the sidecar does not parse as sidecar data");
     }
 
     /// Load the two distinct valid signed updates from the shared

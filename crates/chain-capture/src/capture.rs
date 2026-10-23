@@ -13,7 +13,7 @@
 
 use chrono::Utc;
 use did_btcr2::document::{ResolutionOptions, ResolutionResult, SidecarData};
-use did_btcr2::error::ErrorCode;
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::Network;
 use did_btcr2_client::{BtcTransport, Client, TransportError, UreqTransport};
 use error_iter::ErrorIter as _;
@@ -47,9 +47,10 @@ pub enum CaptureError {
     #[error("the fixture could not be written")]
     Fixture(#[from] fixture::FixtureError),
 
-    /// The vector's sidecar object is not resolution sidecar data.
+    /// The vector's sidecar object is not resolution sidecar data: the core's
+    /// `INVALID_OPTIONS` refusal is the cause.
     #[error("the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts")]
-    Sidecar(#[from] serde_json::Error),
+    Sidecar(#[from] Btcr2Error),
 
     /// `--vector` names a vector filed under a different chain than `--network`.
     #[error(
@@ -1315,7 +1316,8 @@ mod tests {
             ),
             (
                 CaptureError::Sidecar(
-                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                    SidecarData::from_json_value(serde_json::json!([]))
+                        .expect_err("an array is not sidecar data"),
                 ),
                 "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver \
                  accepts",

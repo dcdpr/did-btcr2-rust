@@ -1301,17 +1301,28 @@ mod tests {
             assert_eq!(chain[chain.len() - 2], own, "{chain:?}");
         }
 
-        let not_sidecar = serde_json::from_str::<serde_json::Value>("{").expect_err("truncated");
-        let reason = not_sidecar.to_string();
-        let error = CaptureRunError::Capture(capture::CaptureError::Sidecar(not_sidecar));
+        // A sidecar the core refuses prints the variant's message, then the
+        // core's refusal, then serde_json's reason, once.
+        let refusal = did_btcr2::document::SidecarData::from_json_value(serde_json::json!([]))
+            .expect_err("an array is not sidecar data");
+        let reason = std::error::Error::source(&refusal)
+            .expect("serde_json's error")
+            .to_string();
+        let error = CaptureRunError::Capture(capture::CaptureError::Sidecar(refusal));
         let chain = printed_chain(&error);
         assert_eq!(
             chain.iter().filter(|m| m.contains(&reason)).count(),
             1,
             "{chain:?}"
         );
+        assert_eq!(chain.last(), Some(&reason), "{chain:?}");
         assert_eq!(
             chain[chain.len() - 2],
+            "the sidecar does not parse as sidecar data",
+            "{chain:?}"
+        );
+        assert_eq!(
+            chain[chain.len() - 3],
             "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts",
             "{chain:?}"
         );
