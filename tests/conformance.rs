@@ -1114,20 +1114,17 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "result of applying the patch must be a conformant did document according to the",
-        // Two patches whose result is not a conformant document, each signed
-        // by hand so resolution sees it: one retypes a Multikey method, one
-        // empties `capabilityInvocation`.
+        // A patch whose result is not a conformant document, signed by hand so
+        // resolution sees it: it retypes a Multikey method.
         status: Status::Covered {
             tests: &[
                 "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
-                "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
                         "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
-                        "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
                     ],
                 )],
             },

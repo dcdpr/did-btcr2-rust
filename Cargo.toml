@@ -48,7 +48,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 hex = "0.4"
-nonempty = { version = "0.12", default-features = false }
 onlyerror = "0.1"
 rand = "0.8"
 

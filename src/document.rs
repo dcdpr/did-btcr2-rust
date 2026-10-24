@@ -24,7 +24,6 @@ use crate::{
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::Address;
 use json_patch::{Patch, PatchOperation};
-use nonempty::NonEmpty;
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -335,40 +334,17 @@ fn initial_from_genesis_value(
     intermediate.into_initial(did)
 }
 
-/// Sealed marker trait that selects the sequence type for fields constrained
-/// by the spec's "updatable document" invariant (≥1 capabilityInvocation and
-/// ≥1 service for resolved DIDs; unconstrained for intermediate placeholder-DID
-/// documents).
-///
-/// See:
-///   - did-btcr2/src/data-structures.md §did-document
-///
-/// The resolved-DID variant is non-empty at compile time (intermediates keep
-/// `Vec<_>`); `TryFrom` converts at the parse boundary using `nonempty` 0.12.
+/// Sealed marker for the two modes a DID document is parsed in: resolved
+/// (`T = Did`) or intermediate (`T = String`, placeholder `id`).
 mod document_mode {
     pub trait Sealed {}
     impl Sealed for crate::identifier::Did {}
     impl Sealed for String {}
 }
 
-/// Selects the sequence type used for fields constrained by the spec's
-/// "updatable document" invariant.
-///
-/// For `T = Did` (resolved DID variant), `Sequence<U>` resolves to
-/// `NonEmpty<U>` — compile-time non-emptiness. For `T = String`
-/// (intermediate / placeholder-DID variant), `Sequence<U>` resolves to
-/// `Vec<U>` — unconstrained.
-///
-/// The supertraits are what `Sequence<U>` demands of its element type, so a
-/// relationship entry (`VerificationRelationship`) can itself be a sequence
-/// element.
-pub(crate) trait DocumentMode:
-    document_mode::Sealed + Clone + std::fmt::Debug + PartialEq + Eq
-{
-    type Sequence<U>: Clone + std::fmt::Debug + PartialEq + Eq
-    where
-        U: Clone + std::fmt::Debug + PartialEq + Eq;
-
+/// Selects how a document's `id` is read (a [`Did`], or the placeholder text
+/// of an intermediate document) and how a service `id` is resolved against it.
+pub(crate) trait DocumentMode: document_mode::Sealed + Sized {
     /// Read the document's `id` member. A resolved document's `id` must
     /// parse as a did:btcr2 DID; a failure is a member error of the document
     /// (`JsonError::DidMember`), never the `INVALID_DID` of the DID itself.
@@ -380,11 +356,6 @@ pub(crate) trait DocumentMode:
 }
 
 impl DocumentMode for crate::identifier::Did {
-    type Sequence<U>
-        = NonEmpty<U>
-    where
-        U: Clone + std::fmt::Debug + PartialEq + Eq;
-
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
         s.parse::<Did>().map_err(json_tools::JsonError::DidMember)
     }
@@ -398,11 +369,6 @@ impl DocumentMode for crate::identifier::Did {
 }
 
 impl DocumentMode for String {
-    type Sequence<U>
-        = Vec<U>
-    where
-        U: Clone + std::fmt::Debug + PartialEq + Eq;
-
     /// An intermediate document's `id` is a placeholder, kept as text.
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
         Ok(s.to_owned())
@@ -417,54 +383,21 @@ impl DocumentMode for String {
     }
 }
 
-/// Convert a parsed `Vec<U>` into the variant-specific `Sequence<U>`,
-/// returning `Err` on empty input for the resolved-DID variant: `TryFrom`
-/// converts at the parse boundary.
-pub(crate) trait SequenceFromVec<U>: DocumentMode
-where
-    U: Clone + std::fmt::Debug + PartialEq + Eq,
-{
-    fn sequence_from_vec(
-        items: Vec<U>,
-        field_name: &'static str,
-    ) -> Result<Self::Sequence<U>, Btcr2Error>;
-}
-
-impl<U> SequenceFromVec<U> for crate::identifier::Did
-where
-    U: Clone + std::fmt::Debug + PartialEq + Eq,
-{
-    fn sequence_from_vec(
-        items: Vec<U>,
-        field_name: &'static str,
-    ) -> Result<NonEmpty<U>, Btcr2Error> {
-        NonEmpty::from_vec(items).ok_or_else(|| {
-            Btcr2Error::invalid_did_document(format!(
-                "updatable DID document must contain at least one {field_name}"
-            ))
-        })
-    }
-}
-
-impl<U> SequenceFromVec<U> for String
-where
-    U: Clone + std::fmt::Debug + PartialEq + Eq,
-{
-    fn sequence_from_vec(items: Vec<U>, _field_name: &'static str) -> Result<Vec<U>, Btcr2Error> {
-        // Intermediate (placeholder-DID) documents are unconstrained.
-        Ok(items)
-    }
-}
-
 /// Fully parsed and validated DID document fields.
 ///
 /// The DID identifier can be either [`Did`] or [`String`]. This specifically allows parsing
 /// intermediate DID documents with the "xxx" DID placeholders.
 ///
-/// For `T = Did` (resolved-DID variant), the `capability_invocation` and
-/// `service` fields are statically non-empty (`NonEmpty<_>`). For
-/// `T = String` (intermediate / placeholder-DID variant), both fields stay
-/// `Vec<_>` (unconstrained).
+/// In either mode `capability_invocation` and `service` may be empty or
+/// absent: the spec lists both among the properties a DID document "can
+/// optionally include" (did-btcr2/src/data-structures.md:61-68). The sentence
+/// that follows (did-btcr2/src/data-structures.md:80-82) says when a document
+/// can be updated, not when it is valid, and its "must" is not a BCP 14
+/// keyword (did-btcr2/src/conformance.md:10). A document with no
+/// `capabilityInvocation` entry is resolved, and every update to it is refused
+/// as INVALID_DID_UPDATE by `invoking_public_key`
+/// (did-btcr2/src/operations/resolve.md:257); a document with no beacon is
+/// resolved, and no update to it is ever found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DocumentFields<T: DocumentMode> {
     /// DID identifier
@@ -487,10 +420,10 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     // update proof is checked, see `DocumentFields<Did>::invoking_public_key`.
     authentication: Vec<VerificationRelationship>,
     assertion_method: Vec<VerificationRelationship>,
-    capability_invocation: <T as DocumentMode>::Sequence<VerificationRelationship>,
+    capability_invocation: Vec<VerificationRelationship>,
     capability_delegation: Vec<VerificationRelationship>,
 
-    pub(crate) service: <T as DocumentMode>::Sequence<Beacon>,
+    pub(crate) service: Vec<Beacon>,
 
     /// Whether the DID has been deactivated.
     ///
@@ -499,19 +432,15 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     /// `apply_update` path (no special case). Initial documents do not
     /// carry the field; deserialization defaults it to `false` (the manual
     /// `TryFrom` `.unwrap_or(false)` is this codebase's `#[serde(default)]`
-    /// equivalent). Uniform `bool` across both `T = Did` and `T = String`
-    /// modes — the GAT `Sequence<U>` selector only governs `service` and
-    /// `capability_invocation`.
+    /// equivalent). The same `bool` in both the `T = Did` and the
+    /// `T = String` modes.
     pub(crate) deactivated: bool,
 }
 
 // TODO: Can we replace this with serde?
 impl<T> TryFrom<(&Value, Option<Network>)> for DocumentFields<T>
 where
-    T: TryNetworkExt
-        + DocumentMode
-        + SequenceFromVec<VerificationRelationship>
-        + SequenceFromVec<Beacon>,
+    T: TryNetworkExt + DocumentMode,
     json_tools::JsonError: From<<VerificationMethodId as FromStr>::Err>,
 {
     type Error = Error;
@@ -567,7 +496,7 @@ where
         let assertion_method = vec_from_object(value, "assertionMethod", |entry| {
             relationship_from_value(entry, "assertionMethod")
         })?;
-        let capability_invocation_vec = vec_from_object(value, "capabilityInvocation", |entry| {
+        let capability_invocation = vec_from_object(value, "capabilityInvocation", |entry| {
             relationship_from_value(entry, "capabilityInvocation")
         })?;
         let capability_delegation = vec_from_object(value, "capabilityDelegation", |entry| {
@@ -584,7 +513,7 @@ where
         // propagates the missing-key error), as does a real beacon with a
         // malformed `serviceEndpoint`.
         let service_array = &value["service"];
-        let mut service_vec: Vec<Beacon> = Vec::new();
+        let mut beacons: Vec<Beacon> = Vec::new();
         if !service_array.is_null() {
             let services = service_array.as_array().ok_or_else(|| {
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array)
@@ -603,20 +532,9 @@ where
                     Address::from_bip21(string_from_object(service, "serviceEndpoint")?, network)
                         .map_err(JsonError::from)?;
 
-                service_vec.push(Beacon::new(id.service_id(declared), ty, descriptor));
+                beacons.push(Beacon::new(id.service_id(declared), ty, descriptor));
             }
         }
-
-        // parse-boundary conversion. For T = Did this enforces
-        // NonEmpty (returning ErrorCode::InvalidDidDocument on empty);
-        // for T = String this is a no-op pass-through.
-        let capability_invocation =
-            <T as SequenceFromVec<VerificationRelationship>>::sequence_from_vec(
-                capability_invocation_vec,
-                "capabilityInvocation",
-            )?;
-        let service =
-            <T as SequenceFromVec<Beacon>>::sequence_from_vec(service_vec, "beacon service")?;
 
         // an absent field defaults to false for initial documents (which
         // never carry it); the deactivate JSON Patch flips it to true via the
@@ -644,7 +562,7 @@ where
             assertion_method,
             capability_invocation,
             capability_delegation,
-            service,
+            service: beacons,
             deactivated,
         })
     }
@@ -1893,11 +1811,10 @@ impl InitialDocument {
         .expect("default DidVersion + default Network + 32-byte External hash payload always encode to a valid did:btcr2 string");
 
         // An externally-authored intermediate document can be structurally valid
-        // as an intermediate document while violating the non-empty
-        // `service`/`capabilityInvocation` invariant of an initial document.
-        // `from_json_value` does not enforce those invariants, so a nonconforming
-        // genesis document (e.g. an empty `service` array) must surface as a typed
-        // error here rather than panic.
+        // as an intermediate document and still fail as an initial document: past
+        // a size or nesting bound, malformed once the placeholder is replaced, or
+        // with an `id` that is not the DID. Each surfaces as a typed error here,
+        // never a panic.
         let initial_document = doc.into_initial(&did)?;
         // Resolution refuses a genesis past the document bounds as
         // INVALID_DID_DOCUMENT; refuse it here too, before the DID is returned.
@@ -2242,8 +2159,7 @@ impl CanonicalHash for InitialDocument {}
 /// Representation of intermediate DID document, according to did::btcr2 specification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntermediateDocument {
-    // Intermediate (placeholder-DID) documents stay unconstrained;
-    // the type-level NonEmpty invariant only applies to `DocumentFields<Did>`.
+    // The beacon services of the intermediate (placeholder-DID) document.
     pub(crate) service: Vec<Beacon>,
     json_data: Value,
 }
@@ -2341,9 +2257,8 @@ impl IntermediateDocument {
         })?;
         let json_data = replace_text(&text, DID_PLACEHOLDER, did.encode())?;
 
-        // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
-        // x1 sidecar) is structurally invalid as an initial document — surface a
-        // typed error, never panic on attacker-supplied sidecar data. The
+        // A genesis that does not parse as an initial document surfaces as a
+        // typed error, never a panic on attacker-supplied sidecar data. The
         // detail names the fault, not only the wrapper's summary.
         let initial = InitialDocument::from_json_value(json_data).map_err(not_conformant)?;
         check_genesis_id(&initial, did)?;
@@ -2366,9 +2281,7 @@ impl IntermediateDocument {
         })?;
         let json_data = replace_text(&text, did.encode(), DID_PLACEHOLDER)?;
 
-        // `DocumentFields<Did>::service` is `NonEmpty<Beacon>`; the
-        // intermediate-document field stays `Vec<Beacon>`.
-        let service: Vec<Beacon> = initial_doc.fields.service.iter().cloned().collect();
+        let service = initial_doc.fields.service.clone();
 
         Ok(Self { service, json_data })
     }
@@ -2578,7 +2491,7 @@ fn generate_beacons(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_vectors::read_vendor_copy;
     use crate::zcap::dereference_root_capability;
@@ -3266,14 +3179,14 @@ mod tests {
     /// the detail names the fault, not the wrapper's summary. Each DID commits
     /// to the broken document itself, so the hash check (resolve.md:84)
     /// passes and the structure is what fails: before substitution for most
-    /// rows, after it for the empty `service`, the `id` that is not a
-    /// did:btcr2 identifier and the `id` that is another DID. The last is
+    /// rows, after it for the `id` that is not a did:btcr2 identifier and the
+    /// `id` that is another DID. The last is
     /// DID Resolution's rule that the resolved document's `id` is the DID
     /// that was resolved: without it the DID would resolve to a document
     /// that claims to be another one.
     #[test]
     fn resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document() {
-        let rows: [(&str, Value, &str); 9] = [
+        let rows: [(&str, Value, &str); 8] = [
             (
                 "no @context",
                 genesis_with(|g| {
@@ -3295,11 +3208,6 @@ mod tests {
                         .remove("id");
                 }),
                 "`id` does not exist",
-            ),
-            (
-                "empty service",
-                genesis_with(|g| g["service"] = json!([])),
-                "at least one beacon service",
             ),
             (
                 "id is not a did:btcr2 identifier",
@@ -3683,35 +3591,28 @@ mod tests {
         );
     }
 
-    // A hostile x1 sidecar whose genesisDocument carries an empty
-    // `service` array is a valid INTERMEDIATE document (DocumentFields<String>
-    // leaves `service`/`capabilityInvocation` unconstrained) but violates the
-    // NonEmpty invariant of an INITIAL document (DocumentFields<Did>). Before the
-    // fix, `into_initial` `.expect()`ed that fallible parse — so this input reached
-    // a reachable PANIC (a DoS on attacker-supplied sidecar data). It must now
-    // surface a typed `ErrorCode::InvalidDidDocument` propagated through
-    // `resolve_external`, never a panic.
+    // An x1 sidecar whose genesisDocument carries an empty `service` array
+    // resolves: the spec lists `service` among the properties a DID document
+    // "can optionally include" (did-btcr2/src/data-structures.md:61-68). The
+    // initial document is the genesis with the placeholder replaced, and it
+    // declares no beacon.
     #[test]
-    fn resolve_external_empty_service_genesis_returns_typed_error_not_panic() {
+    fn resolve_external_accepts_a_genesis_with_no_beacon_service() {
         let raw = include_str!("../fixtures/spec-form/sidecar-empty-service-genesis.json");
         let value: Value = serde_json::from_str(raw).unwrap();
 
-        // Fold-in 9 staging check: the empty-service genesis MUST parse as an
-        // intermediate document, so the failure below is isolated to `into_initial`
-        // (the panic site) — NOT an earlier, wrong-stage parse rejection. If this
-        // parse ever failed, the resolve assertion could pass vacuously.
+        // Staging check: the empty-service genesis parses as an intermediate
+        // document, and the DID below commits to it.
         let intermediate = IntermediateDocument::from_json_value(
             value["genesisDocument"].clone(),
             Network::Regtest,
         );
         assert!(
             intermediate.is_ok(),
-            "empty-service genesis must parse as an intermediate document so the test \
-             reaches into_initial, got: {intermediate:?}"
+            "empty-service genesis must parse as an intermediate document, got: {intermediate:?}"
         );
         // The DID that commits to THIS genesis document, so the shipped-hash
-        // check `resolve_external` runs first passes and the failure below is
-        // isolated to the initial-document invariant.
+        // check `resolve_external` runs first passes.
         let did: Did = DidComponents::new(
             DidVersion::One,
             Network::Regtest,
@@ -3732,48 +3633,40 @@ mod tests {
         };
 
         let hash = did.hash_unchecked();
-        let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
-        assert!(
-            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidDidDocument),
-            "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {result:?}"
-        );
+        let initial = InitialDocument::resolve_external(&did, hash, &resolution_options)
+            .expect("a genesis with no beacon service resolves");
+        assert_eq!(initial.fields.id, did);
+        assert!(initial.fields.service.is_empty());
     }
 
     // The `create --external` path shares the same into_initial bridge as the
-    // resolve/sidecar path above. An externally-authored intermediate document
-    // whose `service` array is empty is a valid INTERMEDIATE document
-    // (DocumentFields<String> leaves `service`/`capabilityInvocation`
-    // unconstrained) but violates the NonEmpty invariant of an INITIAL document
-    // (DocumentFields<Did>). `from_external_intermediate` must surface that as a
-    // typed error, NOT panic. (Anti-vacuity: on the pre-fix tree this input hits
-    // the `.expect()` on into_initial and panics the process, so this test would
-    // abort rather than return an Err.)
+    // resolve/sidecar path above: an externally-authored genesis with an empty
+    // `service` array creates the DID that commits to it, with no beacon.
     #[test]
-    fn from_external_intermediate_empty_service_genesis_returns_typed_error_not_panic() {
+    fn from_external_intermediate_accepts_a_genesis_with_no_beacon_service() {
         let raw = include_str!("../fixtures/spec-form/sidecar-empty-service-genesis.json");
         let value: Value = serde_json::from_str(raw).unwrap();
 
-        // The empty-service genesis MUST parse as an intermediate document, so the
-        // failure below is isolated to the into_initial site reached by
-        // `from_external_intermediate` — not an earlier, wrong-stage rejection.
         let intermediate = IntermediateDocument::from_json_value(
             value["genesisDocument"].clone(),
             Network::Regtest,
-        );
-        assert!(
-            intermediate.is_ok(),
-            "empty-service genesis must parse as an intermediate document so the test \
-             reaches into_initial, got: {intermediate:?}"
-        );
-        let intermediate = intermediate.unwrap();
+        )
+        .expect("the empty-service genesis parses as an intermediate document");
+        let expected: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Regtest,
+            IdType::External(intermediate.hash().unwrap()),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an external id type encodes to a valid DID");
 
-        let result =
-            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
-        assert!(
-            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidDidDocument),
-            "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {:?}",
-            result.map(|(did, _)| did)
-        );
+        let (did, initial) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("a genesis with no beacon service creates a DID");
+        assert_eq!(did, expected);
+        assert_eq!(initial.fields.id, expected);
+        assert_eq!(Document::from(initial).beacons().count(), 0);
     }
 
     /// The endpoint-placeholder genesis with one extra top-level `padding`
@@ -4871,73 +4764,70 @@ mod tests {
     // ──────────────────────────────────────────────────────────────────────
     // acceptance tests.
     //
-    // The four tests below codify the type-level NonEmpty invariant on
-    // `DocumentFields<Did>::capability_invocation` and `::service`, plus the
-    // Carve-out that the intermediate `DocumentFields<String>`
-    // variant stays unconstrained.
+    // A resolved `DocumentFields<Did>` parses with an empty or absent
+    // `capabilityInvocation` or `service`, as the intermediate
+    // `DocumentFields<String>` does: the spec lists both among the properties a
+    // DID document "can optionally include" (did-btcr2/src/data-structures.md:61-68).
     // ──────────────────────────────────────────────────────────────────────
 
     /// Minimum valid resolved-DID JSON document. Used as a base by the
-    /// acceptance tests; the failing-case tests overwrite the field
-    /// they want to test with an empty array before running TryFrom.
+    /// acceptance tests, which empty or remove one field before running
+    /// TryFrom.
     ///
-    /// Re-homed onto the regtest k1 qgpakaw4 resolved didDocument (≥1
-    /// capabilityInvocation + 3 SingletonBeacon services, so the NonEmpty
-    /// invariant holds), read from the in-repository copy of that vendor file
-    /// at `19f8d424`, so it never skips.
+    /// Re-homed onto the regtest k1 qgpakaw4 resolved didDocument (one
+    /// capabilityInvocation entry and 3 SingletonBeacon services), read from
+    /// the in-repository copy of that vendor file at `19f8d424`, so it never
+    /// skips.
     fn valid_resolved_doc_json() -> Value {
         read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json")["didDocument"].clone()
     }
 
+    /// A resolved document with an empty `capabilityInvocation` array, or with
+    /// none, parses with no entry; such a document can be resolved but never
+    /// updated (did-btcr2/src/operations/resolve.md:257).
     #[test]
-    fn empty_capability_invocation_rejected() {
-        // a resolved DID document must contain ≥1
-        // capabilityInvocation entry. Spec: did-btcr2/src/data-structures.md
-        // §did-document. Type-level guarantee via DocumentMode::Sequence<U> = NonEmpty<U>.
-        //
-        // The error must surface as ErrorCode::InvalidDidDocument with the
-        // field name in the detail string.
-        let mut json = valid_resolved_doc_json();
-        json["capabilityInvocation"] = serde_json::json!([]);
-        let result = DocumentFields::<Did>::try_from((&json, None)).map_err(Btcr2Error::from);
-        match result {
-            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                let detail = e.detail();
-                assert!(
-                    detail.contains("capabilityInvocation"),
-                    "expected detail mentioning capabilityInvocation, got: {detail}"
-                );
-            }
-            Err(other) => panic!("expected INVALID_DID_DOCUMENT, got: {other:?}"),
-            Ok(_) => panic!("expected Err for empty capabilityInvocation, got Ok"),
+    fn resolved_document_without_capability_invocation_parses() {
+        let mut empty = valid_resolved_doc_json();
+        empty["capabilityInvocation"] = serde_json::json!([]);
+        let mut absent = valid_resolved_doc_json();
+        absent
+            .as_object_mut()
+            .expect("an object")
+            .remove("capabilityInvocation")
+            .expect("the document declares capabilityInvocation");
+        for (name, json) in [("empty", empty), ("absent", absent)] {
+            let fields = DocumentFields::<Did>::try_from((&json, None))
+                .unwrap_or_else(|e| panic!("{name} capabilityInvocation: {e:?}"));
+            assert!(fields.capability_invocation.is_empty(), "{name}");
+            assert_eq!(fields.service.len(), 3, "{name}");
         }
     }
 
+    /// A resolved document with an empty `service` array, or with none,
+    /// parses with no beacon.
     #[test]
-    fn empty_service_rejected() {
-        // a resolved DID document must contain ≥1
-        // beacon service. Spec: did-btcr2/src/data-structures.md §did-document.
-        let mut json = valid_resolved_doc_json();
-        json["service"] = serde_json::json!([]);
-        let result = DocumentFields::<Did>::try_from((&json, None)).map_err(Btcr2Error::from);
-        match result {
-            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                let detail = e.detail();
-                assert!(
-                    detail.contains("beacon") || detail.contains("service"),
-                    "expected detail mentioning beacon/service, got: {detail}"
-                );
-            }
-            Err(other) => panic!("expected INVALID_DID_DOCUMENT, got: {other:?}"),
-            Ok(_) => panic!("expected Err for empty service, got Ok"),
+    fn resolved_document_without_a_beacon_service_parses() {
+        let mut empty = valid_resolved_doc_json();
+        empty["service"] = serde_json::json!([]);
+        let mut absent = valid_resolved_doc_json();
+        absent
+            .as_object_mut()
+            .expect("an object")
+            .remove("service")
+            .expect("the document declares service");
+        for (name, json) in [("empty", empty), ("absent", absent)] {
+            let fields = DocumentFields::<Did>::try_from((&json, None))
+                .unwrap_or_else(|e| panic!("{name} service: {e:?}"));
+            assert!(fields.service.is_empty(), "{name}");
+            assert_eq!(fields.capability_invocation.len(), 1, "{name}");
         }
     }
 
     #[test]
     fn valid_doc_passes() {
         // Happy path: a fully populated resolved-DID document parses
-        // into `DocumentFields<Did>` successfully and the NonEmpty fields
-        // carry the populated entries.
+        // into `DocumentFields<Did>` successfully and both fields carry the
+        // populated entries.
         let json = valid_resolved_doc_json();
         let fields = DocumentFields::<Did>::try_from((&json, None))
             .expect("fully populated resolved-DID document must parse");
@@ -4947,9 +4837,9 @@ mod tests {
 
     #[test]
     fn intermediate_doc_allows_empty() {
-        // Intermediate `DocumentFields<String>` (placeholder
-        // DID) is unconstrained — `Sequence<U> = Vec<U>` for T = String, so
-        // empty capabilityInvocation / service must parse to Ok(_).
+        // Intermediate `DocumentFields<String>` (placeholder DID): an empty
+        // capabilityInvocation / service parses to Ok(_), as it does for a
+        // resolved document.
         //
         // Re-homed onto the x1 q26jeds9 vector's `other.json.genesisDocument`
         // (the external intermediate/placeholder-DID shape, id `did:btcr2:_`).
@@ -6085,7 +5975,7 @@ mod tests {
     /// A benign patch that keeps the document conformant and does not touch
     /// `id`: it appends the existing verification-method id to `assertionMethod`
     /// (a list of verification-method ids). It leaves capabilityInvocation and
-    /// service non-empty, so the patched document still parses.
+    /// service as they are, so the patched document still parses.
     fn benign_patch(vm_id: &str) -> Patch {
         serde_json::from_value(serde_json::json!([
             {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
@@ -7092,12 +6982,7 @@ mod tests {
         let arrays: [&[VerificationRelationship]; 4] = [
             &parsed.fields.authentication,
             &parsed.fields.assertion_method,
-            &parsed
-                .fields
-                .capability_invocation
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
+            &parsed.fields.capability_invocation,
             &parsed.fields.capability_delegation,
         ];
         for (field, entries) in RELATIONSHIP_FIELDS.iter().zip(arrays) {
@@ -7116,8 +7001,8 @@ mod tests {
     }
 
     /// A relationship entry that is neither a string nor an object is a typed
-    /// JSON error naming the field (no panic on odd JSON), for both a
-    /// plain `Vec` array and the `NonEmpty` `capabilityInvocation` array.
+    /// JSON error naming the field (no panic on odd JSON), checked on two of
+    /// the four relationship arrays.
     #[test]
     fn relationship_entry_rejects_non_string_non_object() {
         let (did, vm_id, _initial, _document) = source_documents();
@@ -7833,15 +7718,16 @@ mod tests {
         assert_eq!(methods[1].public_key_multibase, None);
     }
 
-    /// Sign an update over `patch` by hand, bypassing construction's checks,
-    /// so the apply path can be exercised with a patch construction would
-    /// refuse. `target_hash` is taken as given.
-    fn hand_signed_update(
+    /// Sign an update over `patch` by hand with `secret_key`, bypassing
+    /// construction's checks, so the apply path can be exercised with an
+    /// update construction would refuse. `target_hash` is taken as given.
+    pub(crate) fn hand_signed_update_with(
         initial: &InitialDocument,
         vm_id: &str,
         patch: &Patch,
         target_hash: Sha256Hash,
         version: NonZeroU64,
+        secret_key: &crate::key::SecretKey,
     ) -> Update {
         let unsigned =
             UnsecuredUpdate::construct(patch, initial.hash().unwrap(), target_hash, version);
@@ -7864,7 +7750,7 @@ mod tests {
             invocation_target: None,
         };
         let proof = CryptoSuite
-            .create_proof(&unsigned, inner, &source_secret_key())
+            .create_proof(&unsigned, inner, secret_key)
             .expect("the hand-built update signs");
         let mut signed_json = unsigned.as_ref().clone();
         if let Value::Object(map) = &mut signed_json {
@@ -7874,6 +7760,24 @@ mod tests {
             );
         }
         Update::from_json_value(signed_json).expect("the signed update parses")
+    }
+
+    /// [`hand_signed_update_with`] signed by `source_secret_key()`.
+    fn hand_signed_update(
+        initial: &InitialDocument,
+        vm_id: &str,
+        patch: &Patch,
+        target_hash: Sha256Hash,
+        version: NonZeroU64,
+    ) -> Update {
+        hand_signed_update_with(
+            initial,
+            vm_id,
+            patch,
+            target_hash,
+            version,
+            &source_secret_key(),
+        )
     }
 
     /// A signed update whose patch retypes the secp256k1 method to
@@ -7929,13 +7833,15 @@ mod tests {
         );
     }
 
-    /// resolve.md: the current document conforms to DID Core after each
-    /// update. A document with no capabilityInvocation entry cannot authorize
-    /// any later update, so a patch that empties the list is
-    /// INVALID_DID_UPDATE on apply; construction refuses it too. The update is
-    /// signed by hand because construction refuses it.
+    /// A patch that empties `capabilityInvocation` leaves a conformant DID
+    /// document (did-btcr2/src/data-structures.md:61-68 makes the property
+    /// optional), so construction signs it and apply applies it. The DID then
+    /// has no key to authorize anything: a later update, signed by the key
+    /// that was removed, is INVALID_DID_UPDATE because no capabilityInvocation
+    /// entry identifies its verificationMethod
+    /// (did-btcr2/src/operations/resolve.md:257).
     #[test]
-    fn apply_update_rejects_a_patch_that_empties_capability_invocation() {
+    fn an_update_may_empty_capability_invocation_and_no_later_update_applies() {
         let (_did, vm_id, initial, document) = source_documents();
         let empty_patch: Patch = serde_json::from_value(serde_json::json!([
             {"op": "replace", "path": "/capabilityInvocation", "value": []}
@@ -7943,36 +7849,74 @@ mod tests {
         .expect("the emptying patch is a valid RFC 6902 op array");
         let version = NonZeroU64::new(2).expect("2 is non-zero");
 
-        // Construct path.
-        let err = document
-            .construct_signed_update(empty_patch.clone(), version, &vm_id, source_secret_key())
-            .expect_err("construction must refuse a patch that empties capabilityInvocation");
-        assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("non-conformant"),
-            "got: {err:?}"
-        );
-
-        // Apply path: target hash over the raw patched JSON so the hash check
-        // cannot be what rejects it.
-        let mut target_value = initial.as_ref().clone();
-        json_patch::patch(&mut target_value, &empty_patch)
-            .expect("the emptying patch applies to the genesis json");
-        let target_hash = RawDocument(target_value).hash().unwrap();
-        let update = hand_signed_update(&initial, &vm_id, &empty_patch, target_hash, version);
+        let update = document
+            .construct_signed_update(empty_patch, version, &vm_id, source_secret_key())
+            .expect("construction signs a patch that empties capabilityInvocation");
 
         let mut target = initial.clone();
-        let err = target
+        target
             .apply_update(&update, &AnnouncingBlock::fixed())
-            .expect_err("a patch that empties capabilityInvocation must be rejected on apply");
+            .expect("a patch that empties capabilityInvocation applies");
+        assert!(target.fields.capability_invocation.is_empty());
+        assert_eq!(target.hash().unwrap(), update.target_hash);
+
+        // A later update over the patched document, signed by hand by the key
+        // the patch removed. Its sourceHash is the patched document's hash and
+        // its targetHash is the patched result, so neither hash check is what
+        // refuses it.
+        let later_patch = benign_patch(&vm_id);
+        let mut later_value = target.as_ref().clone();
+        json_patch::patch(&mut later_value, &later_patch)
+            .expect("the benign patch applies to the patched document");
+        let later_target_hash = RawDocument(later_value).hash().unwrap();
+        let later = hand_signed_update(
+            &target,
+            &vm_id,
+            &later_patch,
+            later_target_hash,
+            NonZeroU64::new(3).expect("3 is non-zero"),
+        );
+        let before = target.hash().unwrap();
+        let err = target
+            .apply_update(&later, &AnnouncingBlock::fixed())
+            .expect_err("no update applies to a document with no capabilityInvocation entry");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && err.detail().contains("non-conformant"),
+            err.rendered_detail()
+                .contains("not present in the capabilityInvocation set"),
             "got: {err:?}"
         );
         assert_eq!(
             target.hash().unwrap(),
-            initial.hash().unwrap(),
+            before,
             "a rejected update leaves the document unchanged"
         );
+    }
+
+    /// A patch that removes every beacon service leaves a conformant DID
+    /// document (did-btcr2/src/data-structures.md:61-68 makes `service`
+    /// optional): construction signs it, apply applies it, and the result
+    /// declares no beacon.
+    #[test]
+    fn an_update_may_remove_every_beacon_service() {
+        let (_did, vm_id, initial, document) = source_documents();
+        assert!(document.beacons().count() > 0);
+        let patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "replace", "path": "/service", "value": []}
+        ]))
+        .expect("the patch is a valid RFC 6902 op array");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let update = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect("construction signs a patch that removes every beacon");
+
+        let mut target = initial.clone();
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("a patch that removes every beacon applies");
+        assert_eq!(target.hash().unwrap(), update.target_hash);
+        assert_eq!(Document::from(target).beacons().count(), 0);
     }
 
     /// A JSON Patch that cannot apply (removing a member that does not exist)
@@ -9015,7 +8959,7 @@ mod tests {
     }
 
     /// The three default beacon services for `did`, in JSON form — reused so a
-    /// hand-built document stays conformant (non-empty service set).
+    /// hand-built document carries the beacons a generated one would.
     fn did_service_entries(did: &Did) -> Value {
         let resolution_options = ResolutionOptions::default();
         let initial = InitialDocument::from_did(did, &resolution_options)

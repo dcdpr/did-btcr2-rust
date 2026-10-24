@@ -61,8 +61,8 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 840 lib + 35 conformance + 34 doctests |
-| `did-btcr2-client` | 144 + 1 e2e |
+| `did-btcr2` | 844 lib + 35 conformance + 34 doctests |
+| `did-btcr2-client` | 147 + 1 e2e |
 | `did-btcr2-cli` | 98 + 2 broken-pipe + 2 version-and-help |
 | `chain-capture` | 325 |
 | `did-btcr2-resolver-http` | 76 lib + 14 bin + 51 conformance + 10 fixtures + 13 guard + 19 post + 5 schema + 6 smoke + 5 doctests |
@@ -562,7 +562,7 @@ doc comment in `tests/conformance.rs`.
 | `sidecar-empty.json` | 0 updates | A sidecar carrying no updates at all. |
 | `sidecar-missing-update.json` | 0 updates | A beacon signal whose hash is absent from the lookup table, raising `MISSING_UPDATE_DATA`. |
 | `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | `casUpdates` is typed (one CAS Announcement, keyed in `cas_lookup_table`); `smtProofs`, not yet implemented, must parse and be ignored. |
-| `sidecar-empty-service-genesis.json` | `genesisDocument` only | A hostile external genesis whose `service` array is empty must return a typed error, not panic. |
+| `sidecar-empty-service-genesis.json` | `genesisDocument` only | An external genesis with an empty `service` array, which the spec allows: it resolves and creates a DID with no beacon. |
 
 ### Unit fixtures
 
