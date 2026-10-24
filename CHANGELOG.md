@@ -228,6 +228,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: a DID document with no beacon service or no
+  `capabilityInvocation` entry resolves; it was refused as
+  `INVALID_DID_DOCUMENT`. The spec lists both among the properties a DID
+  document can optionally include (`did-btcr2/src/data-structures.md:61-68`).
+  An update to a document with no `capabilityInvocation` entry is
+  `INVALID_DID_UPDATE` (`did-btcr2/src/operations/resolve.md:257`), and a
+  patch may now empty either list. A document with no beacon resolves without
+  a beacon request round, so a `ResolverState::Requests` round always names a
+  request. `did-btcr2-client`'s `create_external` accepts such a genesis. The
+  `nonempty` dependency is removed.
 - `CONFORMANCE.md`: a Partial status for a MUST the crate implements only in
   part, naming the missing clause; a Rejection column stating whether each
   Covered or Partial MUST prescribes a refusal and which cited tests assert
