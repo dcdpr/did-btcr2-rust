@@ -37,6 +37,9 @@ Exactly this, and nothing more:
   > **If you front it with nginx:** `proxy_pass` with a URI part (`proxy_pass http://127.0.0.1:8080/;`)
   > re-normalises the path and re-encodes it. Use `proxy_pass http://127.0.0.1:8080;` with no
   > trailing URI, or `$request_uri`, and re-run the §7 journal check before trusting it.
+- **A cap on concurrent upstream connections at the proxy** (Caddy `max_conns_per_host`, §6).
+  The binary's shell library starts a thread for every connection, without bound, and the
+  unit's `TasksMax` (§5) turns an unbounded burst into an abort and a restart.
 - **Outbound HTTPS** to the Esplora endpoint of every network the host serves — for this
   shakedown `https://mutinynet.com/api` (the built-in default for mutinynet); mainnet needs no
   flag: the built-in default is `https://blockstream.info/api` (`crates/did-btcr2-client/src/url.rs`),
@@ -288,7 +291,8 @@ Verification line: `ss -ltn` lists `127.0.0.1:8080` and no `0.0.0.0:8080`; the j
 
 **Why the sandbox block can be this aggressive.** The binary's complete runtime requirement set
 is: listen on TCP `127.0.0.1:8080`; connect outbound on TCP 443 and resolve DNS; read
-`/etc/resolv.conf`; write stderr; run five threads (one main plus `--threads`, default 4); call
+`/etc/resolv.conf`; write stderr; run its threads (one main, `--threads` workers, default 4, and
+the shell library's accept and connection threads; §6 counts them); call
 `getrandom()` for TLS handshakes. That is the whole set — it reads no files at runtime, because
 `webpki-roots` compiles the CA set into the binary and leaves no `/etc/ssl` dependency to
 satisfy. A requirement set that small is why nothing in the block is a guess.
@@ -309,13 +313,21 @@ Directive by directive, where it is not self-evident:
 - `PrivateUsers` was considered and omitted: a thin gain over a process that already holds no
   capabilities, and the directive most likely to produce a surprise. `systemd-analyze security`
   will report its absence. That finding is expected, not a defect to repair.
-- `StartLimitIntervalSec=0` removes the restart limit deliberately. The binary has a known abort
-  path — §6, the drain of a declared `Content-Length` the client never sent — and systemd's
-  default of five starts in ten seconds would latch the unit `failed` permanently on it. A
+- `StartLimitIntervalSec=0` removes the restart limit deliberately. The binary has two known
+  abort paths — §6, the drain of a declared `Content-Length` the client never sent, and thread
+  exhaustion past `TasksMax` (below, and §6) — and systemd's default of five starts in ten
+  seconds would latch the unit `failed` permanently on either. A
   silently dead endpoint is the worst outcome for a host the W3C suite polls (§9); a unit that
   keeps restarting is not.
 - `MemoryMax=256M` and `TasksMax=32` are sized against a few MB idle and four workers each
-  bounded at 1 MiB of body.
+  bounded at 1 MiB of body. The shell library starts a thread per connection with no bound of
+  its own; §6 lists what fills the tasks. Reaching the cap used to wedge the process: the
+  library's connection pool panicked with its lock held and stopped accepting, while the
+  process stayed up, the unit stayed `active (running)` and the proxy answered `502`. It now
+  aborts the process instead — the binary aborts on any panic outside a request handler and
+  exits nonzero if its workers stop — so `Restart=on-failure` restarts it after `RestartSec=2`,
+  dropping the requests in flight. What keeps the count under the cap is the proxy's
+  `max_conns_per_host` (§6).
 
 > **`MemoryMax` is not a mitigation for the abort in §6.** That allocation is sized by the
 > declared `Content-Length` and fails at `mmap` on address-space grounds whatever the cgroup
@@ -376,7 +388,11 @@ caddy version     # v2.11.x (the shakedown got v2.11.4)
 	request_body {
 		max_size 1MiB
 	}
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8080 {
+		transport http {
+			max_conns_per_host 16
+		}
+	}
 }
 ```
 The three bounds are the proxy's job, not the binary's. The binary reads at most 1 MiB of an
@@ -407,6 +423,19 @@ Each line covers one of those, and none covers the others:
 
 A deployment without Caddy in front, or with a proxy that forwards the declared length, is
 exposed to all three.
+
+`max_conns_per_host 16` is a fourth bound, on the binary's threads. The shell library handles
+every connection on a thread of its own and starts a new one whenever none is free, without
+limit; when the operating system refuses one (the unit's `TasksMax=32`, §5) the library panics
+with its pool lock held and stops accepting. Caddy's `max_conns_per_host` counts dialing,
+active and idle upstream connections, and it is Go's `Transport.MaxConnsPerHost`: past the cap
+a request waits for a connection, it is not refused. With the default `--threads 4` the count
+is main 1 + workers 4 + accept thread 1 + connection threads max(4, 16) + one transient DNS
+thread per busy worker 4 = 26 of 32. In general it is `2 + 2 × threads + max(4, cap)`: more
+workers need a higher `TasksMax` or a lower cap. The lasting fix is a server in the binary that
+bounds its own connections and refuses the excess; until then the cap lives in the proxy, and a
+host without it restarts under load instead of shedding it.
+
 ```sh
 # droplet
 caddy validate --config /etc/caddy/Caddyfile
@@ -602,6 +631,13 @@ ssh root@$IP 'install -m 0755 /usr/local/bin/did-btcr2-resolver-http.new /usr/lo
 curl -sS "https://$HOST/health"
 ```
 (Copy to `.new` then `install`: writing over a running executable fails with `Text file busy`.)
+
+When the Caddyfile changed (edit `/etc/caddy/Caddyfile` to match §6):
+```sh
+# droplet
+caddy validate --config /etc/caddy/Caddyfile
+systemctl reload caddy
+```
 
 ## Cleanup
 
