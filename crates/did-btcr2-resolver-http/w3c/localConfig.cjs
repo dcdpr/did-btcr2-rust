@@ -1,4 +1,4 @@
-// Local implementation config for w3c/did-resolution-test-suite at c3fb2a88.
+// Local implementation config for w3c/did-resolution-test-suite at 41da570f.
 //
 // Copy this file to w3c-resolution-suite/localConfig.cjs (the suite is a git
 // submodule; the copy is never committed there) and run
@@ -9,14 +9,17 @@
 //
 // `valid` and `notFound` are both the README's array of
 // {did, resolutionOptions} objects. That is the shape the suite reads at this
-// pin: since upstream PR #18, merged here, each optional entry is iterated with
-// .forEach and destructured on those two keys (tests/10-bindings.js:38), so a
-// bare DID string no longer works.
+// pin: each entry is iterated with .forEach and destructured on those two keys
+// (tests/10-bindings.js:53 and :193, tests/4-did-resolution.js:31 and :170),
+// so a bare DID string does not work.
 //
-// The other optional `supportedDids` entries (the 410 DID, DID URL
-// dereferencing, service redirects) are omitted on purpose: an absent field
-// reads as the empty array and generates no rows (10-bindings.js:37-44). Both
-// fixtures are documented in FIXTURES.md.
+// The one other optional `supportedDids` entry (the DIDs whose resolution
+// answers 410) is omitted on purpose: an absent entry reads as the empty array
+// and generates no rows (tests/10-bindings.js:37-39,
+// tests/4-did-resolution.js:183), which leaves out the 410 row of
+// 10-bindings.js and both deactivation rows of 4-did-resolution.js; a mainnet
+// deactivation needs an on-chain update. Both fixtures are documented in
+// FIXTURES.md.
 module.exports = {
   "implementations": [{
     "name": "dcdpr",

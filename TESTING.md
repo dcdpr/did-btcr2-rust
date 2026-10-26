@@ -647,7 +647,7 @@ To check the submodule out, see the one-time setup in
 ## 9. The W3C resolution suite (`w3c-resolution-suite/`)
 
 `w3c/did-resolution-test-suite` is vendored as a git submodule pinned at
-`c3fb2a88585da1dd6167dccd59a84700fa2383ed`. It is excluded from the crates.io
+`41da570fefeb2c278adad378ce62ab51ea7e6f51`. It is excluded from the crates.io
 package by the root `Cargo.toml` `include` allowlist; `cargo package --list`
 does not mention it.
 
@@ -658,8 +658,8 @@ does not read the submodule):
 - **`tests/guard.rs`** — the traceability guard. It extracts every `it()` title
   from the suite's `tests/4-did-resolution.js` and `tests/10-bindings.js` and
   requires each to be a row (title and line) of
-  `crates/did-btcr2-resolver-http/CONFORMANCE.md`; every `Covered` row must name
-  a `#[test]` that exists in `tests/conformance.rs` or `tests/schema.rs`; the
+  `crates/did-btcr2-resolver-http/CONFORMANCE.md`; every `Covered` or `Deviates`
+  row must name a `#[test]` that exists in `tests/conformance.rs` or `tests/schema.rs`; the
   per-file `it()` counts must match the pin; and the submodule's `HEAD` must be
   the recorded pin. The title extractor and the existence check carry their own
   negative tests, so the guard cannot pass vacuously.
@@ -705,9 +705,12 @@ cp crates/did-btcr2-resolver-http/w3c/localConfig.cjs w3c-resolution-suite/local
 npm --prefix w3c-resolution-suite test -- --reporter spec
 ```
 
-The config names the host and the two fixtures in `crates/did-btcr2-resolver-http/FIXTURES.md`; the
-copy is untracked inside the submodule and must never be committed there. `-- --reporter spec`
-overrides the suite's `.mocharc.yaml` (`mocha-w3c-interop-reporter`, which prints no `N passing`
-summary); mocha's exit code is the gate. Expected: `30 passing`, nothing failing or pending — the
-`deactivated` and dereferencing rows are not generated for an empty config.
+The suite needs Node.js 22 or later (`engines.node` in its `package.json`). The config names the
+host and the two fixtures in `crates/did-btcr2-resolver-http/FIXTURES.md`; the copy is untracked
+inside the submodule and must never be committed there. `-- --reporter spec` overrides the suite's
+`.mocharc.yaml` (`mocha-w3c-interop-reporter`, which prints no `N passing` summary); mocha's exit
+code is the gate. Expected: `26 passing, 2 pending`, nothing failing — the two pending rows are the
+`resolutionOptions` `it.skip` in `tests/4-did-resolution.js` and the `application/did+json` probe in
+`tests/10-bindings.js`, which skips itself on this binding's 406; the 410 and deactivation rows are
+not generated for a config with no `deactivated` entry.
 `crates/did-btcr2-resolver-http/DEPLOY.md` §9 has the same recipe and the runner variant.
