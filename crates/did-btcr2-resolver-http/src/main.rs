@@ -5,11 +5,15 @@
 //! option set, and every request is logged as one JSON object on stderr; TLS
 //! belongs to a fronting proxy. `/health` (GET or HEAD) is a liveness route
 //! for the supervisor, the proxy and uptime pollers: it answers without
-//! touching Esplora.
+//! touching Esplora. The process aborts on a panic outside a request handler
+//! and exits nonzero if its workers stop, so a supervisor restarts it instead
+//! of leaving a listener that answers nothing.
 
 #![forbid(unsafe_code)]
 
-use did_btcr2_resolver_http::{CACHE_CAPACITY, CACHE_TTL, CachingResolver, ClientResolver, serve};
+use did_btcr2_resolver_http::{
+    CACHE_CAPACITY, CACHE_TTL, CachingResolver, ClientResolver, abort_on_unhandled_panic, serve,
+};
 use error_iter::ErrorIter as _;
 use onlyargs::{CliError, OnlyArgs, traits::*};
 use onlyerror::Error;
@@ -163,8 +167,8 @@ fn parse_overrides(entries: Vec<String>) -> Result<HashMap<String, String>, CliE
     Ok(overrides)
 }
 
-/// Top-level error: argument parsing and the bind failure funnel to stderr
-/// plus a nonzero exit; operator input never panics.
+/// Top-level error: argument parsing, the bind failure and the workers
+/// stopping funnel to stderr plus a nonzero exit; operator input never panics.
 #[derive(Debug, Error)]
 enum RunError {
     /// Argument parsing error.
@@ -181,9 +185,16 @@ enum RunError {
         /// Why the bind failed.
         reason: String,
     },
+
+    /// Every request worker returned. The binary never asks them to stop, so
+    /// this is a failure: the process exits nonzero so a supervisor restarts
+    /// it.
+    #[error("every worker stopped; the server is no longer answering")]
+    WorkersStopped,
 }
 
 fn run() -> Result<(), RunError> {
+    abort_on_unhandled_panic();
     let args: Args = onlyargs::parse()?;
     let server = tiny_http::Server::http(&args.bind).map_err(|e| RunError::Bind {
         addr: args.bind.clone(),
@@ -199,12 +210,19 @@ fn run() -> Result<(), RunError> {
             CACHE_CAPACITY,
         ),
     );
+    Err(wait_for_workers(workers))
+}
+
+/// Join every worker and report that the server stopped. A worker only
+/// returns when the listener fails, and `run` never unblocks it, so returning
+/// at all is the failure.
+fn wait_for_workers(workers: Vec<std::thread::JoinHandle<()>>) -> RunError {
     for worker in workers {
         if worker.join().is_err() {
             eprintln!("a worker panicked");
         }
     }
-    Ok(())
+    RunError::WorkersStopped
 }
 
 fn main() -> ExitCode {
@@ -268,7 +286,7 @@ mod tests {
     /// source checks every variant, sampled or not.
     #[test]
     fn every_error_variant_has_an_explicit_message() {
-        let enums = [(include_str!("main.rs"), "RunError", 2)];
+        let enums = [(include_str!("main.rs"), "RunError", 3)];
         for (src, name, count) in enums {
             let variants = error_variants(src, name);
             let missing: Vec<&str> = variants
@@ -295,6 +313,7 @@ mod tests {
             match e {
                 RunError::Cli(_) => "Cli",
                 RunError::Bind { .. } => "Bind",
+                RunError::WorkersStopped => "WorkersStopped",
             }
         }
 
@@ -310,10 +329,14 @@ mod tests {
                 },
                 "bind 127.0.0.1:1: in use",
             ),
+            (
+                RunError::WorkersStopped,
+                "every worker stopped; the server is no longer answering",
+            ),
         ];
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 2, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 3, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
@@ -326,6 +349,22 @@ mod tests {
             );
             assert!(!message.ends_with('.'), "{message}");
         }
+    }
+
+    /// Workers that return, normally or by a panic, mean the server stopped
+    /// answering: waiting on them ends in the failure, never a success.
+    #[test]
+    fn stopped_workers_are_a_failure() {
+        let returned = vec![std::thread::spawn(|| {}), std::thread::spawn(|| {})];
+        assert!(matches!(
+            wait_for_workers(returned),
+            RunError::WorkersStopped
+        ));
+        let panicked = vec![std::thread::spawn(|| panic!("scripted worker panic"))];
+        assert!(matches!(
+            wait_for_workers(panicked),
+            RunError::WorkersStopped
+        ));
     }
 
     /// `--version` prints the package name and version; the literal name keeps the
