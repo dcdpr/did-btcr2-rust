@@ -22,7 +22,7 @@
 // FIXTURES.md.
 module.exports = {
   "implementations": [{
-    "name": "dcdpr",
+    "name": "DCD did-btcr2-rust",
     "implementation": "did-btcr2-resolver-http",
     "didResolvers": [{
       "id": "https://143-198-140-182.sslip.io",
