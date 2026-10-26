@@ -238,12 +238,10 @@ fn endpoint_is_the_resolver_path_without_a_trailing_slash() {
         "no endpoint string ends in a slash"
     );
     assert!(CONFIG.contains("\"tags\": [\"did-resolution\"]"));
-    for absent in ["deactivated", "derefUrls", "serviceDerefUrls"] {
-        assert!(
-            !CONFIG.contains(absent),
-            "`{absent}` is left out so its rows are not generated"
-        );
-    }
+    assert!(
+        !CONFIG.contains("deactivated"),
+        "`deactivated` is left out so its rows are not generated"
+    );
 }
 
 #[test]

@@ -47,7 +47,7 @@ Exactly this, and nothing more:
   > One valid resolution is four Esplora calls, so back-to-back resolutions surface as fast
   > `500 INTERNAL_ERROR` responses, not timeouts. The binary's own response cache (next bullet)
   > absorbs a *sequential* client's repeated requests for one DID — the W3C run in §9 costs one
-  > or two resolutions per DID because mocha runs its rows one at a time. It does not coalesce
+  > resolution per DID because the suite fetches each URL once. It does not coalesce
   > in-flight misses: N concurrent first requests for one DID (a parallel client, a proxy retry
   > storm) each reach Esplora, N × 4 calls, and the last result to arrive is the one kept. Nor
   > does it help a stream of distinct DIDs. For either, a private Esplora instance is the
@@ -475,10 +475,11 @@ gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-
 
 ## 9. Validate a deployment with the W3C suite
 
-The real `w3c/did-resolution-test-suite` (vendored at `w3c-resolution-suite/`, pin `c3fb2a88`) runs
+The real `w3c/did-resolution-test-suite` (vendored at `w3c-resolution-suite/`, pin `41da570f`) runs
 against a host from a `localConfig.cjs` at the suite root. The committed config points at the
 shakedown host and names the two mainnet fixtures in `FIXTURES.md`; with it present only that
 implementation runs. The suite is a submodule — the copy below is never committed inside it.
+The suite needs Node.js 22 or later (`engines.node` in its `package.json`).
 
 ```sh
 # laptop, from the did-btcr2-rust workspace root
@@ -491,13 +492,18 @@ which writes an HTML report and never prints a `N passing` summary; the flag ove
 code is the gate (non-zero on any failing row); the spec transcript is the evidence to keep. If you
 `tee` the transcript to a file, read mocha's exit code from `${PIPESTATUS[0]}` (bash) or
 `${pipestatus[1]}` (zsh), not `$?`.
-Expected: `30 passing`, no `failing`, no `pending` — 17 rows from `tests/4-did-resolution.js` and 13
-from `tests/10-bindings.js`. The `deactivated`, `derefUrls` and `serviceDerefUrls` rows are not
-generated because the config leaves them empty (a deactivation needs an on-chain update; DID URL
-dereferencing is not implemented). Any red is a defect to fix before the host is registered anywhere.
-The journal during a run shows a `"cache":"miss"` for the first request of the valid DID (another if
-the run straddles the 60 s TTL) followed by `"cache":"hit"` lines; the `notFound` DID is a `miss`
-every time (errors are never cached).
+Expected: `26 passing`, `2 pending`, no `failing` — 15 passing and 1 pending from
+`tests/4-did-resolution.js`, 11 passing and 1 pending from `tests/10-bindings.js`. The two pending
+rows are the `resolutionOptions` `it.skip` in `tests/4-did-resolution.js` and the
+`application/did+json` probe in `tests/10-bindings.js`, which skips itself on this binding's 406. The
+`deactivated` rows (two in `tests/4-did-resolution.js`, the 410 row in `tests/10-bindings.js`) are not
+generated because the config leaves that entry out (a deactivation needs an on-chain update). Any red
+is a defect to fix before the host is registered anywhere.
+The suite GETs each URL and `Accept` pair once per run (`cachedFetch`, `tests/helpers.js`), so the
+journal shows one `"cache":"miss"` for the valid DID (another if the run straddles the 60 s TTL), a
+`"cache":"hit"` for its percent-encoded form (the binding's cache key is the parsed DID), and one
+`miss` for the `notFound` DID; the `versionTime=not-a-datetime` and `application/did+json` requests
+are answered before the resolver.
 
 The same run from a GitHub-hosted runner:
 <https://github.com/danpape/btcr2-shakedown/blob/main/.github/workflows/mocha.yml> checks the suite
