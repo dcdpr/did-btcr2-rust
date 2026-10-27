@@ -1051,6 +1051,7 @@ mod tests {
     use crate::targets::{test_suite_present, test_suite_root};
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use did_btcr2_client::DirectoryContentSource;
     use std::cell::RefCell;
     use std::collections::BTreeSet;
     use std::rc::Rc;
@@ -2231,5 +2232,172 @@ mod tests {
         );
         assert_eq!(Role::Update.to_string(), "update");
         assert_eq!(Role::Announcement.to_string(), "CAS Announcement");
+    }
+
+    /// How a store differs from a needed set, naming every CID on either side;
+    /// `None` when the store holds exactly the needed objects.
+    fn store_difference(
+        needed: &BTreeMap<String, NeededObject>,
+        store: &DirectoryContentSource,
+    ) -> Option<String> {
+        let wanted: BTreeSet<String> = needed.keys().cloned().collect();
+        let held: BTreeSet<String> = store.cids().map(Cid::to_string).collect();
+        if wanted == held {
+            return None;
+        }
+        let list = |cids: Vec<&String>| {
+            if cids.is_empty() {
+                "none".to_string()
+            } else {
+                cids.into_iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        Some(format!(
+            "missing from the store: {}; in the store but not needed: {}",
+            list(wanted.difference(&held).collect()),
+            list(held.difference(&wanted).collect()),
+        ))
+    }
+
+    /// The files of `dir`, by name, with their bytes.
+    fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .expect("the directory is readable")
+            .map(|entry| {
+                let path = entry.expect("an entry").path();
+                let name = path
+                    .file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .into_owned();
+                (name, std::fs::read(&path).expect("the file is readable"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_committed_cas_store_opens() {
+        for network in SUITE_NETWORK_DIRS {
+            let dir = cas_root().join(network);
+            let store = DirectoryContentSource::open(&dir)
+                .unwrap_or_else(|e| panic!("{network}: the committed store opens: {e}"));
+            assert!(!store.is_empty(), "{network}: the store holds objects");
+            assert_eq!(
+                store.len(),
+                tree(&dir).len(),
+                "{network}: every file of the store is an object"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cas_store_holds_exactly_the_needed_objects() {
+        if !test_suite_present() {
+            return;
+        }
+        let root = test_suite_root();
+        for network in SUITE_NETWORK_DIRS {
+            let needed = needed_objects(&root, network).expect("the sets derive a needed set");
+            let store = DirectoryContentSource::open(&cas_root().join(network))
+                .expect("the committed store opens");
+            if let Some(difference) = store_difference(&needed, &store) {
+                panic!("{network}: {difference}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_exact_set_check_names_a_missing_and_an_unneeded_object() {
+        if !test_suite_present() {
+            return;
+        }
+        let needed = needed_objects(&test_suite_root(), "regtest").expect("a needed set");
+        let scratch = Scratch::new("exact-set");
+        let store_dir = scratch.path().join("regtest");
+        std::fs::create_dir_all(&store_dir).expect("store directory");
+        for (name, bytes) in tree(&cas_root().join("regtest")) {
+            put(&store_dir, &name, &bytes);
+        }
+        let dropped = needed.keys().next().expect("a needed object").clone();
+        std::fs::remove_file(store_dir.join(&dropped)).expect("the copy holds it");
+        let extra = announcement(DID_A, hash(9));
+        let extra_cid = cid_of(&extra).to_string();
+        put(&store_dir, &extra_cid, &extra);
+
+        let store = DirectoryContentSource::open(&store_dir).expect("the copy opens");
+        assert_eq!(
+            store_difference(&needed, &store),
+            Some(format!(
+                "missing from the store: {dropped}; in the store but not needed: {extra_cid}"
+            ))
+        );
+
+        std::fs::remove_file(store_dir.join(&extra_cid)).expect("the extra object");
+        let store = DirectoryContentSource::open(&store_dir).expect("the copy opens");
+        assert_eq!(
+            store_difference(&needed, &store),
+            Some(format!(
+                "missing from the store: {dropped}; in the store but not needed: none"
+            ))
+        );
+    }
+
+    #[test]
+    fn importing_the_committed_regtest_objects_recreates_the_store() {
+        if !test_suite_present() {
+            return;
+        }
+        let committed = tree(&cas_root().join("regtest"));
+        let scratch = Scratch::new("recreate");
+        let blocks = scratch.path().join("blocks");
+        let out = scratch.path().join("out");
+        std::fs::create_dir_all(&blocks).expect("block directory");
+        for (n, bytes) in committed.values().enumerate() {
+            put(&blocks, &format!("{n}.data"), bytes);
+        }
+        // The empty directory node a Kubo blockstore holds, and a JSON object
+        // no set needs.
+        put(&blocks, "dir.data", &[0x0a, 0x02, 0x08, 0x01]);
+        put(&blocks, "unneeded.data", &announcement(DID_A, hash(9)));
+
+        let report = import_blocks(&test_suite_root(), "regtest", &blocks, &out)
+            .expect("every needed object imports");
+        assert_eq!(report.objects.len(), committed.len());
+        assert!(
+            report
+                .objects
+                .iter()
+                .all(|o| matches!(o.outcome, Ok(WriteOutcome::Written))),
+            "{:?}",
+            report.objects
+        );
+        let skipped: Vec<(String, SkipReason)> = report
+            .skipped
+            .iter()
+            .map(|s| {
+                (
+                    s.path
+                        .file_name()
+                        .expect("a name")
+                        .to_string_lossy()
+                        .into_owned(),
+                    s.reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![
+                ("dir.data".to_string(), SkipReason::NotNeeded),
+                ("unneeded.data".to_string(), SkipReason::NotNeeded),
+            ]
+        );
+        assert!(
+            tree(&out.join("regtest")) == committed,
+            "the import re-creates fixtures/cas/regtest byte for byte"
+        );
     }
 }

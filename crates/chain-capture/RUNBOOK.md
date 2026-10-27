@@ -44,6 +44,11 @@ of free disk for the unpacked regtest chain.
 
 ## Session order
 
+0. **Part 0** — before any chain capture: the capture gate resolves CAS sets
+   from `fixtures/cas/`, so the CAS objects come first. Imports the regtest
+   objects from the Polar export (no Docker) and fetches the mutinynet, signet
+   and testnet4 objects from the test suite's gateway. Once the store is
+   committed it is only re-run when the suite's sets change.
 1. **Part 1** — stand the Polar chain up and capture the **35** drivable
    regtest sets. Leave the stack **running**.
 2. **Part 2** — capture the **35** drivable sets on each of mutinynet, signet
@@ -96,6 +101,104 @@ not retried; they fail the row as before.
 A session that is still rate limited after the last attempt fails the row with
 `HTTP 429 from <url> after 5 attempts` in its cause chain and writes nothing for
 it. Wait a few minutes and re-run the same command; the capture is idempotent.
+
+---
+
+## Part 0 — CAS objects
+
+Fills `fixtures/cas/<network>/<cid>` with the objects the test-suite sets fetch
+by hash: the genesis documents of sets whose DID is an `x1` with no sidecar
+document, the updates no sidecar carries, and the CAS Announcements no sidecar
+carries. Each file holds the object's exact bytes, with no extension, under its
+CIDv1 (raw codec, sha2-256) in multibase base32. The bytes are never
+re-serialized, so `.gitattributes` marks the store `-text`.
+
+Which objects are needed is derived from the vector files alone, the same way
+for both commands: **14 per network, 56 in all**. A block or a gateway answer
+nobody needs is not copied, a needed object that cannot be found fails the
+run, and a test keeps the committed store equal to the needed set.
+
+Nothing here needs Docker or a key. You need `unzip` and HTTPS access to the
+gateway.
+
+### 1. Regtest, from the Polar export
+
+The export carries the regtest Kubo node's repository; its flatfs blockstore
+holds each object as one raw block file. Unpack only that directory, flat, into
+a fresh scratch directory outside the repository (`unzip`'s `*` matches across
+`/`, and `-j` drops the two-letter shard directories), then import it:
+
+```sh
+rm -rf /tmp/btcr2-cas-blocks && mkdir -p /tmp/btcr2-cas-blocks
+unzip -j -q test-suite/regtest/did-btcr2.polar.zip 'volumes/ipfs/blocks/*' -d /tmp/btcr2-cas-blocks
+cargo run -q -p chain-capture -- cas-import --network regtest --blocks /tmp/btcr2-cas-blocks
+rm -rf /tmp/btcr2-cas-blocks
+```
+
+`cas-import` hashes every regular file and never trusts its name. It prints one
+line per needed object and then the files it skipped, all `not needed`: the
+blocks of the SMT sets, which no test reads yet; the 4-byte empty directory
+node; and the flatfs bookkeeping files `SHARDING`, `_README` and
+`diskUsage.cache`. Expected: **14 written**, 8 files skipped.
+
+### 2. mutinynet, signet and testnet4, from the gateway
+
+The test suite's public objects are served by `https://ipfs.jintek.co`: no
+authentication, a single host. The tool has no built-in gateway; it asks for
+`<gateway>/ipfs/<cid>?format=raw` for each needed CID. Run the three one after
+another, never in parallel, mutinynet first: requests are paced like a hosted
+indexer (see "Pacing and rate limits"), and two sessions at once would double
+the rate against the one host.
+
+```sh
+cargo run -q -p chain-capture -- cas-fetch --network mutinynet --gateway https://ipfs.jintek.co
+cargo run -q -p chain-capture -- cas-fetch --network signet --gateway https://ipfs.jintek.co
+cargo run -q -p chain-capture -- cas-fetch --network testnet4 --gateway https://ipfs.jintek.co
+```
+
+Expected: **14 written** per network. A gateway URL carrying a userinfo
+component or a query string is refused before any request, without echoing it.
+
+### 3. What each object is checked against
+
+Before anything is written, each object is checked in this order, and the first
+failure is reported against its CID:
+
+1. its raw SHA-256 is the CID's digest;
+2. its size is within the bound the resolver applies to its role (the document
+   bound for a genesis document or an update, the announcement bound for a CAS
+   Announcement);
+3. it is JSON, and the core parses it as the role it is needed in;
+4. its raw bytes are its JCS form: an update or an announcement by its JSON
+   Document Hash, a genesis document by minting the set's own DID from it;
+5. for an announcement, the entry for each DID that uses it is the hash of the
+   update that DID's set signals through it.
+
+The write is atomic (`<cid>.tmp`, then a rename) and idempotent. Every refusal
+writes nothing for that object; the run goes on with the others and then fails
+with `N of 14 needed CAS objects were not captured`.
+
+| Refusal | What it means |
+|---|---|
+| `the bytes' SHA-256 is not the CID's digest` | The block or the answer is not that object. From the gateway, a broken or substituted answer: re-run later. From the blockstore it cannot happen, since the import keys by the hash. |
+| `the object is N bytes, over the M-byte bound of its role` | No resolver would accept it; report the set upstream. |
+| `the object is not JSON` / `does not parse as the … it is needed as` | The bytes hash right but are not a genesis document, update or announcement the core accepts; report the set upstream. |
+| `the … is not in JCS form: its raw SHA-256 is not the SHA-256 of its canonical JSON` | A conformant resolver refuses this object (`INVALID_SIGNAL_DATA`), so the sets using it cannot resolve as their outputs say. A question for the vector author; never patch the bytes here. |
+| `the genesis document mints …, not …` | Either the bytes are not canonical, or the document belongs to another DID: the resolver refuses it (`INVALID_DID`). A question for the vector author. |
+| `the CAS Announcement's entry for … is not the update that DID's set signals` | The set's update file and its announcement disagree. A question for the vector author. |
+| `needed by …, but no block holds it` | The blockstore lacks the object: check the archive is the suite's current export. |
+| `the gateway answered HTTP N` / `the gateway request did not complete` | A transport failure, not the object's: re-run the same command later. |
+| `already holds other bytes for this CID; delete it to capture again` | The store holds other bytes under this name, which cannot hash to it. Delete that file and re-run. |
+
+### 4. Check what landed
+
+```sh
+find fixtures/cas -type f | wc -l   # 56
+git status --short fixtures/cas/
+```
+
+Running §1 and §2 again writes nothing new: every object reports `unchanged`
+and `git status` shows no modification.
 
 ---
 

@@ -15,7 +15,8 @@ documentation = "https://docs.rs/did-btcr2"
 # An allowlist, so a new file at the root does not ship by default. Everything
 # here is either compiled, read by a test, linked from README.md, or the licence
 # and provenance note of a vendored or generated fixture (Apache-2.0 §4 requires
-# the licence to travel with the RFC 8785 vectors). The development record —
+# the licence to travel with the RFC 8785 vectors). The CAS fixtures have no
+# extension, so they are listed as a directory. The development record —
 # docs/, the vendored test-suite submodule, and the CI and lint configuration —
 # stays in the repository and out of the package.
 #
@@ -31,6 +32,7 @@ include = [
     "fixtures/**/*.txt",
     "fixtures/**/*.md",
     "fixtures/**/LICENSE",
+    "fixtures/cas/**",
     "fixtures/js-crosscheck/generate.mjs",
     "specs-snapshot/**/*.md",
     "/Cargo.toml",
