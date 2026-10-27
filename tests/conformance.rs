@@ -971,9 +971,12 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "all **did:btcr2** did resolvers must support the [beacon types][beacon type] def",
         // The Singleton and CAS clauses: the first three tests resolve through
         // Singleton Beacons end to end and fail when the Singleton arm stops
-        // processing; the last two resolve through a CAS Beacon, its
+        // processing; the next two resolve through a CAS Beacon, its
         // announcement naming the DID's update or naming none, and fail when
-        // the CAS arm stops processing.
+        // the CAS arm stops processing. The vector driver resolves the CAS
+        // test vectors (sets 09a, 09b, 10a and 10b announce through CAS
+        // Beacons) from the in-repo CAS objects and chain snapshots, and
+        // fails when a CAS signal is read as a Singleton one.
         status: Status::Partial {
             tests: &[
                 "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
@@ -981,10 +984,10 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
                 "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
+                "resolver::tests::op_vectors_resolve_matches_output",
             ],
             missing: "SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring \
-                 one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, \
-                 tested against in-process content stores, but no CAS test vector drives them yet",
+                 one, until SMT resolution is implemented",
             rejection: Rejection::NotARejection,
         },
     },
@@ -1339,15 +1342,19 @@ const CURATED: &[ConformanceRow] = &[
         // Document Hash of the update it names: the sidecar's update table
         // is keyed by that hash, and fetched update content is checked
         // against it (`update_for`), so an entry that is another hash of the
-        // update is refused.
-        status: Status::Partial {
+        // update is refused. The three unit tests read an announcement from
+        // the sidecar and from content the caller supplies; the vector
+        // driver resolves the CAS test vectors whose updates are announced
+        // through one, retrieved from CAS for sets 09a and 09b and from the
+        // sidecar for sets 10a and 10b, and fails when the announcement's
+        // entry for the DID is ignored.
+        status: Status::Covered {
             tests: &[
                 "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
                 "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                "resolver::tests::op_vectors_resolve_matches_output",
             ],
-            missing: "a CAS test vector: the resolver is tested against announcements in the \
-                 sidecar and in content its caller supplies, but no CAS test vector drives one yet",
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidSignalData",
@@ -1667,27 +1674,34 @@ const CURATED: &[ConformanceRow] = &[
         // update that does not hash to the signal bytes is absent from the
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.
         // Test code that inserts under a foreign hash (e.g.
-        // `unconfirmed_needed_signal_is_skipped`) is test-only. The core
-        // raises INVALID_SIGNAL_DATA for content its caller supplies for an
-        // update whose JSON Document Hash is not the signal. The
-        // CAS-retrieval arm is reached through the client against an
-        // in-process content store; no CAS test vector drives it yet, which
-        // is the row's missing clause.
-        status: Status::Partial {
+        // `unconfirmed_needed_signal_is_skipped`) is test-only. CAS arm: an
+        // update retrieved from CAS (content the caller supplies) whose JSON
+        // Document Hash is not the signal is INVALID_SIGNAL_DATA
+        // (`update_from_content`), proven by the pretty-printed update whose
+        // raw hash matches; the vector driver applies the updates of the CAS
+        // test vectors retrieved from CAS through that comparison.
+        status: Status::Covered {
             tests: &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
+                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data",
+                "resolver::tests::op_vectors_resolve_matches_output",
             ],
-            missing: "INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for \
-                 content its caller supplies and the client reaches it through an in-process content \
-                 store, but no CAS test vector drives it yet",
             rejection: Rejection::Rejects {
-                errors: &[(
-                    "ErrorCode::MissingUpdateData",
-                    &[
-                        "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-                    ],
-                )],
+                errors: &[
+                    (
+                        "ErrorCode::MissingUpdateData",
+                        &[
+                            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                        ],
+                    ),
+                    (
+                        "ErrorCode::InvalidSignalData",
+                        &[
+                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data",
+                        ],
+                    ),
+                ],
             },
         },
     },
@@ -1963,7 +1977,7 @@ const CURATED: &[ConformanceRow] = &[
              resolver side is `resolve.md:input-through-decode-and-sidecar`",
         ),
     },
-    // ---- update-data-distribution.md (CAS/IPFS, deferred) -----------------
+    // ---- update-data-distribution.md (CAS/IPFS) ---------------------------
     ConformanceRow {
         id: "update-data-distribution.md:cas-retrieval-hash-verified",
         file: "did-btcr2/src/update-data-distribution.md",
@@ -1972,14 +1986,17 @@ const CURATED: &[ConformanceRow] = &[
         // The core checks the raw SHA-256 of every answer to a content
         // request (`raw_content`), for an update, a CAS Announcement and a
         // genesis document alike; content that does not match is not used,
-        // the same as not available.
-        status: Status::Partial {
+        // the same as not available. The three unit tests prove it for each
+        // kind: content whose SHA-256 is not the requested hash is not used.
+        // The vector driver retrieves each kind from the in-repo CAS objects
+        // of the CAS test vectors, through the same check.
+        status: Status::Covered {
             tests: &[
                 "resolver::tests::content_whose_raw_hash_differs_is_not_used",
                 "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
+                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_not_found",
+                "resolver::tests::op_vectors_resolve_matches_output",
             ],
-            missing: "a CAS test vector: the resolver checks every retrieval its caller answers, \
-                 but no CAS test vector drives one yet",
             rejection: Rejection::NotARejection,
         },
     },
@@ -2164,8 +2181,8 @@ fn render_matrix() -> String {
          none, so for them it is `NOT_FOUND` (resolve.md:84, :86).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
-         (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented and CAS resolution has\n  \
-         no test vector yet; the pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
+         (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented; the CAS test vectors\n  \
+         drive CAS resolution. The pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
          RFC 2119 keyword.\n\n",
     );
 
