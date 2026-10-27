@@ -3975,6 +3975,21 @@ mod tests {
         divergences: &[CodeDivergence],
         table: &[NegativeSetExpectation],
     ) {
+        drive_resolve_rows_from(vectors, overrides, divergences, table, None);
+    }
+
+    /// [`drive_resolve_with_expectations`] over the CAS stores in `stores`,
+    /// keyed by network directory, instead of each vector's store read afresh,
+    /// so one store per network accumulates every hash the driven rows
+    /// request (the main pass and both walk probes). `None` reads each
+    /// vector's network store on its own.
+    fn drive_resolve_rows_from(
+        vectors: &[Vector],
+        overrides: &[SkipOverride],
+        divergences: &[CodeDivergence],
+        table: &[NegativeSetExpectation],
+        stores: Option<&BTreeMap<String, CasStore>>,
+    ) {
         use crate::identifier::Did;
 
         let mut causes = CauseCheck::new(table);
@@ -4029,13 +4044,22 @@ mod tests {
             }
 
             let fixture = replay_fixture(vector);
-            let store = read_cas_store(&vector.corpus, &vector.network_dir);
+            let read;
+            let store: &CasStore = match stores {
+                Some(stores) => stores.get(&vector.network_dir).unwrap_or_else(|| {
+                    panic!("{id}: no CAS store was loaded for {}", vector.network_dir)
+                }),
+                None => {
+                    read = read_cas_store(&vector.corpus, &vector.network_dir);
+                    &read
+                }
+            };
             drive_case(
                 vector,
                 "resolve",
                 &vector.outcome,
                 fixture.as_ref(),
-                &store,
+                store,
                 divergences,
                 &mut causes,
             );
@@ -4053,7 +4077,7 @@ mod tests {
                     Document::resolve(&did, case_options(&input, Some(f), id)).unwrap_or_else(
                         |e| panic!("{id}: the resolver must accept the vector: {e}"),
                     ),
-                    &store,
+                    store,
                 );
                 let genesis_json = resolved_document_json(&genesis.document, id);
                 assert_eq!(
@@ -4079,7 +4103,7 @@ mod tests {
                 let probe_resolver = Document::resolve(&did, options)
                     .unwrap_or_else(|e| panic!("{id}: the resolver must accept the vector: {e}"));
                 let (probe, rounds) =
-                    drive_capture_with_store(probe_resolver, f, &store, id, CAPTURE_ROUND_BOUND);
+                    drive_capture_with_store(probe_resolver, f, store, id, CAPTURE_ROUND_BOUND);
                 let probe = probe.unwrap_or_else(|e| {
                     panic!("{id}: the versionTime probe must resolve off the capture: {e}")
                 });
@@ -7816,6 +7840,145 @@ mod tests {
         let genesis = vector_genesis_hash(&vector);
         assert_eq!(empty.requested(), HashSet::from([genesis]));
         assert_eq!(empty.missing(), HashSet::from([genesis]));
+    }
+
+    /// Where `store` and the hashes requested of it differ, one line per
+    /// object, named by its CID (the file name under `fixtures/cas/`): a
+    /// requested hash the store lacks, then a held one nothing requested.
+    /// Empty when the two sets are equal.
+    fn cas_store_request_mismatches(network_dir: &str, store: &CasStore) -> Vec<String> {
+        let cids = |hashes: HashSet<Sha256Hash>| {
+            let mut cids: Vec<String> = hashes
+                .into_iter()
+                .map(|hash| crate::cid::Cid::from(hash).to_string())
+                .collect();
+            cids.sort();
+            cids
+        };
+        let requested = store.requested();
+        let unrequested: HashSet<Sha256Hash> = store
+            .hashes()
+            .into_iter()
+            .filter(|hash| !requested.contains(hash))
+            .collect();
+        let mut problems: Vec<String> = cids(store.missing())
+            .into_iter()
+            .map(|cid| format!("  {cid}: requested but not in fixtures/cas/{network_dir}"))
+            .collect();
+        problems.extend(cids(unrequested).into_iter().map(|cid| {
+            format!("  {cid}: in fixtures/cas/{network_dir} but no driven row requests it")
+        }));
+        problems
+    }
+
+    /// Per network, the hashes the driven positive Resolve rows request —
+    /// the main pass and both walk probes, through the same driver the ledger
+    /// uses — are exactly the objects of that network's CAS store: nothing
+    /// missing, nothing extra. The store is read off disk and the expectation
+    /// derived from the resolver's own requests, so no CID is written here; a
+    /// stale or missing object fails by name.
+    ///
+    /// Negative rows are left out: a set that withholds content on purpose
+    /// requests a hash the store must not hold.
+    #[test]
+    fn the_cas_store_holds_exactly_what_the_driven_rows_request() {
+        let Some(vectors) = discovered_vectors_or_skip() else {
+            return;
+        };
+        let driven: Vec<Vector> = vectors
+            .iter()
+            .filter(|v| {
+                !v.is_negative() && v.should_drive_with(AssertionKind::Resolve, SKIP_OVERRIDES)
+            })
+            .cloned()
+            .collect();
+        let networks: BTreeSet<&str> = vectors.iter().map(|v| v.network_dir.as_str()).collect();
+        let stores: BTreeMap<String, CasStore> = networks
+            .into_iter()
+            .map(|network| {
+                (
+                    network.to_string(),
+                    read_cas_store(&Corpus::test_suite(), network),
+                )
+            })
+            .collect();
+
+        // A row that fails on a missing object panics inside the driver; the
+        // store comparison still runs, so the failure names the object.
+        let drive = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive_resolve_rows_from(
+                &driven,
+                SKIP_OVERRIDES,
+                ERROR_CODE_DIVERGENCES,
+                NEGATIVE_SET_EXPECTATIONS,
+                Some(&stores),
+            );
+        }));
+        let problems: Vec<String> = stores
+            .iter()
+            .flat_map(|(network, store)| cas_store_request_mismatches(network, store))
+            .collect();
+        assert!(
+            problems.is_empty(),
+            "the CAS fixtures differ from what the driven vectors request:\n{}\nRe-create a \
+             network's store with the chain-capture command in crates/chain-capture/RUNBOOK.md, \
+             Part 0.",
+            problems.join("\n")
+        );
+        if let Err(payload) = drive {
+            std::panic::resume_unwind(payload);
+        }
+
+        // Vacuity guard: every network's store is non-empty and requested.
+        for (network, store) in &stores {
+            assert_ne!(store.len(), 0, "{network}: the CAS store holds objects");
+            assert_eq!(store.requested().len(), store.len(), "{network}");
+        }
+    }
+
+    /// The comparison names each differing object by CID in its direction: a
+    /// requested hash the store lacks, and every held object nothing
+    /// requested. Read off the in-repository regtest store, so it never skips.
+    #[test]
+    fn cas_store_request_mismatches_name_both_directions() {
+        let store = read_cas_store(&Corpus::test_suite(), "regtest");
+        let mut held: Vec<Sha256Hash> = store.hashes().into_iter().collect();
+        held.sort_by_key(|hash| *hash.as_bytes());
+        assert!(held.len() > 1, "the regtest store holds several objects");
+        let absent = Sha256Hash::from([0u8; 32]);
+        assert!(!held.contains(&absent));
+
+        let _ = store.answer(&[held[0], absent]);
+        let problems = cas_store_request_mismatches("regtest", &store);
+        let absent_cid = crate::cid::Cid::from(absent).to_string();
+        assert_eq!(
+            problems[0],
+            format!("  {absent_cid}: requested but not in fixtures/cas/regtest")
+        );
+        assert_eq!(
+            problems.len(),
+            held.len(),
+            "one absent plus every unrequested object"
+        );
+        for hash in &held[1..] {
+            let cid = crate::cid::Cid::from(*hash).to_string();
+            assert!(
+                problems.contains(&format!(
+                    "  {cid}: in fixtures/cas/regtest but no driven row requests it"
+                )),
+                "{cid}: {problems:?}"
+            );
+        }
+        let first = crate::cid::Cid::from(held[0]).to_string();
+        assert!(
+            !problems.iter().any(|p| p.contains(&first)),
+            "a requested, held object is not reported"
+        );
+
+        // Every held object requested and nothing else: no difference.
+        let exact = read_cas_store(&Corpus::test_suite(), "regtest");
+        let _ = exact.answer(&held);
+        assert!(cas_store_request_mismatches("regtest", &exact).is_empty());
     }
 
     /// Drive a resolver FSM to its terminal state over a single batch of
