@@ -7903,17 +7903,30 @@ mod tests {
             })
             .collect();
 
-        // A row that fails on a missing object panics inside the driver; the
-        // store comparison still runs, so the failure names the object.
-        let drive = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drive_resolve_rows_from(
-                &driven,
-                SKIP_OVERRIDES,
-                ERROR_CODE_DIVERGENCES,
-                NEGATIVE_SET_EXPECTATIONS,
-                Some(&stores),
-            );
-        }));
+        // Each row is driven on its own: a row that fails on a missing object
+        // panics inside the driver, and catching it per row lets every other
+        // row still record its requests, so the comparison below names only
+        // the objects that really differ.
+        let mut failed_rows = Vec::new();
+        for vector in &driven {
+            let drive = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drive_resolve_rows_from(
+                    std::slice::from_ref(vector),
+                    SKIP_OVERRIDES,
+                    ERROR_CODE_DIVERGENCES,
+                    NEGATIVE_SET_EXPECTATIONS,
+                    Some(&stores),
+                );
+            }));
+            if let Err(payload) = drive {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                    .unwrap_or_default();
+                failed_rows.push(format!("  {}: {message}", vector.id));
+            }
+        }
         let problems: Vec<String> = stores
             .iter()
             .flat_map(|(network, store)| cas_store_request_mismatches(network, store))
@@ -7922,12 +7935,15 @@ mod tests {
             problems.is_empty(),
             "the CAS fixtures differ from what the driven vectors request:\n{}\nRe-create a \
              network's store with the chain-capture command in crates/chain-capture/RUNBOOK.md, \
-             Part 0.",
-            problems.join("\n")
+             Part 0. Rows that failed:\n{}",
+            problems.join("\n"),
+            failed_rows.join("\n")
         );
-        if let Err(payload) = drive {
-            std::panic::resume_unwind(payload);
-        }
+        assert!(
+            failed_rows.is_empty(),
+            "driven rows failed although the store holds what they request:\n{}",
+            failed_rows.join("\n")
+        );
 
         // Vacuity guard: every network's store is non-empty and requested.
         for (network, store) in &stores {
