@@ -1,0 +1,264 @@
+"""Apply each source mutation in SPEC to an isolated copy of did-btcr2-rust, run the
+row's cited tests, restore the copy, and append one JSON line per mutation to RESULTS.
+
+Usage: python3 -I -B mutate.py SPEC.json RESULTS.jsonl
+       python3 -I -B mutate.py --check SPEC.json
+Env: SCR (holds did-btcr2-rust/ and target/), ORIG (the real did-btcr2-rust tree).
+--check needs only ORIG.
+SPEC: [{"row", "label", "desc", "edits": [{"file", "old", "new"}], "tests": [...]}]
+
+The cargo target dir is SCR/target. The run refuses (exit 2) when it resolves to the
+real tree's target dir: building the copy there would overwrite the real tree's build
+fingerprints.
+
+--check is read-only: it counts each edit's old snippet in ORIG/<file> (a missing file
+counts as 0), prints "<row> <label> <file>: the old snippet occurs N times" for every
+edit whose count is not 1, then "N of M mutations broken", and exits 1 when N > 0.
+
+Every cargo and diff run has a TIMEOUT-second limit; on expiry the whole process group
+is killed and the record says "timeout": true. Each red cited test gets its first panic
+location, classified "own" (inside the test fn), "helper" (inside an allowlisted
+assertion helper), "collateral" (anywhere else, with the enclosing fn) or "unlocated"
+(no panic line). When every cited test stays green, the whole --lib suite runs once with
+the mutation applied and "uncited_red" lists the tests that went red ([] = none). If the
+copy does not diff clean against the real tree, before the pass or after a revert, the
+run prints the differing paths and stops without writing a record.
+"""
+import json, os, re, signal, subprocess, sys
+
+TIMEOUT = 900
+HELPERS = ["document::tests::invalid_did_update_detail"]
+FN_HEADER = re.compile(r"^( *)(?:pub(?:\((?:crate|super)\))? )?(?:const )?(?:async )?fn ([A-Za-z0-9_]+)[(<]")
+COPY = ORIG = ENV = None
+
+
+def run(cmd, cwd=None):
+    """(returncode, stdout, stderr, timed_out) of cmd, killed as a group after TIMEOUT s.
+    subprocess.run's own timeout would kill cargo and leave a hung test binary running."""
+    p = subprocess.Popen(cmd, cwd=cwd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=TIMEOUT)
+        return p.returncode, out, err, False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate()
+        return p.returncode, out, err, True
+
+
+def stop_if_dirty(when):
+    code, out, _, timed_out = run(["diff", "-r", "-q", "-x", "target", "-x", ".git",
+                                   "-x", "w3c-resolution-suite", ORIG, COPY])
+    if code != 0 or timed_out:
+        print(f"the copy differs from the real tree {when}; nothing recorded for it:", file=sys.stderr)
+        print(out.strip() or "(diff timed out or failed)", file=sys.stderr)
+        sys.exit(2)
+
+
+def source_lines(rel):
+    with open(os.path.join(COPY, rel), encoding="utf-8") as f:
+        return f.read().split("\n")
+
+
+def item_at(line, indent):
+    """line's item text when it sits at exactly indent spaces, visibility stripped."""
+    if not line.startswith(" " * indent) or line[indent:indent + 1] == " ":
+        return None
+    item = line[indent:]
+    for vis in ("pub(crate) ", "pub(super) ", "pub "):
+        if item.startswith(vis):
+            return item[len(vis):]
+    return item
+
+
+def fn_span(lines, start, indent):
+    """1-based inclusive span of the fn whose header is lines[start], by the guard's rule:
+    the header ends at the first line ending in '{', '}' or ';' (';' = no body); the body
+    ends at the first later line equal to indent spaces plus '}'."""
+    for h in range(start, len(lines)):
+        t = lines[h].rstrip()
+        if t.endswith(";"):
+            return None
+        if t.endswith("}"):
+            return (start + 1, h + 1)
+        if t.endswith("{"):
+            close = " " * indent + "}"
+            end = next((e for e in range(h + 1, len(lines)) if lines[e] == close), None)
+            return None if end is None else (start + 1, end + 1)
+    return None
+
+
+def locate(citation):
+    """(crate-relative file, 1-based span) of `top::mod::…::fn`, descending inline modules
+    exactly as the guard's find_test_in_source does; None when it does not resolve."""
+    parts = citation.split("::")
+    top, mods, name = parts[0], parts[1:-1], parts[-1]
+    rel = f"src/{top}.rs"
+    if not os.path.exists(os.path.join(COPY, rel)):
+        rel = f"src/{top}/mod.rs"
+    lines = source_lines(rel)
+    lo, hi, indent = 0, len(lines), 0
+    for m in mods:
+        start = next((i + 1 for i in range(lo, hi) if item_at(lines[i], indent) == f"mod {m} {{"), None)
+        if start is None:
+            return None
+        end = next((i for i in range(start, hi) if lines[i] == " " * indent + "}"), None)
+        if end is None:
+            return None
+        lo, hi, indent = start, end, indent + 4
+    for i in range(lo, hi):
+        item = item_at(lines[i], indent)
+        if item is not None and item.startswith(f"fn {name}("):
+            span = fn_span(lines, i, indent)
+            return (rel, span) if span else None
+    return None
+
+
+def enclosing_fn(rel, line):
+    """Name of the innermost fn in rel whose span holds the 1-based line, or None."""
+    lines, best = source_lines(rel), None
+    for k, text in enumerate(lines):
+        h = FN_HEADER.match(text)
+        if h:
+            span = fn_span(lines, k, len(h.group(1)))
+            if span and span[0] <= line <= span[1] and (best is None or span[0] >= best[1][0]):
+                best = (h.group(2), span)
+    return best[0] if best else None
+
+
+def first_panic(stdout, test):
+    """(file, line, first message line) of the first panic in test's captured output."""
+    sec = re.search(rf"^---- {re.escape(test)} stdout ----$(.*?)(?=^---- |^failures:$|\Z)",
+                    stdout, re.M | re.S)
+    m = sec and re.search(r"panicked at ([^\s:]+):(\d+):\d+:\n(.*)", sec.group(1))
+    return (m.group(1), int(m.group(2)), m.group(3).strip()) if m else None
+
+
+def classify(test, panic):
+    if panic is None:
+        return {"kind": "unlocated"}
+    file, line, msg = panic
+    if os.path.isabs(file) and file.startswith(COPY + os.sep):
+        file = os.path.relpath(file, COPY)
+    rec = {"at": f"{file}:{line}", "msg": msg[:300]}
+    for kind, path in [("own", test)] + [("helper", h) for h in HELPERS]:
+        loc = locate(path)
+        if loc and loc[0] == file and loc[1][0] <= line <= loc[1][1]:
+            rec["kind"] = kind
+            return rec
+    rec["kind"] = "collateral"
+    if not os.path.isabs(file) and os.path.exists(os.path.join(COPY, file)):
+        rec["in"] = enclosing_fn(file, line)
+    return rec
+
+
+def failed(stdout):
+    return re.findall(r"^test (\S+) \.\.\. FAILED$", stdout, re.M)
+
+
+def occurrences(root, rel, old):
+    """How many times old occurs in root/rel; 0 when the file does not exist."""
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8") as f:
+            return f.read().count(old)
+    except FileNotFoundError:
+        return 0
+
+
+def check(spec_path, orig):
+    """Report every edit of SPEC whose old snippet does not occur exactly once in orig.
+    Writes nothing. Returns the exit code: 1 when any mutation is broken, else 0."""
+    with open(spec_path, encoding="utf-8") as f:
+        muts = json.load(f)
+    broken = 0
+    for m in muts:
+        bad = False
+        for e in m["edits"]:
+            n = occurrences(orig, e["file"], e["old"])
+            if n != 1:
+                print(f'{m["row"]} {m["label"]} {e["file"]}: the old snippet occurs {n} times')
+                bad = True
+        broken += bad
+    print(f"{broken} of {len(muts)} mutations broken")
+    return 1 if broken else 0
+
+
+def usage():
+    print("usage: python3 -I -B mutate.py SPEC.json RESULTS.jsonl\n"
+          "       python3 -I -B mutate.py --check SPEC.json", file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    global COPY, ORIG, ENV
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        if "ORIG" not in os.environ:
+            usage()
+        sys.exit(check(sys.argv[2], os.environ["ORIG"]))
+    if len(sys.argv) != 3 or sys.argv[1].startswith("--") or "SCR" not in os.environ \
+            or "ORIG" not in os.environ:
+        usage()
+    spec_path, out_path = sys.argv[1], sys.argv[2]
+    scr, ORIG = os.environ["SCR"], os.environ["ORIG"]
+    COPY = os.path.join(scr, "did-btcr2-rust")
+    target = os.path.join(scr, "target")
+    # An explicit exit, not an assert: python3 -O strips asserts.
+    if os.path.realpath(target) == os.path.realpath(os.path.join(ORIG, "target")):
+        print(f"CARGO_TARGET_DIR must not be did-btcr2-rust/target: {os.path.realpath(target)}",
+              file=sys.stderr)
+        sys.exit(2)
+    ENV = dict(os.environ, CARGO_TARGET_DIR=target, BTCR2_REQUIRE_TEST_SUITE="1")
+    with open(spec_path, encoding="utf-8") as f:
+        muts = json.load(f)
+    stop_if_dirty("before the pass")
+    for m in muts:
+        saved = {}
+        rec = {"row": m["row"], "label": m["label"], "desc": m["desc"], "tests": m["tests"]}
+        try:
+            for e in m["edits"]:
+                p = os.path.join(COPY, e["file"])
+                with open(p, encoding="utf-8") as f:
+                    text = f.read()
+                saved.setdefault(p, text)
+                n = text.count(e["old"])
+                if n != 1:
+                    raise ValueError(f'{e["file"]}: the old snippet occurs {n} times')
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text.replace(e["old"], e["new"], 1))
+            _, out, err, timed_out = run(
+                ["cargo", "test", "-p", "did-btcr2", "--lib", "--locked", "--", "--exact", *m["tests"]],
+                cwd=COPY)
+            both = out + err
+            rec["timeout"] = timed_out
+            rec["compiled"] = "could not compile" not in both
+            rec["ran"] = sum(int(x) for x in re.findall(r"^running (\d+) tests?$", out, re.M))
+            rec["red"] = [t for t in m["tests"] if t in failed(out)]
+            rec["green"] = [t for t in m["tests"] if re.search(rf"^test {re.escape(t)} \.\.\. ok$", out, re.M)]
+            rec["panics"] = {t: classify(t, first_panic(out, t)) for t in rec["red"]}
+            if not rec["compiled"]:
+                rec["compile_error"] = "\n".join(l for l in both.splitlines() if l.startswith("error"))[:2000]
+            if rec["compiled"] and not timed_out and not rec["red"]:
+                _, out, _, full_timed_out = run(["cargo", "test", "-p", "did-btcr2", "--lib", "--locked"], cwd=COPY)
+                rec["full_suite_timeout"] = full_timed_out
+                rec["uncited_red"] = sorted(set(failed(out)) - set(m["tests"]))
+        except ValueError as err:
+            rec["spec_error"] = str(err)
+        finally:
+            for p, text in saved.items():
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.utime(p, None)
+        stop_if_dirty(f'after reverting {m["row"]} {m["label"]}')
+        rec["revert_clean"] = True
+        with open(out_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        kinds = ",".join(f'{t.rsplit("::", 1)[-1]}={v["kind"]}' for t, v in rec.get("panics", {}).items())
+        print(m["row"], m["label"], "red", len(rec.get("red", [])), "of", len(m["tests"]),
+              "ran", rec.get("ran"), kinds, "TIMEOUT" if rec.get("timeout") else "",
+              rec.get("spec_error", ""), "" if rec.get("compiled", True) else "COMPILE ERROR",
+              "" if "uncited_red" not in rec else "uncited red: " + (", ".join(rec["uncited_red"]) or "none"),
+              flush=True)
+
+
+if __name__ == "__main__":
+    main()
