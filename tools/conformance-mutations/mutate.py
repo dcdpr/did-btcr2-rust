@@ -27,7 +27,7 @@ run prints the differing paths and stops without writing a record.
 import json, os, re, signal, subprocess, sys
 
 TIMEOUT = 900
-HELPERS = ["document::tests::invalid_did_update_detail"]
+HELPERS = ["document::tests::invalid_did_update_detail", "resolver::tests::assert_invalid_signal_data"]
 FN_HEADER = re.compile(r"^( *)(?:pub(?:\((?:crate|super)\))? )?(?:const )?(?:async )?fn ([A-Za-z0-9_]+)[(<]")
 COPY = ORIG = ENV = None
 
