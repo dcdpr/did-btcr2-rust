@@ -30,6 +30,21 @@
   ]
  },
  {
+  "row": "algorithms.md:encode-invalid-did-on-error",
+  "label": "c",
+  "desc": "`src/error.rs` `From<identifier::Error> for Btcr2Error`: `InvalidNetwork` maps to `INVALID_DID_DOCUMENT`, the parser failure kept as its source",
+  "tests": [
+   "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did"
+  ],
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "            other => Self::invalid_did(\"the DID is malformed\").with_source(other),",
+    "new": "            crate::identifier::Error::InvalidNetwork(n) => Self::invalid_did_document(\"the DID is malformed\")\n                .with_source(crate::identifier::Error::InvalidNetwork(n)),\n            other => Self::invalid_did(\"the DID is malformed\").with_source(other),"
+   }
+  ]
+ },
+ {
   "row": "algorithms.md:key-or-hash-genesis-bytes-variant",
   "label": "a",
   "desc": "`src/identifier.rs` `encode_did_identifier`: the External arm encodes `&hash[..31]`",
