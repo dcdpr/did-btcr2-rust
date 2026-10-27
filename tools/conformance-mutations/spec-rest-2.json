@@ -1,0 +1,73 @@
+[
+ {
+  "row": "resolve.md:parse-rendered-template-conformant-doc",
+  "label": "a",
+  "desc": "`src/document.rs` `deterministically_generate`: `@context` deleted from the k1 template",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            \"id\": did.encode(),\n            \"@context\": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,",
+    "new": "            \"id\": did.encode(),\n            \"verificationMethod\": [{\n                \"id\": verification_method_id,"
+   }
+  ],
+  "tests": [
+   "document::tests::deterministically_generate"
+  ]
+ },
+ {
+  "row": "resolve.md:signal-confirmed-min-conf",
+  "label": "d",
+  "desc": "`src/resolver.rs` `find_next_signals`: `Status::Unconfirmed => continue` instead yields a confirmation at `current_block_height` (a mempool transaction counts as buried under the caller's tip)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                    Status::Unconfirmed => continue,",
+    "new": "                    Status::Unconfirmed => (\n                        DateTime::<Utc>::default(),\n                        self.current_block_height.unwrap_or(0),\n                        BlockHash::all_zeros(),\n                    ),"
+   }
+  ],
+  "tests": [
+   "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+   "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
+   "resolver::tests::unconfirmed_needed_signal_is_skipped",
+   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+   "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+   "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one"
+  ]
+ },
+ {
+  "row": "update.md:unsigned-update-conformant",
+  "label": "c",
+  "desc": "`src/update.rs` `UPDATE_CONTEXT`: entries `[0]` and `[1]` swapped",
+  "edits": [
+   {
+    "file": "src/update.rs",
+    "old": "    \"https://w3id.org/json-ld-patch/v1\",\n    \"https://w3id.org/zcap/v1\",",
+    "new": "    \"https://w3id.org/zcap/v1\",\n    \"https://w3id.org/json-ld-patch/v1\","
+   }
+  ],
+  "tests": [
+   "update::tests::unsigned_update_has_four_contexts",
+   "update::tests::unsigned_update_field_set",
+   "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+   "resolver::tests::op_vectors_update_signs_to_expected_hashes"
+  ]
+ },
+ {
+  "row": "update.md:unsigned-update-conformant",
+  "label": "d",
+  "desc": "`src/identifier.rs` `Serialize for Sha256Hash`: encodes with padded `URL_SAFE` (the unsigned update's hashes are not base64url-no-pad)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        let encoded = URL_SAFE_NO_PAD.encode(self.0);",
+    "new": "        let encoded = base64::engine::general_purpose::URL_SAFE.encode(self.0);"
+   }
+  ],
+  "tests": [
+   "update::tests::unsigned_update_has_four_contexts",
+   "update::tests::unsigned_update_field_set",
+   "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+   "resolver::tests::op_vectors_update_signs_to_expected_hashes"
+  ]
+ }
+]
