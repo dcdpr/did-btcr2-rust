@@ -46,6 +46,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   and the write gated on an exact match between the announcements on chain
   and the recorded signals. A negative set is captured when its resolve fails
   with a specification error code.
+- `chain-capture`: `cas-import` and `cas-fetch` capture the CAS objects the
+  test-suite sets need into `fixtures/cas/<network>/<cid>`, from a directory of
+  raw blocks or from a gateway the operator names, each object checked against
+  its CID and its JCS form before it is written.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script

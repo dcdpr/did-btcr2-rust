@@ -3,7 +3,7 @@
 A developer utility that produces the chain fixtures the core crate's on-chain
 resolve tests replay offline, and mints the scenarios those fixtures record.
 
-Two subcommands:
+Four subcommands:
 
 - **`capture`** resolves a test-suite vector against a real chain through a
   recording transport and keeps exactly what the resolver asked for — the
@@ -18,6 +18,12 @@ Two subcommands:
   the late-publishing anomaly is a historical fact rather than an arrangement
   assembled at replay time. Each scenario writes its own self-contained fixture,
   carrying its sidecar and its expectation alongside the captured bodies.
+- **`cas-import`** copies the CAS objects the test-suite sets need into
+  `fixtures/cas/<network>/<cid>` from a directory of raw blocks, such as the
+  regtest Kubo blockstore after `unzip -j`.
+- **`cas-fetch`** fetches the same objects from an IPFS gateway the operator
+  names; none is built in. Both check each object against its CID and its JCS
+  form before writing it; RUNBOOK.md gives the session.
 
 ## Why it is `publish = false`
 

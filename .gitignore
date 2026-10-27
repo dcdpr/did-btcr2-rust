@@ -11,3 +11,5 @@ target/
 *-state.json
 # an interrupted atomic fixture write leaves one of these behind
 *.json.tmp
+# an interrupted CAS object write leaves one of these behind
+fixtures/cas/**/*.tmp
