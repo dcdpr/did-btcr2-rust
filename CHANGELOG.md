@@ -55,6 +55,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   from the test suite's gateway), shipped in the package and marked `-text` so
   no checkout rewrites the hashed bytes. A chain-capture test keeps the store
   equal to the objects the sets need.
+- `chain-capture capture` captures the CAS-delivered and CAS-beacon sets: the
+  capture gate resolves them with content read from `fixtures/cas/<network>/`
+  through the client's content source, opened only when a set of the session
+  needs it, and never records that content in a chain fixture. Only sets with
+  an SMT beacon stay refused.
+- `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
+  of mutinynet, signet and testnet4, captured one set at a time.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script
