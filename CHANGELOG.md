@@ -61,7 +61,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   needs it, and never records that content in a chain fixture. Only sets with
   an SMT beacon stay refused.
 - `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
-  of mutinynet, signet and testnet4, captured one set at a time.
+  of regtest, mutinynet, signet and testnet4, captured one set at a time.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script
