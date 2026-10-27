@@ -7,11 +7,16 @@
 //! bytes back unjudged; the core checks every answered byte. An in-process
 //! store implementing the trait is injected for offline tests. A client built
 //! without a source has [`NoContentSource`] and answers every content request
-//! not available.
+//! not available. [`DirectoryContentSource`] serves a fixture tree of files
+//! named by CID, each verified against its name when the directory is opened.
+
+use std::collections::HashMap;
+use std::path::Path;
 
 use did_btcr2::cid::Cid;
+use sha2::{Digest as _, Sha256};
 
-use crate::error::ContentSourceError;
+use crate::error::{ContentSourceError, DirectoryStoreError};
 
 /// Fetches content from content-addressed storage by its CID.
 ///
@@ -42,5 +47,319 @@ pub enum NoContentSource {}
 impl ContentSource for NoContentSource {
     fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
         match *self {}
+    }
+}
+
+/// Content held in a directory of files, each named by the CID of its bytes
+/// (`b` and lowercase base32, the [`Cid`] `Display` form) and holding them
+/// exactly, with no extension.
+///
+/// [`fetch`](ContentSource::fetch) answers the bytes of a held CID as stored,
+/// and `Ok(None)` for any other: content the directory lacks is not
+/// available. It never fails once the directory is open.
+#[derive(Clone, Debug)]
+pub struct DirectoryContentSource {
+    objects: HashMap<Cid, Vec<u8>>,
+}
+
+impl DirectoryContentSource {
+    /// Read every file in `dir` and check it against its name.
+    ///
+    /// Eager on purpose: a corrupted or misnamed object fails here, naming the
+    /// file, before any resolve. Entries are read in file-name order, so the
+    /// first refusal is reproducible; an entry whose name starts with `.` is
+    /// skipped. Refused, as a [`DirectoryStoreError`]:
+    /// - a directory, entry or file that cannot be read, a `dir` that does not
+    ///   exist included ([`Unreadable`](DirectoryStoreError::Unreadable)): a
+    ///   caller that may face a network with no store decides whether to open
+    ///   one at all;
+    /// - an entry that is not a file, such as a subdirectory
+    ///   ([`NotAFile`](DirectoryStoreError::NotAFile));
+    /// - a name that is not a CID in its canonical text
+    ///   ([`FileName`](DirectoryStoreError::FileName));
+    /// - bytes whose SHA-256 is not the digest the name carries
+    ///   ([`HashMismatch`](DirectoryStoreError::HashMismatch)).
+    pub fn open(dir: &Path) -> Result<Self, DirectoryStoreError> {
+        let unreadable = |path: &Path| {
+            let path = path.display().to_string();
+            move |source| DirectoryStoreError::Unreadable { path, source }
+        };
+        let mut entries = std::fs::read_dir(dir)
+            .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+            .map_err(unreadable(dir))?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+
+        let mut objects = HashMap::with_capacity(entries.len());
+        for entry in entries {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let path = entry.path();
+            let named = || path.display().to_string();
+            if !std::fs::metadata(&path)
+                .map_err(unreadable(&path))?
+                .is_file()
+            {
+                return Err(DirectoryStoreError::NotAFile { path: named() });
+            }
+            // A name that is not UTF-8 is read lossily: the replacement
+            // character is not base32, so the parse refuses it.
+            let cid = name.to_string_lossy().parse::<Cid>().map_err(|source| {
+                DirectoryStoreError::FileName {
+                    path: named(),
+                    source,
+                }
+            })?;
+            let bytes = std::fs::read(&path).map_err(unreadable(&path))?;
+            if Sha256::digest(&bytes).as_slice() != cid.sha256().as_bytes() {
+                return Err(DirectoryStoreError::HashMismatch { path: named() });
+            }
+            objects.insert(cid, bytes);
+        }
+        Ok(Self { objects })
+    }
+
+    /// The number of objects held.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Whether the directory held no objects.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// The CIDs of the objects held, in no particular order.
+    pub fn cids(&self) -> impl Iterator<Item = &Cid> {
+        self.objects.keys()
+    }
+}
+
+impl ContentSource for DirectoryContentSource {
+    fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+        Ok(self.objects.get(cid).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use did_btcr2::cid::CidParseError;
+    use did_btcr2::identifier::Sha256Hash;
+    use std::error::Error as _;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A scratch directory unique to one test, removed by the test itself.
+    fn scratch_dir(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "did-btcr2-client-content-{}-{tag}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch directory is creatable");
+        dir
+    }
+
+    fn cid_of(bytes: &[u8]) -> Cid {
+        Cid::from(Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(bytes))))
+    }
+
+    /// Bytes that are not text and end with a newline, so a reader that went
+    /// through a string or trimmed would change them.
+    const OBJECT: &[u8] = b"{\"a\":1}\n\xff\x00\n";
+
+    /// Write `bytes` into `dir` under the canonical text of their CID.
+    fn put(dir: &Path, bytes: &[u8]) -> Cid {
+        let cid = cid_of(bytes);
+        std::fs::write(dir.join(cid.to_string()), bytes).expect("object is writable");
+        cid
+    }
+
+    fn open_err(dir: &Path) -> DirectoryStoreError {
+        DirectoryContentSource::open(dir).expect_err("the store is refused")
+    }
+
+    /// A held CID is answered with its bytes exactly as stored; any other CID
+    /// is not available.
+    #[test]
+    fn a_held_object_is_served_as_stored_and_another_is_not_available() {
+        let dir = scratch_dir("held");
+        let cid = put(&dir, OBJECT);
+        let source = DirectoryContentSource::open(&dir).expect("the store opens");
+        assert_eq!(source.len(), 1);
+        assert!(!source.is_empty());
+        assert_eq!(source.cids().collect::<Vec<_>>(), [&cid]);
+        assert_eq!(source.fetch(&cid).expect("fetch"), Some(OBJECT.to_vec()));
+        assert_eq!(source.fetch(&cid_of(b"other")).expect("fetch"), None);
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// An empty directory is an empty store: every CID is not available.
+    #[test]
+    fn an_empty_directory_opens_and_holds_nothing() {
+        let dir = scratch_dir("empty");
+        let source = DirectoryContentSource::open(&dir).expect("the store opens");
+        assert!(source.is_empty());
+        assert_eq!(source.len(), 0);
+        assert_eq!(source.fetch(&cid_of(OBJECT)).expect("fetch"), None);
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A file named by the upper-cased text of its own CID is refused: it
+    /// decodes to the right bytes, but one CID has one file name.
+    #[test]
+    fn a_file_named_by_an_upper_cased_cid_is_refused_naming_it() {
+        let dir = scratch_dir("upper");
+        let path = dir.join(cid_of(OBJECT).to_string().to_uppercase());
+        std::fs::write(&path, OBJECT).expect("object is writable");
+        let err = open_err(&dir);
+        let DirectoryStoreError::FileName {
+            path: named,
+            source,
+        } = &err
+        else {
+            panic!("expected FileName, got {err:?}");
+        };
+        assert_eq!(named, &path.display().to_string());
+        assert_eq!(source, &CidParseError::Prefix { found: 'B' });
+        let cause = err.source().expect("the parse refusal is the source");
+        assert_eq!(cause.downcast_ref::<CidParseError>(), Some(source));
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A file named by its CID with the body upper-cased (the prefix kept)
+    /// is refused as non-canonical base32.
+    #[test]
+    fn a_file_named_by_a_non_canonical_cid_body_is_refused() {
+        let dir = scratch_dir("body");
+        let text = cid_of(OBJECT).to_string();
+        let path = dir.join(format!("b{}", text[1..].to_uppercase()));
+        std::fs::write(&path, OBJECT).expect("object is writable");
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::FileName { path: named, source: CidParseError::Base32 }
+                    if *named == path.display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A file whose name is not a CID at all is refused, naming it.
+    #[test]
+    fn a_file_not_named_by_a_cid_is_refused_naming_it() {
+        let dir = scratch_dir("readme");
+        put(&dir, OBJECT);
+        let path = dir.join("README");
+        std::fs::write(&path, "notes").expect("file is writable");
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::FileName { path: named, source: CidParseError::Prefix { found: 'R' } }
+                    if *named == path.display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A file whose bytes changed after it was named by their CID is refused,
+    /// naming it.
+    #[test]
+    fn a_file_whose_bytes_changed_is_refused_naming_it() {
+        let dir = scratch_dir("mismatch");
+        let cid = put(&dir, OBJECT);
+        let path = dir.join(cid.to_string());
+        std::fs::write(&path, b"{\"a\":2}").expect("object is writable");
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::HashMismatch { path: named }
+                    if *named == path.display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A subdirectory in the store is refused, naming it, even when it is
+    /// named by a CID.
+    #[test]
+    fn a_subdirectory_is_refused_naming_it() {
+        let dir = scratch_dir("subdir");
+        let path = dir.join(cid_of(OBJECT).to_string());
+        std::fs::create_dir(&path).expect("subdirectory is creatable");
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::NotAFile { path: named }
+                    if *named == path.display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// Entries whose names start with `.`, files or directories, are skipped.
+    #[test]
+    fn a_dot_entry_is_skipped() {
+        let dir = scratch_dir("dot");
+        let cid = put(&dir, OBJECT);
+        std::fs::write(dir.join(".gitkeep"), "").expect("file is writable");
+        std::fs::create_dir(dir.join(".hidden")).expect("subdirectory is creatable");
+        let source = DirectoryContentSource::open(&dir).expect("the store opens");
+        assert_eq!(source.cids().collect::<Vec<_>>(), [&cid]);
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// With more than one bad entry, the first in file-name order is named,
+    /// whatever order the file system lists them in.
+    #[test]
+    fn the_first_bad_entry_in_name_order_is_named() {
+        let dir = scratch_dir("order");
+        for name in ["README", "NOTES", "TODO"] {
+            std::fs::write(dir.join(name), "x").expect("file is writable");
+        }
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::FileName { path, .. }
+                    if *path == dir.join("NOTES").display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A directory that does not exist is unreadable, as `read_dir` reports
+    /// it, not an empty store: a caller that may have no store decides
+    /// whether to open one.
+    #[test]
+    fn a_missing_store_directory_is_unreadable() {
+        let dir = scratch_dir("missing");
+        let missing = dir.join("never-created");
+        let err = open_err(&missing);
+        let DirectoryStoreError::Unreadable { path, source } = &err else {
+            panic!("expected Unreadable, got {err:?}");
+        };
+        assert_eq!(path, &missing.display().to_string());
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        let cause = err.source().expect("the I/O error is the source");
+        assert_eq!(
+            cause
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
     }
 }
