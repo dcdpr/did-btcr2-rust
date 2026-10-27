@@ -1,0 +1,2 @@
+# CAS fixtures are hashed byte for byte: no end-of-line or text conversion
+fixtures/cas/** -text
