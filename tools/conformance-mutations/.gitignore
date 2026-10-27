@@ -1,0 +1,2 @@
+# bytecode a self-test run without -B leaves behind
+__pycache__/
