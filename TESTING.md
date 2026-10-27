@@ -53,7 +53,7 @@ ephemeral port. `conformance` is the GET binding's rows against the W3C suite;
 `post` is the POST binding's own rows — DID Resolution §12.1 makes POST a MAY
 and the pinned suite issues GET only, so they claim no `CONFORMANCE.md` row
 (the binding note there lists them; `guard` checks the list against the file).
-See §9 for the vendored W3C suite that `guard` and `schema` read. `fixtures`
+See §10 for the vendored W3C suite that `guard` and `schema` read. `fixtures`
 reads the committed `w3c/localConfig.cjs`, `FIXTURES.md`, the demo sidecar,
 the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
@@ -61,11 +61,11 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 844 lib + 35 conformance + 34 doctests |
-| `did-btcr2-client` | 147 + 1 e2e |
+| `did-btcr2` | 865 lib + 35 conformance + 36 doctests |
+| `did-btcr2-client` | 158 + 1 e2e |
 | `did-btcr2-cli` | 98 + 2 broken-pipe + 2 version-and-help |
-| `chain-capture` | 325 |
-| `did-btcr2-resolver-http` | 76 lib + 14 bin + 51 conformance + 10 fixtures + 13 guard + 19 post + 5 schema + 6 smoke + 5 doctests |
+| `chain-capture` | 352 + 2 gateway-credentials |
+| `did-btcr2-resolver-http` | 79 lib + 15 bin + 50 conformance + 10 fixtures + 14 guard + 2 panic + 19 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -73,8 +73,9 @@ No live-network test ships. There is no HTTP client anywhere in `src/` —
 `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing. Everything
 on-chain replays from a captured fixture. Content retrieval (genesis
 documents, CAS Announcements and updates) is tested in `did-btcr2-client`
-against an in-process content store keyed by CID; no test contacts a CAS
-gateway.
+against an in-process content store keyed by CID, and the vector harness
+answers the resolver's content rounds from the CAS objects committed under
+`fixtures/cas/` (§7); no test contacts a CAS gateway.
 
 ## 3. The operation-vector ledger
 
@@ -491,24 +492,27 @@ checked out.
 
 ## 6. Chain fixtures
 
-`fixtures/chain/` holds 142 captures: 140 vendor captures, one for each of the
-35 captured scenarios on each network (the 15 positive ones 02, 04, 07, 13–19,
-21–24, 26 and the 20 negative ones n05, n10–n28), plus the 2 minted scenarios.
+`fixtures/chain/` holds 170 captures: 168 vendor captures, one for each of the
+42 captured scenarios on each network (the 15 positive Singleton ones 02, 04,
+07, 13–19, 21–24, 26, the 7 CAS ones past genesis 06, 08, 09a/b, 10a/b, 20,
+and the 20 negative ones n05, n10–n28), plus the 2 minted scenarios.
 `ALL_CHAIN_FIXTURES` (`src/test_vectors.rs`) lists them, and the vendor part is
 exactly `chain-capture`'s `DRIVABLE_VECTORS`.
 
 | Network | endpoint | captures | tip | addrs | signals |
 |---|---|---|---|---|---|
-| regtest | http://localhost:3000 | 35 | 601 | 3–4 | 1–3 |
-| mutinynet | https://mutinynet.com/api | 35 | 3449794–3449804, per set | 3–4 | 1–3 |
-| signet | https://mempool.space/signet/api | 35 | 323394 | 3–4 | 1–3 |
-| testnet4 | https://mempool.space/testnet4/api | 35 | 153720 | 3–4 | 1–3 |
+| regtest | http://localhost:3000 | 42 | 601 | 3–4 | 1–3 |
+| mutinynet | https://mutinynet.com/api | 42 | 3449794–3449804, per set | 3–4 | 1–3 |
+| signet | https://mempool.space/signet/api | 42 | 323394 | 3–4 | 1–3 |
+| testnet4 | https://mempool.space/testnet4/api | 42 | 153720 | 3–4 | 1–3 |
 | minted/clean-rotating-beacons | https://mutinynet.com/api | 1 | 3443751 | 4 | 3 (3443744, 3443745, 3443746) |
 | minted/late-publishing-fork | http://localhost:3000 | 1 | 778 | 3 | 2 (771, 773) |
 
 `addrs` is the number of beacon addresses captured; `signals` is the number of
-OP_RETURN announcements found. The other scenarios need no capture: 01, 03 and
-n01–n04 resolve without a chain, and the CAS/SMT scenarios are not driven.
+OP_RETURN announcements found. The other scenarios need no capture: 01, 03, 05
+and n01–n04 resolve without a chain, and the SMT-beacon scenarios are not
+driven. A capture of a CAS set records only chain data; the content its
+resolve read stays in `fixtures/cas/` (§7).
 
 ### Captures pin to each set's `recordedTip`
 
@@ -590,7 +594,52 @@ The first is a compile-time input like the spec-form set. The second is the
 only fixture in the crate opened at runtime by path; it pins that a verification
 method with no `id` is rejected with `JsonMissingKey("id")`.
 
-## 7. The replay harness
+## 7. CAS fixtures
+
+`fixtures/cas/<network>/<cid>` holds the content the test-suite sets fetch by
+hash: CAS genesis documents, updates, CAS Announcements and the updates those
+announcements name. Each file holds the object's exact bytes, never
+re-serialized, with no extension, and its name is the CID of those bytes in
+its base32 text (`b…`, the `Cid` `Display` form). There are 14 objects per
+network, 56 in all; `.gitattributes` marks the tree `-text` so no checkout
+rewrites a hashed byte, and the package ships it.
+
+Both readers check every file when they load a store: the core's test reader
+(`read_cas_store`, `src/test_vectors.rs`) and the client's
+`DirectoryContentSource`, which chain-capture's capture gate resolves through.
+Each parses the file name as a CID and compares the SHA-256 of the bytes with
+the digest the name carries; a misnamed or corrupted object fails the load,
+naming the file (`a_misnamed_cas_object_fails_the_load` and
+`a_corrupted_cas_object_fails_the_load`, both on a temporary copy of the
+regtest store). A store that does not load panics with the command that
+re-creates it; it is never a skipped row.
+
+Three tests pin the store's contents:
+
+- `cas_fixture_tree_matches_the_list` (`src/test_vectors.rs`): the files on
+  disk equal `ALL_CAS_OBJECTS`, the one hand-written list of the 56 CIDs, so a
+  deleted object fails by name rather than as content the resolver could not
+  find.
+- `the_cas_store_holds_exactly_what_the_driven_rows_request`
+  (`src/resolver.rs`): driving every positive resolve row of each network,
+  every hash a content round requests is in the store, and every object in the
+  store is requested by some row.
+- `the_cas_store_holds_exactly_the_needed_objects` (chain-capture,
+  `src/cas.rs`): each network's store equals the set of objects chain-capture
+  derives from the vector files, nothing missing and nothing extra.
+
+The objects are captured, not written by hand: regtest's come out of the Polar
+export's blockstore (`cas-import`, no Docker needed), the other networks' from
+an IPFS gateway the operator names (`cas-fetch`). Before writing an object,
+both check it against its CID, the size bound of its role and its JCS form,
+and an announcement's entries against the updates its sets signal; a re-run
+over an unchanged store reports every object unchanged.
+`importing_the_committed_regtest_objects_recreates_the_store` (chain-capture)
+imports the committed regtest objects into a scratch store and compares the
+result with the committed one. To re-create a store, follow Part 0 of
+[crates/chain-capture/RUNBOOK.md](./crates/chain-capture/RUNBOOK.md).
+
+## 8. The replay harness
 
 Lives in `src/test_vectors.rs` and the test module of `src/resolver.rs`.
 
@@ -622,10 +671,13 @@ hint if the map lacks the block. Every committed capture carries the map; the
 n25–n27 scenarios' proofs carry `created` / `expires`.
 
 A step may also return `ResolverState::ContentRequests` — content by SHA-256
-hash: an update the sidecar lacks, or the genesis document of an `x1` DID.
-Every harness answers it with an empty map, as a driver with no content source
-does, and does not record it as a beacon round, so the round logs are
-unchanged.
+hash: an update or a CAS Announcement the sidecar lacks, or the genesis
+document of an `x1` DID. The vector drivers answer it from the vector's network
+store under `fixtures/cas/` (§7): the bytes of each requested hash the store
+holds and nothing for one it lacks, which the resolver then judges not
+available. A hash the round did not request is never answered. Drivers that
+replay no vector answer with nothing. A content round is not a beacon
+round, so the round logs do not record it.
 
 Tests worth grepping for:
 
@@ -638,9 +690,9 @@ Tests worth grepping for:
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
 | `*_returns_unsupported` (`src/resolver.rs`) | SMT beacons return `UNSUPPORTED_BEACON` |
 
-`src/resolver.rs` holds 213 `#[test]` functions; `src/test_vectors.rs` holds 178.
+`src/resolver.rs` holds 227 `#[test]` functions; `src/test_vectors.rs` holds 186.
 
-## 8. When `test-suite/` is absent
+## 9. When `test-suite/` is absent
 
 The operation-vector drivers **skip** rather than fail, via
 `discovered_vectors_or_skip` (`src/resolver.rs`). The minted-scenario tests still
@@ -657,7 +709,7 @@ or empty, the drivers skip as before.
 To check the submodule out, see the one-time setup in
 [README.md](./README.md): `git submodule init && git submodule update`.
 
-## 9. The W3C resolution suite (`w3c-resolution-suite/`)
+## 10. The W3C resolution suite (`w3c-resolution-suite/`)
 
 `w3c/did-resolution-test-suite` is vendored as a git submodule pinned at
 `41da570fefeb2c278adad378ce62ab51ea7e6f51`. It is excluded from the crates.io
@@ -698,10 +750,10 @@ does not read the submodule):
 
 **Absence behaviour.** When the submodule is absent or unpopulated the first
 two **fail**, naming `git submodule update --init w3c-resolution-suite`. This
-deliberately differs from §8: the operation-vector drivers skip because their
+deliberately differs from §9: the operation-vector drivers skip because their
 fixtures are upstream-owned and optional; the W3C rows are the binding's
 conformance claim, and a claim that silently skips is not a claim. It is the
-same stance §7 takes for in-repo fixtures — a missing input the suite depends on
+same stance §8 takes for in-repo fixtures — a missing input the suite depends on
 is a defect, reported by name.
 
 **Regeneration.** `BLESS=1 cargo test -p did-btcr2-resolver-http --test guard`
@@ -727,3 +779,18 @@ code is the gate. Expected: `26 passing, 2 pending`, nothing failing — the two
 `tests/10-bindings.js`, which skips itself on this binding's 406; the 410 and deactivation rows are
 not generated for a config with no `deactivated` entry.
 `crates/did-btcr2-resolver-http/DEPLOY.md` §9 has the same recipe and the runner variant.
+
+## 11. Mutation evidence (`tools/conformance-mutations/`)
+
+`tests/conformance.rs` checks that every citation of `CONFORMANCE.md` exists,
+runs and names the error a rejection raises; it cannot check that a cited test
+would notice its requirement being broken. The kit in
+[tools/conformance-mutations/](./tools/conformance-mutations/README.md) does:
+its catalogs (`spec-<group>.json`) hold, for every Covered and Partial row,
+source edits that break the requirement, and `mutate.py` applies each to a
+copy of the crate, runs the row's cited tests and records which went red and
+where. The matrix cites the tests those passes turned red. A pass writes its
+results outside the tree; nothing it produces is committed. It is not part of
+CI (a full pass takes tens of minutes): re-run it, as its README describes,
+when the citations or the code under them change. `test_mutate.py` is the
+kit's self-test.
