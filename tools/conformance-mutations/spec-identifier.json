@@ -1,0 +1,584 @@
+[
+ {
+  "row": "algorithms.md:encode-invalid-did-on-error",
+  "label": "a",
+  "desc": "`src/error.rs` `From<identifier::Error> for Btcr2Error`: `InvalidNetwork` maps to `INVALID_DID_DOCUMENT`",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "            other => Self::invalid_did(\"the DID is malformed\").with_source(other),",
+    "new": "            crate::identifier::Error::InvalidNetwork(n) => Self::invalid_did_document(n.to_string()),\n            other => Self::invalid_did(\"the DID is malformed\").with_source(other),"
+   }
+  ],
+  "tests": [
+   "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did"
+  ]
+ },
+ {
+  "row": "algorithms.md:encode-invalid-did-on-error",
+  "label": "b",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: an out-of-range custom network is refused with `MethodNotSupported` instead of `InvalidNetwork`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    check_custom_network(network)?;\n\n    let key_bytes;",
+    "new": "    if let Network::Custom(n) = network {\n        if !(12..=15).contains(&n) {\n            return Err(Error::MethodNotSupported(n.to_string()));\n        }\n    }\n\n    let key_bytes;"
+   }
+  ],
+  "tests": [
+   "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did"
+  ]
+ },
+ {
+  "row": "algorithms.md:key-or-hash-genesis-bytes-variant",
+  "label": "a",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: the External arm encodes `&hash[..31]`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        IdType::External(Sha256Hash(hash)) => &hash[..],",
+    "new": "        IdType::External(Sha256Hash(hash)) => &hash[..31],"
+   }
+  ],
+  "tests": [
+   "identifier::pinned_mutinynet_vector_tests::encode_reproduces_spec_string",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point"
+  ]
+ },
+ {
+  "row": "algorithms.md:key-or-hash-genesis-bytes-variant",
+  "label": "b",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: the Key arm encodes `&key_bytes[1..]` (no parity prefix)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            key_bytes = key.serialize();\n            &key_bytes[..]",
+    "new": "            key_bytes = key.serialize();\n            &key_bytes[1..]"
+   }
+  ],
+  "tests": [
+   "identifier::pinned_mutinynet_vector_tests::encode_reproduces_spec_string",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point"
+  ]
+ },
+ {
+  "row": "algorithms.md:version-number-must-be-1",
+  "label": "a",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: the version nibble drops the `- 1`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    let version_nibble = (u8::from(version) - 1) & 0x0F;",
+    "new": "    let version_nibble = u8::from(version) & 0x0F;"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_key_based"
+  ]
+ },
+ {
+  "row": "algorithms.md:reserved-network-values-not-encoded",
+  "label": "a",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: `check_custom_network(network)?` deleted",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    check_custom_network(network)?;\n\n    let key_bytes;",
+    "new": "\n    let key_bytes;"
+   }
+  ],
+  "tests": [
+   "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
+   "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network"
+  ]
+ },
+ {
+  "row": "algorithms.md:reserved-network-values-not-encoded",
+  "label": "b",
+  "desc": "`src/identifier.rs` `DidComponents::new`: `check_custom_network(network)?` deleted",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        check_custom_network(network)?;\n        Ok(Self {",
+    "new": "        Ok(Self {"
+   }
+  ],
+  "tests": [
+   "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
+   "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network"
+  ]
+ },
+ {
+  "row": "algorithms.md:encode-method-specific-id-lowercase",
+  "label": "a",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: the method-specific-id is upper-cased",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    Ok(format!(\"{DID_BTCR2_PREFIX}{bech32_part}\"))",
+    "new": "    Ok(format!(\"{DID_BTCR2_PREFIX}{}\", bech32_part.to_uppercase()))"
+   }
+  ],
+  "tests": [
+   "identifier::pinned_mutinynet_vector_tests::encode_reproduces_spec_string"
+  ]
+ },
+ {
+  "row": "algorithms.md:method-specific-id-bech32m-conformant",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: `Encoding::Bech32` accepted",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        Encoding::Bech32m => {}",
+    "new": "        Encoding::Bech32m | Encoding::Bech32 => {}"
+   },
+   {
+    "file": "src/identifier.rs",
+    "old": "        Encoding::Bech32 | Encoding::Invalid => return Err(Error::NotBech32m),",
+    "new": "        Encoding::Invalid => return Err(Error::NotBech32m),"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_from_str_rejects_malformed_bech32",
+   "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted",
+   "identifier::tests::non_zero_padding_bits_are_rejected",
+   "identifier::tests::final_group_of_five_bits_is_rejected"
+  ]
+ },
+ {
+  "row": "algorithms.md:method-specific-id-bech32m-conformant",
+  "label": "b",
+  "desc": "`vendor/bech32-rust/src/core.rs` `convert_bits`: the non-zero padding check never errors",
+  "edits": [
+   {
+    "file": "vendor/bech32-rust/src/core.rs",
+    "old": "    } else if bits >= from_bits || ((acc << (to_bits - bits)) & maxv) != 0 {",
+    "new": "    } else if bits >= from_bits {"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_from_str_rejects_malformed_bech32",
+   "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted",
+   "identifier::tests::non_zero_padding_bits_are_rejected",
+   "identifier::tests::final_group_of_five_bits_is_rejected"
+  ]
+ },
+ {
+  "row": "algorithms.md:method-specific-id-bech32m-conformant",
+  "label": "c",
+  "desc": "`vendor/bech32-rust/src/core.rs` `decode`: a checksum matching neither constant is taken as Bech32m",
+  "edits": [
+   {
+    "file": "vendor/bech32-rust/src/core.rs",
+    "old": "    } else {\n        return Err(Bech32Error::InvalidChecksum);\n    }\n\n    let res = DecodedResult {",
+    "new": "    } else {\n        encoding = Encoding::Bech32m;\n    }\n\n    let res = DecodedResult {"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_from_str_rejects_malformed_bech32",
+   "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted",
+   "identifier::tests::non_zero_padding_bits_are_rejected",
+   "identifier::tests::final_group_of_five_bits_is_rejected"
+  ]
+ },
+ {
+  "row": "algorithms.md:method-specific-id-bech32m-conformant",
+  "label": "d",
+  "desc": "`vendor/bech32-rust/src/core.rs` `convert_bits`: a leftover full 5-bit group never errors",
+  "edits": [
+   {
+    "file": "vendor/bech32-rust/src/core.rs",
+    "old": "    } else if bits >= from_bits || ((acc << (to_bits - bits)) & maxv) != 0 {",
+    "new": "    } else if ((acc << (to_bits - bits)) & maxv) != 0 {"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_from_str_rejects_malformed_bech32",
+   "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted",
+   "identifier::tests::non_zero_padding_bits_are_rejected",
+   "identifier::tests::final_group_of_five_bits_is_rejected"
+  ]
+ },
+ {
+  "row": "algorithms.md:decode-invalid-did-on-error",
+  "label": "a",
+  "desc": "`src/error.rs` `From<identifier::Error> for Btcr2Error`: `InvalidGenesisLength` maps to `INVALID_DID_DOCUMENT`",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "            other => Self::invalid_did(\"the DID is malformed\").with_source(other),",
+    "new": "            crate::identifier::Error::InvalidGenesisLength(a, b) => Self::invalid_did_document(format!(\"{a} {b}\")),\n            other => Self::invalid_did(\"the DID is malformed\").with_source(other),"
+   }
+  ],
+  "tests": [
+   "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+   "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary"
+  ]
+ },
+ {
+  "row": "algorithms.md:identifier-processed-per-resolution",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: method `btc1` also accepted",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        DidSyntax::Did { method, .. } if method != \"btcr2\" => {",
+    "new": "        DidSyntax::Did { method, .. } if method != \"btcr2\" && method != \"btc1\" => {"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_invalid_prefix",
+   "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+   "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported"
+  ]
+ },
+ {
+  "row": "algorithms.md:decode-method-specific-id-lowercase",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: the uppercase refusal removed",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    if bech32_part.bytes().any(|b| b.is_ascii_uppercase()) {",
+    "new": "    if false && bech32_part.bytes().any(|b| b.is_ascii_uppercase()) {"
+   }
+  ],
+  "tests": [
+   "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id"
+  ]
+ },
+ {
+  "row": "algorithms.md:btcr2-version-zero-version-number",
+  "label": "a",
+  "desc": "`src/identifier.rs` `version_from_u8`: every byte is `Ok(DidVersion::One)`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        _ => Err(Error::InvalidVersion(value)),",
+    "new": "        _ => Ok(DidVersion::One),"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::tests::test_id_type_rejects_invalid_version"
+  ]
+ },
+ {
+  "row": "algorithms.md:network-name-integer-representable",
+  "label": "a",
+  "desc": "`src/identifier.rs` `From<Network> for u8`: Mutinynet maps to 6",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            Network::Mutinynet => 5,\n            Network::Custom(n) => n,",
+    "new": "            Network::Mutinynet => 6,\n            Network::Custom(n) => n,"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_network_conversion"
+  ]
+ },
+ {
+  "row": "algorithms.md:network-value-handled-per-table",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: `network_from_nibble(n)?` becomes `.unwrap_or(Network::Mainnet)`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    let network = network_from_nibble(network_nibble)?;",
+    "new": "    let network = network_from_nibble(network_nibble).unwrap_or(Network::Mainnet);"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_network_conversion",
+   "identifier::tests::reserved_network_nibble_is_rejected_through_parse"
+  ]
+ },
+ {
+  "row": "algorithms.md:network-value-handled-per-table",
+  "label": "b",
+  "desc": "`src/identifier.rs` `network_from_nibble`: the reserved nibbles 6..=11 map to `Custom`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        12..=15 => Ok(Network::Custom(nibble)),",
+    "new": "        6..=15 => Ok(Network::Custom(nibble)),"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_network_conversion",
+   "identifier::tests::reserved_network_nibble_is_rejected_through_parse"
+  ]
+ },
+ {
+  "row": "algorithms.md:reserved-network-value-rejected-on-decode",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: `network_from_nibble(n)?` becomes `.unwrap_or(Network::Mainnet)`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    let network = network_from_nibble(network_nibble)?;",
+    "new": "    let network = network_from_nibble(network_nibble).unwrap_or(Network::Mainnet);"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_custom_network",
+   "identifier::tests::reserved_network_nibble_is_rejected_through_parse"
+  ]
+ },
+ {
+  "row": "algorithms.md:reserved-network-value-rejected-on-decode",
+  "label": "b",
+  "desc": "`src/identifier.rs` `network_from_nibble`: the reserved nibbles 6..=11 map to `Custom`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        12..=15 => Ok(Network::Custom(nibble)),",
+    "new": "        6..=15 => Ok(Network::Custom(nibble)),"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_custom_network",
+   "identifier::tests::reserved_network_nibble_is_rejected_through_parse"
+  ]
+ },
+ {
+  "row": "algorithms.md:hrp-k-or-x",
+  "label": "a",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: an unknown HRP takes the `x` length and decodes as `x`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        _ => return Err(Error::InvalidHrp(decoded.hrp.clone())),",
+    "new": "        _ => SHA256_HASH_LEN,"
+   },
+   {
+    "file": "src/identifier.rs",
+    "old": "        HRP_EXTERNAL => {\n            let payload: [u8; SHA256_HASH_LEN] = decoded.dp[1..].try_into()",
+    "new": "        _ => {\n            let payload: [u8; SHA256_HASH_LEN] = decoded.dp[1..].try_into()"
+   }
+  ],
+  "tests": [
+   "identifier::tests::hrp_other_than_k_or_x_is_rejected"
+  ]
+ },
+ {
+  "row": "algorithms.md:hrp-k-genesis-bytes-33-byte",
+  "label": "a",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: length check `!=` becomes `<`; the `k` arm slices the first 33 bytes (over-length accepted)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    if actual_len != expected_len {",
+    "new": "    if actual_len < expected_len {"
+   },
+   {
+    "file": "src/identifier.rs",
+    "old": "let payload: [u8; PUBLIC_KEY_SIZE] = decoded.dp[1..].try_into()",
+    "new": "let payload: [u8; PUBLIC_KEY_SIZE] = decoded.dp[1..1 + PUBLIC_KEY_SIZE].try_into()"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected",
+   "identifier::tests::did_with_non_curve_point_payload_is_rejected",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point"
+  ]
+ },
+ {
+  "row": "algorithms.md:hrp-k-genesis-bytes-33-byte",
+  "label": "b",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: the decoded key's parity byte is flipped",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;",
+    "new": "            let mut payload = payload;\n            payload[0] ^= 1;\n            let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected",
+   "identifier::tests::did_with_non_curve_point_payload_is_rejected",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point"
+  ]
+ },
+ {
+  "row": "algorithms.md:hrp-x-genesis-bytes",
+  "label": "a",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: length check `!=` becomes `<`; the `x` arm slices the first 32 bytes (over-length accepted)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    if actual_len != expected_len {",
+    "new": "    if actual_len < expected_len {"
+   },
+   {
+    "file": "src/identifier.rs",
+    "old": "let payload: [u8; SHA256_HASH_LEN] = decoded.dp[1..].try_into()",
+    "new": "let payload: [u8; SHA256_HASH_LEN] = decoded.dp[1..1 + SHA256_HASH_LEN].try_into()"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_external",
+   "identifier::tests::hrp_x_genesis_bytes_other_than_32_are_rejected",
+   "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis"
+  ]
+ },
+ {
+  "row": "algorithms.md:hrp-x-genesis-bytes",
+  "label": "b",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: one byte of the decoded hash is flipped",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            Ok(IdType::External(Sha256Hash(payload)))",
+    "new": "            let mut payload = payload;\n            payload[0] ^= 1;\n            Ok(IdType::External(Sha256Hash(payload)))"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_external",
+   "identifier::tests::hrp_x_genesis_bytes_other_than_32_are_rejected",
+   "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis"
+  ]
+ },
+ {
+  "row": "algorithms.md:decoding-inverts-encoding",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: `Encoding::Bech32` accepted",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        Encoding::Bech32m => {}",
+    "new": "        Encoding::Bech32m | Encoding::Bech32 => {}"
+   },
+   {
+    "file": "src/identifier.rs",
+    "old": "        Encoding::Bech32 | Encoding::Invalid => return Err(Error::NotBech32m),",
+    "new": "        Encoding::Invalid => return Err(Error::NotBech32m),"
+   }
+  ],
+  "tests": [
+   "identifier::decoding_round_trip_tests::decoding_inverts_encoding_for_every_spec_example",
+   "identifier::decoding_round_trip_tests::decoding_inverts_encoding_for_every_test_suite_did",
+   "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted"
+  ]
+ },
+ {
+  "row": "algorithms.md:decoding-inverts-encoding",
+  "label": "b",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: the version and network nibbles are swapped",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    let version = ((version_network_byte >> 4) & 0x0F) + 1; // High nibble + 1\n    let network_nibble = version_network_byte & 0x0F; // Low nibble",
+    "new": "    let version = (version_network_byte & 0x0F) + 1;\n    let network_nibble = (version_network_byte >> 4) & 0x0F;"
+   }
+  ],
+  "tests": [
+   "identifier::decoding_round_trip_tests::decoding_inverts_encoding_for_every_spec_example",
+   "identifier::decoding_round_trip_tests::decoding_inverts_encoding_for_every_test_suite_did",
+   "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted"
+  ]
+ },
+ {
+  "row": "create.md:secp256k1-pubkey-genesis-bytes",
+  "label": "a",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: the key prefix byte becomes `0x04`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            key_bytes = key.serialize();\n            &key_bytes[..]",
+    "new": "            key_bytes = {\n                let mut b = key.serialize();\n                b[0] = 0x04;\n                b\n            };\n            &key_bytes[..]"
+   }
+  ],
+  "tests": [
+   "document::tests::deterministically_generate",
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
+   "resolver::tests::op_vectors_create_derives_expected_did"
+  ]
+ },
+ {
+  "row": "create.md:secp256k1-pubkey-genesis-bytes",
+  "label": "b",
+  "desc": "`src/identifier.rs` `encode_did_identifier`: the key prefix parity is flipped (`^= 1`)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            key_bytes = key.serialize();\n            &key_bytes[..]",
+    "new": "            key_bytes = {\n                let mut b = key.serialize();\n                b[0] ^= 1;\n                b\n            };\n            &key_bytes[..]"
+   }
+  ],
+  "tests": [
+   "document::tests::deterministically_generate",
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
+   "resolver::tests::op_vectors_create_derives_expected_did"
+  ]
+ },
+ {
+  "row": "resolve.md:parse-did-with-decoding-algorithm",
+  "label": "a",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: the version and network nibbles are swapped",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    let version = ((version_network_byte >> 4) & 0x0F) + 1; // High nibble + 1\n    let network_nibble = version_network_byte & 0x0F; // Low nibble",
+    "new": "    let version = (version_network_byte & 0x0F) + 1;\n    let network_nibble = (version_network_byte >> 4) & 0x0F;"
+   }
+  ],
+  "tests": [
+   "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point"
+  ]
+ },
+ {
+  "row": "resolve.md:invalid-did-on-decode-error",
+  "label": "a",
+  "desc": "`src/error.rs` `From<identifier::Error> for Btcr2Error`: the catch-all maps to `INVALID_DID_DOCUMENT`",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "            other => Self::invalid_did(\"the DID is malformed\").with_source(other),",
+    "new": "            other => Self::invalid_did_document(\"the DID is malformed\").with_source(other),"
+   }
+  ],
+  "tests": [
+   "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+   "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+   "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did"
+  ]
+ },
+ {
+  "row": "create.md:genesis-document-hashed",
+  "label": "a",
+  "desc": "`src/document.rs` `InitialDocument::from_external_intermediate`: the genesis bytes are the first 32 bytes of the genesis document's canonical form, used without hashing",
+  "tests": [
+   "document::tests::test_from_external_intermediate"
+  ],
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        let hash = genesis_hash(&doc)?;\n\n        let id_type = IdType::External(hash);",
+    "new": "        genesis_hash(&doc)?;\n        let canonical = crate::jcs::canonicalize(doc.as_ref()).unwrap();\n        let unhashed: [u8; 32] = canonical.as_bytes()[..32].try_into().unwrap();\n        let hash = Sha256Hash::from(unhashed);\n\n        let id_type = IdType::External(hash);"
+   }
+  ]
+ },
+ {
+  "row": "create.md:genesis-document-hashed",
+  "label": "b",
+  "desc": "`src/document.rs` `InitialDocument::from_external_intermediate`: the genesis bytes hash an empty JSON object, not the genesis document supplied",
+  "tests": [
+   "document::tests::test_from_external_intermediate"
+  ],
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        let hash = genesis_hash(&doc)?;\n\n        let id_type = IdType::External(hash);",
+    "new": "        genesis_hash(&doc)?;\n        let hash = crate::jcs::hash(&json!({})).unwrap();\n\n        let id_type = IdType::External(hash);"
+   }
+  ]
+ }
+]
