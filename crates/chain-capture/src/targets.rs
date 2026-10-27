@@ -15,16 +15,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
-/// The sets this tool drives on-chain: thirty-five per network.
+/// The sets this tool drives on-chain: forty-two per network.
 ///
 /// Derived, not chosen. A set is drivable when it ships `signals.json` (it
-/// announces at least one Beacon Signal), no entry of that file aggregates its
-/// signal in a cohort, its genesis document declares no CAS or SMT beacon, and
-/// its update is not delivered through CAS: a positive x1 set whose sidecar
-/// carries no genesis document, or a positive set with an `update/` directory
-/// and no sidecar `updates`, has its data served from CAS, which this tool has
-/// no content source to fetch from. A set that expects an error is never
-/// CAS-delivered — its missing data is the point of the set.
+/// announces at least one Beacon Signal) and its genesis document declares no
+/// SMT beacon. A set whose data is served from CAS — a genesis document, an
+/// update or a CAS Announcement the sidecar does not carry, including a signal
+/// aggregated in a CAS cohort — is drivable too: the capture reads that content
+/// from the repository's CAS fixture store, `fixtures/cas/<network>/`, the same
+/// bytes the replay reads (see [`crate::capture::content_for_session`]).
 ///
 /// Sets that expect an error are captured too. Their capture gate proves that
 /// the recorded chain makes the resolve fail with the specification error the
@@ -54,6 +53,7 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "regtest/k1/qgpf5yjw",
     "regtest/k1/qgpgm6kn",
     "regtest/k1/qgph7nre",
+    "regtest/k1/qgphrh53",
     "regtest/k1/qgpl0zen",
     "regtest/k1/qgpmreat",
     "regtest/k1/qgpnkuln",
@@ -69,12 +69,18 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "regtest/k1/qgpz0cp4",
     "regtest/x1/q2z78yxz",
     "regtest/x1/qfaqdrxu",
+    "regtest/x1/qfgeftze",
+    "regtest/x1/qfmlfxut",
     "regtest/x1/qfuuz6h4",
     "regtest/x1/qg4zny9h",
+    "regtest/x1/qg5kgjm0",
     "regtest/x1/qg935lwg",
+    "regtest/x1/qgxluz9h",
     "regtest/x1/qt04c7dn",
+    "regtest/x1/qtg5vcwk",
     "regtest/x1/qtk24dpv",
     "regtest/x1/qtrhj3w0",
+    "regtest/x1/qtxu0aj9",
     "regtest/x1/qty0lp74",
     "mutinynet/k1/q5p08ynf",
     "mutinynet/k1/q5p0w6a9",
@@ -89,6 +95,7 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "mutinynet/k1/q5petkk0",
     "mutinynet/k1/q5pfvsce",
     "mutinynet/k1/q5pggxe7",
+    "mutinynet/k1/q5pj0t23",
     "mutinynet/k1/q5pkk6xt",
     "mutinynet/k1/q5pmrprx",
     "mutinynet/k1/q5ppjlgm",
@@ -105,8 +112,14 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "mutinynet/x1/q4d3qyze",
     "mutinynet/x1/q4nw2tdl",
     "mutinynet/x1/q4typvtp",
+    "mutinynet/x1/q4u560pr",
+    "mutinynet/x1/q52dx36q",
+    "mutinynet/x1/q5k5xn0z",
+    "mutinynet/x1/q5kssq8u",
+    "mutinynet/x1/q5mp6cxq",
     "mutinynet/x1/q5pzvvxz",
     "mutinynet/x1/q5rp7phe",
+    "mutinynet/x1/qhem7zpy",
     "mutinynet/x1/qhfjzym7",
     "mutinynet/x1/qhwufjvy",
     "mutinynet/x1/qk58te4e",
@@ -119,6 +132,7 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "signet/k1/qyp7s8n5",
     "signet/k1/qypc0v9c",
     "signet/k1/qypcaw4m",
+    "signet/k1/qypda5tj",
     "signet/k1/qypdef8c",
     "signet/k1/qypdscmf",
     "signet/k1/qype9x7f",
@@ -137,14 +151,20 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "signet/k1/qypxn45q",
     "signet/k1/qypxr0l9",
     "signet/k1/qypyl83s",
+    "signet/x1/q82utypv",
     "signet/x1/q84gyrkg",
     "signet/x1/q8y5x5f3",
+    "signet/x1/q93l6dxt",
     "signet/x1/q98uadmd",
     "signet/x1/q99qwj9u",
     "signet/x1/q9j6lwt5",
+    "signet/x1/q9nhcz2z",
     "signet/x1/q9rxnv97",
     "signet/x1/qx6ld2rx",
     "signet/x1/qxkut6n0",
+    "signet/x1/qxs3zu4m",
+    "signet/x1/qxtpqesc",
+    "signet/x1/qxunyl82",
     "signet/x1/qyzmtprn",
     "testnet4/k1/qsp2x348",
     "testnet4/k1/qsp3k0pq",
@@ -165,6 +185,7 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "testnet4/k1/qspqm6j2",
     "testnet4/k1/qspqn994",
     "testnet4/k1/qspqqxgv",
+    "testnet4/k1/qsprptnr",
     "testnet4/k1/qsps5avm",
     "testnet4/k1/qsptz2u9",
     "testnet4/k1/qspurjp5",
@@ -173,99 +194,87 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "testnet4/k1/qspz5wep",
     "testnet4/k1/qspzu0kw",
     "testnet4/x1/q359fq2n",
+    "testnet4/x1/q37ws22m",
+    "testnet4/x1/q3zsv63l",
+    "testnet4/x1/qjdupajy",
+    "testnet4/x1/qjg3rvgl",
     "testnet4/x1/qjmhfkyx",
     "testnet4/x1/qjszxrzd",
     "testnet4/x1/qjw0t0e4",
     "testnet4/x1/qnenf7q8",
     "testnet4/x1/qnwp673e",
+    "testnet4/x1/qny5xjfv",
+    "testnet4/x1/qs7clm0n",
     "testnet4/x1/qsryv830",
     "testnet4/x1/qsukh94m",
     "testnet4/x1/qsvpyve8",
 ];
 
-/// The fourteen cohort, CAS and SMT sets per network: they ship `signals.json`
-/// but aggregate a signal in a cohort or declare a CAS or SMT genesis beacon.
-/// This tool has no content source to fetch a CAS Announcement from, and the
-/// resolver cannot query an SMT beacon yet. Named so asking for one says why
-/// instead of reporting it as unknown. Same order as [`DRIVABLE_VECTORS`].
+/// The ten SMT sets per network: they ship `signals.json` but declare an SMT
+/// genesis beacon, which the resolver cannot query yet. Named so asking for
+/// one says why instead of reporting it as unknown. Same order as
+/// [`DRIVABLE_VECTORS`].
 pub const UNSUPPORTED_BEACON_VECTORS: &[&str] = &[
     "regtest/x1/q2tyuy6t",
     "regtest/x1/qf0zm452",
     "regtest/x1/qf9ruh87",
     "regtest/x1/qfgm2swr",
-    "regtest/x1/qfmlfxut",
     "regtest/x1/qfqxmcf0",
     "regtest/x1/qfwwah7z",
     "regtest/x1/qfzppzx5",
-    "regtest/x1/qg5kgjm0",
     "regtest/x1/qgncuznq",
-    "regtest/x1/qgxluz9h",
     "regtest/x1/qtcszm9j",
     "regtest/x1/qttq27ml",
-    "regtest/x1/qtxu0aj9",
     "mutinynet/x1/q4as9ul0",
-    "mutinynet/x1/q4u560pr",
     "mutinynet/x1/q4zfcvh0",
-    "mutinynet/x1/q52dx36q",
     "mutinynet/x1/q53st3h5",
     "mutinynet/x1/q5cegwvp",
-    "mutinynet/x1/q5kssq8u",
     "mutinynet/x1/q5x8n94l",
     "mutinynet/x1/qh2etls9",
-    "mutinynet/x1/qhem7zpy",
     "mutinynet/x1/qhwkcy3u",
     "mutinynet/x1/qhyt2nkm",
     "mutinynet/x1/qk66z56a",
     "mutinynet/x1/qklrxhg4",
     "signet/x1/q8sxjrau",
     "signet/x1/q8wpt5qu",
-    "signet/x1/q93l6dxt",
-    "signet/x1/q9nhcz2z",
     "signet/x1/q9pspvd9",
     "signet/x1/q9wkxze8",
     "signet/x1/qxqfmajn",
     "signet/x1/qxrwycar",
-    "signet/x1/qxs3zu4m",
     "signet/x1/qxsfdgg9",
-    "signet/x1/qxunyl82",
     "signet/x1/qxvg5h46",
     "signet/x1/qy0glluz",
     "signet/x1/qyuvshka",
     "testnet4/x1/q3kwecw9",
     "testnet4/x1/q3wj7wpq",
-    "testnet4/x1/q3zsv63l",
     "testnet4/x1/qj0ku5u9",
     "testnet4/x1/qj7t8rsc",
-    "testnet4/x1/qjg3rvgl",
     "testnet4/x1/qn7jezzt",
-    "testnet4/x1/qny5xjfv",
     "testnet4/x1/qs3ep4v7",
-    "testnet4/x1/qs7clm0n",
     "testnet4/x1/qsjx2r7d",
     "testnet4/x1/qsk6l540",
     "testnet4/x1/qsp4ahzq",
     "testnet4/x1/qsvhmpzp",
 ];
 
-/// Genesis beacon service types a set is not captured for: a CAS beacon,
-/// whose announcements this tool has no content source to fetch, and an SMT
-/// beacon, which the resolver cannot query yet.
+/// Genesis beacon service types a set is not captured for: an SMT beacon,
+/// which the resolver cannot query yet. Every member of an SMT cohort declares
+/// one, so this check refuses the SMT cohort sets too.
 ///
 /// Read at runtime by [`load_in`], so a set reached through an explicit suite
 /// root is refused the same way the allow-list refuses one by name; the test
 /// `drivable_set_matches_the_tree` uses the same list to re-derive the
 /// allow-lists from the tree.
-const UNSUPPORTED_BEACON_TYPES: &[&str] = &["CASBeacon", "SMTBeacon"];
+const UNSUPPORTED_BEACON_TYPES: &[&str] = &["SMTBeacon"];
 
 /// Target-layer failures. Every message names the vector it is about, including
 /// the network segment, so an operator reading a capture log knows which row
 /// failed without cross-referencing.
 #[derive(Debug, Error)]
 pub enum TargetError {
-    /// The vector declares a CAS or SMT beacon in its genesis document, or
-    /// its `signals.json` aggregates an entry in a cohort.
+    /// The vector declares an SMT beacon in its genesis document.
     #[error(
-        "{0}: declares a CAS or SMT beacon, or aggregates a signal in a cohort — chain-capture has no content source to fetch a CAS Announcement from, and the resolver cannot query an SMT beacon yet, so capturing its transactions would put bytes in the tree no test reads"
+        "{0}: declares an SMT beacon — the resolver cannot query an SMT beacon yet, so capturing its transactions would put bytes in the tree no test reads"
     )]
     UnsupportedBeacon(String),
 
@@ -833,11 +842,11 @@ fn load_from(root: &Path, id: &str) -> Result<VectorTarget, TargetError> {
 /// with.
 ///
 /// Refusals, in order: a malformed id; no `signals.json`; a `signals.json` that
-/// breaks its shape rules; a set that is out of scope because it aggregates its
-/// signals in a cohort or declares a CAS or SMT genesis beacon. The cohort
-/// refusal comes before the duplicate rule and before anything looks for an
-/// `update/` directory, so a cohort-only set — no `update/`, no `update` member
-/// on any entry — is reported as unsupported rather than malformed.
+/// breaks its shape rules; a set that is out of scope because its genesis
+/// document, in `other.json` or the sidecar, declares an SMT beacon. A set
+/// whose signals are aggregated in a CAS cohort is accepted: its CAS
+/// Announcement and the update it names are read from the CAS fixture store
+/// when the set is captured.
 ///
 /// A set may carry no sidecar (read as `{}`, as the core crate's replay reads
 /// it), a sidecar without `updates`, and an expected error rather than a
@@ -1006,8 +1015,10 @@ fn is_hex64(value: &str) -> bool {
 ///   signal not on chain, pointing at the chain instead of the file);
 /// - `update` is optional, but an entry without it must carry `cohort`, and
 ///   `duplicate` on an entry without `update` is malformed;
-/// - an entry carrying a cohort is refused as unsupported (an aggregated signal
-///   is a CAS or SMT beacon's), before the duplicate rule can fire;
+/// - an entry carrying a cohort is read like any other: its signal bytes are
+///   the cohort's CAS Announcement hash, and the gate compares them with the
+///   chain the same way (an SMT cohort's sets are refused by their genesis
+///   beacon, in [`load_in`]);
 /// - duplicates are keyed on `update`, never on `signalBytes`: an entry repeating
 ///   an earlier entry's `update` needs `duplicate: true`, the same
 ///   `signalBytes` and a strictly higher `blockHeight`, and `duplicate: true` on
@@ -1102,10 +1113,6 @@ fn parse_signals(vector: &str, path: &Path, raw: &Value) -> Result<CaptureSignal
              signal the set records was confirmed at or below the tip it was recorded against",
             entry.block_height
         )));
-    }
-
-    if entries.iter().any(|e| e.cohort.is_some()) {
-        return Err(TargetError::UnsupportedBeacon(vector.to_string()));
     }
 
     let mut first_announcement: BTreeMap<u64, usize> = BTreeMap::new();
@@ -1392,7 +1399,7 @@ mod tests {
         Drivable,
         /// In [`UNSUPPORTED_BEACON_VECTORS`].
         Unsupported,
-        /// In neither list: no Beacon Signal to capture, or delivered by CAS.
+        /// In neither list: no Beacon Signal to capture.
         Neither,
     }
 
@@ -1410,7 +1417,7 @@ mod tests {
         )
     }
 
-    /// True when a genesis document declares a CAS or SMT beacon service.
+    /// True when a genesis document declares an SMT beacon service.
     fn declares_unsupported_beacon(genesis: &Value) -> bool {
         genesis["service"].as_array().is_some_and(|services| {
             services.iter().any(|service| {
@@ -1425,60 +1432,27 @@ mod tests {
     /// `<root>/<network>/<k1|x1>/<id>`:
     ///
     /// - no `signals.json`: nothing announced on chain, so neither list;
-    /// - a `signals.json` entry carrying `cohort`, or a CAS/SMT beacon in the
-    ///   genesis document of `other.json` or of the resolve sidecar:
-    ///   unsupported;
-    /// - a set expecting no error whose data is served from CAS — an x1 set
-    ///   whose sidecar carries no genesis document, or a set with an `update/`
-    ///   directory and no non-empty sidecar `updates` — neither list;
-    /// - a set expecting an error is never CAS-delivered: what it withholds is
-    ///   the point of the set;
-    /// - everything else: drivable.
+    /// - an SMT beacon in the genesis document of `other.json` or of the
+    ///   resolve sidecar: unsupported;
+    /// - everything else, including a set whose data is served from CAS and a
+    ///   set aggregated in a CAS cohort: drivable.
     fn classify_set(set_dir: &Path) -> SetClass {
-        let Some(signals) = optional_json(&set_dir.join("signals.json")) else {
+        if optional_json(&set_dir.join("signals.json")).is_none() {
             return SetClass::Neither;
-        };
+        }
         let input = optional_json(&set_dir.join("resolve/input.json")).unwrap_or_else(|| {
             panic!(
                 "{}: a set with signals.json must ship resolve/input.json",
                 set_dir.display()
             )
         });
-        let output = optional_json(&set_dir.join("resolve/output.json")).unwrap_or_else(|| {
-            panic!(
-                "{}: a set with signals.json must ship resolve/output.json",
-                set_dir.display()
-            )
-        });
         let other = optional_json(&set_dir.join("other.json")).unwrap_or(Value::Null);
         let sidecar = &input["resolutionOptions"]["sidecar"];
 
-        let cohort = signals
-            .as_array()
-            .is_some_and(|entries| entries.iter().any(|entry| !entry["cohort"].is_null()));
-        if cohort
-            || declares_unsupported_beacon(&other["genesisDocument"])
+        if declares_unsupported_beacon(&other["genesisDocument"])
             || declares_unsupported_beacon(&sidecar["genesisDocument"])
         {
             return SetClass::Unsupported;
-        }
-
-        let positive = output["didResolutionMetadata"]["error"].is_null();
-        if positive {
-            let kind = set_dir
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .unwrap_or_else(|| panic!("{}: no kind segment", set_dir.display()));
-            if kind == "x1" && sidecar["genesisDocument"].is_null() {
-                return SetClass::Neither;
-            }
-            let sidecar_updates = sidecar["updates"]
-                .as_array()
-                .is_some_and(|updates| !updates.is_empty());
-            if set_dir.join("update").is_dir() && !sidecar_updates {
-                return SetClass::Neither;
-            }
         }
         SetClass::Drivable
     }
@@ -1574,7 +1548,8 @@ mod tests {
         );
         assert_eq!(
             classify_set(&root.join("regtest/k1/qcohort")),
-            SetClass::Unsupported
+            SetClass::Drivable,
+            "a signal aggregated in a CAS cohort is captured through the CAS store"
         );
 
         write_set(
@@ -1589,6 +1564,22 @@ mod tests {
         );
         assert_eq!(
             classify_set(&root.join("regtest/x1/qcasother")),
+            SetClass::Drivable,
+            "a CAS genesis beacon is captured through the CAS store"
+        );
+
+        write_set(
+            &root,
+            "regtest/x1/qsmtother",
+            Some(one()),
+            Some(serde_json::json!({ "updates": [{}] })),
+            positive_output(),
+            Some(serde_json::json!({
+                "genesisDocument": { "service": [{ "type": "SMTBeacon" }] }
+            })),
+        );
+        assert_eq!(
+            classify_set(&root.join("regtest/x1/qsmtother")),
             SetClass::Unsupported
         );
 
@@ -1615,8 +1606,8 @@ mod tests {
         );
         assert_eq!(
             classify_set(&root.join("regtest/x1/qcasgenesis")),
-            SetClass::Neither,
-            "a positive x1 set whose sidecar carries no genesis document is CAS-delivered"
+            SetClass::Drivable,
+            "a positive x1 set whose genesis document is served from CAS is captured"
         );
 
         rule_set(
@@ -1628,8 +1619,7 @@ mod tests {
         );
         assert_eq!(
             classify_set(&root.join("regtest/x1/qnegative")),
-            SetClass::Drivable,
-            "a set expecting an error is never CAS-delivered"
+            SetClass::Drivable
         );
 
         rule_set(
@@ -1643,8 +1633,8 @@ mod tests {
             .expect("the update directory is creatable");
         assert_eq!(
             classify_set(&root.join("regtest/k1/qcasupdate")),
-            SetClass::Neither,
-            "a positive set with update/ and no sidecar updates is CAS-delivered"
+            SetClass::Drivable,
+            "a positive set whose update is served from CAS is captured"
         );
 
         rule_set(
@@ -1689,8 +1679,8 @@ mod tests {
     #[test]
     fn drivable_vectors_are_sorted_unique_and_disjoint_from_unsupported() {
         for (name, list, per_network) in [
-            ("DRIVABLE_VECTORS", DRIVABLE_VECTORS, 35),
-            ("UNSUPPORTED_BEACON_VECTORS", UNSUPPORTED_BEACON_VECTORS, 14),
+            ("DRIVABLE_VECTORS", DRIVABLE_VECTORS, 42),
+            ("UNSUPPORTED_BEACON_VECTORS", UNSUPPORTED_BEACON_VECTORS, 10),
         ] {
             for pair in list.windows(2) {
                 assert!(
@@ -1813,16 +1803,44 @@ mod tests {
     }
 
     #[test]
-    fn load_refuses_a_real_unsupported_set_and_a_real_set_without_signals() {
+    fn load_reads_a_real_cas_cohort_set() {
         if !test_suite_present() {
             return;
         }
+        // test-suite/regtest/x1/qg5kgjm0: a CAS Beacon cohort member whose
+        // update and announcement are both served from CAS.
+        let id = "regtest/x1/qg5kgjm0";
+        let target = load(id).expect("a CAS cohort set is a capture target");
+        assert_eq!(target.expected_version_id(), 2);
+        assert!(!target.signals.entries.is_empty());
+        for entry in &target.signals.entries {
+            assert_eq!(
+                entry.cohort.as_deref(),
+                Some("cas-09"),
+                "{id}: every entry is read with its cohort"
+            );
+            assert_eq!(entry.update, Some(1));
+        }
+    }
+
+    #[test]
+    fn load_refuses_a_real_smt_set_and_a_real_set_without_signals() {
+        if !test_suite_present() {
+            return;
+        }
+        let smt = UNSUPPORTED_BEACON_VECTORS
+            .iter()
+            .find(|id| id.starts_with("regtest/"))
+            .expect("regtest has SMT sets");
+        let error = load(smt).expect_err("an SMT set is refused");
         assert!(
-            matches!(
-                load("regtest/x1/qg5kgjm0"),
-                Err(TargetError::UnsupportedBeacon(ref id)) if id == "regtest/x1/qg5kgjm0"
-            ),
-            "a CAS set is refused with its reason"
+            matches!(error, TargetError::UnsupportedBeacon(ref id) if id == smt),
+            "an SMT set is refused with its reason: {error}"
+        );
+        assert!(
+            load_in(&test_suite_root(), smt)
+                .is_err_and(|e| matches!(e, TargetError::UnsupportedBeacon(ref id) if id == smt)),
+            "{smt}: the loader's own genesis check refuses it too, not only the allow-list"
         );
         assert!(
             matches!(
@@ -1880,7 +1898,7 @@ mod tests {
     }
 
     #[test]
-    fn load_refuses_a_cas_or_smt_beacon_vector_with_the_reason() {
+    fn load_refuses_an_smt_beacon_vector_with_the_reason() {
         let id = UNSUPPORTED_BEACON_VECTORS[0];
         let error = load(id).expect_err("a foreclosed vector must not load");
         let message = error.to_string();
@@ -1893,8 +1911,8 @@ mod tests {
             "the message names the vector: {message}"
         );
         assert!(
-            message.contains("CAS or SMT beacon"),
-            "the message names the blocker, not a missing file: {message}"
+            message.contains("declares an SMT beacon") && !message.contains("CAS"),
+            "the message names the blocker, SMT only, not a missing file: {message}"
         );
     }
 
@@ -2018,7 +2036,7 @@ mod tests {
         for network in SUITE_NETWORK_DIRS {
             let targets =
                 load_all(network).unwrap_or_else(|e| panic!("every {network} target loads: {e}"));
-            assert_eq!(targets.len(), 35, "{network}");
+            assert_eq!(targets.len(), 42, "{network}");
             assert!(targets.iter().all(|t| t.network_dir == network));
             assert!(
                 targets
@@ -2699,7 +2717,7 @@ mod tests {
             "the refusal names both entries and the transaction: {detail}"
         );
 
-        // Refused as malformed before a cohort is refused as unsupported.
+        // Two cohort entries sharing a transaction are malformed like any other.
         let detail = malformed_detail(parse(serde_json::json!([
             cohort_entry(0xc1),
             cohort_entry(0xc1)
@@ -2782,93 +2800,86 @@ mod tests {
         );
     }
 
+    /// A genesis document declaring a Singleton beacon and one of `kind`.
+    fn genesis_with_beacon(kind: &str) -> Value {
+        serde_json::json!({
+            "id": REGTEST_DID,
+            "service": [
+                { "id": "#a", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:x" },
+                { "id": "#b", "type": kind, "serviceEndpoint": "bitcoin:y" },
+            ],
+        })
+    }
+
     #[test]
-    fn load_in_refuses_a_cohort_entry_as_unsupported() {
-        let root = scratch_suite("cohort");
-        let id = "mutinynet/x1/q5kssq8u";
+    fn load_in_accepts_a_cas_genesis_beacon_and_a_cohort_entry() {
+        let root = scratch_suite("cas-cohort");
         let mut member = entry(Some(1), 0xa1, 300, 0x11, 310);
         member["cohort"] = serde_json::json!({ "id": "cas-09", "members": ["a", "b"] });
+
+        // Once in other.json with a positive outcome, once in the sidecar with
+        // an expected error.
+        let in_other = "regtest/x1/qcasother";
         write_set(
             &root,
-            id,
+            in_other,
+            Some(serde_json::json!([member.clone()])),
+            None,
+            positive_output(),
+            Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("CASBeacon") })),
+        );
+        let in_sidecar = "regtest/x1/qcasside";
+        write_set(
+            &root,
+            in_sidecar,
+            Some(serde_json::json!([member])),
+            Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("CASBeacon") })),
+            error_output("INVALID_DID_UPDATE"),
+            None,
+        );
+
+        for id in [in_other, in_sidecar] {
+            let target =
+                load_in(&root, id).unwrap_or_else(|e| panic!("{id}: a CAS cohort set loads: {e}"));
+            let [entry] = target.signals.entries.as_slice() else {
+                panic!("{id}: one entry, got {:?}", target.signals.entries);
+            };
+            assert_eq!(entry.cohort.as_deref(), Some("cas-09"), "{id}");
+            assert_eq!(entry.update, Some(1), "{id}");
+        }
+        std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
+    }
+
+    #[test]
+    fn load_in_refuses_an_smt_genesis_beacon() {
+        let root = scratch_suite("smt-beacon");
+        let mut member = entry(Some(1), 0xa1, 300, 0x11, 310);
+        member["cohort"] = serde_json::json!({ "id": "smt-11", "members": ["a", "b"] });
+        // Once in other.json, once in the sidecar; with and without a cohort.
+        let in_other = "regtest/x1/qsmtother";
+        write_set(
+            &root,
+            in_other,
             Some(serde_json::json!([member])),
             None,
             positive_output(),
-            None,
+            Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("SMTBeacon") })),
         );
-
-        let error = load_in(&root, id).expect_err("a cohort set is out of scope");
-        assert!(
-            matches!(error, TargetError::UnsupportedBeacon(ref v) if v == id),
-            "got: {error}"
-        );
-        std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
-    }
-
-    #[test]
-    fn load_in_refuses_the_cohort_only_shape_as_unsupported() {
-        // The regenerated corpus's cohort-only sets: no update/ directory, and
-        // every signals.json entry carries `cohort` but no `update`. Out of
-        // scope, never malformed.
-        let root = scratch_suite("cohort-only");
-        let id = "regtest/x1/qh2etls9";
+        let in_sidecar = "regtest/x1/qsmtside";
         write_set(
             &root,
-            id,
-            Some(serde_json::json!([cohort_entry(0xa1)])),
-            Some(serde_json::json!({})),
-            positive_output(),
-            Some(serde_json::json!({ "scenarioId": "cohort-member-b" })),
+            in_sidecar,
+            Some(serde_json::json!([entry(Some(1), 0xa1, 300, 0x11, 310)])),
+            Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("SMTBeacon") })),
+            error_output("INVALID_DID_UPDATE"),
+            None,
         );
-        assert!(!root.join(id).join("update").exists());
-
-        let error = load_in(&root, id).expect_err("a cohort-only set is out of scope");
-        assert!(
-            matches!(error, TargetError::UnsupportedBeacon(ref v) if v == id),
-            "the cohort-only shape is unsupported, not malformed; got: {error}"
-        );
-        std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
-    }
-
-    #[test]
-    fn load_in_refuses_a_cas_or_smt_genesis_beacon() {
-        let root = scratch_suite("genesis-beacon");
-        let genesis = |kind: &str| {
-            serde_json::json!({
-                "id": REGTEST_DID,
-                "service": [
-                    { "id": "#a", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:x" },
-                    { "id": "#b", "type": kind, "serviceEndpoint": "bitcoin:y" },
-                ],
-            })
-        };
-        for (n, kind) in ["SMTBeacon", "CASBeacon"].into_iter().enumerate() {
-            // Once in other.json, once in the sidecar.
-            let in_other = format!("regtest/x1/qother{n}");
-            write_set(
-                &root,
-                &in_other,
-                Some(serde_json::json!([entry(Some(1), 0xa1, 300, 0x11, 310)])),
-                None,
-                positive_output(),
-                Some(serde_json::json!({ "genesisDocument": genesis(kind) })),
+        for id in [in_other, in_sidecar] {
+            let error = load_in(&root, id).expect_err("an SMT genesis is out of scope");
+            assert!(
+                matches!(error, TargetError::UnsupportedBeacon(ref v) if v == id),
+                "{id}: got {error}"
             );
-            let in_sidecar = format!("regtest/x1/qsidecar{n}");
-            write_set(
-                &root,
-                &in_sidecar,
-                Some(serde_json::json!([entry(Some(1), 0xa1, 300, 0x11, 310)])),
-                Some(serde_json::json!({ "genesisDocument": genesis(kind) })),
-                error_output("INVALID_DID_UPDATE"),
-                None,
-            );
-            for id in [&in_other, &in_sidecar] {
-                let error = load_in(&root, id).expect_err("a CAS or SMT genesis is out of scope");
-                assert!(
-                    matches!(error, TargetError::UnsupportedBeacon(ref v) if v == id),
-                    "{id} ({kind}): got {error}"
-                );
-            }
         }
         std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
     }
@@ -3126,10 +3137,8 @@ mod tests {
         let samples: Vec<(TargetError, &str)> = vec![
             (
                 TargetError::UnsupportedBeacon(vector()),
-                "regtest/k1/x: declares a CAS or SMT beacon, or aggregates a signal in a cohort \
-                 — chain-capture has no content source to fetch a CAS Announcement from, and the \
-                 resolver cannot query an SMT beacon yet, so capturing its transactions would put \
-                 bytes in the tree no test reads",
+                "regtest/k1/x: declares an SMT beacon — the resolver cannot query an SMT beacon \
+                 yet, so capturing its transactions would put bytes in the tree no test reads",
             ),
             (
                 TargetError::NotDrivable {

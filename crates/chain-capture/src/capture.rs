@@ -15,7 +15,10 @@ use chrono::Utc;
 use did_btcr2::document::{ResolutionOptions, ResolutionResult, SidecarData};
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::Network;
-use did_btcr2_client::{BtcTransport, Client, TransportError, UreqTransport};
+use did_btcr2_client::{
+    BtcTransport, Client, DirectoryContentSource, DirectoryStoreError, TransportError,
+    UreqTransport,
+};
 use error_iter::ErrorIter as _;
 use onlyerror::Error;
 use serde_json::Value;
@@ -24,6 +27,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::cas;
 use crate::fixture::{self, ChainFixture};
 use crate::pace::{Clock, PacePolicy, PaceState, PacedTransport, SystemClock};
 use crate::record::{self, Recording, RecordingTransport};
@@ -138,6 +142,25 @@ pub enum CaptureError {
         network_dir: String,
         /// The drivable ids, comma-separated.
         drivable: String,
+    },
+
+    /// The CAS objects the session's sets need could not be derived from the
+    /// suite tree, so whether the session needs the CAS fixture store is
+    /// unknown.
+    #[error("cannot derive the CAS objects the captured sets need")]
+    NeededObjects(#[source] cas::CasError),
+
+    /// A set of the session needs content from CAS, and the network's CAS
+    /// fixture store could not be opened.
+    #[error(
+        "cannot open the CAS fixture store at {dir}; capture its objects first (RUNBOOK Part 0)"
+    )]
+    ContentStore {
+        /// The store directory, `<cas root>/<network>`.
+        dir: String,
+        /// The store's own refusal.
+        #[source]
+        source: DirectoryStoreError,
     },
 
     /// At least one target in the session failed.
@@ -376,11 +399,18 @@ fn live_tip<T: BtcTransport>(
 /// The transport and the clock are parameters so a whole session — pacing,
 /// rate-limit retries, the tip check and the write — runs against a scripted
 /// indexer in tests exactly as it runs against a hosted one.
+///
+/// `content` is the CAS fixture store the resolve reads content from
+/// ([`content_for_session`]); `None` leaves the client without a content
+/// source, which answers every content request not available. Content comes
+/// from the store and is never recorded: the recorder wraps only the Esplora
+/// transport, so a fixture holds Esplora answers alone.
 pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
     target: &VectorTarget,
     base_url: &str,
     transport: T,
     clock: C,
+    content: Option<&DirectoryContentSource>,
     out_root: &Path,
 ) -> Result<CaptureOutcome, CaptureError> {
     // The vector's directory and its DID must name the same chain before a single
@@ -426,12 +456,14 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
         });
     }
 
-    let client = Client::new(
-        base_url.to_string(),
-        RecordingTransport::sharing(paced(), Rc::clone(&recording)),
-    );
+    let recorder = RecordingTransport::sharing(paced(), Rc::clone(&recording));
     let options = resolution_options_for(&target.sidecar, recorded_tip)?;
-    let resolved = client.resolve(&target.did, options);
+    let resolved = match content {
+        Some(store) => Client::new(base_url.to_string(), recorder)
+            .with_content_source(store.clone())
+            .resolve(&target.did, options),
+        None => Client::new(base_url.to_string(), recorder).resolve(&target.did, options),
+    };
 
     // The expected-output check. This is where a real chain is contacted on every
     // run, which is why no live-network test ships: a capture is accepted only
@@ -619,6 +651,48 @@ fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
+/// The CAS fixture store a session's sets read their content from, or `None`
+/// when none of them needs any.
+///
+/// The capture gate resolves each set, so a set whose genesis document, update
+/// or CAS Announcement is served from CAS needs that content. It is read from
+/// the repository's CAS fixture store, `<cas_root>/<network_dir>/`, through the
+/// client's content source: the same bytes the replay in the core crate's tests
+/// reads. No gateway is involved, and no content enters a chain fixture.
+///
+/// Which objects a set needs is derived from the suite tree
+/// ([`cas::needed_objects`]). The store is opened only when one of `targets`
+/// is among their users, so a `--test-suite-root` or `--out` capture of a set
+/// with no CAS content runs on a network that has no `fixtures/cas/<network>/`.
+/// [`DirectoryContentSource::open`] itself stays strict: a set that does need
+/// content fails here, as [`CaptureError::ContentStore`], when the store cannot
+/// be opened, before any request goes out.
+pub fn content_for_session(
+    suite_root: &Path,
+    cas_root: &Path,
+    network_dir: &str,
+    targets: &[VectorTarget],
+) -> Result<Option<DirectoryContentSource>, CaptureError> {
+    let needed =
+        cas::needed_objects(suite_root, network_dir).map_err(CaptureError::NeededObjects)?;
+    let used = needed.values().any(|object| {
+        object
+            .users
+            .iter()
+            .any(|user| targets.iter().any(|target| target.id == *user))
+    });
+    if !used {
+        return Ok(None);
+    }
+    let dir = cas_root.join(network_dir);
+    DirectoryContentSource::open(&dir)
+        .map(Some)
+        .map_err(|source| CaptureError::ContentStore {
+            dir: dir.display().to_string(),
+            source,
+        })
+}
+
 /// Run a capture session: every drivable vector on `network_dir`, or the single
 /// one named by `vector`.
 ///
@@ -629,6 +703,10 @@ fn pretty(value: &Value) -> String {
 /// than from the allow-listed test-suite tree, and it must carry
 /// `signals.json`. `out` redirects every fixture of the session; without it they
 /// land in the repository's own fixture tree.
+///
+/// Content served from CAS is read from the repository's CAS fixture store,
+/// opened once for the session and only when one of its sets needs it
+/// ([`content_for_session`]).
 pub fn run(
     network_dir: &str,
     esplora_url: Option<String>,
@@ -662,6 +740,14 @@ pub fn run(
         });
     }
 
+    // The endpoint was resolved without a request, so none has gone out yet.
+    let content = content_for_session(
+        &suite_root.unwrap_or_else(targets::test_suite_root),
+        &cas::cas_root(),
+        network_dir,
+        &selected,
+    )?;
+
     let out_root = out.unwrap_or_else(fixture::fixture_root);
     let rows: Vec<(String, Result<CaptureOutcome, CaptureError>)> = selected
         .iter()
@@ -673,6 +759,7 @@ pub fn run(
                     &base_url,
                     UreqTransport::new(),
                     SystemClock,
+                    content.as_ref(),
                     &out_root,
                 ),
             )
@@ -1017,6 +1104,113 @@ mod tests {
         );
     }
 
+    /// A session whose sets need no CAS content opens no store, so it runs on
+    /// a network whose CAS root has no `<network>/` directory, and the CAS
+    /// root is left as it was.
+    #[test]
+    fn a_set_needing_no_content_captures_without_a_cas_store() {
+        if !targets::test_suite_present() {
+            return;
+        }
+        let suite = targets::test_suite_root();
+        // test-suite/regtest/k1/qgp040ju: its update travels in the sidecar.
+        let id = "regtest/k1/qgp040ju";
+        let needed = cas::needed_objects(&suite, "regtest").expect("the regtest needs derive");
+        assert!(
+            needed
+                .values()
+                .all(|object| !object.users.iter().any(|user| user == id)),
+            "{id} needs no CAS object"
+        );
+        let target = targets::load(id).expect("a drivable set loads");
+        let cas_root = scratch_root("no-content-cas");
+
+        let content = content_for_session(&suite, &cas_root, "regtest", &[target])
+            .expect("a session needing no content needs no store");
+        assert!(content.is_none(), "no store is opened");
+        assert_eq!(
+            std::fs::read_dir(&cas_root)
+                .expect("the scratch CAS root is readable")
+                .count(),
+            0,
+            "nothing is created under the CAS root"
+        );
+        std::fs::remove_dir_all(&cas_root).expect("the scratch CAS root is removable");
+    }
+
+    /// A set that needs CAS content fails when its network's store cannot be
+    /// opened. The check needs no transport, and `run` makes it before the
+    /// first capture, so no request goes out. With the committed store, the
+    /// store opened serves every object the set needs.
+    #[test]
+    fn a_cas_set_without_its_store_is_refused_before_any_request() {
+        use did_btcr2_client::ContentSource as _;
+        if !targets::test_suite_present() {
+            return;
+        }
+        let suite = targets::test_suite_root();
+        // test-suite/regtest/x1/qg5kgjm0: a CAS cohort member whose update and
+        // CAS Announcement are served from CAS.
+        let id = "regtest/x1/qg5kgjm0";
+        let target = targets::load(id).expect("a CAS cohort set loads");
+        let cas_root = scratch_root("missing-cas");
+
+        let error =
+            content_for_session(&suite, &cas_root, "regtest", std::slice::from_ref(&target))
+                .expect_err("a CAS set without its store is refused");
+        let CaptureError::ContentStore { dir, source } = &error else {
+            panic!("expected CaptureError::ContentStore, got {error:?}");
+        };
+        assert_eq!(*dir, cas_root.join("regtest").display().to_string());
+        assert!(
+            matches!(source, DirectoryStoreError::Unreadable { .. }),
+            "{source:?}"
+        );
+        assert!(
+            !cas_root.join("regtest").exists(),
+            "the refusal creates no store"
+        );
+        std::fs::remove_dir_all(&cas_root).expect("the scratch CAS root is removable");
+
+        let store = content_for_session(&suite, &cas::cas_root(), "regtest", &[target])
+            .expect("the committed store opens")
+            .expect("a CAS set needs the store");
+        let needed = cas::needed_objects(&suite, "regtest").expect("the regtest needs derive");
+        let wanted: Vec<&cas::NeededObject> = needed
+            .values()
+            .filter(|object| object.users.iter().any(|user| user == id))
+            .collect();
+        assert!(!wanted.is_empty(), "{id} needs CAS objects");
+        for object in wanted {
+            assert!(
+                store
+                    .fetch(&object.cid)
+                    .expect("an open store never fails")
+                    .is_some(),
+                "{id}: the store holds {} ({})",
+                object.cid,
+                object.role
+            );
+        }
+    }
+
+    /// A network the needed-object derivation refuses is reported as that,
+    /// with the derivation's refusal as the source.
+    #[test]
+    fn content_for_session_reports_a_needed_set_it_cannot_derive() {
+        let root = scratch_root("needed-refused");
+        let error = content_for_session(&root, &root, "bogus", &[])
+            .expect_err("`bogus` is no suite network");
+        assert!(
+            matches!(
+                error,
+                CaptureError::NeededObjects(cas::CasError::UnknownNetwork(ref n)) if n == "bogus"
+            ),
+            "{error:?}"
+        );
+        std::fs::remove_dir_all(&root).expect("the scratch root is removable");
+    }
+
     #[test]
     fn a_genesis_document_sidecar_sets_the_wire_field_and_not_the_legacy_one() {
         if !targets::test_suite_present() {
@@ -1313,11 +1507,17 @@ mod tests {
                 CaptureError::NoTip { .. } => "NoTip",
                 CaptureError::TipBelowRecorded { .. } => "TipBelowRecorded",
                 CaptureError::NoTargets { .. } => "NoTargets",
+                CaptureError::NeededObjects(_) => "NeededObjects",
+                CaptureError::ContentStore { .. } => "ContentStore",
                 CaptureError::SessionIncomplete { .. } => "SessionIncomplete",
             }
         }
 
         let vector = || "regtest/k1/x".to_string();
+        let store_root = scratch_root("render-store");
+        let store_refusal = DirectoryContentSource::open(&store_root.join("regtest"))
+            .expect_err("a directory that does not exist is no store");
+        std::fs::remove_dir_all(&store_root).expect("the scratch root is removable");
         let samples: Vec<(CaptureError, &str)> = vec![
             (
                 CaptureError::Target(TargetError::UnknownNetwork("bogus".to_string())),
@@ -1408,6 +1608,18 @@ mod tests {
                  regtest/k1/x",
             ),
             (
+                CaptureError::NeededObjects(cas::CasError::UnknownNetwork("bogus".to_string())),
+                "cannot derive the CAS objects the captured sets need",
+            ),
+            (
+                CaptureError::ContentStore {
+                    dir: "/tmp/cas/regtest".to_string(),
+                    source: store_refusal,
+                },
+                "cannot open the CAS fixture store at /tmp/cas/regtest; capture its objects \
+                 first (RUNBOOK Part 0)",
+            ),
+            (
                 CaptureError::SessionIncomplete {
                     failed: 1,
                     total: 2,
@@ -1419,7 +1631,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 12, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 14, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
         }
@@ -2643,11 +2855,19 @@ mod tests {
             }
 
             fn capture(&self) -> Result<CaptureOutcome, CaptureError> {
+                self.capture_with(None)
+            }
+
+            fn capture_with(
+                &self,
+                content: Option<&DirectoryContentSource>,
+            ) -> Result<CaptureOutcome, CaptureError> {
                 capture_one_with(
                     &self.target(),
                     BASE,
                     self.indexer.clone(),
                     self.clock.clone(),
+                    content,
                     &self.out_root,
                 )
             }
@@ -2683,6 +2903,45 @@ mod tests {
             /// Resolve the set again from nothing but the written fixture: a
             /// strict indexer serving only its bodies, at its pinned tip.
             fn replay(&self) -> ResolutionResult {
+                self.replay_from(self.replay_indexer(), &self.sidecar)
+                    .expect("the fixture replays offline")
+            }
+
+            /// [`Self::replay`] with `sidecar`, reading content from `store`.
+            fn replay_through(
+                &self,
+                store: &DirectoryContentSource,
+                sidecar: &Value,
+            ) -> ResolutionResult {
+                let tip = self.pinned_tip();
+                Client::new(BASE.to_string(), self.replay_indexer())
+                    .with_content_source(store.clone())
+                    .resolve(
+                        &self.did,
+                        resolution_options_for(sidecar, tip).expect("the sidecar is valid"),
+                    )
+                    .expect("the fixture and the store replay offline")
+            }
+
+            fn pinned_tip(&self) -> u32 {
+                u32::try_from(self.written()["tip_height"].as_u64().expect("a pinned tip"))
+                    .expect("a block height")
+            }
+
+            fn replay_from(
+                &self,
+                replay: FakeIndexer,
+                sidecar: &Value,
+            ) -> Result<ResolutionResult, did_btcr2_client::Error> {
+                let tip = self.pinned_tip();
+                Client::new(BASE.to_string(), replay).resolve(
+                    &self.did,
+                    resolution_options_for(sidecar, tip).expect("the sidecar is valid"),
+                )
+            }
+
+            /// A strict indexer serving only the written fixture's bodies.
+            fn replay_indexer(&self) -> FakeIndexer {
                 let fixture = self.written();
                 let clock = FakeClock::new();
                 let replay = FakeIndexer::new(&clock, true);
@@ -2695,14 +2954,7 @@ mod tests {
                 for (hash, body) in fixture["blocks"].as_object().expect("blocks") {
                     replay.script(&format!("/block/{hash}"), vec![(200, body.to_string())]);
                 }
-                let tip = u32::try_from(fixture["tip_height"].as_u64().expect("a pinned tip"))
-                    .expect("a block height");
-                Client::new(BASE.to_string(), replay)
-                    .resolve(
-                        &self.did,
-                        resolution_options_for(&self.sidecar, tip).expect("the sidecar is valid"),
-                    )
-                    .expect("the fixture replays offline")
+                replay
             }
 
             fn cleanup(self) {
@@ -2795,6 +3047,80 @@ mod tests {
         /// at least the stated one. A set whose stated count sits one below
         /// what its own `recordedTip` gives (a count read a block before the
         /// tip was recorded) is captured, and replays the pinned count.
+        /// A set whose update is served from CAS: the sidecar carries none,
+        /// and the update's canonical bytes sit in a CAS store under their CID.
+        /// The capture resolves through the store and writes a fixture holding
+        /// the Esplora answers alone; without the store the same set fails and
+        /// nothing is written.
+        #[test]
+        fn captures_a_cas_delivered_set_through_the_content_store() {
+            use did_btcr2::cid::Cid;
+            use sha2::{Digest as _, Sha256};
+
+            let set = ScratchSet::new(Network::Regtest, "regtest", "cas-delivered");
+            let update = set.sidecar["updates"][0].clone();
+            // Compact JSON of a parsed value: sorted members, no whitespace, and
+            // no number or string the canonical form would write differently.
+            let bytes = serde_json::to_vec(&update).expect("the update serializes");
+            assert_eq!(
+                <[u8; 32]>::from(Sha256::digest(&bytes)),
+                set.update_hash,
+                "the stored bytes are the update's canonical form"
+            );
+            let store_dir = scratch_root("cas-delivered-store");
+            let cid = Cid::from(Sha256Hash::from(set.update_hash));
+            std::fs::write(store_dir.join(cid.to_string()), &bytes).expect("the store is writable");
+            let store = DirectoryContentSource::open(&store_dir).expect("the scratch store opens");
+
+            std::fs::write(
+                set.suite_root.join(&set.id).join("resolve/input.json"),
+                json!({ "did": set.did.encode().to_string(), "resolutionOptions": { "sidecar": {} } })
+                    .to_string(),
+            )
+            .expect("input.json is writable");
+
+            let refused = set
+                .capture_with(None)
+                .expect_err("without the store the update is not available");
+            assert!(
+                matches!(refused, CaptureError::ResolveFailed { .. }),
+                "{refused:?}"
+            );
+            assert!(set.files_written().is_empty(), "nothing was written");
+
+            let outcome = set
+                .capture_with(Some(&store))
+                .expect("the set captures through the store");
+            assert_eq!(outcome.signals, 1);
+            assert_eq!(
+                outcome.confirmations,
+                ConfirmationsCheck {
+                    expected: Some(11),
+                    derived: Some(11),
+                    observed: Some(11),
+                }
+            );
+
+            let text = set.written().to_string();
+            for content in [
+                "http://example.com/dwn",
+                update["proof"]["proofValue"]
+                    .as_str()
+                    .expect("a signed update carries a proof value"),
+            ] {
+                assert!(
+                    !text.contains(content),
+                    "the fixture holds no content bytes, found {content}"
+                );
+            }
+            let resolved = set.replay_through(&store, &json!({}));
+            assert_eq!(*resolved.document.as_ref(), set.expected_document);
+            assert_eq!(resolved.document_metadata.version_id.get(), 2);
+
+            std::fs::remove_dir_all(&store_dir).expect("the scratch store is removable");
+            set.cleanup();
+        }
+
         #[test]
         fn captures_a_pinned_set_whose_stated_confirmations_are_below_the_recorded_tip_count() {
             let set = ScratchSet::new(Network::Signet, "signet", "conf-below");
