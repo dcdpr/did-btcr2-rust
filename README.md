@@ -15,10 +15,11 @@ itself not finalized; the on-wire format and API may change without a semver
 bump while the spec stabilizes (see [CHANGELOG.md](./CHANGELOG.md) for the
 held-version policy).
 
-Conformance is currently shown for the **Singleton beacon** resolution path. CAS
-beacons resolve against in-process content stores, but no CAS test vector drives
-them yet; Sparse Merkle Tree beacons and multi-party aggregation are not yet
-implemented. See
+Conformance is currently shown for the **Singleton beacon** and **CAS beacon**
+resolution paths, and for genesis documents and updates delivered through CAS:
+the test suite's CAS vectors are driven offline, their content answered from
+the CAS objects committed under `fixtures/cas/`. Sparse Merkle Tree beacons
+are not yet resolved, and multi-party aggregation is not yet implemented. See
 [CONFORMANCE.md](./CONFORMANCE.md) for the conformance matrix and the gap list
 mapping spec requirements to implementation status.
 
