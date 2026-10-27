@@ -1,0 +1,201 @@
+[
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "b",
+  "desc": "`src/resolver.rs` `find_next_signals`: the `current_block_height` filter disabled (transactions below it are found)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                if block_height < self.current_block_height.unwrap_or(0) {",
+    "new": "                if false && block_height < self.current_block_height.unwrap_or(0) {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "c",
+  "desc": "`src/resolver.rs` `find_next_signals`: the height filter is strict (`<=`; a transaction at `current_block_height` is not found)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                if block_height < self.current_block_height.unwrap_or(0) {",
+    "new": "                if block_height <= self.current_block_height.unwrap_or(0) {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "d",
+  "desc": "`src/resolver.rs` `find_next_signals`: a transaction that does not spend from the beacon is not skipped",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                if spend == BeaconSpend::DoesNotSpend {",
+    "new": "                if false && spend == BeaconSpend::DoesNotSpend {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "e",
+  "desc": "`src/beacon.rs` `classify_spend`: a coinbase input's missing prevout makes the spend undecidable",
+  "edits": [
+   {
+    "file": "src/beacon.rs",
+    "old": "            None if is_coinbase_input(input) => {}\n",
+    "new": "            None if false && is_coinbase_input(input) => {}\n"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "f",
+  "desc": "`src/resolver.rs` `find_next_signals`: an undecidable spend (beacon prevout left out) is skipped instead of refused",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                if spend == BeaconSpend::Undecidable {\n                    return Err(DriverError::MissingPrevout {",
+    "new": "                if spend == BeaconSpend::Undecidable {\n                    continue;\n                }\n                if false {\n                    return Err(DriverError::MissingPrevout {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "g",
+  "desc": "`src/beacon.rs` `classify_spend`: a transaction spends from the beacon only when every input's prevout is locked to it",
+  "edits": [
+   {
+    "file": "src/beacon.rs",
+    "old": "            Some(prevout) if prevout.script_pubkey == script => return BeaconSpend::Spends,",
+    "new": "            Some(prevout)\n                if prevout.script_pubkey == script\n                    && tx.inputs.iter().all(|i| {\n                        i.previous_output\n                            .as_ref()\n                            .is_some_and(|p| p.script_pubkey == script)\n                    }) =>\n            {\n                return BeaconSpend::Spends;\n            }"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "h",
+  "desc": "`src/resolver.rs` `judge_pass`: the sort key drops the txid and beacon-address tiebreaks (order follows history arrival)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n",
+    "new": "                s.block_height,\n"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "data-structures.md:source-target-hash-json-document-hashing",
+  "label": "b",
+  "desc": "`src/jcs.rs` `canonicalize`: `serde_json::to_string` (sorted compact JSON) instead of RFC 8785 `serde_jcs`",
+  "edits": [
+   {
+    "file": "src/jcs.rs",
+    "old": "    serde_jcs::to_string(value).map_err(Error::Canonicalize)",
+    "new": "    Ok(serde_json::to_string(value).expect(\"a Value serializes\"))"
+   }
+  ],
+  "tests": [
+   "document::tests::golden_cross_implementation_signed_update_bytes",
+   "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+   "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly"
+  ]
+ }
+]
