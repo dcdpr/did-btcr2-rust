@@ -1,0 +1,102 @@
+[
+ {
+  "row": "algorithms.md:decode-invalid-did-on-error",
+  "label": "b",
+  "desc": "`src/error.rs` `From<identifier::Error> for Btcr2Error`: `InvalidDidFormat` maps to `INVALID_DID_DOCUMENT`",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "            other => Self::invalid_did(\"the DID is malformed\").with_source(other),",
+    "new": "            crate::identifier::Error::InvalidDidFormat(d) => Self::invalid_did_document(d),\n            other => Self::invalid_did(\"the DID is malformed\").with_source(other),"
+   }
+  ],
+  "tests": [
+   "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+   "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary"
+  ]
+ },
+ {
+  "row": "algorithms.md:identifier-processed-per-resolution",
+  "label": "b",
+  "desc": "`src/identifier.rs` `parse_did_syntax`: method-name accepts upper-case letters (DID Core ABNF broken)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())",
+    "new": "            .all(|b| b.is_ascii_alphabetic() || b.is_ascii_digit())"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_invalid_prefix",
+   "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+   "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported"
+  ]
+ },
+ {
+  "row": "algorithms.md:identifier-processed-per-resolution",
+  "label": "c",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: a method other than `btcr2` is `InvalidDidFormat` instead of `MethodNotSupported`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            return Err(Error::MethodNotSupported(method.to_string()));",
+    "new": "            return Err(Error::InvalidDidFormat(method.to_string()));"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_invalid_prefix",
+   "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+   "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported"
+  ]
+ },
+ {
+  "row": "algorithms.md:btcr2-version-zero-version-number",
+  "label": "b",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: `version_number` is the high nibble, without the `+ 1`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    let version = ((version_network_byte >> 4) & 0x0F) + 1; // High nibble + 1",
+    "new": "    let version = (version_network_byte >> 4) & 0x0F;"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::tests::test_id_type_rejects_invalid_version"
+  ]
+ },
+ {
+  "row": "algorithms.md:hrp-k-genesis-bytes-33-byte",
+  "label": "c",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: a 33-byte payload that is not a curve point decodes as the generator point",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;",
+    "new": "            let key = PublicKey::from_slice(&payload)\n                .or_else(|_| PublicKey::from_slice(&hex::decode(\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\").unwrap()))\n                .map_err(Error::InvalidPublicKeyPoint)?;"
+   }
+  ],
+  "tests": [
+   "identifier::tests::test_encode_decode_key_based",
+   "identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected",
+   "identifier::tests::did_with_non_curve_point_payload_is_rejected",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point"
+  ]
+ },
+ {
+  "row": "resolve.md:parse-did-with-decoding-algorithm",
+  "label": "b",
+  "desc": "`src/identifier.rs` `id_type_from_decoded`: the decoded key's parity byte is flipped",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;",
+    "new": "            let mut payload = payload;\n            payload[0] ^= 1;\n            let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;"
+   }
+  ],
+  "tests": [
+   "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis",
+   "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point"
+  ]
+ }
+]
