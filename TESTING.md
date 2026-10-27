@@ -119,8 +119,14 @@ that file exactly (txid, block height, block hash, signal bytes, and an address
 whose captured history carries the transaction). An unknown child under
 `resolve/` (neither the main pair nor a numbered case) fails discovery loudly.
 
-A `resolve-option` row inherits its set's `resolve` skip reasons: a case of a
-CAS-delivered set is as undeliverable as the main pair.
+A `resolve-option` row inherits its set's `resolve` skip reasons: a case of an
+SMT-beacon set is as unqueryable as the main pair.
+
+Content the resolver asks for by hash (a genesis document the sidecar lacks, an
+update, a CAS Announcement) is answered from the vector's network store under
+`fixtures/cas/<network>/`, so the CAS-delivered and CAS-beacon sets are driven
+like any other. An object missing from the store fails its row by name; it is
+never a skip.
 
 ### The live ledger
 
@@ -131,12 +137,12 @@ operation-vector coverage: 236 vectors, 1161 rows
   kind            driven  skipped
   derivation         236        0
   genesis-key        236        0
-  resolve            164       72
+  resolve            196       40
   update-crypto      200        0
   end-state          108       92
   resolve-option      53        0
   skipped rows by reason (a row may carry several):
-    CAS-aggregated delivery not implemented                                      40
+    CAS delivery of a set whose SMT beacon cannot be queried                      8
     SMT-aggregated delivery not implemented                                      40
     resolver cannot query this beacon type (SMT beacon requests unimplemented)   40
     the set's expected result is an error; there is no end state to reproduce    92
@@ -169,15 +175,19 @@ own files in `Vector::row_skip_reasons` — the delivery and beacon rules by
 **additive**: a skipped row carries every applicable reason, not the first
 match, which is why the counts above sum to more than the skipped rows.
 
-- **`CasDelivery` / `SmtDelivery`** — the genesis document declares a `CASBeacon`
-  / `SMTBeacon` service, or the delivery derived from the set's files is CAS
-  (see "Delivery is derived from the files" below). That aggregation is
-  unimplemented.
+- **`SmtDelivery`** — the genesis document declares an `SMTBeacon` service.
+  SMT aggregation is unimplemented.
+- **`CasDelivery`** — CAS delivery of a set that also needs an SMT proof: the
+  delivery derived from the set's files is CAS (see "Delivery is derived from
+  the files" below) and its genesis document declares an `SMTBeacon`. Its CAS
+  content would be answered from the store, but its SMT beacon cannot be
+  queried. Never recorded alone: CAS delivery or a `CASBeacon` without an SMT
+  beacon is driven from the CAS store.
 - **`UnsupportedBeaconType`** — the genesis document declares an SMT beacon, so
   building the next round of requests returns `UNSUPPORTED_BEACON` before any
-  transaction is read. A CAS beacon is requested like a Singleton one, so it
-  carries only `CasDelivery`. Distinct from the delivery reasons: different
-  problem, different code. Both are recorded when both apply.
+  transaction is read. A CAS beacon is requested like a Singleton one and
+  carries no reason. Distinct from the delivery reasons: different problem,
+  different code. All are recorded when they apply.
 - **`ExpectedError`** — the set's main `resolve/output.json` carries
   `didResolutionMetadata.error`. **`end-state` only**: the set is built to fail
   resolution, so there is no end state to reproduce. Its `resolve` row asserts
@@ -212,8 +222,9 @@ optional only on a cohort entry; a
 repeated `update` only with `duplicate: true`) and checks cohorts across sets:
 each cohort member names exactly one sibling set's `scenarioId`, and every
 member records the same cohort id and transaction. This is structure only:
-cohort members declare an aggregate beacon, so their resolve rows skip under
-the beacon-type rules.
+cohort members declare an aggregate beacon; the CAS-beacon members' resolve
+rows are driven from their capture and the CAS store, and the SMT-beacon
+members' rows skip under the beacon-type rules.
 
 ### Error-code divergences
 
@@ -300,7 +311,7 @@ and editing the entry, never by editing the vector.
 `DRIVEN_FLOOR` (`src/test_vectors.rs`) records the minimum driven rows per kind:
 
 ```
-Derivation 236, GenesisKey 236, Resolve 164, UpdateCrypto 200, EndState 108, ResolveOption 53
+Derivation 236, GenesisKey 236, Resolve 196, UpdateCrypto 200, EndState 108, ResolveOption 53
 ```
 
 It is compared with `>=`, so upstream adding vectors raises coverage without
@@ -308,13 +319,14 @@ failing the build. Only a silent coverage **loss** fails. The floor is a
 minimum, so nothing raises it automatically: re-measure it by hand when the
 corpus grows.
 
-`resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios` says which
-row moved when the Resolve count does: it pins the driven Resolve set, 41 per
-network, as every set except the 14 CAS/SMT-beacon scenarios and the four
-CAS-delivered ones (05, 06, 08, 20).
+`resolve_driven_set_is_every_set_outside_the_smt_scenarios` says which row
+moved when the Resolve count does: it pins the driven Resolve set, 49 per
+network and 196 in all, as every set except the 10 SMT-beacon scenarios; the
+eight CAS scenarios (05, 06, 08, 09a/b, 10a/b, 20) are among the driven.
 `live_vectors_name_the_beacon_types_the_resolver_cannot_query` pins the 10
 SMT-beacon scenarios and `live_vectors_derive_exactly_the_cas_delivery_set` the
-CAS-delivered ones, by scenario on every network.
+8 `CasDelivery` rows (11a/b), by scenario on every network. A derived rule that
+skipped the CAS sets again fails the floor and both pins.
 
 ### `versionId` is read strictly
 
@@ -351,7 +363,7 @@ records every set's provenance and what was copied, derived or hand-written.
 | `late-code` | `regtest/k1/qgph42l3` | a negative set recording `LATE_PUBLISHING_ERROR`: passes with the divergence table, fails without it | `synthetic_late_code_*`, `synthetic_unused_divergence_is_reported` |
 | `withheld` | `regtest/k1/qgph42l3` | update steps present, sidecar without them, expected `MISSING_UPDATE_DATA`: classified negative, not CAS | `synthetic_withheld_update_is_negative_not_cas`, `synthetic_negative_sets_skip_update_rows_as_expected_error` |
 | `below-min-conf` | `mutinynet/k1/q5pew2jc` | a positive set with `signals.json` whose main pair expects v1 (every signal below the default `minConf` at its recorded tip): its capture is replayed and cross-checked, and the walk probes, which need a version past genesis, do not run | `synthetic_signals_below_min_conf_resolve_at_genesis`, `walk_probes_apply_only_past_genesis` |
-| `withheld-genesis` | `mutinynet/x1/qh66uy2s` | an external set with no sidecar `genesisDocument` expecting `NOT_FOUND`: classified negative, its Resolve row driven with no genesis source, not left unclassified | `synthetic_withheld_genesis_is_driven_not_unclassified`, `a_positive_external_set_without_a_sidecar_genesis_is_not_drivable` |
+| `withheld-genesis` | `mutinynet/x1/qh66uy2s` | an external set with no sidecar `genesisDocument` expecting `NOT_FOUND`: classified negative, its Resolve row driven with no genesis source, not left unclassified | `synthetic_withheld_genesis_is_driven_not_unclassified`, `a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store` |
 | `shapes` | four sets | classification from files alone: a CAS genesis, a CAS-announced update, and a two-member cohort, one member cohort-only with no `update/` | `shapes_corpus_classifies_from_files` |
 | `shapes-unknown-resolve-child` | one set | an unknown `resolve/` child fails discovery | `shapes_unknown_resolve_child_fails_discovery` |
 | `shapes-malformed-signals` | one set | a `signals.json` that is an object, not a bare array, fails discovery | `shapes_malformed_signals_fail_discovery` |
@@ -394,9 +406,9 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 |---|---|---|---|---|
 | 01, 03 | v1 | genesis-only, no chain needed | driven | none |
 | 02, 04, 07, 13–19, 21–24, 26 | v2–v4 | Singleton beacons, captured | driven off the capture | driven |
-| 05 | v1 | external, no sidecar genesis, no beacon | `CasDelivery` | none |
-| 06, 08, 20 | v2–v4 | CAS-delivered updates | `CasDelivery` | driven |
-| 09a/b, 10a/b | v2 | `CASBeacon` | `CasDelivery` | driven |
+| 05 | v1 | external, no sidecar genesis, no beacon; genesis from the CAS store | driven | none |
+| 06, 08, 20 | v2–v4 | CAS-delivered updates, captured | driven off the capture and the CAS store | driven |
+| 09a/b, 10a/b | v2 | `CASBeacon`, captured | driven off the capture and the CAS store | driven |
 | 11a/b | v2 | `SMTBeacon`, CAS-delivered update | `CasDelivery`, `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 12a/b, 25a | v2 | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 25b, 25c | v1 | `SMTBeacon`, genesis-only | `SmtDelivery`, `UnsupportedBeaconType` | none |
@@ -448,9 +460,10 @@ the key. `x1` is an external DID, whose genesis document must be supplied out of
 band — which is why the external vectors carry
 `resolutionOptions.sidecar.genesisDocument`.
 
-Sidecar presence is **not** what decides whether a vector is driven: the
-`SMTBeacon` and `CASBeacon` scenarios with a sidecar genesis (10a/b, 12a/b,
-25a–c, n29–n31) are still skipped, on beacon-type grounds.
+Sidecar presence is **not** what decides whether a vector is driven: an
+external set without a sidecar genesis (05) is driven, its genesis document
+fetched from the CAS store, and the `SMTBeacon` scenarios with a sidecar
+genesis (12a/b, 25a–c, n29–n31) are still skipped, on beacon-type grounds.
 
 ### Update-step layout
 
