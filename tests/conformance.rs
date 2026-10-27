@@ -2903,7 +2903,10 @@ fn names_token(body: &[&str], token: &str) -> bool {
 /// Each must resolve to a fn at that path, and a call to one counts only if
 /// the helper's own body names the row's error. `expect_invalid_did_document`
 /// is not listed because no `by` test asserts through it.
-const TOKEN_HELPERS: &[&str] = &["document::tests::invalid_did_update_detail"];
+const TOKEN_HELPERS: &[&str] = &[
+    "document::tests::invalid_did_update_detail",
+    "resolver::tests::assert_invalid_signal_data",
+];
 
 /// The last `::` segment of a path: the fn name.
 fn last_segment(path: &str) -> &str {

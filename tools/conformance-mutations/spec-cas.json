@@ -1,0 +1,129 @@
+[
+ {
+  "row": "update-data-distribution.md:cas-retrieval-hash-verified",
+  "label": "cas-a",
+  "desc": "`src/resolver.rs` `raw_content`: accepts content whose SHA-256 is not the requested hash (`if false && digest != hash`)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "if digest != hash {",
+    "new": "if false && digest != hash {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::content_whose_raw_hash_differs_is_not_used",
+   "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
+   "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_not_found"
+  ]
+ },
+ {
+  "row": "update-data-distribution.md:cas-retrieval-hash-verified",
+  "label": "cas-b",
+  "desc": "`src/resolver.rs` `raw_content`: refuses content whose SHA-256 is the requested hash, so the driven CAS vectors fail (reachability)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "if digest != hash {",
+    "new": "if digest == hash {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::op_vectors_resolve_matches_output"
+  ]
+ },
+ {
+  "row": "note:genesis-cas-fallback",
+  "label": "cas-c",
+  "desc": "`src/resolver.rs` `genesis_from_content`: treats every answered genesis document as not available, breaking the genesis CAS fallback",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "match raw_content(pending.hash, &bytes, MAX_DOCUMENT_BYTES) {",
+    "new": "match RawContent::Other {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::op_vectors_resolve_matches_output"
+  ]
+ },
+ {
+  "row": "resolve.md:update-hash-compared-to-signal",
+  "label": "cas-a",
+  "desc": "`src/resolver.rs` `update_from_content`: accepts an update whose JSON Document Hash is not the signal's update hash (`if false && json_document_hash != hash`)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "if json_document_hash != hash {",
+    "new": "if false && json_document_hash != hash {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data"
+  ]
+ },
+ {
+  "row": "resolve.md:update-hash-compared-to-signal",
+  "label": "cas-b",
+  "desc": "`src/resolver.rs` `update_from_content`: refuses an update whose JSON Document Hash matches, so the driven CAS updates fail (reachability)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "if json_document_hash != hash {",
+    "new": "if json_document_hash == hash {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::op_vectors_resolve_matches_output"
+  ]
+ },
+ {
+  "row": "data-structures.md:sidecar-maps-dids-to-update-hashes",
+  "label": "cas-a",
+  "desc": "`src/resolver.rs` `update_from_content`: the update named by an announcement entry is accepted though its JSON Document Hash is not the entry (`if false && json_document_hash != hash`)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "if json_document_hash != hash {",
+    "new": "if false && json_document_hash != hash {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash"
+  ]
+ },
+ {
+  "row": "data-structures.md:sidecar-maps-dids-to-update-hashes",
+  "label": "cas-b",
+  "desc": "`src/resolver.rs` `announced_update`: the CAS arm ignores the announcement's entry for the DID, as if it named no update",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "Ok(update_hash.map_or(Announced::Nothing, Announced::Update))",
+    "new": "Ok(update_hash.map_or(Announced::Nothing, |_| Announced::Nothing))"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+   "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
+   "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+   "resolver::tests::op_vectors_resolve_matches_output"
+  ]
+ },
+ {
+  "row": "beacons.md:resolvers-support-beacon-types",
+  "label": "cas-a",
+  "desc": "`src/resolver.rs` `announced_update`: a CAS signal's bytes are used as the update hash, as the Singleton arm does (no CAS Announcement is read)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "BeaconType::Singleton => Ok(Announced::Update(signal.signal_bytes)),",
+    "new": "BeaconType::Singleton | BeaconType::Cas => Ok(Announced::Update(signal.signal_bytes)),"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+   "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
+   "resolver::tests::op_vectors_resolve_matches_output"
+  ]
+ }
+]
