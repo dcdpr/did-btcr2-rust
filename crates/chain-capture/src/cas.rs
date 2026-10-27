@@ -1,0 +1,2235 @@
+//! The CAS fixture store: `fixtures/cas/<network>/<cid>`.
+//!
+//! Each file holds one object's exact bytes, with no extension; its name is the
+//! object's CIDv1 in multibase base32 (`b…`, [`Cid`]'s `Display`). The bytes are
+//! never re-serialized: the resolver compares the SHA-256 of the content it is
+//! handed with the hash it asked for (did-btcr2/src/update-data-distribution.md:50),
+//! so a fixture holds what a content-addressed store serves, byte for byte.
+//!
+//! Which objects belong there is derived from the test-suite sets alone
+//! ([`needed_objects`]): the CAS genesis documents, the updates no sidecar
+//! carries and the CAS Announcements no sidecar carries. Two commands fill the
+//! store, sharing that derivation and one writer ([`write_object`]):
+//!
+//! - `cas-import` ([`import_blocks`]) reads a flat directory of raw blocks, such
+//!   as the regtest Kubo blockstore after `unzip -j`, hashes every file and keeps
+//!   the needed ones;
+//! - `cas-fetch` ([`fetch_objects`]) asks an IPFS gateway the operator names for
+//!   each needed CID. No gateway is built in.
+//!
+//! Every object is checked by role before it is written ([`check_object`]): its
+//! raw SHA-256 must be the CID's digest, its size within the bound the resolver
+//! applies, and its raw bytes must be its canonical (JCS) form, judged with the
+//! core's own parsers. The resolver judges an update and an announcement by
+//! their JSON Document Hash and a genesis document by the DID it mints
+//! (did-btcr2/src/operations/resolve.md:84), so an object that passed the raw
+//! check but not this one would put a fixture in the tree that no resolve can
+//! use, and the capture refuses it naming its CID.
+
+use crate::targets::{self, SUITE_NETWORK_DIRS, TargetError};
+use did_btcr2::cid::Cid;
+use did_btcr2::document::{InitialDocument, IntermediateDocument};
+use did_btcr2::error::Btcr2Error;
+use did_btcr2::identifier::{Did, IdType, Network, Sha256Hash};
+use did_btcr2::limits::{MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
+use did_btcr2::{CasAnnouncement, CasAnnouncementError, Update};
+use did_btcr2_client::{BtcTransport, TransportError};
+use error_iter::ErrorIter as _;
+use onlyerror::Error;
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
+
+/// The `type` of a service that defines an SMT Beacon
+/// (did-btcr2/src/beacons.md:66).
+///
+/// A set whose genesis document declares one is skipped: the resolver cannot
+/// query an SMT beacon yet, so no test reads what such a set would need.
+const SMT_BEACON_TYPE: &str = "SMTBeacon";
+
+/// The repository's CAS fixture store, `did-btcr2-rust/fixtures/cas`.
+///
+/// Derived from the crate manifest directory, so it does not depend on the
+/// directory the tool runs from.
+pub fn cas_root() -> PathBuf {
+    PathBuf::from(format!("{}/../../fixtures/cas", env!("CARGO_MANIFEST_DIR")))
+}
+
+/// What a needed object is to the resolver, which decides how it is checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    /// The genesis document of an external (`x1`) DID that no sidecar carries.
+    Genesis {
+        /// The DID the document must mint.
+        did: String,
+    },
+    /// A BTCR2 Signed Update.
+    Update,
+    /// A CAS Announcement.
+    Announcement,
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Genesis { .. } => "genesis document",
+            Self::Update => "update",
+            Self::Announcement => "CAS Announcement",
+        })
+    }
+}
+
+impl Role {
+    /// The size bound the resolver applies to content in this role: an
+    /// announcement may be as large as [`MAX_ANNOUNCEMENT_BYTES`], a document
+    /// or an update [`MAX_DOCUMENT_BYTES`].
+    fn byte_limit(&self) -> usize {
+        match self {
+            Self::Announcement => MAX_ANNOUNCEMENT_BYTES,
+            Self::Genesis { .. } | Self::Update => MAX_DOCUMENT_BYTES,
+        }
+    }
+}
+
+/// One object the test-suite sets of a network need from CAS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeededObject {
+    /// The object's CID.
+    pub cid: Cid,
+    /// What the object is to the resolver.
+    pub role: Role,
+    /// The sets that need it, as vector ids (`<network>/<k1|x1>/<id>`, the form
+    /// `--vector` takes), sorted.
+    pub users: Vec<String>,
+    /// Announcements only: for each DID of a set that uses the announcement,
+    /// the JSON Document Hash of the update that set signals through it. The
+    /// announcement's entry for that DID must be this hash.
+    pub update_for: BTreeMap<String, Sha256Hash>,
+}
+
+/// What [`write_object`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// The object was not in the store and now is.
+    Written,
+    /// The store already held these exact bytes under the CID.
+    Unchanged,
+}
+
+/// Why a file of a block directory was not imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// A directory, a symbolic link or another entry that is not a regular file.
+    NotAFile,
+    /// Larger than any CAS object the resolver accepts; left unread.
+    OverBound,
+    /// No set needs the content.
+    NotNeeded,
+    /// An earlier file, in name order, holds the same bytes.
+    SameBytesAsAnother,
+}
+
+/// One file of a block directory that was not imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedFile {
+    /// The file.
+    pub path: PathBuf,
+    /// Why it was skipped.
+    pub reason: SkipReason,
+}
+
+/// What became of one needed object.
+#[derive(Debug)]
+pub struct ObjectReport {
+    /// The object's CID.
+    pub cid: Cid,
+    /// Its role.
+    pub role: Role,
+    /// The sets that need it.
+    pub users: Vec<String>,
+    /// Written, already present, or why it was not captured.
+    pub outcome: Result<WriteOutcome, CasError>,
+}
+
+/// The result of one import or fetch: every needed object in CID order, and
+/// for an import the files that were not used.
+#[derive(Debug, Default)]
+pub struct CasReport {
+    /// One entry per needed object.
+    pub objects: Vec<ObjectReport>,
+    /// The block-directory files that were skipped (empty for a fetch).
+    pub skipped: Vec<SkippedFile>,
+}
+
+/// CAS capture failures. Every message about one object names its CID.
+#[derive(Debug, Error)]
+pub enum CasError {
+    /// The network is not one of the test suite's network directories.
+    #[error("unknown network `{0}`: expected regtest, mutinynet, signet or testnet4")]
+    UnknownNetwork(String),
+
+    /// A test-suite set could not be read.
+    #[error("a test-suite set could not be read")]
+    Vector(#[from] TargetError),
+
+    /// The bytes do not hash to the CID.
+    #[error("{cid}: the bytes' SHA-256 is not the CID's digest")]
+    RawHashMismatch {
+        /// The CID the bytes were offered for.
+        cid: Cid,
+    },
+
+    /// The object is larger than its role allows.
+    #[error("{cid}: the object is {found} bytes, over the {limit}-byte bound of its role")]
+    TooLarge {
+        /// The object's CID.
+        cid: Cid,
+        /// Its size.
+        found: usize,
+        /// The bound of its role.
+        limit: usize,
+    },
+
+    /// The object is not JSON.
+    #[error("{cid}: the object is not JSON")]
+    NotJson {
+        /// The object's CID.
+        cid: Cid,
+        /// The parser's reason.
+        #[source]
+        source: serde_json::Error,
+    },
+
+    /// The object is JSON but the core does not accept it as a genesis
+    /// document or an update.
+    #[error("{cid}: the object does not parse as the {role} it is needed as")]
+    Malformed {
+        /// The object's CID.
+        cid: Cid,
+        /// The role it is needed in.
+        role: Role,
+        /// The core's refusal.
+        #[source]
+        source: Btcr2Error,
+    },
+
+    /// The object is JSON but the core does not accept it as a CAS
+    /// Announcement.
+    #[error("{cid}: the object does not parse as the CAS Announcement it is needed as")]
+    MalformedAnnouncement {
+        /// The object's CID.
+        cid: Cid,
+        /// The core's refusal.
+        #[source]
+        source: CasAnnouncementError,
+    },
+
+    /// The raw bytes are not the object's canonical form.
+    #[error(
+        "{cid}: the {role} is not in JCS form: its raw SHA-256 is not the SHA-256 of its canonical JSON"
+    )]
+    NotCanonical {
+        /// The object's CID.
+        cid: Cid,
+        /// Its role.
+        role: Role,
+    },
+
+    /// The genesis document mints a DID other than the set's.
+    ///
+    /// Its raw bytes hash to the CID, which is the DID's genesis bytes, so a
+    /// genesis document whose raw bytes are not its canonical form shows up
+    /// here: the DID it mints is the hash of the canonical form.
+    #[error("{cid}: the genesis document mints {found}, not {expected}")]
+    MintsAnotherDid {
+        /// The object's CID.
+        cid: Cid,
+        /// The DID of the set that needs it.
+        expected: String,
+        /// The DID it mints.
+        found: String,
+    },
+
+    /// A CAS Announcement's entry for a DID is not the update that DID's set
+    /// signals through it, or it has no entry for that DID.
+    #[error(
+        "{cid}: the CAS Announcement's entry for {did} is not the update that DID's set signals"
+    )]
+    AnnouncementDisagrees {
+        /// The announcement's CID.
+        cid: Cid,
+        /// The DID whose entry disagrees.
+        did: String,
+    },
+
+    /// The gateway URL carries a credential. Names the part, never the value.
+    #[error("the gateway URL carries {part}; pass the gateway's base URL alone")]
+    GatewayCredential {
+        /// `a userinfo component` or `a query string`.
+        part: &'static str,
+    },
+
+    /// The gateway URL is empty or not an http or https URL. The value is not
+    /// echoed.
+    #[error("the gateway URL must be an absolute http or https URL")]
+    GatewayNotHttp,
+
+    /// The block directory or one of its files could not be read.
+    #[error("{path}: the block directory could not be read")]
+    BlocksUnreadable {
+        /// The directory or file that failed.
+        path: String,
+        /// The I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// No file of the block directory holds a needed object.
+    #[error("{cid}: needed by {users}, but no block holds it")]
+    Missing {
+        /// The object's CID.
+        cid: Cid,
+        /// The sets that need it, comma-separated.
+        users: String,
+    },
+
+    /// The gateway answered a non-2xx status.
+    #[error("{cid}: the gateway answered HTTP {status}")]
+    Status {
+        /// The object's CID.
+        cid: Cid,
+        /// The status code.
+        status: u16,
+    },
+
+    /// The gateway request did not complete.
+    #[error("{cid}: the gateway request did not complete")]
+    Transport {
+        /// The object's CID.
+        cid: Cid,
+        /// The transport's reason.
+        #[source]
+        source: TransportError,
+    },
+
+    /// The store already holds other bytes under the CID.
+    #[error("{path}: already holds other bytes for this CID; delete it to capture again")]
+    Conflict {
+        /// The fixture file.
+        path: String,
+    },
+
+    /// A fixture file could not be written.
+    #[error("{path}: the CAS object could not be written")]
+    Write {
+        /// The file or directory that failed.
+        path: String,
+        /// The I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Some needed objects were not captured. The table printed before this
+    /// error says which and why.
+    #[error("{failed} of {total} needed CAS objects were not captured")]
+    Incomplete {
+        /// How many failed.
+        failed: usize,
+        /// How many were needed.
+        total: usize,
+    },
+}
+
+/// The network a store directory names, refusing anything but the four test
+/// suite network directories: the name becomes a path segment.
+fn suite_network(network_dir: &str) -> Result<Network, CasError> {
+    if !SUITE_NETWORK_DIRS.contains(&network_dir) {
+        return Err(CasError::UnknownNetwork(network_dir.to_string()));
+    }
+    Ok(targets::network_from_dir(network_dir)?)
+}
+
+/// The CID of `bytes`.
+fn cid_of(bytes: &[u8]) -> Cid {
+    Cid::from(Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(bytes))))
+}
+
+/// Every CAS object the sets of `network_dir` under `suite_root` need, keyed by
+/// the CID's text (the store's file name), so iteration is in file-name order.
+///
+/// A set contributes only if it expects a resolved document (no
+/// `didResolutionMetadata.error`) and its genesis document, in `other.json` or
+/// the sidecar, declares no [`SMT_BEACON_TYPE`] service. Such a set needs:
+///
+/// - its genesis document, when its DID is external (`x1`) and the sidecar
+///   carries none; the CID is the DID's genesis bytes;
+/// - for each Singleton signal in `signals.json` whose bytes are no sidecar
+///   update's JSON Document Hash, the update; the CID is the signal bytes, which
+///   must be the JSON Document Hash of the update file the entry names;
+/// - for each cohort signal, the update the entry names unless the sidecar
+///   carries it, and the CAS Announcement (CID: the signal bytes) unless a
+///   sidecar `casUpdates` entry hashes to them. The announcement records, for
+///   the set's DID, the update hash its entry must hold.
+///
+/// One object needed by several sets is one entry with every set as a user.
+pub fn needed_objects(
+    suite_root: &Path,
+    network_dir: &str,
+) -> Result<BTreeMap<String, NeededObject>, CasError> {
+    let network = suite_network(network_dir)?;
+    let mut needed: BTreeMap<String, NeededObject> = BTreeMap::new();
+    for kind in ["k1", "x1"] {
+        let kind_dir = suite_root.join(network_dir).join(kind);
+        for short in set_dirs(&kind_dir, &format!("{network_dir}/{kind}"))? {
+            let id = format!("{network_dir}/{kind}/{short}");
+            let set_dir = suite_root.join(&id);
+            for object in set_needs(&set_dir, &id, network)? {
+                merge(&mut needed, object, &id, &set_dir)?;
+            }
+        }
+    }
+    Ok(needed)
+}
+
+/// The set directories under one `k1`/`x1` directory, sorted; none when it does
+/// not exist.
+fn set_dirs(kind_dir: &Path, label: &str) -> Result<Vec<String>, CasError> {
+    let unreadable = |source: std::io::Error| TargetError::MissingFixture {
+        vector: label.to_string(),
+        path: kind_dir.display().to_string(),
+        source,
+    };
+    let entries = match std::fs::read_dir(kind_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(e).into()),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        if entry.path().is_dir() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Add `object` to `needed`, merging its users into an entry for the same CID.
+fn merge(
+    needed: &mut BTreeMap<String, NeededObject>,
+    object: NeededObject,
+    id: &str,
+    set_dir: &Path,
+) -> Result<(), CasError> {
+    let Some(existing) = needed.get_mut(&object.cid.to_string()) else {
+        needed.insert(object.cid.to_string(), object);
+        return Ok(());
+    };
+    if existing.role != object.role {
+        return Err(targets::malformed(
+            id,
+            set_dir,
+            &format!(
+                "needs {} as a {}, but another set needs it as a {}",
+                object.cid, object.role, existing.role
+            ),
+        )
+        .into());
+    }
+    for user in object.users {
+        if !existing.users.contains(&user) {
+            existing.users.push(user);
+        }
+    }
+    existing.users.sort();
+    for (did, hash) in object.update_for {
+        if *existing.update_for.entry(did.clone()).or_insert(hash) != hash {
+            return Err(targets::malformed(
+                id,
+                set_dir,
+                &format!(
+                    "signals two different updates for {did} through the CAS Announcement {}",
+                    object.cid
+                ),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// What one set needs, unmerged.
+fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObject>, CasError> {
+    let output = targets::read_json(id, &set_dir.join("resolve/output.json"))?;
+    if !output["didResolutionMetadata"]["error"].is_null() {
+        return Ok(Vec::new());
+    }
+    let input_path = set_dir.join("resolve/input.json");
+    let input = targets::read_json(id, &input_path)?;
+    let sidecar = &input["resolutionOptions"]["sidecar"];
+    let other_path = set_dir.join("other.json");
+    let other = if other_path.exists() {
+        targets::read_json(id, &other_path)?
+    } else {
+        Value::Null
+    };
+    for genesis in [&other["genesisDocument"], &sidecar["genesisDocument"]] {
+        let smt = genesis["service"].as_array().is_some_and(|services| {
+            services
+                .iter()
+                .any(|service| service["type"].as_str() == Some(SMT_BEACON_TYPE))
+        });
+        if smt {
+            return Ok(Vec::new());
+        }
+    }
+
+    let did_text = input["did"]
+        .as_str()
+        .ok_or_else(|| targets::malformed(id, &input_path, "no `did` string at the top level"))?;
+    let did = Did::from_str(did_text).map_err(|source| TargetError::Identifier {
+        vector: id.to_string(),
+        did: did_text.to_string(),
+        source,
+    })?;
+    if did.components().network() != network {
+        return Err(targets::malformed(
+            id,
+            &input_path,
+            &format!("`{did_text}` is not a DID of the set's network"),
+        )
+        .into());
+    }
+
+    let sidecar_updates = sidecar_hashes(id, &input_path, &sidecar["updates"], |v| {
+        Update::from_json_value(v)
+            .map(|u| u.json_document_hash())
+            .map_err(|e| e.to_string())
+    })?;
+    let sidecar_announcements = sidecar_hashes(id, &input_path, &sidecar["casUpdates"], |v| {
+        CasAnnouncement::from_json_value(v)
+            .map(|a| a.json_document_hash())
+            .map_err(|e| e.to_string())
+    })?;
+
+    let one = |cid: Cid, role: Role| NeededObject {
+        cid,
+        role,
+        users: vec![id.to_string()],
+        update_for: BTreeMap::new(),
+    };
+    let mut needs = Vec::new();
+    if let IdType::External(genesis_bytes) = did.components().id_type()
+        && sidecar["genesisDocument"].is_null()
+    {
+        needs.push(one(
+            Cid::from(genesis_bytes),
+            Role::Genesis {
+                did: did.encode().to_string(),
+            },
+        ));
+    }
+
+    let signals_path = set_dir.join("signals.json");
+    if !signals_path.is_file() {
+        return Ok(needs);
+    }
+    let signals = targets::read_json(id, &signals_path)?;
+    let entries = signals.as_array().ok_or_else(|| {
+        targets::malformed(id, &signals_path, "signals.json must be a bare array")
+    })?;
+    for (index, entry) in entries.iter().enumerate() {
+        let bad = |detail: String| targets::malformed(id, &signals_path, &detail);
+        let signal_bytes = entry["signalBytes"]
+            .as_str()
+            .and_then(|text| {
+                let mut bytes = [0u8; 32];
+                hex::decode_to_slice(text, &mut bytes).ok().map(|()| bytes)
+            })
+            .map(Sha256Hash::from)
+            .ok_or_else(|| bad(format!("entry {index} has no 32-byte hex `signalBytes`")))?;
+        let update = match &entry["update"] {
+            Value::Null => None,
+            value => Some(value.as_u64().ok_or_else(|| {
+                bad(format!(
+                    "entry {index} `update` is not an update step number"
+                ))
+            })?),
+        };
+        let update_hash = update
+            .map(|step| update_file_hash(set_dir, id, &signals_path, step))
+            .transpose()?;
+
+        if entry["cohort"].is_null() {
+            let update_hash = update_hash.ok_or_else(|| {
+                bad(format!(
+                    "entry {index} is a Singleton signal that names no update"
+                ))
+            })?;
+            if sidecar_updates.contains(&signal_bytes) {
+                continue;
+            }
+            if update_hash != signal_bytes {
+                return Err(bad(format!(
+                    "entry {index} signals {}, but the update it names hashes to {}",
+                    hex::encode(signal_bytes.as_bytes()),
+                    hex::encode(update_hash.as_bytes())
+                ))
+                .into());
+            }
+            needs.push(one(Cid::from(signal_bytes), Role::Update));
+        } else {
+            if let Some(update_hash) = update_hash
+                && !sidecar_updates.contains(&update_hash)
+            {
+                needs.push(one(Cid::from(update_hash), Role::Update));
+            }
+            if !sidecar_announcements.contains(&signal_bytes) {
+                let mut announcement = one(Cid::from(signal_bytes), Role::Announcement);
+                if let Some(update_hash) = update_hash {
+                    announcement
+                        .update_for
+                        .insert(did.encode().to_string(), update_hash);
+                }
+                needs.push(announcement);
+            }
+        }
+    }
+    Ok(needs)
+}
+
+/// The JSON Document Hashes of a sidecar array (`updates` or `casUpdates`),
+/// each member parsed by `hash`. An absent member is an empty array.
+fn sidecar_hashes(
+    id: &str,
+    input_path: &Path,
+    member: &Value,
+    hash: impl Fn(Value) -> Result<Sha256Hash, String>,
+) -> Result<Vec<Sha256Hash>, CasError> {
+    let items = match member {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        other => {
+            return Err(targets::malformed(
+                id,
+                input_path,
+                &format!("a sidecar member is `{other}`, expected an array"),
+            )
+            .into());
+        }
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            hash(item.clone()).map_err(|reason| {
+                targets::malformed(
+                    id,
+                    input_path,
+                    &format!("sidecar entry {index} does not parse: {reason}"),
+                )
+                .into()
+            })
+        })
+        .collect()
+}
+
+/// The JSON Document Hash of the signed update of update step `step`:
+/// `update/NN/output.json`, or `update/output.json` for a set with one update.
+fn update_file_hash(
+    set_dir: &Path,
+    id: &str,
+    signals_path: &Path,
+    step: u64,
+) -> Result<Sha256Hash, CasError> {
+    let numbered = set_dir.join(format!("update/{step:02}/output.json"));
+    let single = set_dir.join("update/output.json");
+    let path = if numbered.is_file() {
+        numbered
+    } else if step == 1 && single.is_file() {
+        single
+    } else {
+        return Err(targets::malformed(
+            id,
+            signals_path,
+            &format!("names update {step}, which has no update/{step:02}/output.json"),
+        )
+        .into());
+    };
+    let output = targets::read_json(id, &path)?;
+    let signed = output["signedUpdate"].clone();
+    if !signed.is_object() {
+        return Err(targets::malformed(id, &path, "no `signedUpdate` object").into());
+    }
+    let update = Update::from_json_value(signed).map_err(|e| {
+        targets::malformed(
+            id,
+            &path,
+            &format!("`signedUpdate` is not a signed update: {e}"),
+        )
+    })?;
+    Ok(update.json_document_hash())
+}
+
+/// Check `bytes` as the object `needed` describes, before it is written.
+///
+/// In order: the raw SHA-256 is the CID's digest; the size is within the bound
+/// of the role; the bytes are JSON; and by role: an update or a CAS
+/// Announcement parses and its JSON Document Hash is the CID's digest (and an
+/// announcement's entry for each user DID is that DID's update hash); a genesis
+/// document parses and mints the set's own DID. The raw check and the role check
+/// together hold the raw bytes to their canonical form.
+pub fn check_object(needed: &NeededObject, network: Network, bytes: &[u8]) -> Result<(), CasError> {
+    let cid = needed.cid;
+    if cid_of(bytes) != cid {
+        return Err(CasError::RawHashMismatch { cid });
+    }
+    let limit = needed.role.byte_limit();
+    if bytes.len() > limit {
+        return Err(CasError::TooLarge {
+            cid,
+            found: bytes.len(),
+            limit,
+        });
+    }
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|source| CasError::NotJson { cid, source })?;
+    let not_canonical = || CasError::NotCanonical {
+        cid,
+        role: needed.role.clone(),
+    };
+    match &needed.role {
+        Role::Update => {
+            let update = Update::from_json_value(value).map_err(|source| CasError::Malformed {
+                cid,
+                role: Role::Update,
+                source,
+            })?;
+            if update.json_document_hash() != cid.sha256() {
+                return Err(not_canonical());
+            }
+        }
+        Role::Announcement => {
+            let announcement = CasAnnouncement::from_json_value(value)
+                .map_err(|source| CasError::MalformedAnnouncement { cid, source })?;
+            if announcement.json_document_hash() != cid.sha256() {
+                return Err(not_canonical());
+            }
+            for (did_text, update_hash) in &needed.update_for {
+                let disagrees = || CasError::AnnouncementDisagrees {
+                    cid,
+                    did: did_text.clone(),
+                };
+                let did = Did::from_str(did_text).map_err(|_| disagrees())?;
+                if announcement.update_hash(&did) != Some(*update_hash) {
+                    return Err(disagrees());
+                }
+            }
+        }
+        Role::Genesis { did } => {
+            let malformed = |source| CasError::Malformed {
+                cid,
+                role: needed.role.clone(),
+                source,
+            };
+            let intermediate =
+                IntermediateDocument::from_json_value(value, network).map_err(malformed)?;
+            let (minted, _) =
+                InitialDocument::from_external_intermediate(intermediate, None, Some(network))
+                    .map_err(malformed)?;
+            if minted.encode() != did {
+                return Err(CasError::MintsAnotherDid {
+                    cid,
+                    expected: did.clone(),
+                    found: minted.encode().to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write `bytes` as `<out_root>/<network_dir>/<cid>`, exactly as given.
+///
+/// Atomic: the bytes go to `<cid>.tmp` beside the target and are renamed into
+/// place, so an interrupted write never leaves a truncated object under a CID
+/// name. Idempotent: the same bytes again are [`WriteOutcome::Unchanged`];
+/// other bytes under an existing CID are a [`CasError::Conflict`] and the file
+/// is left as it was. The file name comes only from the CID, and the network
+/// must be a test suite network directory, so no input names a path.
+pub fn write_object(
+    out_root: &Path,
+    network_dir: &str,
+    cid: &Cid,
+    bytes: &[u8],
+) -> Result<WriteOutcome, CasError> {
+    suite_network(network_dir)?;
+    let dir = out_root.join(network_dir);
+    let name = cid.to_string();
+    let path = dir.join(&name);
+    let failed = |at: &Path| {
+        let at = at.display().to_string();
+        move |source| CasError::Write { path: at, source }
+    };
+    match std::fs::read(&path) {
+        Ok(existing) if existing == bytes => return Ok(WriteOutcome::Unchanged),
+        Ok(_) => {
+            return Err(CasError::Conflict {
+                path: path.display().to_string(),
+            });
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(&path)(e)),
+    }
+    std::fs::create_dir_all(&dir).map_err(failed(&dir))?;
+    let tmp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&tmp, bytes).map_err(failed(&tmp))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        // Best effort: a leftover is ignored by git and refused by the reader.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(failed(&path)(e));
+    }
+    Ok(WriteOutcome::Written)
+}
+
+/// Import the objects the sets of `network_dir` need from a flat directory of
+/// raw blocks into `<out_root>/<network_dir>/`.
+///
+/// Every regular file of `blocks_dir` is hashed; its name is never used. A
+/// directory or a symbolic link is skipped, and so is a file larger than
+/// [`MAX_ANNOUNCEMENT_BYTES`], unread. Each needed object found is checked
+/// ([`check_object`]) and written ([`write_object`]); a failure is recorded and
+/// the import goes on. A table of every needed object, and every skipped file,
+/// goes to stderr. Any object not captured, missing or failing, makes the
+/// result [`CasError::Incomplete`].
+pub fn import_blocks(
+    suite_root: &Path,
+    network_dir: &str,
+    blocks_dir: &Path,
+    out_root: &Path,
+) -> Result<CasReport, CasError> {
+    let network = suite_network(network_dir)?;
+    let needed = needed_objects(suite_root, network_dir)?;
+    finish(import_needed(
+        &needed,
+        network,
+        network_dir,
+        blocks_dir,
+        out_root,
+    )?)
+}
+
+/// [`import_blocks`] over a given needed set, before the report is printed and
+/// judged.
+fn import_needed(
+    needed: &BTreeMap<String, NeededObject>,
+    network: Network,
+    network_dir: &str,
+    blocks_dir: &Path,
+    out_root: &Path,
+) -> Result<CasReport, CasError> {
+    let unreadable = |at: &Path| {
+        let at = at.display().to_string();
+        move |source| CasError::BlocksUnreadable { path: at, source }
+    };
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(blocks_dir).map_err(unreadable(blocks_dir))? {
+        paths.push(entry.map_err(unreadable(blocks_dir))?.path());
+    }
+    paths.sort();
+
+    let mut report = CasReport::default();
+    let mut found: HashMap<Cid, Vec<u8>> = HashMap::new();
+    for path in paths {
+        let metadata = std::fs::symlink_metadata(&path).map_err(unreadable(&path))?;
+        let reason = if !metadata.is_file() {
+            Some(SkipReason::NotAFile)
+        } else if metadata.len() > MAX_ANNOUNCEMENT_BYTES as u64 {
+            Some(SkipReason::OverBound)
+        } else {
+            let bytes = std::fs::read(&path).map_err(unreadable(&path))?;
+            let cid = cid_of(&bytes);
+            if !needed.contains_key(&cid.to_string()) {
+                Some(SkipReason::NotNeeded)
+            } else {
+                match found.entry(cid) {
+                    Entry::Occupied(_) => Some(SkipReason::SameBytesAsAnother),
+                    Entry::Vacant(slot) => {
+                        slot.insert(bytes);
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(reason) = reason {
+            report.skipped.push(SkippedFile { path, reason });
+        }
+    }
+
+    for object in needed.values() {
+        let outcome = match found.remove(&object.cid) {
+            None => Err(CasError::Missing {
+                cid: object.cid,
+                users: object.users.join(", "),
+            }),
+            Some(bytes) => check_object(object, network, &bytes)
+                .and_then(|()| write_object(out_root, network_dir, &object.cid, &bytes)),
+        };
+        report.objects.push(ObjectReport {
+            cid: object.cid,
+            role: object.role.clone(),
+            users: object.users.clone(),
+            outcome,
+        });
+    }
+    Ok(report)
+}
+
+/// Fetch the objects the sets of `network_dir` need from an IPFS gateway into
+/// `<out_root>/<network_dir>/`.
+///
+/// Each needed CID is asked for as `<gateway>/ipfs/<cid>?format=raw` through
+/// `transport`, which the caller paces. A gateway URL carrying a userinfo
+/// component or a query string is refused before any request, and so is one
+/// that is not http or https. A non-2xx answer, a body over the role's bound,
+/// or one that fails [`check_object`] is recorded and the fetch goes on; the
+/// result is as for [`import_blocks`].
+pub fn fetch_objects<T: BtcTransport>(
+    suite_root: &Path,
+    network_dir: &str,
+    gateway: &str,
+    transport: T,
+    out_root: &Path,
+) -> Result<CasReport, CasError> {
+    let gateway = gateway.strip_suffix('/').unwrap_or(gateway);
+    if let Err(TargetError::CredentialInEndpoint { part }) =
+        targets::reject_credential_in_endpoint(gateway)
+    {
+        return Err(CasError::GatewayCredential { part });
+    }
+    let host = gateway
+        .strip_prefix("https://")
+        .or_else(|| gateway.strip_prefix("http://"));
+    if host.is_none_or(str::is_empty) {
+        return Err(CasError::GatewayNotHttp);
+    }
+    let network = suite_network(network_dir)?;
+    let needed = needed_objects(suite_root, network_dir)?;
+    finish(fetch_needed(
+        &needed,
+        network,
+        network_dir,
+        gateway,
+        &transport,
+        out_root,
+    ))
+}
+
+/// [`fetch_objects`] over a given needed set and a checked gateway, before the
+/// report is printed and judged.
+fn fetch_needed<T: BtcTransport>(
+    needed: &BTreeMap<String, NeededObject>,
+    network: Network,
+    network_dir: &str,
+    gateway: &str,
+    transport: &T,
+    out_root: &Path,
+) -> CasReport {
+    let mut report = CasReport::default();
+    for object in needed.values() {
+        let outcome = fetch_one(object, gateway, transport).and_then(|bytes| {
+            check_object(object, network, &bytes)?;
+            write_object(out_root, network_dir, &object.cid, &bytes)
+        });
+        report.objects.push(ObjectReport {
+            cid: object.cid,
+            role: object.role.clone(),
+            users: object.users.clone(),
+            outcome,
+        });
+    }
+    report
+}
+
+/// One gateway GET, refusing a non-2xx answer and a body over the role's bound.
+fn fetch_one<T: BtcTransport>(
+    object: &NeededObject,
+    gateway: &str,
+    transport: &T,
+) -> Result<Vec<u8>, CasError> {
+    let cid = object.cid;
+    let failed = |source| CasError::Transport { cid, source };
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(format!("{gateway}/ipfs/{cid}?format=raw"))
+        .body(Vec::new())
+        .map_err(|e| failed(TransportError::Io(std::io::Error::other(e.to_string()))))?;
+    let response = transport.execute(request).map_err(failed)?;
+    if !response.status().is_success() {
+        return Err(CasError::Status {
+            cid,
+            status: response.status().as_u16(),
+        });
+    }
+    let body = response.into_body();
+    let limit = object.role.byte_limit();
+    if body.len() > limit {
+        return Err(CasError::TooLarge {
+            cid,
+            found: body.len(),
+            limit,
+        });
+    }
+    Ok(body)
+}
+
+/// Print the report to stderr and turn any failed object into
+/// [`CasError::Incomplete`].
+fn finish(report: CasReport) -> Result<CasReport, CasError> {
+    for object in &report.objects {
+        let outcome = match &object.outcome {
+            Ok(WriteOutcome::Written) => "written".to_string(),
+            Ok(WriteOutcome::Unchanged) => "unchanged".to_string(),
+            Err(error) => {
+                let chain: Vec<String> = error.sources().map(|e| e.to_string()).collect();
+                format!("FAILED: {}", chain.join(": "))
+            }
+        };
+        eprintln!(
+            "{}  {}  {}  {outcome}",
+            object.cid,
+            object.role,
+            object.users.join(",")
+        );
+    }
+    for file in &report.skipped {
+        let reason = match file.reason {
+            SkipReason::NotAFile => "not a regular file",
+            SkipReason::OverBound => "over the size bound, not read",
+            SkipReason::NotNeeded => "not needed",
+            SkipReason::SameBytesAsAnother => "the same bytes as an earlier file",
+        };
+        eprintln!("skipped {}: {reason}", file.path.display());
+    }
+    if !report.skipped.is_empty() {
+        let count = |reason| {
+            report
+                .skipped
+                .iter()
+                .filter(|file| file.reason == reason)
+                .count()
+        };
+        eprintln!(
+            "{} file(s) skipped: {} not needed, {} holding the same bytes as another, {} not a \
+             regular file, {} over the size bound",
+            report.skipped.len(),
+            count(SkipReason::NotNeeded),
+            count(SkipReason::SameBytesAsAnother),
+            count(SkipReason::NotAFile),
+            count(SkipReason::OverBound),
+        );
+    }
+    let failed = report.objects.iter().filter(|o| o.outcome.is_err()).count();
+    if failed > 0 {
+        return Err(CasError::Incomplete {
+            failed,
+            total: report.objects.len(),
+        });
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::targets::{test_suite_present, test_suite_root};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    /// A scratch directory unique to one test, removed when dropped, so a
+    /// failing test leaves nothing behind.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static COUNTER: AtomicU32 = AtomicU32::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "chain-capture-cas-{}-{tag}-{n}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("scratch directory is creatable");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cid(text: &str) -> Cid {
+        text.parse().expect("a canonical CID")
+    }
+
+    fn suite_json(relative: &str) -> Value {
+        let path = test_suite_root().join(relative);
+        serde_json::from_slice(&std::fs::read(&path).expect("the vector file is readable"))
+            .expect("the vector file is JSON")
+    }
+
+    /// The compact form `serde_json` writes for a parsed value: members in
+    /// sorted order, no whitespace. For these documents (strings and small
+    /// integers) that is the JCS form; each test asserts the CID it expects, so
+    /// any difference shows up as a hash mismatch.
+    fn compact(value: &Value) -> Vec<u8> {
+        serde_json::to_vec(value).expect("a JSON value serializes")
+    }
+
+    fn entry(cid: Cid, role: Role) -> NeededObject {
+        NeededObject {
+            cid,
+            role,
+            users: vec!["regtest/x1/test".to_string()],
+            update_for: BTreeMap::new(),
+        }
+    }
+
+    fn scenario_prefix(user: &str) -> String {
+        let other = suite_json(&format!("{user}/other.json"));
+        let scenario = other["scenarioId"].as_str().expect("a scenarioId");
+        scenario
+            .split('-')
+            .next()
+            .expect("a scenario prefix")
+            .to_string()
+    }
+
+    /// Per network: the role, the CID and the users of three objects, each
+    /// derived by hand from the vector file named beside it.
+    #[allow(clippy::type_complexity)]
+    const SPOT_CHECKS: [(&str, [(&str, &str, &[&str]); 3]); 4] = [
+        (
+            "regtest",
+            [
+                // test-suite/regtest/x1/qg5kgjm0/signals.json (cohort cas-09)
+                (
+                    "announcement",
+                    "bafkreig2x7dosk7xzfmowb2pc5cmutbk3y5qybka6i5poc7xg2g4apoj3m",
+                    &["regtest/x1/qfmlfxut", "regtest/x1/qg5kgjm0"],
+                ),
+                // test-suite/regtest/x1/qghp0w22/other.json
+                (
+                    "genesis",
+                    "bafkreiboc64uu4sitnztmb5i23piigrzktwu6nrk7gck3eecwd2tbnn6cq",
+                    &["regtest/x1/qghp0w22"],
+                ),
+                // test-suite/regtest/x1/qfgeftze/update/03/output.json
+                (
+                    "update",
+                    "bafkreibef4o76p54mzqr5aeqsjnls5ft6bfbyzx57sybi4drintnlikuoq",
+                    &["regtest/x1/qfgeftze"],
+                ),
+            ],
+        ),
+        (
+            "mutinynet",
+            [
+                // test-suite/mutinynet/x1/q5kssq8u/signals.json (cohort cas-09)
+                (
+                    "announcement",
+                    "bafkreie6qse7mpydwzxuerllq5pghhcuzzji7tzbsoopeiosy6vthsi4qm",
+                    &["mutinynet/x1/q4u560pr", "mutinynet/x1/q5kssq8u"],
+                ),
+                // test-suite/mutinynet/x1/q5rlsadq/other.json
+                (
+                    "genesis",
+                    "bafkreiah7b22bm32shbwcdv4jjyyc4v54i3fflbzfeoqvkolx42ddh4i7a",
+                    &["mutinynet/x1/q5rlsadq"],
+                ),
+                // test-suite/mutinynet/k1/q5pj0t23/update/output.json
+                (
+                    "update",
+                    "bafkreih6a4iemse3nvixnb6kur4ynzqrt7j7zwu4z3kaednq4gockrrg34",
+                    &["mutinynet/k1/q5pj0t23"],
+                ),
+            ],
+        ),
+        (
+            "signet",
+            [
+                // test-suite/signet/x1/qxs3zu4m/signals.json (cohort cas-09)
+                (
+                    "announcement",
+                    "bafkreiaezskwerpuu3pue46sbhx5nfsyf77mk2fjfi32xtoabuuz5q3wf4",
+                    &["signet/x1/qxs3zu4m", "signet/x1/qxunyl82"],
+                ),
+                // test-suite/signet/x1/qxunyl82/other.json
+                (
+                    "genesis",
+                    "bafkreifzgj6ovd4zbpylwe6z3nbavgzbm2mzoixngfzv5joalbuhfuhz7e",
+                    &["signet/x1/qxunyl82"],
+                ),
+                // test-suite/signet/x1/qxtpqesc/update/02/output.json
+                (
+                    "update",
+                    "bafkreidgcgxqzzlguls6mahucl3lsgqbbv6dbiio7napqfsncl7kqdoofu",
+                    &["signet/x1/qxtpqesc"],
+                ),
+            ],
+        ),
+        (
+            "testnet4",
+            [
+                // test-suite/testnet4/x1/qjg3rvgl/signals.json (cohort cas-09)
+                (
+                    "announcement",
+                    "bafkreibu7p74sipspetzynou3rfg7vawazp74outmrbndnv256xqnwmyqe",
+                    &["testnet4/x1/qjg3rvgl", "testnet4/x1/qny5xjfv"],
+                ),
+                // test-suite/testnet4/x1/qjdupajy/other.json
+                (
+                    "genesis",
+                    "bafkreie3yd3eiwelragwfcxfh2b67uwr5eao6izlizfdvnf46dwt4jqe6e",
+                    &["testnet4/x1/qjdupajy"],
+                ),
+                // test-suite/testnet4/x1/qjdupajy/update/03/output.json
+                (
+                    "update",
+                    "bafkreia2jsvfmycu2mpd3udfaxvk75wrvxt65g33c4k27st42qqfkeo5aa",
+                    &["testnet4/x1/qjdupajy"],
+                ),
+            ],
+        ),
+    ];
+
+    fn role_name(role: &Role) -> &'static str {
+        match role {
+            Role::Genesis { .. } => "genesis",
+            Role::Update => "update",
+            Role::Announcement => "announcement",
+        }
+    }
+
+    #[test]
+    fn each_network_needs_fourteen_cas_objects() {
+        if !test_suite_present() {
+            return;
+        }
+        let root = test_suite_root();
+        for (network, spots) in SPOT_CHECKS {
+            let needed = needed_objects(&root, network).expect("the sets derive a needed set");
+            assert_eq!(needed.len(), 14, "{network}: {:?}", needed.keys());
+            let count = |name: &str| {
+                needed
+                    .values()
+                    .filter(|o| role_name(&o.role) == name)
+                    .count()
+            };
+            assert_eq!(
+                (count("genesis"), count("announcement"), count("update")),
+                (5, 1, 8),
+                "{network}"
+            );
+
+            let scenarios: BTreeSet<String> = needed
+                .values()
+                .flat_map(|o| o.users.iter())
+                .map(|user| scenario_prefix(user))
+                .collect();
+            assert_eq!(
+                scenarios,
+                ["05", "06", "08", "09a", "09b", "20"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                "{network}"
+            );
+
+            let announcement = needed
+                .values()
+                .find(|o| o.role == Role::Announcement)
+                .expect("one announcement");
+            let prefixes: BTreeSet<String> = announcement
+                .users
+                .iter()
+                .map(|u| scenario_prefix(u))
+                .collect();
+            assert_eq!(
+                prefixes,
+                BTreeSet::from(["09a".to_string(), "09b".to_string()]),
+                "{network}"
+            );
+            let user_dids: BTreeSet<String> = announcement
+                .users
+                .iter()
+                .map(|u| {
+                    suite_json(&format!("{u}/resolve/input.json"))["did"]
+                        .as_str()
+                        .expect("a did")
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(
+                announcement
+                    .update_for
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+                user_dids,
+                "{network}"
+            );
+
+            for (role, text, users) in spots {
+                let object = needed
+                    .get(text)
+                    .unwrap_or_else(|| panic!("{network}: {text} is needed"));
+                assert_eq!(role_name(&object.role), role, "{network}: {text}");
+                assert_eq!(object.users, users, "{network}: {text}");
+                assert_eq!(object.cid.to_string(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_network_outside_the_suite_is_refused() {
+        let scratch = Scratch::new("network");
+        for network in ["../x", "mainnet", ""] {
+            assert!(
+                matches!(
+                    needed_objects(scratch.path(), network),
+                    Err(CasError::UnknownNetwork(ref n)) if n == network
+                ),
+                "{network}"
+            );
+            assert!(
+                matches!(
+                    write_object(scratch.path(), network, &cid_of(b"{}"), b"{}"),
+                    Err(CasError::UnknownNetwork(_))
+                ),
+                "{network}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(scratch.path())
+                .expect("the scratch directory")
+                .count(),
+            0,
+            "nothing was written"
+        );
+    }
+
+    /// regtest 06's first update, from test-suite/regtest/x1/qfgeftze/update/01/output.json.
+    const REGTEST_06_UPDATE_01: &str =
+        "bafkreigmx5cobn5bm2cbqgmrq5kucqu77ula6rrnayv74br4yshxznvux4";
+
+    #[test]
+    fn a_canonical_update_passes_and_a_pretty_printed_one_is_not_canonical() {
+        if !test_suite_present() {
+            return;
+        }
+        let signed =
+            suite_json("regtest/x1/qfgeftze/update/01/output.json")["signedUpdate"].clone();
+        let canonical = compact(&signed);
+        let expected = cid(REGTEST_06_UPDATE_01);
+        assert_eq!(cid_of(&canonical), expected);
+        check_object(&entry(expected, Role::Update), Network::Regtest, &canonical)
+            .expect("the canonical update passes");
+
+        let pretty = serde_json::to_vec_pretty(&signed).expect("serializes");
+        let pretty_cid = cid_of(&pretty);
+        let error = check_object(&entry(pretty_cid, Role::Update), Network::Regtest, &pretty)
+            .expect_err("pretty-printed bytes are not the canonical form");
+        assert!(
+            matches!(error, CasError::NotCanonical { cid, role: Role::Update } if cid == pretty_cid),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains(&pretty_cid.to_string()) && message.contains("update"),
+            "{message}"
+        );
+    }
+
+    /// regtest 05's genesis document, from test-suite/regtest/x1/qghp0w22/other.json.
+    const REGTEST_05_GENESIS: &str = "bafkreiboc64uu4sitnztmb5i23piigrzktwu6nrk7gck3eecwd2tbnn6cq";
+
+    #[test]
+    fn a_genesis_document_passes_for_its_own_did_and_not_for_another() {
+        if !test_suite_present() {
+            return;
+        }
+        let genesis = compact(&suite_json("regtest/x1/qghp0w22/other.json")["genesisDocument"]);
+        let expected = cid(REGTEST_05_GENESIS);
+        assert_eq!(cid_of(&genesis), expected);
+        let own_did = suite_json("regtest/x1/qghp0w22/resolve/input.json")["did"]
+            .as_str()
+            .expect("a did")
+            .to_string();
+        check_object(
+            &entry(
+                expected,
+                Role::Genesis {
+                    did: own_did.clone(),
+                },
+            ),
+            Network::Regtest,
+            &genesis,
+        )
+        .expect("the genesis document mints its own DID");
+
+        let other_did = suite_json("regtest/x1/qfgeftze/resolve/input.json")["did"]
+            .as_str()
+            .expect("a did")
+            .to_string();
+        let error = check_object(
+            &entry(
+                expected,
+                Role::Genesis {
+                    did: other_did.clone(),
+                },
+            ),
+            Network::Regtest,
+            &genesis,
+        )
+        .expect_err("it mints its own DID, not another set's");
+        match error {
+            CasError::MintsAnotherDid {
+                cid,
+                expected: named,
+                found,
+            } => {
+                assert_eq!(cid, expected);
+                assert_eq!(named, other_did);
+                assert_eq!(found, own_did);
+            }
+            other => panic!("expected MintsAnotherDid, got {other:?}"),
+        }
+
+        let error = check_object(
+            &entry(expected, Role::Genesis { did: own_did }),
+            Network::Mutinynet,
+            &genesis,
+        )
+        .expect_err("on another network it mints another DID");
+        assert!(
+            matches!(error, CasError::MintsAnotherDid { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn raw_hash_size_and_json_are_checked_first() {
+        let bytes = b"{\"a\":1}".to_vec();
+        let error = check_object(
+            &entry(cid_of(b"other bytes"), Role::Update),
+            Network::Regtest,
+            &bytes,
+        )
+        .expect_err("bytes under another CID");
+        assert!(
+            matches!(error, CasError::RawHashMismatch { .. }),
+            "{error:?}"
+        );
+
+        let large = vec![b' '; MAX_DOCUMENT_BYTES + 1];
+        let error = check_object(
+            &entry(cid_of(&large), Role::Update),
+            Network::Regtest,
+            &large,
+        )
+        .expect_err("over the update bound");
+        assert!(
+            matches!(
+                error,
+                CasError::TooLarge { found, limit, .. }
+                    if found == MAX_DOCUMENT_BYTES + 1 && limit == MAX_DOCUMENT_BYTES
+            ),
+            "{error:?}"
+        );
+        check_object(
+            &entry(cid_of(&large), Role::Announcement),
+            Network::Regtest,
+            &large,
+        )
+        .expect_err("whitespace is no announcement");
+
+        let text = b"not json".to_vec();
+        let error = check_object(&entry(cid_of(&text), Role::Update), Network::Regtest, &text)
+            .expect_err("not JSON");
+        assert!(matches!(error, CasError::NotJson { .. }), "{error:?}");
+
+        let empty = b"{}".to_vec();
+        let error = check_object(
+            &entry(cid_of(&empty), Role::Update),
+            Network::Regtest,
+            &empty,
+        )
+        .expect_err("an empty object is no update");
+        assert!(
+            matches!(
+                error,
+                CasError::Malformed {
+                    role: Role::Update,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let array = b"[]".to_vec();
+        let error = check_object(
+            &entry(cid_of(&array), Role::Announcement),
+            Network::Regtest,
+            &array,
+        )
+        .expect_err("an array is no announcement");
+        assert!(
+            matches!(error, CasError::MalformedAnnouncement { .. }),
+            "{error:?}"
+        );
+    }
+
+    const DID_A: &str = "did:btcr2:x1qg5kgjm0ms2e8uq949lytmjgpe7l7leuqmjq6szq99kgl5yj5wlxxxjsajl";
+
+    fn hash(byte: u8) -> Sha256Hash {
+        Sha256Hash::from([byte; 32])
+    }
+
+    /// A one-entry CAS Announcement in canonical form, mapping `did` to `update`.
+    fn announcement(did: &str, update: Sha256Hash) -> Vec<u8> {
+        let mut object = serde_json::Map::new();
+        object.insert(
+            did.to_string(),
+            Value::String(URL_SAFE_NO_PAD.encode(update.as_bytes())),
+        );
+        compact(&Value::Object(object))
+    }
+
+    #[test]
+    fn an_announcement_entry_must_be_the_update_its_set_signals() {
+        let bytes = announcement(DID_A, hash(7));
+        let mut needed = entry(cid_of(&bytes), Role::Announcement);
+        needed.update_for.insert(DID_A.to_string(), hash(7));
+        check_object(&needed, Network::Regtest, &bytes).expect("the entry agrees");
+
+        needed.update_for.insert(DID_A.to_string(), hash(8));
+        let error =
+            check_object(&needed, Network::Regtest, &bytes).expect_err("the entry disagrees");
+        assert!(
+            matches!(error, CasError::AnnouncementDisagrees { ref did, .. } if did == DID_A),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains(DID_A), "{error}");
+
+        let other = "did:btcr2:x1qfmlfxutk2u5qpa8gl5x63r2zf8a4gh4wyevu4gurcksgksgce9f5ywm75v";
+        let mut absent = entry(cid_of(&bytes), Role::Announcement);
+        absent.update_for.insert(other.to_string(), hash(7));
+        let error =
+            check_object(&absent, Network::Regtest, &bytes).expect_err("no entry for a user DID");
+        assert!(
+            matches!(error, CasError::AnnouncementDisagrees { ref did, .. } if did == other),
+            "{error:?}"
+        );
+
+        let pretty =
+            serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(&bytes).expect("JSON"))
+                .expect("serializes");
+        let error = check_object(
+            &entry(cid_of(&pretty), Role::Announcement),
+            Network::Regtest,
+            &pretty,
+        )
+        .expect_err("pretty-printed");
+        assert!(
+            matches!(
+                error,
+                CasError::NotCanonical {
+                    role: Role::Announcement,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn writes_are_atomic_and_idempotent() {
+        let scratch = Scratch::new("write");
+        let bytes = announcement(DID_A, hash(1));
+        let id = cid_of(&bytes);
+        let path = scratch.path().join("signet").join(id.to_string());
+
+        assert_eq!(
+            write_object(scratch.path(), "signet", &id, &bytes).expect("first write"),
+            WriteOutcome::Written
+        );
+        assert_eq!(std::fs::read(&path).expect("written"), bytes);
+        assert_eq!(
+            write_object(scratch.path(), "signet", &id, &bytes).expect("second write"),
+            WriteOutcome::Unchanged
+        );
+
+        let error = write_object(scratch.path(), "signet", &id, b"other bytes")
+            .expect_err("other bytes under the CID");
+        assert!(
+            matches!(error, CasError::Conflict { path: ref p } if p == &path.display().to_string()),
+            "{error:?}"
+        );
+        assert_eq!(std::fs::read(&path).expect("still there"), bytes);
+
+        let names: Vec<String> = std::fs::read_dir(scratch.path().join("signet"))
+            .expect("the network directory")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec![id.to_string()], "no temporary file remains");
+    }
+
+    /// Write `bytes` into `dir` under `name`.
+    fn put(dir: &Path, name: &str, bytes: &[u8]) {
+        std::fs::write(dir.join(name), bytes).expect("the block is writable");
+    }
+
+    #[test]
+    fn an_import_writes_what_is_needed_and_skips_the_rest() {
+        let scratch = Scratch::new("import");
+        let blocks = scratch.path().join("blocks");
+        let out = scratch.path().join("out");
+        std::fs::create_dir_all(blocks.join("nested")).expect("block directory");
+
+        let present = announcement(DID_A, hash(1));
+        let absent = announcement(DID_A, hash(2));
+        let mut needed = BTreeMap::new();
+        for bytes in [&present, &absent] {
+            let object = entry(cid_of(bytes), Role::Announcement);
+            needed.insert(object.cid.to_string(), object);
+        }
+        put(&blocks, "a.data", &present);
+        put(&blocks, "b.data", &present);
+        put(&blocks, "c.data", &announcement(DID_A, hash(3)));
+        put(&blocks, "d.data", &[0x0a, 0x02, 0x08, 0x01]);
+        put(&blocks, "e.data", &vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1]);
+
+        let report = import_needed(&needed, Network::Regtest, "regtest", &blocks, &out)
+            .expect("the block directory is read");
+
+        let outcome = |id: Cid| {
+            &report
+                .objects
+                .iter()
+                .find(|o| o.cid == id)
+                .expect("reported")
+                .outcome
+        };
+        assert!(matches!(
+            outcome(cid_of(&present)),
+            Ok(WriteOutcome::Written)
+        ));
+        let missing = outcome(cid_of(&absent)).as_ref().expect_err("missing");
+        assert!(
+            matches!(missing, CasError::Missing { cid, .. } if *cid == cid_of(&absent)),
+            "{missing:?}"
+        );
+        assert!(missing.to_string().contains(&cid_of(&absent).to_string()));
+
+        let skipped: Vec<(String, SkipReason)> = report
+            .skipped
+            .iter()
+            .map(|s| {
+                (
+                    s.path
+                        .file_name()
+                        .expect("a name")
+                        .to_string_lossy()
+                        .into_owned(),
+                    s.reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![
+                ("b.data".to_string(), SkipReason::SameBytesAsAnother),
+                ("c.data".to_string(), SkipReason::NotNeeded),
+                ("d.data".to_string(), SkipReason::NotNeeded),
+                ("e.data".to_string(), SkipReason::OverBound),
+                ("nested".to_string(), SkipReason::NotAFile),
+            ]
+        );
+
+        let written: Vec<String> = std::fs::read_dir(out.join("regtest"))
+            .expect("the output directory")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(written, vec![cid_of(&present).to_string()]);
+        assert_eq!(
+            std::fs::read(out.join("regtest").join(cid_of(&present).to_string())).expect("written"),
+            present
+        );
+        let error = finish(report).expect_err("one needed object is absent");
+        assert!(
+            matches!(
+                error,
+                CasError::Incomplete {
+                    failed: 1,
+                    total: 2
+                }
+            ),
+            "{error:?}"
+        );
+
+        let error = import_needed(
+            &needed,
+            Network::Regtest,
+            "regtest",
+            &scratch.path().join("absent"),
+            &out,
+        )
+        .expect_err("no block directory");
+        assert!(
+            matches!(error, CasError::BlocksUnreadable { .. }),
+            "{error:?}"
+        );
+    }
+
+    /// The bytes of a needed object rebuilt from the vector files: a genesis
+    /// document from `other.json`, an update from its `update/…/output.json`,
+    /// an announcement from the update hashes its users signal.
+    fn rebuilt(object: &NeededObject) -> Vec<u8> {
+        let bytes = match &object.role {
+            Role::Genesis { .. } => {
+                compact(&suite_json(&format!("{}/other.json", object.users[0]))["genesisDocument"])
+            }
+            Role::Announcement => {
+                let entries = object
+                    .update_for
+                    .iter()
+                    .map(|(did, h)| {
+                        (
+                            did.clone(),
+                            Value::String(URL_SAFE_NO_PAD.encode(h.as_bytes())),
+                        )
+                    })
+                    .collect();
+                compact(&Value::Object(entries))
+            }
+            Role::Update => {
+                let set = test_suite_root().join(&object.users[0]).join("update");
+                let mut files = vec![set.join("output.json")];
+                for step in 1..=9 {
+                    files.push(set.join(format!("{step:02}/output.json")));
+                }
+                files
+                    .into_iter()
+                    .filter(|f| f.is_file())
+                    .map(|f| {
+                        let output: Value = serde_json::from_slice(
+                            &std::fs::read(f).expect("the update file is readable"),
+                        )
+                        .expect("JSON");
+                        compact(&output["signedUpdate"])
+                    })
+                    .find(|bytes| cid_of(bytes) == object.cid)
+                    .expect("one of the set's updates is the object")
+            }
+        };
+        assert_eq!(cid_of(&bytes), object.cid, "{}", object.role);
+        bytes
+    }
+
+    #[test]
+    fn every_needed_object_rebuilt_from_the_sets_imports_and_passes_its_checks() {
+        if !test_suite_present() {
+            return;
+        }
+        let root = test_suite_root();
+        for network in SUITE_NETWORK_DIRS {
+            let scratch = Scratch::new(network);
+            let blocks = scratch.path().join("blocks");
+            let out = scratch.path().join("out");
+            std::fs::create_dir_all(&blocks).expect("block directory");
+            let needed = needed_objects(&root, network).expect("the needed set");
+            let mut objects: Vec<&NeededObject> = needed.values().collect();
+            let held_back = objects.pop().expect("a needed object");
+            for (index, object) in objects.iter().enumerate() {
+                put(&blocks, &format!("{index}.data"), &rebuilt(object));
+            }
+
+            let network_of = suite_network(network).expect("a suite network");
+            let report = import_needed(&needed, network_of, network, &blocks, &out)
+                .expect("the block directory is read");
+            for object in &report.objects {
+                if object.cid == held_back.cid {
+                    assert!(
+                        matches!(object.outcome, Err(CasError::Missing { .. })),
+                        "{network}"
+                    );
+                } else {
+                    assert!(
+                        matches!(object.outcome, Ok(WriteOutcome::Written)),
+                        "{network}: {}: {:?}",
+                        object.cid,
+                        object.outcome
+                    );
+                }
+            }
+            let error = finish(report).expect_err("one object is held back");
+            assert!(
+                matches!(
+                    error,
+                    CasError::Incomplete {
+                        failed: 1,
+                        total: 14
+                    }
+                ),
+                "{network}: {error:?}"
+            );
+
+            put(&blocks, "held-back.data", &rebuilt(held_back));
+            let report = import_blocks(&root, network, &blocks, &out)
+                .expect("every needed object is now present");
+            let written = report
+                .objects
+                .iter()
+                .filter(|o| matches!(o.outcome, Ok(WriteOutcome::Written)))
+                .count();
+            assert_eq!((report.objects.len(), written), (14, 1), "{network}");
+            assert_eq!(
+                std::fs::read_dir(out.join(network))
+                    .expect("the store directory")
+                    .count(),
+                14,
+                "{network}"
+            );
+        }
+    }
+
+    /// One scripted answer: a status and a body, or `None` for a connection
+    /// that fails.
+    type Answer = Option<(u16, Vec<u8>)>;
+
+    /// A gateway that answers from a table keyed by the full request URI and
+    /// records every URI it is asked for.
+    #[derive(Clone, Default)]
+    struct FakeGateway {
+        answers: Rc<RefCell<BTreeMap<String, Answer>>>,
+        seen: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl FakeGateway {
+        fn answer(&self, uri: &str, status: u16, body: Vec<u8>) {
+            self.answers
+                .borrow_mut()
+                .insert(uri.to_string(), Some((status, body)));
+        }
+
+        fn fail(&self, uri: &str) {
+            self.answers.borrow_mut().insert(uri.to_string(), None);
+        }
+
+        fn seen(&self) -> Vec<String> {
+            self.seen.borrow().clone()
+        }
+    }
+
+    impl BtcTransport for FakeGateway {
+        fn execute(
+            &self,
+            req: http::Request<Vec<u8>>,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            let uri = req.uri().to_string();
+            self.seen.borrow_mut().push(uri.clone());
+            let answer = self
+                .answers
+                .borrow()
+                .get(&uri)
+                .cloned()
+                .unwrap_or_else(|| panic!("no answer for `{uri}`"));
+            let (status, body) = answer
+                .ok_or_else(|| TransportError::Io(std::io::Error::other("connection reset")))?;
+            Ok(http::Response::builder()
+                .status(status)
+                .body(body)
+                .expect("a valid status and body"))
+        }
+    }
+
+    fn gateway_uri(id: Cid) -> String {
+        format!("https://gw.example/ipfs/{id}?format=raw")
+    }
+
+    #[test]
+    fn a_fetch_checks_each_answer_before_writing_it() {
+        let scratch = Scratch::new("fetch");
+        let good = announcement(DID_A, hash(1));
+        let not_found = announcement(DID_A, hash(2));
+        let wrong = announcement(DID_A, hash(3));
+        let oversized = announcement(DID_A, hash(4));
+        let dropped = announcement(DID_A, hash(5));
+        let mut needed = BTreeMap::new();
+        for bytes in [&good, &not_found, &wrong, &oversized] {
+            let object = entry(cid_of(bytes), Role::Announcement);
+            needed.insert(object.cid.to_string(), object);
+        }
+        let update = entry(cid_of(&dropped), Role::Update);
+        needed.insert(update.cid.to_string(), update);
+
+        let gateway = FakeGateway::default();
+        gateway.answer(&gateway_uri(cid_of(&good)), 200, good.clone());
+        gateway.answer(&gateway_uri(cid_of(&not_found)), 404, Vec::new());
+        gateway.answer(&gateway_uri(cid_of(&wrong)), 200, b"{}".to_vec());
+        gateway.answer(
+            &gateway_uri(cid_of(&oversized)),
+            200,
+            vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1],
+        );
+        gateway.fail(&gateway_uri(cid_of(&dropped)));
+
+        let report = fetch_needed(
+            &needed,
+            Network::Signet,
+            "signet",
+            "https://gw.example",
+            &gateway,
+            scratch.path(),
+        );
+        assert_eq!(
+            gateway.seen(),
+            needed
+                .values()
+                .map(|o| gateway_uri(o.cid))
+                .collect::<Vec<_>>(),
+            "one request per needed CID, in CID order"
+        );
+        let outcome = |bytes: &[u8]| {
+            &report
+                .objects
+                .iter()
+                .find(|o| o.cid == cid_of(bytes))
+                .expect("reported")
+                .outcome
+        };
+        assert!(matches!(outcome(&good), Ok(WriteOutcome::Written)));
+        assert!(
+            matches!(
+                outcome(&not_found),
+                Err(CasError::Status { status: 404, .. })
+            ),
+            "{:?}",
+            outcome(&not_found)
+        );
+        assert!(
+            matches!(outcome(&wrong), Err(CasError::RawHashMismatch { .. })),
+            "{:?}",
+            outcome(&wrong)
+        );
+        assert!(
+            matches!(
+                outcome(&oversized),
+                Err(CasError::TooLarge { limit, .. }) if *limit == MAX_ANNOUNCEMENT_BYTES
+            ),
+            "{:?}",
+            outcome(&oversized)
+        );
+        assert!(
+            matches!(outcome(&dropped), Err(CasError::Transport { .. })),
+            "{:?}",
+            outcome(&dropped)
+        );
+        let written: Vec<String> = std::fs::read_dir(scratch.path().join("signet"))
+            .expect("the output directory")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(written, vec![cid_of(&good).to_string()]);
+        let error = finish(report).expect_err("four of five fail");
+        assert!(
+            matches!(
+                error,
+                CasError::Incomplete {
+                    failed: 4,
+                    total: 5
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_fetch_trims_one_trailing_slash_from_the_gateway() {
+        if !test_suite_present() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-slash");
+        let root = test_suite_root();
+        let needed = needed_objects(&root, "regtest").expect("the needed set");
+        let gateway = FakeGateway::default();
+        for object in needed.values() {
+            gateway.answer(&gateway_uri(object.cid), 200, rebuilt(object));
+        }
+        let report = fetch_objects(
+            &root,
+            "regtest",
+            "https://gw.example/",
+            gateway.clone(),
+            scratch.path(),
+        )
+        .expect("every object is served");
+        assert_eq!(report.objects.len(), 14);
+        assert_eq!(gateway.seen().len(), 14);
+        assert!(
+            gateway
+                .seen()
+                .iter()
+                .all(|u| u.starts_with("https://gw.example/ipfs/b"))
+        );
+    }
+
+    #[test]
+    fn a_gateway_carrying_a_credential_or_no_http_scheme_is_refused_before_any_request() {
+        let scratch = Scratch::new("fetch-refused");
+        for (url, part) in [
+            ("https://user:pass@gw.example", Some("a userinfo component")),
+            ("https://gw.example/?k=v", Some("a query string")),
+            ("", None),
+            ("ftp://gw.example", None),
+            ("https://", None),
+            ("gw.example", None),
+        ] {
+            let gateway = FakeGateway::default();
+            let error = fetch_objects(
+                scratch.path(),
+                "signet",
+                url,
+                gateway.clone(),
+                scratch.path(),
+            )
+            .expect_err("refused");
+            match part {
+                Some(part) => assert!(
+                    matches!(error, CasError::GatewayCredential { part: p } if p == part),
+                    "{url}: {error:?}"
+                ),
+                None => assert!(
+                    matches!(error, CasError::GatewayNotHttp),
+                    "{url}: {error:?}"
+                ),
+            }
+            assert!(gateway.seen().is_empty(), "{url}: no request is made");
+            assert!(!error.to_string().contains("pass@"), "{error}");
+            assert!(!error.to_string().contains("k=v"), "{error}");
+        }
+    }
+
+    /// Every CAS error prints a one-line message of its own. The `match` in
+    /// `variant_name` forces an arm for a new variant.
+    #[test]
+    fn every_cas_error_message_is_one_plain_line() {
+        fn variant_name(e: &CasError) -> &'static str {
+            match e {
+                CasError::UnknownNetwork(_) => "UnknownNetwork",
+                CasError::Vector(_) => "Vector",
+                CasError::RawHashMismatch { .. } => "RawHashMismatch",
+                CasError::TooLarge { .. } => "TooLarge",
+                CasError::NotJson { .. } => "NotJson",
+                CasError::Malformed { .. } => "Malformed",
+                CasError::MalformedAnnouncement { .. } => "MalformedAnnouncement",
+                CasError::NotCanonical { .. } => "NotCanonical",
+                CasError::MintsAnotherDid { .. } => "MintsAnotherDid",
+                CasError::AnnouncementDisagrees { .. } => "AnnouncementDisagrees",
+                CasError::GatewayCredential { .. } => "GatewayCredential",
+                CasError::GatewayNotHttp => "GatewayNotHttp",
+                CasError::BlocksUnreadable { .. } => "BlocksUnreadable",
+                CasError::Missing { .. } => "Missing",
+                CasError::Status { .. } => "Status",
+                CasError::Transport { .. } => "Transport",
+                CasError::Conflict { .. } => "Conflict",
+                CasError::Write { .. } => "Write",
+                CasError::Incomplete { .. } => "Incomplete",
+            }
+        }
+
+        let c = cid(REGTEST_05_GENESIS);
+        let core = Update::from_json_value(serde_json::json!({})).expect_err("no update");
+        let samples: Vec<(CasError, String)> = vec![
+            (
+                CasError::UnknownNetwork("../x".to_string()),
+                "unknown network `../x`: expected regtest, mutinynet, signet or testnet4".into(),
+            ),
+            (
+                CasError::Vector(TargetError::UnknownNetwork("x".to_string())),
+                "a test-suite set could not be read".into(),
+            ),
+            (
+                CasError::RawHashMismatch { cid: c },
+                format!("{c}: the bytes' SHA-256 is not the CID's digest"),
+            ),
+            (
+                CasError::TooLarge {
+                    cid: c,
+                    found: 10,
+                    limit: 9,
+                },
+                format!("{c}: the object is 10 bytes, over the 9-byte bound of its role"),
+            ),
+            (
+                CasError::NotJson {
+                    cid: c,
+                    source: serde_json::from_str::<Value>("x").expect_err("not JSON"),
+                },
+                format!("{c}: the object is not JSON"),
+            ),
+            (
+                CasError::Malformed {
+                    cid: c,
+                    role: Role::Update,
+                    source: core,
+                },
+                format!("{c}: the object does not parse as the update it is needed as"),
+            ),
+            (
+                CasError::MalformedAnnouncement {
+                    cid: c,
+                    source: CasAnnouncementError::NotAnObject,
+                },
+                format!("{c}: the object does not parse as the CAS Announcement it is needed as"),
+            ),
+            (
+                CasError::NotCanonical {
+                    cid: c,
+                    role: Role::Genesis {
+                        did: DID_A.to_string(),
+                    },
+                },
+                format!(
+                    "{c}: the genesis document is not in JCS form: its raw SHA-256 is not the \
+                     SHA-256 of its canonical JSON"
+                ),
+            ),
+            (
+                CasError::MintsAnotherDid {
+                    cid: c,
+                    expected: "did:btcr2:a".to_string(),
+                    found: "did:btcr2:b".to_string(),
+                },
+                format!("{c}: the genesis document mints did:btcr2:b, not did:btcr2:a"),
+            ),
+            (
+                CasError::AnnouncementDisagrees {
+                    cid: c,
+                    did: "did:btcr2:a".to_string(),
+                },
+                format!(
+                    "{c}: the CAS Announcement's entry for did:btcr2:a is not the update that \
+                     DID's set signals"
+                ),
+            ),
+            (
+                CasError::GatewayCredential {
+                    part: "a query string",
+                },
+                "the gateway URL carries a query string; pass the gateway's base URL alone".into(),
+            ),
+            (
+                CasError::GatewayNotHttp,
+                "the gateway URL must be an absolute http or https URL".into(),
+            ),
+            (
+                CasError::BlocksUnreadable {
+                    path: "/b".to_string(),
+                    source: std::io::Error::other("gone"),
+                },
+                "/b: the block directory could not be read".into(),
+            ),
+            (
+                CasError::Missing {
+                    cid: c,
+                    users: "regtest/x1/a, regtest/x1/b".to_string(),
+                },
+                format!("{c}: needed by regtest/x1/a, regtest/x1/b, but no block holds it"),
+            ),
+            (
+                CasError::Status {
+                    cid: c,
+                    status: 404,
+                },
+                format!("{c}: the gateway answered HTTP 404"),
+            ),
+            (
+                CasError::Transport {
+                    cid: c,
+                    source: TransportError::Io(std::io::Error::other("reset")),
+                },
+                format!("{c}: the gateway request did not complete"),
+            ),
+            (
+                CasError::Conflict {
+                    path: "/o/regtest/x".to_string(),
+                },
+                "/o/regtest/x: already holds other bytes for this CID; delete it to capture again"
+                    .into(),
+            ),
+            (
+                CasError::Write {
+                    path: "/o/regtest/x".to_string(),
+                    source: std::io::Error::other("full"),
+                },
+                "/o/regtest/x: the CAS object could not be written".into(),
+            ),
+            (
+                CasError::Incomplete {
+                    failed: 2,
+                    total: 14,
+                },
+                "2 of 14 needed CAS objects were not captured".into(),
+            ),
+        ];
+
+        let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 19, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn each_role_names_itself() {
+        assert_eq!(
+            Role::Genesis {
+                did: DID_A.to_string()
+            }
+            .to_string(),
+            "genesis document"
+        );
+        assert_eq!(Role::Update.to_string(), "update");
+        assert_eq!(Role::Announcement.to_string(), "CAS Announcement");
+    }
+}

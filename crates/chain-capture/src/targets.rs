@@ -437,8 +437,7 @@ pub fn test_suite_root() -> PathBuf {
 }
 
 /// The network directories a vector tree may hold.
-#[cfg(test)]
-const SUITE_NETWORK_DIRS: [&str; 4] = ["regtest", "mutinynet", "signet", "testnet4"];
+pub(crate) const SUITE_NETWORK_DIRS: [&str; 4] = ["regtest", "mutinynet", "signet", "testnet4"];
 
 /// True iff `root` holds at least one set directory: some network directory
 /// with a `k1` or `x1` directory that has a subdirectory of its own.
@@ -578,7 +577,7 @@ pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, T
 /// here, before a single request goes out, rather than at the write: a capture
 /// taken against an endpoint whose URL could not be recorded anyway is a session
 /// spent for nothing.
-fn reject_credential_in_endpoint(url: &str) -> Result<(), TargetError> {
+pub(crate) fn reject_credential_in_endpoint(url: &str) -> Result<(), TargetError> {
     // Hand-parsed rather than through a URI type: only two components matter,
     // and the check must not depend on a parser accepting the whole URL — an
     // endpoint this rejected for being unparseable would be one an operator
@@ -1175,7 +1174,7 @@ pub fn load_all(network_dir: &str) -> Result<Vec<VectorTarget>, TargetError> {
 /// the text is checked here: a repeat is a malformed fixture naming its
 /// RFC 6901 pointer (RFC 8785 §3.1 refuses repeated names). Text that is not
 /// JSON falls through to the parse, which reports it as unparseable.
-fn read_json(vector: &str, path: &Path) -> Result<Value, TargetError> {
+pub(crate) fn read_json(vector: &str, path: &Path) -> Result<Value, TargetError> {
     let raw = std::fs::read_to_string(path).map_err(|source| TargetError::MissingFixture {
         vector: vector.to_string(),
         path: path.display().to_string(),
@@ -1198,7 +1197,7 @@ fn read_json(vector: &str, path: &Path) -> Result<Value, TargetError> {
 }
 
 /// A [`TargetError::MalformedFixture`] naming the vector, the file and the fault.
-fn malformed(vector: &str, path: &Path, detail: &str) -> TargetError {
+pub(crate) fn malformed(vector: &str, path: &Path, detail: &str) -> TargetError {
     TargetError::MalformedFixture {
         vector: vector.to_string(),
         path: path.display().to_string(),
