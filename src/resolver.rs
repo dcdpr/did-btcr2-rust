@@ -3289,22 +3289,31 @@ mod tests {
 
     /// The version cutoff trusts the vendor's resolved version, so it is
     /// allowed only where the resolve driver confirms it: the same set with
-    /// its updates withheld from the sidecar (CAS-delivered, so its Resolve
-    /// row is skipped) fails the end-state driver, naming the set.
+    /// its Resolve row skipped by a stated reason fails the end-state driver,
+    /// naming the set. (CAS-delivered updates no longer skip the row: the
+    /// drivers answer them from the CAS store.)
     #[test]
     fn end_state_cutoff_requires_a_driven_resolve_row() {
         let suite = keyed_suite("end-state-cutoff-unconfirmed");
         let set = keyed_k1_deactivated_then_updated_set();
         suite.write(&set);
-        suite.edit(&set, "resolve/input.json", |input| {
-            input["resolutionOptions"] = serde_json::json!({});
-        });
         let vectors = suite.vectors();
+        assert!(vectors[0].should_drive_with(AssertionKind::Resolve, &[]));
+        // `SkipOverride::vector` is `&'static str`, and the keyed set's id is
+        // built at run time; leaking one short string in a test is the price.
+        let id: &'static str = Box::leak(set.id().into_boxed_str());
+        let overrides = [SkipOverride {
+            vector: id,
+            kind: AssertionKind::Resolve,
+            case: None,
+            reason: "stands in for a hand-written skip of the Resolve row",
+        }];
         assert!(
-            !vectors[0].should_drive_with(AssertionKind::Resolve, &[]),
-            "without sidecar updates the set's Resolve row is not driven"
+            !vectors[0].should_drive_with(AssertionKind::Resolve, &overrides),
+            "with the stated skip the set's Resolve row is not driven"
         );
-        let message = panic_text(|| drive_end_state(&vectors, &[]));
+        assert!(vectors[0].should_drive_with(AssertionKind::EndState, &overrides));
+        let message = panic_text(|| drive_end_state(&vectors, &overrides));
         assert!(
             message.contains(&set.id())
                 && message.contains("update/02")
@@ -3865,10 +3874,9 @@ mod tests {
                 ..
             } => {
                 // The expected didDocument must parse as a conformant Document.
-                // `mutinynet/x1/qh66uy2s` makes the point: its expected document
-                // carries `service: []` and does not parse, corroborating the
-                // ledger's classification of that row as CAS-delivered and
-                // skipped.
+                // A document with no beacon service and no capabilityInvocation
+                // key parses (scenario 05's sets carry `service: []`), so this
+                // refuses only a malformed expectation, not a minimal one.
                 Document::from_json_string(&output["didDocument"].to_string()).unwrap_or_else(
                     |e| panic!("{ctx}/output.json didDocument must parse as a Document: {e}"),
                 );
@@ -4780,18 +4788,30 @@ mod tests {
         );
     }
 
-    /// A positive external set with no sidecar `genesisDocument` still needs
-    /// one to be driven: its genesis is CAS-delivered.
+    /// A positive external set with no sidecar `genesisDocument` is driven: its
+    /// genesis is CAS-delivered, and the driver answers the resolver's request
+    /// for it from the network's CAS store. The shapes corpus ships no store,
+    /// so driving it fails naming the missing object rather than skipping.
     #[test]
-    fn a_positive_external_set_without_a_sidecar_genesis_is_not_drivable() {
+    fn a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store() {
         let shapes = discover_in(&Corpus::synthetic("shapes"));
         let cas_genesis = shapes
             .iter()
             .find(|v| v.id == WITHHELD_GENESIS_SET)
             .expect("the shapes corpus holds the CAS-genesis set");
         assert!(!cas_genesis.is_negative() && !cas_genesis.has_sidecar_genesis_document);
-        assert!(!cas_genesis.is_drivable(AssertionKind::Resolve));
-        assert!(!cas_genesis.is_drivable(AssertionKind::ResolveOption));
+        assert_eq!(cas_genesis.delivery.genesis, GenesisDelivery::Cas);
+        assert!(cas_genesis.is_drivable(AssertionKind::Resolve));
+        assert!(cas_genesis.is_drivable(AssertionKind::ResolveOption));
+        assert!(cas_genesis.should_drive_with(AssertionKind::Resolve, &[]));
+
+        // A missing object is a named failure, never a skip.
+        let only = std::slice::from_ref(cas_genesis);
+        let message = panic_text(|| drive_resolve_with(only, &[], ERROR_CODE_DIVERGENCES));
+        assert!(
+            message.contains(WITHHELD_GENESIS_SET) && message.contains("NOT_FOUND"),
+            "the failure names the set and the resolver's error: {message}"
+        );
     }
 
     /// A divergence entry that no driven negative case records is reported by

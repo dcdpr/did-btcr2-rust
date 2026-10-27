@@ -2766,8 +2766,10 @@ impl fmt::Display for RowKey {
 /// each downstream body of work has a mechanically derivable target set: rows
 /// carrying `UnsupportedBeaconType` are what SMT beacon requests unlock — the
 /// resolver refuses to issue a request for an SMT beacon at all — and the
-/// `CasDelivery` / `SmtDelivery` rows are what an implemented aggregated
-/// delivery unlocks.
+/// `SmtDelivery` rows are what an implemented SMT delivery unlocks. CAS
+/// delivery on its own is no reason: the harness answers the resolver's
+/// content rounds from the committed CAS fixtures (`fixtures/cas/<network>/`),
+/// so a CAS-delivered or CAS-beacon set is driven like any other.
 ///
 /// "Past genesis" is no longer among these. A vector whose expected resolution
 /// is version 2 or later is driven from a captured chain snapshot under
@@ -2784,7 +2786,11 @@ impl fmt::Display for RowKey {
 /// future v2 vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum SkipReason {
-    /// The vector's genesis document or delivery recipe uses CAS aggregation.
+    /// The vector's genesis document or updates are CAS-delivered AND its
+    /// genesis document declares an SMT beacon. The CAS content would be
+    /// answered from the fixture store, but the SMT beacon cannot be queried,
+    /// so the row stays skipped; recorded so the set of SMT-blocked rows that
+    /// also depend on the CAS store stays visible. Never recorded alone.
     CasDelivery,
     /// The vector's genesis document or delivery recipe uses SMT aggregation.
     SmtDelivery,
@@ -2810,7 +2816,9 @@ pub(crate) enum SkipReason {
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CasDelivery => f.write_str("CAS-aggregated delivery not implemented"),
+            Self::CasDelivery => {
+                f.write_str("CAS delivery of a set whose SMT beacon cannot be queried")
+            }
             Self::SmtDelivery => f.write_str("SMT-aggregated delivery not implemented"),
             Self::UnsupportedBeaconType => f.write_str(
                 "resolver cannot query this beacon type (SMT beacon requests unimplemented)",
@@ -2977,18 +2985,21 @@ pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<Strin
 /// when both the expected and the observed set are empty, so upstream churn
 /// that made every row of a kind skipped-with-a-reason would zero that kind's
 /// coverage without failing anything — only the stderr summary would change.
-/// Resolve is the live exposure: its rows depend on fixture properties outside
-/// this repository (for an external vector, the presence of
-/// `resolve/input.json.resolutionOptions.sidecar.genesisDocument`) AND, for
-/// past-genesis rows, on captured chain fixtures inside it. Either kind of
-/// loss — an upstream vector losing its sidecar genesis document, or a deleted
-/// capture — must fail here rather than shrink coverage quietly.
+/// Resolve is the live exposure: its rows depend on the delivery each vector's
+/// files show (a sidecar genesis document and sidecar updates, or neither, in
+/// which case the content comes from the CAS store under `fixtures/cas/`) and
+/// on the beacons its genesis document declares, all outside this repository.
+/// A derived rule that skipped CAS-delivered or CAS-beacon sets again, or
+/// upstream churn that classified them away, must fail here rather than
+/// shrink coverage quietly. A lost input of a row that stays driven — a
+/// deleted chain capture or CAS object — fails that row's driver by name.
 ///
 /// The counts are the rows the regenerated corpus drives on its four networks
 /// (regtest, mutinynet, signet and testnet4). Resolve counts both genesis-era
 /// sets, which resolve without a chain, and past-genesis sets, which replay
-/// their captured snapshot from `fixtures/chain/`; ResolveOption counts the
-/// `resolve/NN` cases.
+/// their captured snapshot from `fixtures/chain/`, including the CAS-delivered
+/// and CAS-beacon sets, whose content rounds the CAS store answers; only the
+/// SMT-beacon sets stay skipped. ResolveOption counts the `resolve/NN` cases.
 ///
 /// Compared with `>=`, so upstream ADDING vectors raises coverage without
 /// failing; only silent coverage LOSS fails.
@@ -3000,7 +3011,7 @@ pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<Strin
 pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
     (AssertionKind::Derivation, 236),
     (AssertionKind::GenesisKey, 236),
-    (AssertionKind::Resolve, 164),
+    (AssertionKind::Resolve, 196),
     (AssertionKind::UpdateCrypto, 200),
     (AssertionKind::EndState, 108),
     (AssertionKind::ResolveOption, 53),
@@ -3010,23 +3021,29 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// vector's own files.
 ///
 /// Two rules, both additive — a row keeps every reason that applies:
-/// 1. a `CASBeacon` service in the genesis document -> `CasDelivery`; an
-///    `SMTBeacon` service -> `SmtDelivery` AND `UnsupportedBeaconType`
-/// 2. the derived genesis or announcement delivery is CAS -> `CasDelivery`
+/// 1. an `SMTBeacon` service in the genesis document -> `SmtDelivery` AND
+///    `UnsupportedBeaconType`
+/// 2. the derived genesis or announcement delivery is CAS, in a set Rule 1
+///    fired on -> `CasDelivery`
+///
+/// Rule 1 applies to every set, negative sets included, and is what makes the
+/// SMT target set mechanically derivable. An SMT beacon in the genesis document
+/// blocks resolve twice over — the delivery mechanism is unimplemented, and the
+/// resolver refuses to issue a request for that beacon type at all — and those
+/// are fixed in different code. Rows carrying `UnsupportedBeaconType` are the
+/// SMT-beacon rows. A `CASBeacon` contributes nothing: the resolver requests it
+/// like a Singleton beacon, and the CAS Announcement its signal commits to is
+/// answered from the fixture store.
 ///
 /// Rule 2 reads the delivery [`derive_delivery`] reads off the files (an
 /// external set with no sidecar genesis document; update steps with no sidecar
-/// updates). It is what accounts for a set whose genesis document is
-/// CAS-delivered while it carries no beacon-type signal at all (an empty
-/// `service` array).
-///
-/// Rule 1 applies to every set, negative sets included, and is what makes the
-/// aggregation target sets mechanically derivable. A CAS beacon's delivery is
-/// CAS, which the harness has no content fixtures for yet. An SMT beacon in the
-/// genesis document blocks resolve twice over — the delivery mechanism is
-/// unimplemented, and the resolver refuses to issue a request for that beacon
-/// type at all — and those are fixed in different code. Rows carrying
-/// `UnsupportedBeaconType` are the SMT-beacon rows.
+/// updates). CAS delivery alone skips nothing: the drivers answer every content
+/// round from the vector's network store ([`read_cas_store`]), so a CAS genesis
+/// document, a CAS-announced update or a CAS Announcement is fetched by hash
+/// like a resolver would, and an object missing from the store fails its row by
+/// name. The reason is recorded only beside the SMT reasons, so the SMT-blocked
+/// rows that will also read the CAS store once their beacon is queryable stay a
+/// derivable set.
 ///
 /// The expected `versionId` is deliberately NOT read. A past-genesis vector is
 /// driven from its captured chain snapshot, so "past genesis" is no longer a
@@ -3039,31 +3056,23 @@ pub(crate) fn derived_resolve_skip_reasons(
     let mut reasons = BTreeSet::new();
 
     // Rule 1: the genesis document's beacon services, by their wire strings.
-    // A CAS beacon's delivery is CAS, which the harness has no content fixtures
-    // for yet; the resolver requests a CAS beacon like a Singleton one. An SMT
-    // beacon blocks resolve TWICE over: the delivery mechanism is unimplemented,
-    // AND the resolver refuses to issue a request for an SMT beacon at all.
-    // Recording both keeps each downstream target set precise.
-    for service_type in genesis_service_types {
-        match service_type.as_str() {
-            "CASBeacon" => {
-                reasons.insert(SkipReason::CasDelivery);
-            }
-            "SMTBeacon" => {
-                reasons.insert(SkipReason::SmtDelivery);
-                reasons.insert(SkipReason::UnsupportedBeaconType);
-            }
-            // `SingletonBeacon` is drivable, and a non-beacon service
-            // (DIDComm, a web node) says nothing about delivery OR about
-            // whether the resolver can query a beacon.
-            _ => {}
-        }
+    // An SMT beacon blocks resolve TWICE over: the delivery mechanism is
+    // unimplemented, AND the resolver refuses to issue a request for an SMT
+    // beacon at all. Recording both keeps each downstream target set precise.
+    // `SingletonBeacon` and `CASBeacon` are requested and their content
+    // answered, and a non-beacon service (DIDComm, a web node) says nothing
+    // about delivery OR about whether the resolver can query a beacon.
+    let smt_beacon = genesis_service_types.iter().any(|t| t == "SMTBeacon");
+    if smt_beacon {
+        reasons.insert(SkipReason::SmtDelivery);
+        reasons.insert(SkipReason::UnsupportedBeaconType);
     }
 
-    // Rule 2: a CAS delivery the files show.
-    if delivery.genesis == GenesisDelivery::Cas
-        || delivery.announcement == Some(AnnouncementDelivery::Cas)
-    {
+    // Rule 2: a CAS delivery the files show, in a set that is skipped for its
+    // SMT beacon anyway. Alone it is driven from the CAS fixture store.
+    let cas_delivery = delivery.genesis == GenesisDelivery::Cas
+        || delivery.announcement == Some(AnnouncementDelivery::Cas);
+    if cas_delivery && smt_beacon {
         reasons.insert(SkipReason::CasDelivery);
     }
 
@@ -3121,30 +3130,41 @@ impl Vector {
             // resolve case resolves the same set with other options, so it
             // needs exactly the same inputs.
             //
-            // For an external vector the genesis source is
-            // `resolve/input.json.resolutionOptions.sidecar.genesisDocument`;
-            // reading `other.json.genesisDocument` instead would hand the
-            // resolver a document the vector intends to be fetched from CAS,
-            // asserting resolve logic while bypassing the delivery mechanism
-            // and leaving no row marking the gap.
+            // The genesis source follows the set's genesis delivery. A
+            // key-based set derives it from the identifier. A sidecar-delivered
+            // one reads `resolve/input.json.resolutionOptions.sidecar.genesisDocument`,
+            // so it needs that document. A CAS-delivered one (an external
+            // positive set without it) is handed to the resolver as is: the
+            // resolver asks for the genesis document by hash and the driver
+            // answers from the vector's network CAS store. Reading
+            // `other.json.genesisDocument` instead would bypass the delivery
+            // mechanism the row exists to exercise.
             //
             // A NEGATIVE set needs no genesis source: it asserts an error,
             // and a withheld genesis document is itself one (the resolver
             // answers `NOT_FOUND` without it). This is the precedence
             // `derive_delivery` applies — an expected error is read before
-            // any file-shape CAS inference — so such a set carries no CAS
-            // reason and must be driven, not left unclassified.
+            // any file-shape CAS inference — so such a set's delivery is
+            // sidecar with no document, and it must be driven, not left
+            // unclassified.
             //
-            // The captured fixture is NOT a drivability condition. Every
-            // anchored past-genesis vector on disk has one, and an absent
-            // capture for a row this says is drivable is a bug that
-            // `read_chain_fixture` raises by name — not a reason to quietly
-            // drop the row.
-            AssertionKind::Resolve | AssertionKind::ResolveOption => {
-                self.is_negative()
-                    || self.id_type != VectorIdType::External
-                    || self.has_sidecar_genesis_document
-            }
+            // Discovery never yields a positive sidecar-delivered set without
+            // its document (`derive_delivery` calls that shape CAS), so on the
+            // corpus every resolve row is drivable. The condition stays so a
+            // delivery derivation that disagrees with the files surfaces as an
+            // unclassified row rather than as a confusing driver failure.
+            //
+            // Neither the captured chain fixture nor the CAS object is a
+            // drivability condition. Every anchored past-genesis vector on
+            // disk has a capture, and every CAS-delivered one its objects; an
+            // absent one for a row this says is drivable is a bug raised by
+            // name — `read_chain_fixture` for a capture, the store's `missing`
+            // record and the resolver's `NOT_FOUND` for an object — not a
+            // reason to quietly drop the row.
+            AssertionKind::Resolve | AssertionKind::ResolveOption => match self.delivery.genesis {
+                GenesisDelivery::Deterministic | GenesisDelivery::Cas => true,
+                GenesisDelivery::Sidecar => self.is_negative() || self.has_sidecar_genesis_document,
+            },
             AssertionKind::UpdateCrypto | AssertionKind::EndState => {
                 self.update_layout != UpdateLayout::None
             }
@@ -3339,8 +3359,10 @@ pub(crate) fn reconcile_driven_with(
 /// "the vector has an `update/` directory" for `UpdateCrypto` and `EndState` —
 /// which is also what makes those kinds applicable at all. So only a `Resolve`
 /// or `ResolveOption` row can currently reach this report, and only in the
-/// narrow shape "external id type, no sidecar genesis document, and no derived
-/// reason". Derived reasons now reach Resolve, ResolveOption, UpdateCrypto and
+/// narrow shape "positive set whose derived genesis delivery is the sidecar,
+/// no sidecar genesis document, and no derived reason" — a shape discovery
+/// does not produce today, so on the corpus the report guards the delivery
+/// derivation itself. Derived reasons now reach Resolve, ResolveOption, UpdateCrypto and
 /// EndState, but only the two resolve kinds have a conditional drivability
 /// rule. A new *operation* arriving upstream is caught by
 /// `classify_operation_dirs`, not here. Widen this report if a future kind
@@ -4510,7 +4532,9 @@ fn delivery_of(genesis: GenesisDelivery, announcement: Option<AnnouncementDelive
 }
 
 /// Each of the two derived rules fires on its own input, and they accumulate
-/// rather than electing a first-match winner.
+/// rather than electing a first-match winner. CAS delivery and a CAS beacon
+/// skip nothing on their own: the drivers answer CAS content from the fixture
+/// store.
 #[test]
 fn derived_reasons_cover_the_two_rules() {
     use AnnouncementDelivery as A;
@@ -4521,25 +4545,43 @@ fn derived_reasons_cover_the_two_rules() {
         derived_resolve_skip_reasons(&delivery_of(G::Sidecar, Some(A::Sidecar)), &[]),
         BTreeSet::new()
     );
-    // Rule 2 alone — the `qh66uy2s` shape: genesis-era, but CAS-delivered.
+    // A CAS genesis alone — the `qh66uy2s` shape: genesis-era, CAS-delivered,
+    // driven from the store.
     assert_eq!(
         derived_resolve_skip_reasons(&delivery_of(G::Cas, None), &[]),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
-    // Rule 2 on the announcements alone.
+    // CAS-announced updates alone, likewise.
     assert_eq!(
         derived_resolve_skip_reasons(&delivery_of(G::Deterministic, Some(A::Cas)), &[]),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
-    // Rules 1 and 2 together, with the duplicate CAS signal collapsing. The
-    // resolver requests a CAS beacon, so it is not an unqueryable beacon type.
+    // A CAS beacon with CAS deliveries: the resolver requests a CAS beacon and
+    // the store answers its content, so nothing applies.
     assert_eq!(
         derived_resolve_skip_reasons(
             &delivery_of(G::Cas, Some(A::Cas)),
             &["SingletonBeacon".into(), "CASBeacon".into()]
         ),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
+    // Rules 1 and 2 together: an SMT beacon with a CAS delivery, from either
+    // the genesis document or the updates, records all three reasons.
+    for delivery in [
+        delivery_of(G::Cas, None),
+        delivery_of(G::Sidecar, Some(A::Cas)),
+        delivery_of(G::Cas, Some(A::Cas)),
+    ] {
+        assert_eq!(
+            derived_resolve_skip_reasons(&delivery, &["SMTBeacon".into()]),
+            BTreeSet::from([
+                SkipReason::CasDelivery,
+                SkipReason::SmtDelivery,
+                SkipReason::UnsupportedBeaconType,
+            ]),
+            "{delivery:?}"
+        );
+    }
     // Rule 1 on the beacon type, with `SingletonBeacon` contributing nothing.
     // An SMT beacon in the genesis document blocks resolve twice over: the
     // delivery mechanism is unimplemented, AND the resolver will not issue a
@@ -4634,17 +4676,18 @@ fn applicable_kinds_track_the_update_layout() {
     assert_eq!(v.applicable_kinds(), AssertionKind::ALL.to_vec());
 }
 
-/// The resolve driver sources an external vector's genesis document from
-/// `resolve/input.json.resolutionOptions.sidecar.genesisDocument`, so a
-/// vector without one is not drivable no matter how simple its history. A
-/// key-based vector needs no sidecar at all.
+/// The resolve driver's genesis source follows the set's genesis delivery: a
+/// sidecar-delivered external vector needs
+/// `resolve/input.json.resolutionOptions.sidecar.genesisDocument`, a
+/// CAS-delivered one is answered from the CAS store, and a key-based vector
+/// needs no sidecar at all.
 #[test]
 fn resolve_drivability_requires_a_genesis_source_for_external_vectors() {
     let mut external = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
     external.has_sidecar_genesis_document = false;
     assert!(
         !external.is_drivable(AssertionKind::Resolve),
-        "an external vector with no sidecar genesis document has no genesis source"
+        "a sidecar-delivered vector with no sidecar genesis document has no genesis source"
     );
 
     external.has_sidecar_genesis_document = true;
@@ -4652,6 +4695,22 @@ fn resolve_drivability_requires_a_genesis_source_for_external_vectors() {
         external.is_drivable(AssertionKind::Resolve),
         "the same vector with a sidecar genesis document is drivable"
     );
+
+    // The shape discovery derives for a positive external set without the
+    // document: its genesis is CAS-delivered, and the store supplies it.
+    let mut cas_genesis = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
+    cas_genesis.has_sidecar_genesis_document = false;
+    cas_genesis.delivery.genesis = GenesisDelivery::Cas;
+    cas_genesis.resolve_cases = vec![ResolveCase {
+        name: "01".into(),
+        outcome: positive_outcome(1),
+    }];
+    assert!(
+        cas_genesis.is_drivable(AssertionKind::Resolve)
+            && cas_genesis.is_drivable(AssertionKind::ResolveOption),
+        "a CAS-delivered genesis document comes from the CAS store"
+    );
+    assert!(cas_genesis.should_drive_with(AssertionKind::Resolve, &[]));
 
     let mut key_based = synthetic_vector("mutinynet/k1/q5puld7y", "k1");
     key_based.has_sidecar_genesis_document = false;
@@ -4739,20 +4798,26 @@ fn live_vectors_classify_without_overrides() {
             .unwrap_or_else(|| panic!("{want} must be discovered"))
     };
 
-    // Genesis-era, anchored, no beacon-type signal: classified solely by the
-    // delivery rule, and therefore not an unclassified row.
+    // Genesis-era, CAS-delivered genesis, no beacon service: no reason applies,
+    // and it is driven from the CAS store.
     let qghp0w22 = by_id("regtest/x1/qghp0w22");
+    assert_eq!(qghp0w22.delivery.genesis, GenesisDelivery::Cas);
     assert_eq!(
         qghp0w22.skip_reasons_with(AssertionKind::Resolve, &[]),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
-    assert!(!qghp0w22.should_drive_with(AssertionKind::Resolve, &[]));
+    assert!(qghp0w22.should_drive_with(AssertionKind::Resolve, &[]));
 
-    // A CAS-delivered, multi-update vector still drives both update assertions.
+    // A CAS-announced, multi-update vector drives both update assertions and
+    // its resolve row.
     let qfgeftze = by_id("regtest/x1/qfgeftze");
+    assert_eq!(
+        qfgeftze.delivery.announcement,
+        Some(AnnouncementDelivery::Cas)
+    );
     assert!(qfgeftze.should_drive_with(AssertionKind::UpdateCrypto, &[]));
     assert!(qfgeftze.should_drive_with(AssertionKind::EndState, &[]));
-    assert!(!qfgeftze.should_drive_with(AssertionKind::Resolve, &[]));
+    assert!(qfgeftze.should_drive_with(AssertionKind::Resolve, &[]));
 }
 
 /// Every main and `resolve/NN` output under `root` (a sets root in the
@@ -4914,9 +4979,9 @@ fn number_encoded_version_ids_are_found_without_discovery() {
 }
 
 /// Three synthetic vectors spanning the shapes the ledger has to tell apart: a
-/// fully drivable genesis-era vector, a multi-update vector whose genesis
-/// document declares an SMT beacon, and a genesis-era vector classified solely
-/// by its delivery.
+/// fully drivable genesis-era vector, a multi-update CAS-delivered vector whose
+/// genesis document declares an SMT beacon (skipped), and a genesis-era vector
+/// whose genesis document is CAS-delivered (driven from the CAS store).
 fn synthetic_ledger() -> Vec<Vector> {
     let genesis_era = synthetic_vector("regtest/k1/qgpakaw4", "k1");
 
@@ -4965,10 +5030,14 @@ fn expected_driven_tracks_should_drive() {
             "{kind}: expected_driven must filter on the same predicate the drivers gate on"
         );
     }
-    // Vacuity guard: the fixture actually exercises both columns.
+    // Vacuity guard: the fixture actually exercises both columns. The
+    // CAS-genesis set is driven; the SMT-beacon set is not.
     assert_eq!(
         expected_driven_with(AssertionKind::Resolve, &vectors, &[]),
-        BTreeSet::from([RowKey::set("regtest/k1/qgpakaw4")])
+        BTreeSet::from([
+            RowKey::set("regtest/k1/qgpakaw4"),
+            RowKey::set("mutinynet/x1/qh66uy2s"),
+        ])
     );
     assert_eq!(
         expected_driven_with(AssertionKind::UpdateCrypto, &vectors, &[]),
@@ -5011,7 +5080,11 @@ fn reconcile_fails_when_a_drivable_row_was_skipped() {
 fn reconcile_fails_on_an_unexpected_driven_row() {
     let vectors = synthetic_ledger();
     let mut observed = expected_driven_with(AssertionKind::Resolve, &vectors, &[]);
-    let extra = RowKey::set("mutinynet/x1/qh66uy2s");
+    let extra = RowKey::set("mutinynet/x1/q5m2fh36");
+    assert!(
+        !observed.contains(&extra),
+        "the SMT-beacon set's resolve row must be skipped in the first place"
+    );
     observed.insert(extra.clone());
 
     let message = reconcile_panic_message(AssertionKind::Resolve, &vectors, &observed);
@@ -5022,12 +5095,16 @@ fn reconcile_fails_on_an_unexpected_driven_row() {
 }
 
 /// A row the harness cannot drive and that no rule explains is reported with an
-/// actionable message. Adding the delivery declaration classifies it — the rule
-/// that keeps the live suite green.
+/// actionable message: a positive set whose delivery says sidecar but whose
+/// sidecar carries no genesis document. Discovery derives a CAS delivery for
+/// that file shape, which makes the row drivable from the store — the
+/// derivation that keeps the live suite green — and a stated reason classifies
+/// it too.
 #[test]
 fn unclassified_row_is_reported_with_a_classify_message() {
     let mut orphan = synthetic_vector("mutinynet/x1/__unclassified__", "x1");
     orphan.has_sidecar_genesis_document = false;
+    assert_eq!(orphan.delivery.genesis, GenesisDelivery::Sidecar);
 
     let rows = unclassified_rows_with(std::slice::from_ref(&orphan), &[]);
     assert_eq!(rows.len(), 1, "exactly one unclassified row: {rows:?}");
@@ -5037,11 +5114,24 @@ fn unclassified_row_is_reported_with_a_classify_message() {
         rows[0]
     );
 
+    // A stated reason classifies the row without making it drivable.
+    const STATED: &[SkipOverride] = &[SkipOverride {
+        vector: "mutinynet/x1/__unclassified__",
+        kind: AssertionKind::Resolve,
+        case: None,
+        reason: "stands in for a hand-written skip",
+    }];
+    assert!(
+        unclassified_rows_with(std::slice::from_ref(&orphan), STATED).is_empty(),
+        "a stated reason classifies the row"
+    );
+
     orphan.delivery.genesis = GenesisDelivery::Cas;
     assert!(
         unclassified_rows_with(std::slice::from_ref(&orphan), &[]).is_empty(),
-        "a delivery declaration classifies the row"
+        "the delivery discovery derives for this file shape makes the row drivable"
     );
+    assert!(orphan.should_drive_with(AssertionKind::Resolve, &[]));
 }
 
 /// Drivable rows and reason-carrying rows are both classified and contribute
@@ -5130,19 +5220,19 @@ fn redundant_override_on_a_derived_skip_row_is_reported() {
         vector: "mutinynet/x1/qh66uy2s",
         kind: AssertionKind::Resolve,
         case: None,
-        reason: "genesis document is delivered out of band",
+        reason: "the beacon cannot be queried",
     }];
 
-    let mut cas_genesis = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
-    cas_genesis.delivery.genesis = GenesisDelivery::Cas;
+    let mut smt_beacon = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
+    smt_beacon.genesis_service_types = vec!["SMTBeacon".into()];
     // Precondition: a derived rule already skips this row.
     assert!(
-        !cas_genesis
+        !smt_beacon
             .skip_reasons_with(AssertionKind::Resolve, &[])
             .is_empty()
     );
 
-    let rows = redundant_overrides(std::slice::from_ref(&cas_genesis), OVERRIDES);
+    let rows = redundant_overrides(std::slice::from_ref(&smt_beacon), OVERRIDES);
     assert_eq!(rows.len(), 1, "exactly one redundant override: {rows:?}");
     assert!(
         rows[0].contains("mutinynet/x1/qh66uy2s") && rows[0].contains("redundant"),
@@ -6395,8 +6485,8 @@ fn chain_fixture_signal_blocks_and_earliest_mediantime() {
 /// An SMT beacon in the genesis document is TWO distinct blockers: how the
 /// document or announcement is delivered, and whether the resolver will issue a
 /// request for that beacon type at all. Both are recorded, because each is fixed
-/// in different code. A CAS beacon is requested like a Singleton one, so it
-/// carries only its delivery reason.
+/// in different code. A CAS beacon is requested like a Singleton one and its
+/// content answered from the CAS store, so it carries no reason.
 #[test]
 fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
     assert_eq!(
@@ -6411,7 +6501,20 @@ fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
             &delivery_of(GenesisDelivery::Sidecar, None),
             &["CASBeacon".into()]
         ),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
+    );
+    // With a CAS delivery as well, the SMT set records the CAS reason beside
+    // its two SMT reasons.
+    assert_eq!(
+        derived_resolve_skip_reasons(
+            &delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas)),
+            &["SMTBeacon".into()]
+        ),
+        BTreeSet::from([
+            SkipReason::CasDelivery,
+            SkipReason::SmtDelivery,
+            SkipReason::UnsupportedBeaconType,
+        ])
     );
 }
 
@@ -6434,8 +6537,9 @@ fn unsupported_beacon_type_ignores_singleton_and_non_beacon_services() {
 }
 
 /// The DELIVERY rule is about a mechanism, not about a beacon the document
-/// declares: a CAS-delivered genesis document with no CAS beacon service leaves
-/// the resolver perfectly able to query the beacons it does declare.
+/// declares: a CAS-delivered genesis document with no SMT beacon service leaves
+/// the resolver perfectly able to query the beacons it does declare, and the
+/// CAS content is answered from the store, so nothing applies.
 #[test]
 fn unsupported_beacon_type_does_not_follow_from_a_delivery_declaration() {
     assert_eq!(
@@ -6443,7 +6547,7 @@ fn unsupported_beacon_type_does_not_follow_from_a_delivery_declaration() {
             &delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas)),
             &[]
         ),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
 }
 
@@ -6860,19 +6964,16 @@ pub(crate) fn update_crypto_column_problems(
     problems
 }
 
-/// The scenarios whose genesis document declares a CAS beacon. The resolver
-/// requests them; they stay skipped for their CAS delivery.
-const CAS_BEACON_SCENARIOS: [&str; 4] = ["09a", "09b", "10a", "10b"];
-
 /// The scenarios whose genesis document declares an SMT beacon, which the
 /// resolver refuses to request.
 const SMT_BEACON_SCENARIOS: [&str; 10] = [
     "11a", "11b", "12a", "12b", "25a", "25b", "25c", "n29", "n30", "n31",
 ];
 
-/// The scenarios whose genesis or updates are CAS-delivered while their genesis
-/// document declares no CAS or SMT beacon.
-const CAS_DELIVERY_ONLY_SCENARIOS: [&str; 4] = ["05", "06", "08", "20"];
+/// The scenarios whose genesis document or updates are CAS-delivered, or whose
+/// genesis document declares a CAS beacon, and no SMT beacon: each is driven,
+/// its content answered from the network's CAS store.
+const CAS_DRIVEN_SCENARIOS: [&str; 8] = ["05", "06", "08", "09a", "09b", "10a", "10b", "20"];
 
 /// The reason fires on exactly the discovered vectors whose genesis document
 /// declares an SMT beacon, and on no others (a CAS beacon is requested). Pinned
@@ -6926,15 +7027,15 @@ fn live_vectors_name_the_beacon_types_the_resolver_cannot_query() {
 }
 
 /// The rows the resolve driver is expected to drive, pinned BY SCENARIO on
-/// every network: every set except the CAS/SMT-beacon ones and the
-/// CAS-delivered ones, 41 per network.
+/// every network: every set except the SMT-beacon ones, 49 per network. The
+/// CAS-delivered and CAS-beacon sets are among them, driven from the CAS store.
 ///
 /// [`DRIVEN_FLOOR`] alone would say only that the number moved. This says WHICH
-/// row moved. A vector losing its sidecar genesis document, or an upstream
-/// vector arriving with a shape the rules classify differently, fails here
-/// naming the difference, instead of being absorbed by a `>=` ratchet.
+/// row moved. An upstream vector arriving with a shape the rules classify
+/// differently fails here naming the difference, instead of being absorbed by
+/// a `>=` ratchet.
 #[test]
-fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
+fn resolve_driven_set_is_every_set_outside_the_smt_scenarios() {
     if !test_suite_checked_out() {
         eprintln!(
             "SKIP: test-suite submodule absent; \
@@ -6949,14 +7050,19 @@ fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
 
     let expected: BTreeSet<RowKey> = vectors
         .iter()
-        .filter(|v| {
-            let scenario = scenario_number(v);
-            !CAS_BEACON_SCENARIOS.contains(&scenario)
-                && !SMT_BEACON_SCENARIOS.contains(&scenario)
-                && !CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario)
-        })
+        .filter(|v| !SMT_BEACON_SCENARIOS.contains(&scenario_number(v)))
         .map(|v| RowKey::set(v.id.clone()))
         .collect();
+
+    // Vacuity guard: every CAS-driven scenario is in the driven set on every
+    // network.
+    let cas_driven: BTreeSet<(String, String)> = vectors
+        .iter()
+        .filter(|v| observed.contains(&RowKey::set(v.id.clone())))
+        .filter(|v| CAS_DRIVEN_SCENARIOS.contains(&scenario_number(v)))
+        .map(|v| (v.network_dir.clone(), scenario_number(v).to_string()))
+        .collect();
+    assert_eq!(cas_driven, on_every_network(&CAS_DRIVEN_SCENARIOS));
 
     let missing: Vec<&RowKey> = expected.difference(&observed).collect();
     let extra: Vec<&RowKey> = observed.difference(&expected).collect();
@@ -6975,11 +7081,11 @@ fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
                 .iter()
                 .filter(|row| row.vector.starts_with(&format!("{network}/")))
                 .count(),
-            41,
-            "{network} drives 41 resolve rows"
+            49,
+            "{network} drives 49 resolve rows"
         );
     }
-    assert_eq!(observed.len(), 164, "the floor and this set must agree");
+    assert_eq!(observed.len(), 196, "the floor and this set must agree");
 }
 
 /// The negative-set expectation table names exactly every negative scenario
@@ -7409,19 +7515,22 @@ fn resolve_option_has_one_row_per_case() {
 }
 
 /// A resolve case inherits exactly its set's derived Resolve reasons: a case of
-/// a set with a CAS beacon is as undeliverable as the main pair, and so is a
-/// case of a set whose genesis document is CAS-delivered.
+/// a set with an SMT beacon is as unqueryable as the main pair, and a case of a
+/// set with a CAS beacon or a CAS-delivered genesis document is driven like it.
 #[test]
 fn resolve_option_inherits_the_sets_resolve_reasons() {
     let mut v = synthetic_vector("mutinynet/x1/q4lqu6gr", "x1");
     v.resolve_cases = vec![positive_case("01"), positive_case("02")];
-    v.genesis_service_types = vec!["CASBeacon".into()];
+    v.genesis_service_types = vec!["SMTBeacon".into()];
 
     let set_reasons = v.skip_reasons_with(AssertionKind::Resolve, &[]);
-    assert!(set_reasons.contains(&SkipReason::CasDelivery));
+    assert!(set_reasons.contains(&SkipReason::UnsupportedBeaconType));
     for case in ["01", "02"] {
         let case_reasons = v.row_skip_reasons(AssertionKind::ResolveOption, Some(case), &[]);
-        assert!(case_reasons.contains(&SkipReason::CasDelivery), "{case}");
+        assert!(
+            case_reasons.contains(&SkipReason::UnsupportedBeaconType),
+            "{case}"
+        );
         assert_eq!(
             case_reasons, set_reasons,
             "case {case} inherits the set's reasons"
@@ -7429,7 +7538,20 @@ fn resolve_option_inherits_the_sets_resolve_reasons() {
         assert!(!v.should_drive_row_with(AssertionKind::ResolveOption, Some(case), &[]));
     }
 
-    v.genesis_service_types = vec!["SMTBeacon".into()];
+    // A CAS beacon over a CAS-delivered genesis document: no reason for the
+    // set, none for its cases, every row driven.
+    let mut cas = v.clone();
+    cas.genesis_service_types = vec!["CASBeacon".into()];
+    cas.delivery.genesis = GenesisDelivery::Cas;
+    cas.has_sidecar_genesis_document = false;
+    assert!(
+        cas.skip_reasons_with(AssertionKind::Resolve, &[])
+            .is_empty()
+    );
+    for case in ["01", "02"] {
+        assert!(cas.should_drive_row_with(AssertionKind::ResolveOption, Some(case), &[]));
+    }
+
     v.delivery.genesis = GenesisDelivery::Cas;
     assert_eq!(
         v.row_skip_reasons(AssertionKind::ResolveOption, Some("01"), &[]),
@@ -7451,9 +7573,10 @@ fn resolve_option_inherits_the_sets_resolve_reasons() {
     );
 }
 
-/// A resolve case needs the same inputs as the main pair: an external set with
-/// no sidecar genesis document cannot drive either, and with no derived reason
-/// both rows are reported unclassified, the case row by its case key.
+/// A resolve case needs the same inputs as the main pair: a sidecar-delivered
+/// set whose sidecar carries no genesis document cannot drive either, and with
+/// no derived reason both rows are reported unclassified, the case row by its
+/// case key.
 #[test]
 fn resolve_option_drivability_follows_resolve() {
     let mut v = synthetic_vector("mutinynet/x1/__orphan__", "x1");
@@ -7756,11 +7879,11 @@ fn divergence_used_by_a_driven_resolve_case_is_not_reported() {
 }
 
 /// A matching outcome on a skipped row asserts nothing, so it does not keep
-/// the entry alive: a CAS-delivered set's main pair, and the same set's case.
+/// the entry alive: an SMT-beacon set's main pair, and the same set's case.
 #[test]
 fn divergence_on_a_skipped_row_does_not_count_as_a_use() {
     let mut v = negative_main("mutinynet/x1/q4lqu6gr", "x1", "LATE_PUBLISHING_ERROR");
-    v.genesis_service_types = vec!["CASBeacon".into()];
+    v.genesis_service_types = vec!["SMTBeacon".into()];
     v.resolve_cases = vec![ResolveCase {
         name: "01".into(),
         outcome: Outcome::Error {
@@ -7769,7 +7892,7 @@ fn divergence_on_a_skipped_row_does_not_count_as_a_use() {
     }];
     assert!(
         v.skip_reasons_with(AssertionKind::Resolve, &[])
-            .contains(&SkipReason::CasDelivery)
+            .contains(&SkipReason::UnsupportedBeaconType)
     );
     let rows = unused_divergences(std::slice::from_ref(&v), &[], LATE);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -8362,10 +8485,11 @@ fn delivery_key_genesis_is_deterministic() {
     }
 }
 
-/// The derived CAS delivery set on the checked-out suite, pinned by scenario on
-/// every network: the four sets whose files alone show CAS delivery (05, 06, 08,
-/// 20), plus the six whose genesis document declares a `CASBeacon` or whose
-/// updates carry no sidecar (09a/b, 10a/b, 11a/b).
+/// The derived CAS delivery reason on the checked-out suite, pinned by scenario
+/// on every network: only the SMT-beacon sets whose content is CAS-delivered
+/// (11a, 11b), 8 rows. The sets whose files show CAS delivery or whose genesis
+/// document declares a `CASBeacon`, and no SMT beacon (05, 06, 08, 09a/b,
+/// 10a/b, 20), carry no reason at all: they are driven from the CAS store.
 #[test]
 fn live_vectors_derive_exactly_the_cas_delivery_set() {
     if !test_suite_checked_out() {
@@ -8388,25 +8512,55 @@ fn live_vectors_derive_exactly_the_cas_delivery_set() {
         .collect();
     assert_eq!(
         observed,
-        on_every_network(&[
-            "05", "06", "08", "20", "09a", "09b", "10a", "10b", "11a", "11b"
-        ]),
-        "the sets whose files (or genesis beacons) show CAS delivery"
+        on_every_network(&["11a", "11b"]),
+        "the SMT-beacon sets whose content is CAS-delivered"
     );
+    assert_eq!(observed.len(), 8, "two scenarios on each of four networks");
 
-    // The four CAS-delivery-only scenarios carry that reason and no other, and
-    // so do the CAS-beacon scenarios: the resolver requests a CAS beacon, so
-    // only its delivery keeps the row skipped.
+    // The CAS reason never stands alone: each set carrying it is skipped for
+    // its SMT beacon too.
     for v in vectors.iter().filter(|v| {
-        let scenario = scenario_number(v);
-        CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario) || CAS_BEACON_SCENARIOS.contains(&scenario)
+        v.skip_reasons_with(AssertionKind::Resolve, &[])
+            .contains(&SkipReason::CasDelivery)
     }) {
         assert_eq!(
             v.skip_reasons_with(AssertionKind::Resolve, &[]),
-            BTreeSet::from([SkipReason::CasDelivery]),
+            BTreeSet::from([
+                SkipReason::CasDelivery,
+                SkipReason::SmtDelivery,
+                SkipReason::UnsupportedBeaconType,
+            ]),
             "{}",
             v.id
         );
+    }
+
+    // The CAS-driven scenarios show CAS delivery or a CAS beacon in their
+    // files, carry no reason and are driven.
+    let cas_driven: Vec<&Vector> = vectors
+        .iter()
+        .filter(|v| CAS_DRIVEN_SCENARIOS.contains(&scenario_number(v)))
+        .collect();
+    assert_eq!(
+        cas_driven.len(),
+        32,
+        "eight scenarios on each of four networks"
+    );
+    for v in cas_driven {
+        let cas_shaped = v.delivery.genesis == GenesisDelivery::Cas
+            || v.delivery.announcement == Some(AnnouncementDelivery::Cas)
+            || v.genesis_service_types.iter().any(|t| t == "CASBeacon");
+        assert!(
+            cas_shaped,
+            "{}: its files show CAS delivery or a CAS beacon",
+            v.id
+        );
+        assert!(
+            v.skip_reasons_with(AssertionKind::Resolve, &[]).is_empty(),
+            "{}",
+            v.id
+        );
+        assert!(v.should_drive_with(AssertionKind::Resolve, &[]), "{}", v.id);
     }
 }
 
@@ -8530,16 +8684,12 @@ fn shapes_corpus_classifies_from_files() {
             .unwrap_or_else(|| panic!("{want} must be discovered"))
     };
 
-    // The exact reasons each set's files derive.
+    // The exact reasons each set's files derive. CAS delivery alone derives
+    // none: those sets are drivable from a CAS store.
     let reasons = |id: &str| by_id(id).skip_reasons_with(AssertionKind::Resolve, &[]);
-    assert_eq!(
-        reasons("mutinynet/x1/qh66uy2s"),
-        BTreeSet::from([SkipReason::CasDelivery])
-    );
-    assert_eq!(
-        reasons("regtest/k1/qgppexmy"),
-        BTreeSet::from([SkipReason::CasDelivery])
-    );
+    assert_eq!(reasons("mutinynet/x1/qh66uy2s"), BTreeSet::new());
+    assert_eq!(reasons("regtest/k1/qgppexmy"), BTreeSet::new());
+    assert!(by_id("mutinynet/x1/qh66uy2s").is_drivable(AssertionKind::Resolve));
     assert_eq!(
         reasons("mutinynet/x1/q5cfewep"),
         BTreeSet::from([SkipReason::SmtDelivery, SkipReason::UnsupportedBeaconType])
