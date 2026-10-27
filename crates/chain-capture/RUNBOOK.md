@@ -49,9 +49,9 @@ of free disk for the unpacked regtest chain.
    objects from the Polar export (no Docker) and fetches the mutinynet, signet
    and testnet4 objects from the test suite's gateway. Once the store is
    committed it is only re-run when the suite's sets change.
-1. **Part 1** — stand the Polar chain up and capture the **35** drivable
+1. **Part 1** — stand the Polar chain up and capture the **42** drivable
    regtest sets. Leave the stack **running**.
-2. **Part 2** — capture the **35** drivable sets on each of mutinynet, signet
+2. **Part 2** — capture the **42** drivable sets on each of mutinynet, signet
    and testnet4, mutinynet first. Independent of Polar, so it can run before
    Part 1 or while the stack comes up.
 3. **Part 3** — mint the scenarios. As written it is the first rung, on the
@@ -204,7 +204,7 @@ and `git status` shows no modification.
 
 ## Part 1 — regtest sets
 
-Captures the 35 drivable regtest sets, each at `recordedTip` 601. The
+Captures the 42 drivable regtest sets, each at `recordedTip` 601. The
 expected outcome is the set's own `resolve/output.json`; the scenario name is
 the one in `test-suite/regtest/README.md`.
 
@@ -212,7 +212,13 @@ the one in `test-suite/regtest/README.md`.
 |---|---|---|
 | 02-k1-sidecar-update | `regtest/k1/qgph7nre` | versionId 2, confirmations ≥ 319 |
 | 04-x1-sidecar-update | `regtest/x1/q2z78yxz` | versionId 2, confirmations ≥ 319 |
+| 06-x1-cas-3-updates | `regtest/x1/qfgeftze` | versionId 4, deactivated, confirmations ≥ 276 |
 | 07-k1-sidecar-deactivate | `regtest/k1/qgpx06u2` | versionId 2, deactivated, confirmations ≥ 319 |
+| 08-x1-cas-update-deactivate | `regtest/x1/qtg5vcwk` | versionId 3, deactivated, confirmations ≥ 297 |
+| 09a-x1-cas-update-announcement | `regtest/x1/qg5kgjm0` | versionId 2, confirmations ≥ 319 |
+| 09b-x1-cas-update-announcement-paired | `regtest/x1/qfmlfxut` | versionId 2, confirmations ≥ 319 |
+| 10a-x1-sidecar-update-cas-announcement | `regtest/x1/qgxluz9h` | versionId 2, confirmations ≥ 319 |
+| 10b-x1-sidecar-update-cas-announcement-paired | `regtest/x1/qtxu0aj9` | versionId 2, confirmations ≥ 319 |
 | 13-k1-update-p2wpkh | `regtest/k1/qgpseq0v` | versionId 2, confirmations ≥ 319 |
 | 14-k1-update-p2tr | `regtest/k1/qgpw4847` | versionId 2, confirmations ≥ 319 |
 | 15-x1-beacon-rotation | `regtest/x1/qfaqdrxu` | versionId 3, confirmations ≥ 297 |
@@ -220,6 +226,7 @@ the one in `test-suite/regtest/README.md`.
 | 17-x1-vm-add-rotate-authentication | `regtest/x1/qg935lwg` | versionId 3, confirmations ≥ 297 |
 | 18-x1-embedded-invocation-key | `regtest/x1/qtrhj3w0` | versionId 2, confirmations ≥ 319 |
 | 19-x1-relative-ids | `regtest/x1/qtk24dpv` | versionId 2, confirmations ≥ 319 |
+| 20-k1-cas-update | `regtest/k1/qgphrh53` | versionId 2, confirmations ≥ 319 |
 | 21-k1-deactivate-then-update | `regtest/k1/qgpgm6kn` | versionId 2, deactivated, confirmations ≥ 319 |
 | 22-x1-three-updates-resolution-options | `regtest/x1/qg4zny9h` | versionId 4, confirmations ≥ 276 |
 | 23-k1-duplicate-signal | `regtest/k1/qgp0enf0` | versionId 3, confirmations ≥ 297 |
@@ -250,8 +257,8 @@ The 20 sets that expect an error are captured too. For those the gate proves
 that the chain makes the resolve fail with a specification error, and the
 fixture records exactly what the resolver asked for on the way to that failure;
 which code is right is asserted by the conformance harness on the run that
-follows. Of the regenerated regtest sets, the ones with CAS or SMT beacons,
-cohorts, or no beacon signal at all are not captured (see Part 5).
+follows. Of the regenerated regtest sets, only the ones with SMT beacons and
+the ones with no beacon signal at all are not captured (see Part 5).
 
 ### 1. Unpack the Polar export OUTSIDE the repository
 
@@ -322,8 +329,9 @@ Three services come up: `polar-n3-backend1` (bitcoind 30.0, regtest,
 `-txindex=1`), `esplora-electrs`, which serves the Esplora HTTP API, and
 `polar-n3-ipfs` (Kubo, offline, RPC on `127.0.0.1:5001`, gateway on
 `127.0.0.1:8080`), which holds the CAS objects of the sets that use CAS
-delivery. This tool captures no CAS set, so the Kubo node is not used here, but
-it is part of the export and comes up with it. The compose file passes
+delivery. The capture reads those objects from `fixtures/cas/regtest/` (Part 0),
+so the Kubo node is not used here, but it is part of the export and comes up
+with it. The compose file passes
 `USERID`/`GROUPID` through to bitcoind, which is what keeps the unpacked volume
 readable by the container.
 
@@ -404,9 +412,16 @@ for that vector, and the other rows are unaffected.
 git status --short fixtures/chain/
 ```
 
-35 new files. If any row failed, fix it and re-run the whole capture: it is
-idempotent, and re-capturing a set that already succeeded rewrites an
-equivalent file.
+42 new files, for a fresh full capture. If any row failed, fix it and re-run
+the whole capture: it is idempotent, and re-capturing a set that already
+succeeded rewrites an equivalent file.
+
+To add sets to a tree that already holds captures, capture each new set on its
+own with `--vector <network>/<k1|x1>/<id>`, for example
+`--vector regtest/x1/qg5kgjm0`. A whole-network run rewrites every committed
+fixture of the network, and each rewritten file differs in its `captured_at`
+even where nothing else changed. `git status --short fixtures/chain/` then shows
+the new files (`??`) and no modified one (`M`).
 
 ### 8. Leave the stack running
 
@@ -493,10 +508,11 @@ On a fresh unpack this cannot happen; on a copy that was mined on, unpack fresh.
 
 ## Part 2 — mutinynet, signet and testnet4 sets (live chains)
 
-Captures the 35 drivable sets on each public network. Each network's sets are
+Captures the 42 drivable sets on each public network. Each network's sets are
 listed in `DRIVABLE_VECTORS` in `src/targets.rs` and described in that
-network's `README.md` in the test suite; the scenarios are the same 35 as in
-Part 1, minted again on each chain.
+network's `README.md` in the test suite; the scenarios are the same 42 as in
+Part 1, minted again on each chain. The CAS sets among them read their content
+from `fixtures/cas/<network>/` (Part 0), never from a gateway.
 
 ### 1. Capture, mutinynet first
 
@@ -514,6 +530,13 @@ cargo run -q -p chain-capture -- capture --network testnet4
 
 A network takes a few minutes: roughly eight paced requests per set, at least
 500 ms apart.
+
+To add sets to a tree that already holds this network's captures, capture each
+new set with `--vector`, as in Part 1 §7, mutinynet first:
+
+```sh
+cargo run -q -p chain-capture -- capture --network mutinynet --vector mutinynet/x1/q5kssq8u
+```
 
 ### 2. The pinned tips
 
@@ -539,7 +562,7 @@ suite's sets' chain data cannot.
 git status --short fixtures/chain/
 ```
 
-140 new files now: 35 under each of `fixtures/chain/regtest/`,
+168 new files now, for a fresh full capture: 42 under each of `fixtures/chain/regtest/`,
 `fixtures/chain/mutinynet/`, `fixtures/chain/signet/` and
 `fixtures/chain/testnet4/`.
 
@@ -822,7 +845,7 @@ rm -rf /tmp/btcr2-polar
 
 ### What lands in the tree
 
-**142** fixture files under `fixtures/chain/` — 140 test-suite captures (35 on
+**170** fixture files under `fixtures/chain/` — 168 test-suite captures (42 on
 each of regtest, mutinynet, signet and testnet4) and two minted — each
 pretty-printed, so a re-capture produces a reviewable line-oriented diff rather
 than one enormous line.
@@ -831,7 +854,7 @@ Nothing else from a session is committed: not the unpacked Polar directory, not
 the key files, not the state files.
 
 ```sh
-find fixtures/chain -name '*.json' | wc -l   # 142
+find fixtures/chain -name '*.json' | wc -l   # 170
 git status --short                           # only fixtures/chain/ paths
 ```
 
@@ -922,6 +945,14 @@ since.
   reported as that, because it may have stopped before fetching every beacon.
   For a set that expects an error, the check runs once the error is
   reproduced, before the fixture is written.
+- **The content.** A set whose genesis document, update or CAS Announcement is
+  served from CAS resolves with content read from `fixtures/cas/<network>/`
+  through the client's content source: the same bytes the conformance harness
+  reads on replay, checked against their CIDs when the store is opened. The
+  store is opened once per session, and only when one of its sets needs an
+  object; a set that needs one fails before any request when the store cannot
+  be opened (`cannot open the CAS fixture store at …`; run Part 0 first).
+  Content is never recorded: a chain fixture holds the Esplora answers alone.
 
 ### Refusals, and what to do
 
@@ -933,7 +964,8 @@ Every refusal writes nothing for the set.
 | An announcement (a transaction that spends from a captured beacon address and whose last output is `OP_RETURN` plus 32 bytes) is confirmed above `recordedTip`, or is unconfirmed. | The beacon has seen activity since the set was recorded, so the chain no longer matches the record. Report it upstream; there is nothing to retry. |
 | An announcement differs from `signals.json`: an entry with no announcement on chain, an announcement with no entry, a disagreeing height, block hash or signal bytes, or an entry naming an address its transaction does not spend from. | Check that `--network`, the endpoint and the suite checkout are the ones the set was recorded on, then re-run. If they are, report the set upstream. |
 | `signals.json` repeats an `update` without `duplicate: true` on the later entry, records one `txid` in two entries, or records an entry whose `blockHeight` is above its `recordedTip`. | A malformed set. Report it upstream. |
-| The set declares a CAS or SMT beacon, or an entry belongs to a cohort, including a cohort-only set with no `update/` directory. | Unsupported, so there is nothing to capture: chain-capture has no content source to fetch a CAS Announcement from, and the resolver cannot query an SMT beacon yet. Skip the set. |
+| The set declares an SMT beacon, in `other.json` or the sidecar's genesis document; every member of an SMT cohort does. | Unsupported, so there is nothing to capture: the resolver cannot query an SMT beacon yet. Skip the set. |
+| The CAS fixture store of the network cannot be opened, for a set that needs content from CAS. | Capture the network's CAS objects first (Part 0), then re-run. |
 | The main `resolve/input.json` sets `versionId`, `versionTime` or `minConf` under `resolutionOptions`. | The capture resolves the main pair with only its sidecar and the recorded tip, while the conformance harness honours those options, so the two would check different resolves. This tool does not yet capture a main resolve carrying those options; that is a limitation of the tool, not a defect in the set. Capturing it needs the tool extended to resolve with the input's options; until then, skip the set. |
 | The set's `resolve/output.json` states a version past genesis whose update `signals.json` does not announce, or states more `confirmations` than its record gives at `recordedTip` (more than `0`, for a set that resolves to its genesis version). Checked from the set's files when it is loaded, before any request. | A set inconsistent with its own record. Report it upstream. |
 | The resolve outcome does not match (see above). | Either the chain no longer carries what the set was recorded against, or the resolver disagrees with the set. Establish which before re-running. |

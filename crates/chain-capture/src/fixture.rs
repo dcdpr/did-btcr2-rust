@@ -75,6 +75,11 @@ pub struct CapturedSignal {
     /// Unix timestamp of that block.
     pub block_time: i64,
     /// Lowercase hex of the 32 `OP_RETURN` push bytes (the update hash).
+    ///
+    /// For a CAS beacon the signal bytes are the CAS Announcement's JSON
+    /// Document Hash, not an update's; the name is kept for the fixture format.
+    /// Both readers re-derive the value from the transaction bodies, whatever
+    /// it hashes.
     pub update_hash: String,
 }
 
