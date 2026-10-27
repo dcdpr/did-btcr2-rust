@@ -4,7 +4,8 @@
 //! own errors: [`TransportError`] for the HTTP seam (a genuine network
 //! failure, an I/O read error, a typed non-2xx status, or a well-formed
 //! response whose body has the wrong shape) and [`ContentSourceError`] for the
-//! content-source seam. [`Error`] is the facade as a whole (transport, a
+//! content-source seam; [`DirectoryStoreError`] refuses a directory that
+//! cannot serve as a content store. [`Error`] is the facade as a whole (transport, a
 //! content source that failed, JSON parsing, the sans-I/O core's document and
 //! resolution errors, and the endpoint-selection rejections: an unknown
 //! network name, a network with no hosted endpoint, an Esplora base URL
@@ -90,6 +91,50 @@ impl std::error::Error for ContentSourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.0.source()
     }
+}
+
+/// A directory of CID-named content that cannot serve as a content store:
+/// unreadable, or holding an entry that is not a file named by the CID of its
+/// bytes. Raised by [`DirectoryContentSource::open`](crate::DirectoryContentSource::open)
+/// before anything is served, naming the path at fault.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum DirectoryStoreError {
+    /// The directory, one of its entries, or a file in it could not be read;
+    /// a directory that does not exist included.
+    #[error("cannot read the content store at {path}")]
+    Unreadable {
+        /// The path that could not be read.
+        path: String,
+        /// The I/O error reading it.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// A file name that is not a CID in its canonical text, `b` and lowercase
+    /// base32 without padding.
+    #[error("{path}: the file name is not a CID in its base32 text")]
+    FileName {
+        /// The file.
+        path: String,
+        /// Why the name is not a CID.
+        #[source]
+        source: did_btcr2::cid::CidParseError,
+    },
+
+    /// An entry that is not a file, such as a subdirectory.
+    #[error("{path}: a content store holds only files named by CID")]
+    NotAFile {
+        /// The entry.
+        path: String,
+    },
+
+    /// A file whose bytes do not hash to the SHA-256 its CID name carries.
+    #[error("{path}: the file's SHA-256 is not the digest its name carries")]
+    HashMismatch {
+        /// The file.
+        path: String,
+    },
 }
 
 /// An error from any facade operation.
@@ -595,7 +640,11 @@ mod tests {
     /// a message and a sample.
     #[test]
     fn every_error_variant_has_an_explicit_message() {
-        for (name, count) in [("Error", 20), ("TransportError", 4)] {
+        for (name, count) in [
+            ("Error", 20),
+            ("TransportError", 4),
+            ("DirectoryStoreError", 4),
+        ] {
             let variants = error_variants(include_str!("error.rs"), name);
             let missing: Vec<&str> = variants
                 .iter()
@@ -642,6 +691,24 @@ mod tests {
                 TransportError::Status {
                     status: 500,
                     body: "x".to_string(),
+                },
+            ]
+        };
+        let directory_store = || {
+            [
+                DirectoryStoreError::Unreadable {
+                    path: "x".to_string(),
+                    source: std::io::Error::other("x"),
+                },
+                DirectoryStoreError::FileName {
+                    path: "x".to_string(),
+                    source: did_btcr2::cid::CidParseError::Empty,
+                },
+                DirectoryStoreError::NotAFile {
+                    path: "x".to_string(),
+                },
+                DirectoryStoreError::HashMismatch {
+                    path: "x".to_string(),
                 },
             ]
         };
@@ -697,9 +764,15 @@ mod tests {
             error_variants(include_str!("error.rs"), "Error").len(),
             "one sample per Error variant"
         );
+        assert_eq!(
+            directory_store().len(),
+            error_variants(include_str!("error.rs"), "DirectoryStoreError").len(),
+            "one sample per DirectoryStoreError variant"
+        );
         let messages: Vec<String> = transport()
             .iter()
             .map(ToString::to_string)
+            .chain(directory_store().iter().map(ToString::to_string))
             .chain(errors.iter().map(ToString::to_string))
             .collect();
         let breaking: Vec<&String> = messages
@@ -707,6 +780,46 @@ mod tests {
             .filter(|m| !follows_the_message_convention(m))
             .collect();
         assert!(breaking.is_empty(), "{breaking:#?}");
+    }
+
+    /// Each directory store refusal keeps its message, naming the path, and
+    /// leaves its cause to `source()`.
+    #[test]
+    fn every_directory_store_error_keeps_its_message() {
+        use std::error::Error as _;
+        let path = || "/store/bafkx".to_string();
+        let cases = [
+            (
+                DirectoryStoreError::Unreadable {
+                    path: path(),
+                    source: std::io::Error::from(std::io::ErrorKind::NotFound),
+                },
+                "cannot read the content store at /store/bafkx",
+                true,
+            ),
+            (
+                DirectoryStoreError::FileName {
+                    path: path(),
+                    source: did_btcr2::cid::CidParseError::Base32,
+                },
+                "/store/bafkx: the file name is not a CID in its base32 text",
+                true,
+            ),
+            (
+                DirectoryStoreError::NotAFile { path: path() },
+                "/store/bafkx: a content store holds only files named by CID",
+                false,
+            ),
+            (
+                DirectoryStoreError::HashMismatch { path: path() },
+                "/store/bafkx: the file's SHA-256 is not the digest its name carries",
+                false,
+            ),
+        ];
+        for (error, expected, has_source) in cases {
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(error.source().is_some(), has_source, "{expected}");
+        }
     }
 
     /// The unroutable-request message is one line: no backslash, newline or
