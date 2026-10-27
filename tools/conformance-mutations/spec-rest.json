@@ -260,7 +260,8 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor"
+   "document::tests::beacons_accessor",
+   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
@@ -275,7 +276,8 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor"
+   "document::tests::beacons_accessor",
+   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {
@@ -290,7 +292,8 @@
    }
   ],
   "tests": [
-   "document::tests::beacons_accessor"
+   "document::tests::beacons_accessor",
+   "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document"
   ]
  },
  {

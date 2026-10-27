@@ -5744,6 +5744,59 @@ pub(crate) mod tests {
         }
     }
 
+    /// The key-based DID of the spec's example Initial DID Document renders
+    /// that document: each Singleton Beacon carries, as a `bitcoin:` URI, the
+    /// address its service id names (the P2PKH, P2WPKH and P2TR addresses of
+    /// the genesis key). The literal is
+    /// did-btcr2/src/example-data/initial-did-document.json; the template's
+    /// values are listed at did-btcr2/src/operations/resolve.md:102-108.
+    #[test]
+    fn the_spec_example_key_based_did_renders_the_spec_initial_document() {
+        let did: Did = "did:btcr2:k1q5pxw76fzmq5fttej05clqr2wlg97zrj7897783pngqwa4kvunm538sev7lgu"
+            .parse()
+            .expect("the spec example DID parses");
+        let initial = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("the key-based DID renders its initial document");
+
+        let id = did.encode();
+        let key = format!("{id}#initialKey");
+        let expected = json!({
+            "@context": [
+                "https://www.w3.org/ns/did/v1.1",
+                "https://btcr2.dev/context/v1"
+            ],
+            "id": id,
+            "verificationMethod": [{
+                "id": key,
+                "type": "Multikey",
+                "controller": id,
+                "publicKeyMultibase": "zQ3shUNjnRCnXfg4YCXNCwuR2e4qHTgKo1VoCGLWgFNmnKSD3"
+            }],
+            "authentication": [key],
+            "assertionMethod": [key],
+            "capabilityInvocation": [key],
+            "capabilityDelegation": [key],
+            "service": [
+                {
+                    "id": format!("{id}#initialP2PKH"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": "bitcoin:mjze5oaFanSDCAnYCRQ1hC8BP8vcZKPTnq"
+                },
+                {
+                    "id": format!("{id}#initialP2WPKH"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": "bitcoin:tb1qxyw09dm6xkdyv7xtuwnn5pmnw9g320vylmzn40"
+                },
+                {
+                    "id": format!("{id}#initialP2TR"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": "bitcoin:tb1p0akugyyvzkwm4tfmu58txwrmfkhr8ysx94e6q3hv5488g9xg9l3qts9xuu"
+                }
+            ]
+        });
+        assert_eq!(initial.as_ref(), &expected);
+    }
+
     /// The generated key-based Mutinynet document of the key `[byte; 32]`,
     /// with a `SingletonBeacon` service appended for each id in `extra` (on
     /// the document's own P2WPKH address), parsed again.
