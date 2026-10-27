@@ -823,7 +823,7 @@ mod tests {
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
             (include_str!("main.rs"), "CaptureRunError", 10),
-            (include_str!("capture.rs"), "CaptureError", 12),
+            (include_str!("capture.rs"), "CaptureError", 14),
             (include_str!("cas.rs"), "CasError", 19),
             (include_str!("chain.rs"), "ChainError", 10),
             (include_str!("fixture.rs"), "FixtureError", 3),
