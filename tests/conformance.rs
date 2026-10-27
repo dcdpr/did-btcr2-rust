@@ -1612,8 +1612,15 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "render the [initial did document] template with these values (bitcoin addresses",
+        // The spec's example key-based DID renders the spec's example Initial
+        // DID Document, each beacon's `bitcoin:` URI under its own service id;
+        // the generated document's beacons are read back through the public
+        // accessors.
         status: Status::Covered {
-            tests: &["document::tests::beacons_accessor"],
+            tests: &[
+                "document::tests::beacons_accessor",
+                "document::tests::the_spec_example_key_based_did_renders_the_spec_initial_document",
+            ],
             rejection: Rejection::NotARejection,
         },
     },
