@@ -225,6 +225,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-client`: a request round's beacon requests are made in a fixed
   order, Singleton beacons first, then CAS (document order within each), so
   the requests made and where the request budget runs out are reproducible.
+- `did-btcr2`: `Cid` parses from its canonical text (`FromStr`): `b` and
+  lowercase base32 without padding, the `Display` form only, so one CID has
+  one text; `CidParseError` names what is wrong.
 
 ### Changed
 
