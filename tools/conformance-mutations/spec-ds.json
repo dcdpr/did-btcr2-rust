@@ -1,0 +1,657 @@
+[
+ {
+  "row": "beacons.md:process-each-found-signal",
+  "label": "a",
+  "desc": "`src/resolver.rs` `judge_pass`: `signals.truncate(1)` right after the signal sort (only the first found signal is processed)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                s.beacon_address.to_string(),\n            )\n        });\n\n        // `may_request` is true",
+    "new": "                s.beacon_address.to_string(),\n            )\n        });\n        signals.truncate(1);\n\n        // `may_request` is true"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+   "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+   "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+   "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+   "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+   "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+   "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+   "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies"
+  ]
+ },
+ {
+  "row": "beacons.md:active-beacons-in-service",
+  "label": "a",
+  "desc": "`src/resolver.rs` `next_signals_requests`: the round's beacons are only the first service (`.take(1)`), so the other beacons are never scanned",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "            .iter()\n            .map(|beacon| (beacon.ty, beacon.address().to_string()))",
+    "new": "            .iter()\n            .take(1)\n            .map(|beacon| (beacon.ty, beacon.address().to_string()))"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order"
+  ]
+ },
+ {
+  "row": "beacons.md:active-beacons-in-service",
+  "label": "b",
+  "desc": "`src/resolver.rs` `judge_pass`: the signal sort is descending (`Reverse` on its key)",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
+    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
+   "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
+   "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order"
+  ]
+ },
+ {
+  "row": "beacons.md:resolvers-support-beacon-types",
+  "label": "a",
+  "desc": "`src/resolver.rs` `next_signals_requests`: a Singleton beacon is refused as `UNSUPPORTED_BEACON`, as the SMT arm refuses its type",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "                BeaconType::Singleton | BeaconType::Cas => {\n                    // TODO: Move this to Esploda",
+    "new": "                BeaconType::Singleton => {\n                    return Err(Btcr2Error::unsupported_beacon(\n                        \"singleton beacon resolution is not yet implemented\",\n                    ));\n                }\n                BeaconType::Cas => {\n                    // TODO: Move this to Esploda"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+   "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+   "resolver::tests::pending_announcement_resolves_to_the_confirmed_version"
+  ]
+ },
+ {
+  "row": "deactivate.md:add-deactivated-true",
+  "label": "a",
+  "desc": "`src/document.rs` `Document::deactivate`: the patch path `/deactivated` becomes `/deactivatedX`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            {\"op\": \"add\", \"path\": \"/deactivated\", \"value\": true}\n        ]))\n        .expect(\"the static deactivate patch",
+    "new": "            {\"op\": \"add\", \"path\": \"/deactivatedX\", \"value\": true}\n        ]))\n        .expect(\"the static deactivate patch"
+   }
+  ],
+  "tests": [
+   "document::tests::deactivate_update_round_trip",
+   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update"
+  ]
+ },
+ {
+  "row": "deactivate.md:add-deactivated-true",
+  "label": "b",
+  "desc": "`src/resolver.rs` `stop_before_next_update`: the walk no longer stops at a deactivated document",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "        if self.doc().fields.deactivated {\n            return Some(Stop::Exhausted);",
+    "new": "        if false && self.doc().fields.deactivated {\n            return Some(Stop::Exhausted);"
+   }
+  ],
+  "tests": [
+   "document::tests::deactivate_update_round_trip",
+   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:base64url-no-pad-encoding",
+  "label": "a",
+  "desc": "`src/identifier.rs` `Serialize for Sha256Hash`: encodes with `STANDARD_NO_PAD` (the `+`/`/` alphabet)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        let encoded = URL_SAFE_NO_PAD.encode(self.0);",
+    "new": "        let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(self.0);"
+   }
+  ],
+  "tests": [
+   "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+   "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
+   "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
+   "document::tests::golden_signed_update_bytes"
+  ]
+ },
+ {
+  "row": "data-structures.md:base64url-no-pad-encoding",
+  "label": "b",
+  "desc": "`src/identifier.rs` `Serialize for Sha256Hash`: encodes with padded `URL_SAFE`",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        let encoded = URL_SAFE_NO_PAD.encode(self.0);",
+    "new": "        let encoded = base64::engine::general_purpose::URL_SAFE.encode(self.0);"
+   }
+  ],
+  "tests": [
+   "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+   "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
+   "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
+   "document::tests::golden_signed_update_bytes"
+  ]
+ },
+ {
+  "row": "data-structures.md:base64url-no-pad-encoding",
+  "label": "c",
+  "desc": "`src/identifier.rs` `Serialize for Sha256Hash` and `decode_hash_text`: both use `STANDARD_NO_PAD` (self-consistent)",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "        let encoded = URL_SAFE_NO_PAD.encode(self.0);",
+    "new": "        let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(self.0);"
+   },
+   {
+    "file": "src/identifier.rs",
+    "old": "    let bytes = URL_SAFE_NO_PAD\n        .decode(text)",
+    "new": "    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD\n        .decode(text)"
+   }
+  ],
+  "tests": [
+   "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+   "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
+   "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
+   "document::tests::golden_signed_update_bytes"
+  ]
+ },
+ {
+  "row": "data-structures.md:did-doc-required-properties",
+  "label": "a",
+  "desc": "`src/document.rs` `DocumentFields::try_from`: the `@context` presence/null check removed",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "if value[\"@context\"].is_null() {",
+    "new": "if false && value[\"@context\"].is_null() {"
+   }
+  ],
+  "tests": [
+   "document::tests::missing_or_null_context_is_rejected",
+   "document::tests::missing_top_level_id_is_rejected",
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
+  ]
+ },
+ {
+  "row": "data-structures.md:did-doc-required-properties",
+  "label": "b",
+  "desc": "`src/document.rs` `DocumentFields::try_from`: a missing top-level `id` falls back to a fixed valid DID instead of `?`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        let id = T::parse_id(string_from_object(value, \"id\")?)?;",
+    "new": "        let id = T::parse_id(\n            string_from_object(value, \"id\")\n                .unwrap_or(\"did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6\"),\n        )?;"
+   }
+  ],
+  "tests": [
+   "document::tests::missing_or_null_context_is_rejected",
+   "document::tests::missing_top_level_id_is_rejected",
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
+  ]
+ },
+ {
+  "row": "data-structures.md:did-doc-required-properties",
+  "label": "c",
+  "desc": "`src/document.rs` `check_genesis_id`: a genesis document whose `id` is another DID is accepted on create and resolve",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if initial.fields.id != *did {",
+    "new": "    if false && initial.fields.id != *did {"
+   }
+  ],
+  "tests": [
+   "document::tests::missing_or_null_context_is_rejected",
+   "document::tests::missing_top_level_id_is_rejected",
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve"
+  ]
+ },
+ {
+  "row": "data-structures.md:relative-did-url-resolved-against-id",
+  "label": "a",
+  "desc": "`src/document.rs` `absolutize_did_url`: a relative DID URL is returned as written, never resolved against the document `id`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if has_scheme(reference) {\n        return reference.to_owned();\n    }",
+    "new": "    if true || has_scheme(reference) {\n        return reference.to_owned();\n    }"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_resolves_relative_did_url"
+  ]
+ },
+ {
+  "row": "data-structures.md:relative-did-url-resolved-against-id",
+  "label": "b",
+  "desc": "`src/document.rs` `DocumentFields::invoking_public_key`: a `capabilityInvocation` entry is compared as written, not resolved against the document `id`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "                absolutize_did_url(id, &self.id) == target",
+    "new": "                *id == target"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_resolves_relative_did_url"
+  ]
+ },
+ {
+  "row": "data-structures.md:source-target-hash-json-document-hashing",
+  "label": "a",
+  "desc": "`src/canonical_hash.rs` `CanonicalHash::hash`: SHA-256 of `serde_json::to_vec(..)` instead of `crate::jcs::hash(..)`",
+  "edits": [
+   {
+    "file": "src/canonical_hash.rs",
+    "old": "        crate::jcs::hash(self.as_ref())",
+    "new": "        use sha2::Digest as _;\n        let bytes = serde_json::to_vec(self.as_ref()).expect(\"a Value serializes\");\n        let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();\n        Ok(Sha256Hash::from(digest))"
+   }
+  ],
+  "tests": [
+   "document::tests::golden_cross_implementation_signed_update_bytes",
+   "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+   "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly"
+  ]
+ },
+ {
+  "row": "data-structures.md:update-context-pinned-array",
+  "label": "a",
+  "desc": "`src/update.rs` `UPDATE_CONTEXT`: entries `[0]` and `[1]` swapped",
+  "edits": [
+   {
+    "file": "src/update.rs",
+    "old": "    \"https://w3id.org/json-ld-patch/v1\",\n    \"https://w3id.org/zcap/v1\",",
+    "new": "    \"https://w3id.org/zcap/v1\",\n    \"https://w3id.org/json-ld-patch/v1\","
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_unpinned_context",
+   "update::tests::unsigned_update_has_four_contexts"
+  ]
+ },
+ {
+  "row": "data-structures.md:update-context-pinned-array",
+  "label": "b",
+  "desc": "`src/update.rs` `ensure_pinned_context`: the update-level `@context` check removed",
+  "edits": [
+   {
+    "file": "src/update.rs",
+    "old": "if self.json[\"@context\"] != pinned {",
+    "new": "if false && self.json[\"@context\"] != pinned {"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_unpinned_context",
+   "update::tests::unsigned_update_has_four_contexts"
+  ]
+ },
+ {
+  "row": "data-structures.md:patch-result-conformant-doc",
+  "label": "a",
+  "desc": "`src/document.rs` `DocumentFields::try_from`: the `Multikey`-type check on `publicKeyMultibase` entries disabled",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": ".find(|method| method.public_key_multibase.is_some() && method.type_ != \"Multikey\")",
+    "new": ".find(|method| false && method.public_key_multibase.is_some() && method.type_ != \"Multikey\")"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+  ]
+ },
+ {
+  "row": "data-structures.md:patch-result-conformant-doc",
+  "label": "b",
+  "desc": "`src/document.rs` `apply_update`: a patched document that fails the re-parse falls back to `self.fields.clone()`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        let fields = DocumentFields::try_from((&patched, None)).map_err(|e| {\n            Btcr2Error::invalid_did_update(\"updated DID document is non-conformant\")\n                .with_source(Btcr2Error::from(e))\n        })?;",
+    "new": "        let fields = DocumentFields::try_from((&patched, None))\n            .unwrap_or_else(|_| self.fields.clone());"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+  ]
+ },
+ {
+  "row": "data-structures.md:target-version-id-plus-one",
+  "label": "a",
+  "desc": "`src/resolver.rs` the signal walk: the version-gap check (`return Err(Error::LatePublishingError)`) disabled",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "            if update.target_version_id\n                > self\n",
+    "new": "            if false\n                && update.target_version_id\n                > self\n"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+   "resolver::tests::version_time_after_a_skipped_version_is_late_publishing"
+  ]
+ },
+ {
+  "row": "data-structures.md:source-hash-applied-to",
+  "label": "a",
+  "desc": "`src/resolver.rs` `apply_signals`: `if update.source_hash != contemporary_hash` becomes `if false && \u2026`",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "if update.source_hash != contemporary_hash {",
+    "new": "if false && update.source_hash != contemporary_hash {"
+   }
+  ],
+  "tests": [
+   "resolver::tests::source_hash_mismatch_raises_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:target-hash-result-of-patch",
+  "label": "a",
+  "desc": "`src/document.rs` `apply_update`: `candidate_hash != update.target_hash` becomes `false && \u2026`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "if candidate_hash != update.target_hash {",
+    "new": "if false && candidate_hash != update.target_hash {"
+   }
+  ],
+  "tests": [
+   "document::tests::construct_signed_update_round_trips",
+   "document::tests::apply_update_failure_after_patch_leaves_document_unchanged"
+  ]
+ },
+ {
+  "row": "data-structures.md:target-hash-result-of-patch",
+  "label": "b",
+  "desc": "`src/document.rs` `construct_unsigned_update`: the source document's hash is written as `targetHash`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            UnsecuredUpdate::construct(patch, source_hash, target_hash, target_version_id);",
+    "new": "            UnsecuredUpdate::construct(patch, source_hash, source_hash, target_version_id);"
+   }
+  ],
+  "tests": [
+   "document::tests::construct_signed_update_round_trips",
+   "document::tests::apply_update_failure_after_patch_leaves_document_unchanged"
+  ]
+ },
+ {
+  "row": "data-structures.md:data-integrity-config-properties",
+  "label": "a",
+  "desc": "`src/cryptosuite.rs` `create_proof`: the update `@context` is not copied into the proof",
+  "edits": [
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "if let Some(context) = unsecured_update.as_ref()[\"@context\"].as_array() {",
+    "new": "if let Some(context) = unsecured_update.as_ref()[\"@context\"].as_array().filter(|_| false) {"
+   }
+  ],
+  "tests": [
+   "document::tests::data_integrity_config_shape",
+   "document::tests::data_integrity_config_is_the_full_literal"
+  ]
+ },
+ {
+  "row": "data-structures.md:data-integrity-config-properties",
+  "label": "b",
+  "desc": "`src/document.rs` `construct_signed_update`: the proof `verificationMethod` is `\"#wrong\"`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
+    "new": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: \"#wrong\".to_string(),"
+   }
+  ],
+  "tests": [
+   "document::tests::data_integrity_config_shape",
+   "document::tests::data_integrity_config_is_the_full_literal"
+  ]
+ },
+ {
+  "row": "data-structures.md:data-integrity-config-properties",
+  "label": "c",
+  "desc": "`src/document.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            capability_action: \"Write\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key.",
+    "new": "            capability_action: \"Read\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key."
+   }
+  ],
+  "tests": [
+   "document::tests::data_integrity_config_shape",
+   "document::tests::data_integrity_config_is_the_full_literal"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-context-equals-update-context",
+  "label": "a",
+  "desc": "`src/update.rs` `ensure_pinned_context`: the proof `@context` check removed (the update's own is still pinned)",
+  "edits": [
+   {
+    "file": "src/update.rs",
+    "old": "        if self.json[\"proof\"][\"@context\"] != pinned {",
+    "new": "        if false && self.json[\"proof\"][\"@context\"] != pinned {"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_proof_context_mismatch"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-context-equals-update-context",
+  "label": "b",
+  "desc": "`src/update.rs` `ensure_pinned_context` and `src/cryptosuite.rs` `verify_proof`: every comparison of the proof `@context` with the update's removed (length, entries, pinned array)",
+  "edits": [
+   {
+    "file": "src/update.rs",
+    "old": "        if self.json[\"proof\"][\"@context\"] != pinned {",
+    "new": "        if false && self.json[\"proof\"][\"@context\"] != pinned {"
+   },
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "                if context.len() != update.proof.inner.context.len() {",
+    "new": "                if false && context.len() != update.proof.inner.context.len() {"
+   },
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "                if !contexts_are_equal {",
+    "new": "                if false && !contexts_are_equal {"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_proof_context_mismatch"
+  ]
+ },
+ {
+  "row": "data-structures.md:capability-action-write",
+  "label": "a",
+  "desc": "`src/document.rs` `construct_signed_update`: the proof `capabilityAction` is `\"Read\"`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            capability_action: \"Write\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key.",
+    "new": "            capability_action: \"Read\".to_string(),\n            invocation_target: None,\n        };\n\n        // Sign over the unsigned update with the caller's key."
+   }
+  ],
+  "tests": [
+   "document::tests::data_integrity_config_shape",
+   "document::tests::apply_update_rejects_non_write_capability_action"
+  ]
+ },
+ {
+  "row": "data-structures.md:capability-action-write",
+  "label": "b",
+  "desc": "`src/document.rs` `apply_update`: the `capabilityAction == \"Write\"` check disabled",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "if proof.capability_action != \"Write\" {",
+    "new": "if false && proof.capability_action != \"Write\" {"
+   }
+  ],
+  "tests": [
+   "document::tests::data_integrity_config_shape",
+   "document::tests::apply_update_rejects_non_write_capability_action"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-purpose-capability-invocation",
+  "label": "a",
+  "desc": "`src/document.rs` `apply_update` and `src/cryptosuite.rs` `data_integrity_verify_proof`: both proofPurpose checks disabled",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "if proof.proof_purpose != ProofPurpose::CapabilityInvocation {",
+    "new": "if false && proof.proof_purpose != ProofPurpose::CapabilityInvocation {"
+   },
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "if &update.proof.inner.proof_purpose != expected_proof_purpose {",
+    "new": "if false && &update.proof.inner.proof_purpose != expected_proof_purpose {"
+   }
+  ],
+  "tests": [
+   "document::tests::construct_signed_update_round_trips",
+   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::apply_update_rejects_foreign_root_capability",
+   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-purpose-capability-invocation",
+  "label": "b",
+  "desc": "`src/document.rs` `apply_update`: the root-capability (`proof.capability`) check disabled",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "if proof.capability != expected_capability {",
+    "new": "if false && proof.capability != expected_capability {"
+   }
+  ],
+  "tests": [
+   "document::tests::construct_signed_update_round_trips",
+   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::apply_update_rejects_foreign_root_capability",
+   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-purpose-capability-invocation",
+  "label": "c",
+  "desc": "`src/document.rs` `apply_update`: the proof verification result is discarded",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        CryptoSuite\n            .data_integrity_verify_proof(public_key, update, &ProofPurpose::CapabilityInvocation)\n            .map_err(|e| {\n                Btcr2Error::invalid_did_update(\"update proof failed verification\").with_source(e)\n            })?;",
+    "new": "        let _ = CryptoSuite.data_integrity_verify_proof(\n            public_key,\n            update,\n            &ProofPurpose::CapabilityInvocation,\n        );"
+   }
+  ],
+  "tests": [
+   "document::tests::construct_signed_update_round_trips",
+   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::apply_update_rejects_foreign_root_capability",
+   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-purpose-capability-invocation",
+  "label": "d",
+  "desc": "`src/document.rs` `construct_signed_update`: the proof is built with `proofPurpose` `assertionMethod`",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "            proof_purpose: ProofPurpose::CapabilityInvocation,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),",
+    "new": "            proof_purpose: ProofPurpose::AssertionMethod,\n            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),"
+   }
+  ],
+  "tests": [
+   "document::tests::construct_signed_update_round_trips",
+   "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+   "document::tests::apply_update_rejects_foreign_root_capability",
+   "document::tests::apply_update_bad_proof_surfaces_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-value-detached-schnorr",
+  "label": "a",
+  "desc": "`src/cryptosuite.rs` `bip340_sign`: signs a fixed `[1u8; 32]` instead of the message hash",
+  "edits": [
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "    let message = Message::from_slice(message_hash.as_bytes())\n        .expect(\"Sha256Hash is exactly 32 bytes; Message::from_slice requires 32\");\n\n    // Sign with BIP340",
+    "new": "    let _ = message_hash;\n    let message = Message::from_slice(&[1u8; 32])\n        .expect(\"Sha256Hash is exactly 32 bytes; Message::from_slice requires 32\");\n\n    // Sign with BIP340"
+   }
+  ],
+  "tests": [
+   "document::tests::proof_value_is_base58btc_64_bytes",
+   "cryptosuite::tests::verify_proof_round_trips_locally_signed",
+   "cryptosuite::tests::test_bip340_sign_verify_round_trip"
+  ]
+ },
+ {
+  "row": "data-structures.md:proof-value-detached-schnorr",
+  "label": "b",
+  "desc": "`src/cryptosuite.rs` `multibase_encode`: the proofValue base is `Base58Flickr`",
+  "edits": [
+   {
+    "file": "src/cryptosuite.rs",
+    "old": "    ProofValue(encode(Base::Base58Btc, signature.as_ref()))",
+    "new": "    ProofValue(encode(Base::Base58Flickr, signature.as_ref()))"
+   }
+  ],
+  "tests": [
+   "document::tests::proof_value_is_base58btc_64_bytes",
+   "cryptosuite::tests::verify_proof_round_trips_locally_signed",
+   "cryptosuite::tests::test_bip340_sign_verify_round_trip"
+  ]
+ },
+ {
+  "row": "data-structures.md:resolver-media-types",
+  "label": "a",
+  "desc": "`src/resolver.rs` `DOCUMENT_MEDIA_TYPE` (the core `contentType`) becomes `\"application/did+json\"`",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "const DOCUMENT_MEDIA_TYPE: &str = \"application/did\";",
+    "new": "const DOCUMENT_MEDIA_TYPE: &str = \"application/did+json\";"
+   }
+  ],
+  "tests": [
+   "resolver::tests::content_type_is_application_did_whatever_accept_holds"
+  ]
+ },
+ {
+  "row": "data-structures.md:root-capability-id-urn",
+  "label": "a",
+  "desc": "`src/zcap.rs` `derive_root_capability`: `urlencoding::encode` dropped (the DID goes into the URN unencoded)",
+  "edits": [
+   {
+    "file": "src/zcap.rs",
+    "old": "    let encoded_identifier = urlencoding::encode(did_identifier.encode());",
+    "new": "    let encoded_identifier = did_identifier.encode();"
+   }
+  ],
+  "tests": [
+   "zcap::tests::derive_root_capability_of_a_known_did_is_the_known_urn",
+   "document::tests::golden_signed_update_bytes"
+  ]
+ }
+]
