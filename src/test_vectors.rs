@@ -8,12 +8,16 @@
 //! bookkeeping, and the driver tests in `resolver.rs` reconcile against it.
 #![cfg(test)]
 
-use crate::identifier::Network;
+use crate::cid::{Cid, CidParseError};
+use crate::identifier::{Network, Sha256Hash};
 use esploda::esplora::{Status, Transaction};
-use std::collections::{BTreeMap, BTreeSet};
+use sha2::{Digest as _, Sha256};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 /// Absolute path of the nested `test-suite/` submodule. `CARGO_MANIFEST_DIR`
 /// resolves to the `did-btcr2` crate root, so this is stable regardless of the
@@ -28,6 +32,16 @@ pub(crate) fn test_suite_root() -> PathBuf {
 /// fixtures are ours, so they are always present and an absence is a bug.
 pub(crate) fn chain_fixture_root() -> PathBuf {
     PathBuf::from(format!("{}/fixtures/chain", env!("CARGO_MANIFEST_DIR")))
+}
+
+/// Absolute path of the in-crate content-addressed-storage fixture tree, as
+/// `{network}/{cid}`: the genesis documents, updates and CAS Announcements the
+/// vector sets fetch by hash.
+///
+/// Sibling of [`chain_fixture_root`] and, like it, ours: always present, so an
+/// absence is a bug.
+pub(crate) fn cas_fixture_root() -> PathBuf {
+    PathBuf::from(format!("{}/fixtures/cas", env!("CARGO_MANIFEST_DIR")))
 }
 
 /// `regtest/k1/qgph7nre` -> `<crate>/fixtures/chain/regtest/k1/qgph7nre.json`.
@@ -91,21 +105,28 @@ pub(crate) struct Corpus {
     pub(crate) sets: PathBuf,
     /// The captured chain snapshots, as `{network}/{k1|x1}/{id}.json`.
     pub(crate) chain: PathBuf,
+    /// The content-addressed objects the sets fetch by hash, as
+    /// `{network}/{cid}`: each file holds exactly the bytes whose SHA-256 its
+    /// CID name carries ([`read_cas_store`]).
+    pub(crate) cas: PathBuf,
 }
 
 impl Corpus {
     /// The vendor suite in the `test-suite/` submodule and this repository's
-    /// captures of it under `fixtures/chain/`.
+    /// captures of it under `fixtures/chain/` and `fixtures/cas/`.
     pub(crate) fn test_suite() -> Self {
         Self {
             sets: test_suite_root(),
             chain: chain_fixture_root(),
+            cas: cas_fixture_root(),
         }
     }
 
     /// A hand-built corpus under `fixtures/layout/{name}/`: its sets in
-    /// `sets/` and its captures, if it has any, in `chain/`. These fixtures
-    /// live in this repository, so an absent one is a bug.
+    /// `sets/`, its captures, if it has any, in `chain/`, and its
+    /// content-addressed objects, if it has any, in `cas/`. These fixtures
+    /// live in this repository, so an absent set is a bug; an absent `cas/`
+    /// is a corpus that fetches nothing.
     pub(crate) fn synthetic(name: &str) -> Self {
         let root = PathBuf::from(format!(
             "{}/fixtures/layout/{name}",
@@ -114,6 +135,7 @@ impl Corpus {
         Self {
             sets: root.join("sets"),
             chain: root.join("chain"),
+            cas: root.join("cas"),
         }
     }
 }
@@ -1047,6 +1069,268 @@ pub(crate) fn read_chain_fixture_in(chain_root: &Path, vector_id: &str) -> Chain
     });
     assert_signals_consistent(&fixture, vector_id);
     fixture
+}
+
+/// Every content-addressed object committed to this repository, as
+/// `{network}/{cid}`, sorted.
+///
+/// Written down for the same reason as [`ALL_CHAIN_FIXTURES`]: the store is
+/// read by listing a directory, so an object that vanished from disk would
+/// simply stop being served, and its rows would fail as content not found
+/// rather than as a lost fixture. Listing them makes a deletion, or an object
+/// nobody listed, fail by name ([`cas_fixture_tree_matches_the_list`]). This
+/// is the one hand-written list of these CIDs; the capture tool derives the
+/// set it writes from the vector files.
+pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
+    "mutinynet/bafkreiah7b22bm32shbwcdv4jjyyc4v54i3fflbzfeoqvkolx42ddh4i7a",
+    "mutinynet/bafkreibnbaapzc65jtz36klbbulrng26iubta3sixp7iwr3rmqip5hz6ea",
+    "mutinynet/bafkreibning6ewsubcy5ibb5rfleykrig355khei5ooljjy75lsd3t32w4",
+    "mutinynet/bafkreibwdvqmbl2yxvx2dhywmjt6tyyiquqmxlvomdmsavdvmnbmclbb5q",
+    "mutinynet/bafkreicvlw2tf4kdppdky2472jfkqxwokykals2rdufjkhmisdu42i4ije",
+    "mutinynet/bafkreidechutq3wqmpjtoqzism6hbnio52hmibga6zfdpol6hs6i7i7o2q",
+    "mutinynet/bafkreidgwnnbp5eqhsx4zr2v7nvnr56fsrk47qgt547spddndkos3trfuu",
+    "mutinynet/bafkreidzju6chtog7k2decyihhggbnpoyxpy6ybptntdqvjn6symjhhxym",
+    "mutinynet/bafkreie6qse7mpydwzxuerllq5pghhcuzzji7tzbsoopeiosy6vthsi4qm",
+    "mutinynet/bafkreiekhsvraugvidhkc2io2wk4qlgwdqqo3wu5utvtgx3bkdcncxdnx4",
+    "mutinynet/bafkreifmecrs7wq422g5kdcvhvh57hhuphbhydumhrawrm2ljozuvb7zd4",
+    "mutinynet/bafkreigdb26bhsvvstnxrp3ya27h6cpqpjdtj62pjw6hdgde2pvejvr4ca",
+    "mutinynet/bafkreiguzdrscnotmog3xujskoe7tfnn6q7ttrlpg3wvdwedletkpipfca",
+    "mutinynet/bafkreih6a4iemse3nvixnb6kur4ynzqrt7j7zwu4z3kaednq4gockrrg34",
+    "regtest/bafkreiazeiihzksiesslhj5pxsecjf6rldryfu73gc4jkidyuw6twr52xq",
+    "regtest/bafkreib5h6hnqv3i652akuijilrtiho7sbiib4c7mxbula7h7md7emspsu",
+    "regtest/bafkreibef4o76p54mzqr5aeqsjnls5ft6bfbyzx57sybi4drintnlikuoq",
+    "regtest/bafkreibjmrfw7xavspyalkl6ixxeqdt5757tybxebvaeaklmr7ijfi56mm",
+    "regtest/bafkreiboc64uu4sitnztmb5i23piigrzktwu6nrk7gck3eecwd2tbnn6cq",
+    "regtest/bafkreicrcgkvnzdbd73yhejqsaikhf4chxhefh7r3svxibcbukzq7hil5m",
+    "regtest/bafkreicrsswftejwpyk4idsl47btgdl6ouxmx2qur37i3cypmydgsvm6pe",
+    "regtest/bafkreidtsnegyrhs25mr63f36qkxx545hs7og3h33c5yzgt27cxpwryqdq",
+    "regtest/bafkreidx6snyxmvziad2or7invcguesp3krpk4jszzkryhrnarnarrskti",
+    "regtest/bafkreiegatpm6psk2aixzenevd7jytby7tslqildxjhbgm53dtiot5y7ku",
+    "regtest/bafkreieicuw3w6nybx5pfh4saylonvmsztblz2s7ox56pxzau4hxldmg64",
+    "regtest/bafkreig2x7dosk7xzfmowb2pc5cmutbk3y5qybka6i5poc7xg2g4apoj3m",
+    "regtest/bafkreigmx5cobn5bm2cbqgmrq5kucqu77ula6rrnayv74br4yshxznvux4",
+    "regtest/bafkreigrizq5mnpzb7vijovpi57bv5brbj5qeggyk2eqdyufo7ivid6jpe",
+    "signet/bafkreiaezskwerpuu3pue46sbhx5nfsyf77mk2fjfi32xtoabuuz5q3wf4",
+    "signet/bafkreibcbzj4d446vpts7xbs7hiydyszvh2ogq2inygfmw3j32boxlkjmm",
+    "signet/bafkreicl3bza4yerqawxhnzqm3kre6efky6eqe5ui44cx5bf672gvzbfym",
+    "signet/bafkreidgcgxqzzlguls6mahucl3lsgqbbv6dbiio7napqfsncl7kqdoofu",
+    "signet/bafkreidl6gyt6ca3hi2yh5jskj745ulwviwvv7vgvz3sltbuzpgnbcgj5y",
+    "signet/bafkreieajstodlkuqenwhsnot3rulkj5ez7ulr2rq5afqikqkdlpkm4a4u",
+    "signet/bafkreieuxy5b3l6mtuyktrqqdy2zbog473wyn225lhmv6vbrh5b3y2ygk4",
+    "signet/bafkreiewcbtbqxinpup3i33dtgsljuowxvjfz5mg6yu57ipyd6gd7dz7r4",
+    "signet/bafkreifbcfzlxxexeqxewgnd26ptktrfdx4j7s4j4iz4nu77zh6wxi6ywq",
+    "signet/bafkreifkfglpgri2roza5jwndoszxhm337wci35exiyqkgslco6fgyyrxq",
+    "signet/bafkreifzgj6ovd4zbpylwe6z3nbavgzbm2mzoixngfzv5joalbuhfuhz7e",
+    "signet/bafkreigobfl7fmdcyjpq2azm3ya6qiyzph5g7ozgn4zlf3y73kqzlpqluq",
+    "signet/bafkreigvywiczusyc6tdwkk235nlqyxujfk6iuntlpjektp6kgctwnu2se",
+    "signet/bafkreihc35qhp3vkka5h74udqjigaseuwcjzvxsn6hnw7kohkonjstdjd4",
+    "testnet4/bafkreia2jsvfmycu2mpd3udfaxvk75wrvxt65g33c4k27st42qqfkeo5aa",
+    "testnet4/bafkreibmcptklaybodrhkjiws22prl6nxf77vay5budv7lonbjct2h6iku",
+    "testnet4/bafkreibu7p74sipspetzynou3rfg7vawazp74outmrbndnv256xqnwmyqe",
+    "testnet4/bafkreicoi5i6trwfb4tuzk45zarkvvbotoaom5jqkhe5po2zq5u52idd3y",
+    "testnet4/bafkreicw54n55v5zthhc2kjkftz7mcqd6btgugcoywa7sifeea2vncckte",
+    "testnet4/bafkreid45auvxlq7kgftc2kzhkhmwuwe3vpjmkf5l2uukre3lwckfuqawu",
+    "testnet4/bafkreidnpsq3hbjjlkxdfmfydho6v3mk7v2ntibbobuzx3gjlfvn5rzebq",
+    "testnet4/bafkreie3yd3eiwelragwfcxfh2b67uwr5eao6izlizfdvnf46dwt4jqe6e",
+    "testnet4/bafkreiercgyr7s3ehyqyy7bhn4mqo7roii4scitbav4c4klpjnyq7dzlua",
+    "testnet4/bafkreifdlr5sim6wladoiiepbvrpqhbgoexv4hmm2qpmtbdqxrbxccwdjy",
+    "testnet4/bafkreigjineszjr7kztt7mcyg2yubeg4npvwe2a24z3mk722jwfp4kdw3a",
+    "testnet4/bafkreigopzqwpcd7olw2dnr25mqj2nivyb7njkpw2w64p4aoab2yy6bzue",
+    "testnet4/bafkreihpdfcn3j4rgtv7nboyewdkxgrsbpajdh4botqlgkli44kkbvhsua",
+    "testnet4/bafkreihpesobtv3eedncrgcxqhtavh5zf4z2gqb7mypcq32fnu7tqnoqfu",
+];
+
+/// The content-addressed objects of one network, read from a directory of
+/// files named by CID ([`read_cas_store_in`]), answering a resolver's content
+/// rounds the way a content source does: the bytes of each requested hash it
+/// holds, nothing for one it lacks, so the resolver judges that content not
+/// available.
+///
+/// It records every hash a round requested and every one it could not
+/// answer, so a test can say exactly which content a resolve read.
+#[derive(Debug, Default)]
+pub(crate) struct CasStore {
+    objects: HashMap<Sha256Hash, Vec<u8>>,
+    requested: RefCell<HashSet<Sha256Hash>>,
+    missing: RefCell<HashSet<Sha256Hash>>,
+}
+
+impl CasStore {
+    /// A store that holds nothing: every content round is answered not
+    /// available. The unit-test drivers, which replay no vector, use it.
+    pub(crate) fn empty() -> Self {
+        Self::default()
+    }
+
+    /// How many objects the store holds.
+    pub(crate) fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// The SHA-256 of every object held.
+    pub(crate) fn hashes(&self) -> HashSet<Sha256Hash> {
+        self.objects.keys().copied().collect()
+    }
+
+    /// The answer to one content round: the bytes of each hash in `hashes`
+    /// the store holds, and nothing else. A hash the round did not request is
+    /// never answered, since the resolver refuses an answer it did not ask
+    /// for. Every requested hash is recorded, and so is every one the store
+    /// lacks.
+    pub(crate) fn answer(&self, hashes: &[Sha256Hash]) -> HashMap<Sha256Hash, Vec<u8>> {
+        let mut answered = HashMap::new();
+        for hash in hashes {
+            self.requested.borrow_mut().insert(*hash);
+            match self.objects.get(hash) {
+                Some(bytes) => {
+                    answered.insert(*hash, bytes.clone());
+                }
+                None => {
+                    self.missing.borrow_mut().insert(*hash);
+                }
+            }
+        }
+        answered
+    }
+
+    /// Every hash a content round has requested of this store.
+    pub(crate) fn requested(&self) -> HashSet<Sha256Hash> {
+        self.requested.borrow().clone()
+    }
+
+    /// Every requested hash this store did not hold.
+    pub(crate) fn missing(&self) -> HashSet<Sha256Hash> {
+        self.missing.borrow().clone()
+    }
+}
+
+/// Why a directory of content-addressed objects does not load, naming the
+/// path at fault.
+#[derive(Debug, onlyerror::Error)]
+pub(crate) enum CasStoreError {
+    /// A file name that is not a CID in its canonical text, `b` and lowercase
+    /// base32 without padding.
+    #[error("{path}: the file name is not a CID in its base32 text")]
+    FileName {
+        /// The file.
+        path: String,
+        /// Why the name is not a CID.
+        #[source]
+        source: CidParseError,
+    },
+
+    /// A file whose bytes do not hash to the SHA-256 its CID name carries.
+    #[error("{path}: the file's SHA-256 is not the digest its name carries")]
+    HashMismatch {
+        /// The file.
+        path: String,
+    },
+
+    /// An entry that is not a file, such as a subdirectory.
+    #[error("{path}: a content store holds only files named by CID")]
+    NotAFile {
+        /// The entry.
+        path: String,
+    },
+
+    /// The directory, one of its entries, or a file in it could not be read.
+    #[error("cannot read the content store at {path}")]
+    Unreadable {
+        /// The path that could not be read.
+        path: String,
+        /// The I/O error reading it.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Read every object in `dir` and check it against its name.
+///
+/// Each file's name is parsed as a CID and the SHA-256 of its bytes, read
+/// exactly and never as text, must be the digest that CID carries. Entries are
+/// read in file-name order, so the first refusal is reproducible; a dot entry
+/// is skipped. A `dir` that does not exist is an empty store: a synthetic
+/// corpus fetches nothing and ships no `cas/` directory. (The client's
+/// directory content source refuses a missing directory instead; its caller
+/// decides whether to open one at all.)
+pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
+    let unreadable = |path: &Path| {
+        let path = path.display().to_string();
+        move |source| CasStoreError::Unreadable { path, source }
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CasStore::empty()),
+        Err(e) => return Err(unreadable(dir)(e)),
+    };
+    let mut entries = entries
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unreadable(dir))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+
+    let mut objects = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        // A name that is not UTF-8 is read lossily: the replacement character
+        // is not base32, so the parse refuses it.
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_dot_entry(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let named = || path.display().to_string();
+        if !std::fs::metadata(&path)
+            .map_err(unreadable(&path))?
+            .is_file()
+        {
+            return Err(CasStoreError::NotAFile { path: named() });
+        }
+        let cid = Cid::from_str(&name).map_err(|source| CasStoreError::FileName {
+            path: named(),
+            source,
+        })?;
+        let bytes = std::fs::read(&path).map_err(unreadable(&path))?;
+        if Sha256::digest(&bytes).as_slice() != cid.sha256().as_bytes() {
+            return Err(CasStoreError::HashMismatch { path: named() });
+        }
+        objects.insert(cid.sha256(), bytes);
+    }
+    Ok(CasStore {
+        objects,
+        ..CasStore::default()
+    })
+}
+
+/// The command that re-creates the content-addressed objects of
+/// `network_dir`, for the panic messages: regtest's come out of the Polar
+/// export, the other networks' from a gateway.
+fn cas_capture_command(network_dir: &str) -> String {
+    if network_dir == "regtest" {
+        "cargo run -p chain-capture -- cas-import --network regtest --blocks <dir>".to_string()
+    } else {
+        format!("cargo run -p chain-capture -- cas-fetch --network {network_dir} --gateway <url>")
+    }
+}
+
+/// The content-addressed objects of `network_dir` in `corpus`, checked on
+/// read ([`read_cas_store_in`]).
+///
+/// **Panics** naming the path, the cause and the command that re-creates the
+/// store. These fixtures live in this repository, not a submodule, so a store
+/// that does not load is a bug, never a row to skip.
+pub(crate) fn read_cas_store(corpus: &Corpus, network_dir: &str) -> CasStore {
+    let dir = corpus.cas.join(network_dir);
+    read_cas_store_in(&dir).unwrap_or_else(|e| {
+        let cause = std::error::Error::source(&e)
+            .map(|source| format!(" ({source})"))
+            .unwrap_or_default();
+        panic!(
+            "{}: the content-addressed fixtures do not load: {e}{cause}. These fixtures live \
+             in this repository, not a submodule, so a failure is a bug — re-create them with \
+             `{}` (see crates/chain-capture/RUNBOOK.md, Part 0) rather than editing a file.",
+            dir.display(),
+            cas_capture_command(network_dir)
+        )
+    })
 }
 
 /// Root of the in-repository copies of the vendor documents the unit tests
@@ -4586,6 +4870,7 @@ fn an_empty_sidecar_updates_array_is_not_a_sidecar_delivery() {
     let corpus = Corpus {
         sets: root.0.join("sets"),
         chain: root.0.join("chain"),
+        cas: root.0.join("cas"),
     };
     let announcement = |corpus: &Corpus| {
         let vectors = discover_in(corpus);
@@ -5099,6 +5384,348 @@ fn chain_fixture_tree_matches_the_list() {
         "fixtures/chain/ does not match ALL_CHAIN_FIXTURES.\n \
          on disk but not declared: {only_on_disk:?}\n \
          declared but not on disk: {only_declared:?}"
+    );
+}
+
+/// Every `{network}/{name}` file under the content-addressed fixture root,
+/// dot entries excluded. Anything else (a subdirectory under a network, a
+/// file beside the networks) is kept under its own path, so it reads as an
+/// object nobody listed.
+fn cas_objects_on_disk(root: &Path) -> BTreeSet<String> {
+    let names = |dir: &Path| -> Vec<(String, PathBuf)> {
+        std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+            .map(|entry| {
+                let entry = entry
+                    .unwrap_or_else(|e| panic!("cannot read an entry of {}: {e}", dir.display()));
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .filter(|(name, _)| !is_dot_entry(name))
+            .collect()
+    };
+    let mut objects = BTreeSet::new();
+    for (network, network_path) in names(root) {
+        if !network_path.is_dir() {
+            objects.insert(network);
+            continue;
+        }
+        for (name, _) in names(&network_path) {
+            objects.insert(format!("{network}/{name}"));
+        }
+    }
+    objects
+}
+
+/// Whether `declared` lists each object of `on_disk` exactly once and
+/// nothing else; the error names both differences.
+fn cas_list_drift(declared: &[&str], on_disk: &BTreeSet<String>) -> Result<(), String> {
+    let listed: BTreeSet<String> = declared.iter().map(|s| s.to_string()).collect();
+    if listed.len() != declared.len() {
+        return Err("ALL_CAS_OBJECTS lists an object more than once".to_string());
+    }
+    let only_on_disk: Vec<&String> = on_disk.difference(&listed).collect();
+    let only_declared: Vec<&String> = listed.difference(on_disk).collect();
+    if only_on_disk.is_empty() && only_declared.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "fixtures/cas/ does not match ALL_CAS_OBJECTS.\n \
+             on disk but not declared: {only_on_disk:?}\n \
+             declared but not on disk: {only_declared:?}"
+        ))
+    }
+}
+
+/// Every content-addressed object on disk is listed, and every listed one is
+/// on disk, without the test-suite submodule. A deleted object would
+/// otherwise surface only as content not found in the rows that fetch it.
+#[test]
+fn cas_fixture_tree_matches_the_list() {
+    let on_disk = cas_objects_on_disk(&cas_fixture_root());
+    cas_list_drift(ALL_CAS_OBJECTS, &on_disk).unwrap_or_else(|e| panic!("{e}"));
+
+    // The check itself: a duplicate, a deletion and an addition each fail,
+    // naming the object.
+    let first = ALL_CAS_OBJECTS[0];
+    let mut duplicated = ALL_CAS_OBJECTS.to_vec();
+    duplicated.push(first);
+    let err = cas_list_drift(&duplicated, &on_disk).expect_err("a duplicate entry fails");
+    assert!(err.contains("more than once"), "{err}");
+
+    let mut deleted = on_disk.clone();
+    deleted.remove(first);
+    let err = cas_list_drift(ALL_CAS_OBJECTS, &deleted).expect_err("a deleted object fails");
+    assert!(
+        err.contains(&format!("declared but not on disk: [\"{first}\"]")),
+        "{err}"
+    );
+
+    let mut added = on_disk;
+    added.insert("regtest/notes".to_string());
+    let err = cas_list_drift(ALL_CAS_OBJECTS, &added).expect_err("an unlisted object fails");
+    assert!(
+        err.contains("on disk but not declared: [\"regtest/notes\"]"),
+        "{err}"
+    );
+}
+
+/// The networks the committed content-addressed objects are kept for.
+const CAS_NETWORKS: [&str; 4] = ["mutinynet", "regtest", "signet", "testnet4"];
+
+/// Each network's committed store loads, every object checked against its
+/// name, and holds exactly the objects [`ALL_CAS_OBJECTS`] lists for it.
+#[test]
+fn every_committed_cas_store_loads() {
+    let corpus = Corpus::test_suite();
+    for network in CAS_NETWORKS {
+        let store = read_cas_store(&corpus, network);
+        let listed: HashSet<Sha256Hash> = ALL_CAS_OBJECTS
+            .iter()
+            .filter_map(|object| object.strip_prefix(&format!("{network}/")))
+            .map(|cid| {
+                Cid::from_str(cid)
+                    .unwrap_or_else(|e| panic!("{network}/{cid} is not a CID: {e}"))
+                    .sha256()
+            })
+            .collect();
+        assert_eq!(store.len(), 14, "{network}: the store holds 14 objects");
+        assert_eq!(store.hashes(), listed, "{network}");
+    }
+}
+
+/// A directory that does not exist reads as an empty store, which answers
+/// nothing and records what it was asked for. A synthetic corpus ships no
+/// `cas/` directory, and its store lies under its own root.
+#[test]
+fn a_missing_cas_directory_reads_as_an_empty_store() {
+    let root = TempRoot::new("cas-missing");
+    let store = read_cas_store_in(&root.0.join("cas/regtest")).expect("a missing store is empty");
+    assert_eq!(store.len(), 0);
+
+    let hash = Sha256Hash::from([0x42; 32]);
+    assert!(store.answer(&[hash]).is_empty());
+    assert_eq!(store.requested(), HashSet::from([hash]));
+    assert_eq!(store.missing(), HashSet::from([hash]));
+
+    let synthetic = Corpus::synthetic("options");
+    assert_eq!(
+        synthetic.cas,
+        synthetic.sets.parent().expect("a corpus root").join("cas")
+    );
+    assert_eq!(read_cas_store(&synthetic, "mutinynet").len(), 0);
+
+    // An empty store built directly answers nothing either.
+    assert!(CasStore::empty().answer(&[hash]).is_empty());
+}
+
+/// A copy of the committed regtest store under `root/{tag}`, and its files
+/// in name order.
+fn regtest_cas_copy(root: &TempRoot, tag: &str) -> (PathBuf, Vec<PathBuf>) {
+    let dir = root.0.join(tag);
+    copy_tree(&cas_fixture_root().join("regtest"), &dir);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "the regtest store has objects");
+    (dir, files)
+}
+
+/// One flipped byte in one object fails the load, naming that file. The
+/// corruption is made in a temporary copy, never in the tree.
+#[test]
+fn a_corrupted_cas_object_fails_the_load() {
+    let root = TempRoot::new("cas-corrupt");
+    let (dir, files) = regtest_cas_copy(&root, "store");
+    assert_eq!(read_cas_store_in(&dir).expect("the copy loads").len(), 14);
+
+    let victim = &files[files.len() / 2];
+    let mut bytes = std::fs::read(victim).unwrap();
+    bytes[0] ^= 0x01;
+    std::fs::write(victim, &bytes).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::HashMismatch { path }) => {
+            assert_eq!(path, victim.display().to_string());
+        }
+        other => panic!("expected HashMismatch, got {other:?}"),
+    }
+}
+
+/// A file whose name is not a CID in its canonical text fails the load by
+/// name: an upper-cased CID, a stray `notes` file. A subdirectory is not an
+/// object, and a dot entry is skipped.
+#[test]
+fn a_misnamed_cas_object_fails_the_load() {
+    let root = TempRoot::new("cas-misnamed");
+
+    let (dir, files) = regtest_cas_copy(&root, "upper");
+    let victim = &files[0];
+    let name = victim.file_name().unwrap().to_str().unwrap();
+    let upper = dir.join(name.to_uppercase());
+    std::fs::rename(victim, &upper).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::FileName { path, source }) => {
+            assert_eq!(path, upper.display().to_string());
+            assert_eq!(source, CidParseError::Prefix { found: 'B' });
+        }
+        other => panic!("expected FileName, got {other:?}"),
+    }
+
+    let (dir, _) = regtest_cas_copy(&root, "notes");
+    let notes = dir.join("notes");
+    std::fs::write(&notes, "a stray file").unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::FileName { path, .. }) => {
+            assert_eq!(path, notes.display().to_string());
+        }
+        other => panic!("expected FileName, got {other:?}"),
+    }
+
+    let (dir, _) = regtest_cas_copy(&root, "subdir");
+    let subdir = dir.join("bafkreisubdirectory");
+    std::fs::create_dir(&subdir).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::NotAFile { path }) => {
+            assert_eq!(path, subdir.display().to_string());
+        }
+        other => panic!("expected NotAFile, got {other:?}"),
+    }
+
+    let (dir, _) = regtest_cas_copy(&root, "dot");
+    std::fs::write(dir.join(".DS_Store"), "local metadata").unwrap();
+    std::fs::create_dir(dir.join(".hidden")).unwrap();
+    assert_eq!(
+        read_cas_store_in(&dir)
+            .expect("dot entries are skipped")
+            .len(),
+        14
+    );
+}
+
+/// The panicking reader names the directory, says a failure is a bug, and
+/// gives the command that re-creates the store.
+#[test]
+fn a_cas_store_that_does_not_load_panics_naming_the_rerun() {
+    let root = TempRoot::new("cas-panic");
+    let corpus = Corpus {
+        sets: root.0.join("sets"),
+        chain: root.0.join("chain"),
+        cas: root.0.join("cas"),
+    };
+    for (network, command) in [
+        (
+            "regtest",
+            "cargo run -p chain-capture -- cas-import --network regtest --blocks <dir>",
+        ),
+        (
+            "signet",
+            "cargo run -p chain-capture -- cas-fetch --network signet --gateway <url>",
+        ),
+    ] {
+        let dir = corpus.cas.join(network);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes"), "a stray file").unwrap();
+        let payload = std::panic::catch_unwind(|| read_cas_store(&corpus, network))
+            .expect_err("a store that does not load panics");
+        let message = panic_message(payload);
+        assert!(
+            message.contains(&dir.display().to_string())
+                && message.contains("the file name is not a CID in its base32 text")
+                && message.contains("a failure is a bug")
+                && message.contains(command)
+                && message.contains("RUNBOOK.md, Part 0"),
+            "{message}"
+        );
+    }
+}
+
+/// A store answers only the requested hashes it holds, records every
+/// requested hash, and records the ones it lacks.
+#[test]
+fn a_cas_store_answers_only_requested_hashes_it_holds() {
+    let store = read_cas_store(&Corpus::test_suite(), "regtest");
+    let mut held: Vec<Sha256Hash> = store.hashes().into_iter().collect();
+    held.sort_by_key(|hash| *hash.as_bytes());
+    let (asked, unasked) = (held[0], held[1]);
+    let absent = Sha256Hash::from([0x42; 32]);
+
+    let answer = store.answer(&[asked, absent]);
+    assert_eq!(answer.len(), 1, "only the held requested hash is answered");
+    let bytes = answer.get(&asked).expect("the held hash is answered");
+    assert_eq!(Sha256::digest(bytes).as_slice(), asked.as_bytes());
+    assert!(
+        !answer.contains_key(&unasked),
+        "a hash nobody asked for is never answered"
+    );
+    assert_eq!(store.requested(), HashSet::from([asked, absent]));
+    assert_eq!(store.missing(), HashSet::from([absent]));
+
+    // A later round adds to both records.
+    assert_eq!(store.answer(&[unasked]).len(), 1);
+    assert_eq!(store.requested(), HashSet::from([asked, absent, unasked]));
+    assert_eq!(store.missing(), HashSet::from([absent]));
+}
+
+/// Each refusal keeps its message as its `Display`: one lowercase line with
+/// no trailing period, the cause left to `source()`.
+#[test]
+fn every_cas_store_error_keeps_its_message() {
+    let path = || "fixtures/cas/regtest/x".to_string();
+    let cases = [
+        (
+            CasStoreError::FileName {
+                path: path(),
+                source: CidParseError::Empty,
+            },
+            "fixtures/cas/regtest/x: the file name is not a CID in its base32 text",
+        ),
+        (
+            CasStoreError::HashMismatch { path: path() },
+            "fixtures/cas/regtest/x: the file's SHA-256 is not the digest its name carries",
+        ),
+        (
+            CasStoreError::NotAFile { path: path() },
+            "fixtures/cas/regtest/x: a content store holds only files named by CID",
+        ),
+        (
+            CasStoreError::Unreadable {
+                path: path(),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            },
+            "cannot read the content store at fixtures/cas/regtest/x",
+        ),
+    ];
+    let mut sampled = BTreeSet::new();
+    for (error, expected) in &cases {
+        // No wildcard arm: a new variant does not compile until it has a
+        // sample here.
+        let (variant, has_source) = match error {
+            CasStoreError::FileName { .. } => (0, true),
+            CasStoreError::HashMismatch { .. } => (1, false),
+            CasStoreError::NotAFile { .. } => (2, false),
+            CasStoreError::Unreadable { .. } => (3, true),
+        };
+        sampled.insert(variant);
+        let rendered = error.to_string();
+        assert_eq!(rendered, *expected);
+        assert!(
+            !rendered.contains('\n') && !rendered.ends_with('.'),
+            "{rendered}"
+        );
+        assert_eq!(
+            std::error::Error::source(error).is_some(),
+            has_source,
+            "{rendered}"
+        );
+    }
+    assert_eq!(
+        sampled,
+        BTreeSet::from([0, 1, 2, 3]),
+        "one sample per variant"
     );
 }
 
@@ -8030,6 +8657,7 @@ fn discovery_rejects_a_number_encoded_version_id_by_path() {
     let corpus = Corpus {
         sets: root.join("sets"),
         chain: root.join("chain"),
+        cas: root.join("cas"),
     };
     let payload = std::panic::catch_unwind(|| discover_in(&corpus))
         .expect_err("discovery over a number-encoded versionId must fail");
