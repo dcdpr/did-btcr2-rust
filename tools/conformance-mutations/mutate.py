@@ -24,7 +24,9 @@ is killed and the record says "timeout": true. Each red cited test gets its firs
 location, classified "own" (inside the test fn), "helper" (inside an allowlisted
 assertion helper), "collateral" (anywhere else, with the enclosing fn) or "unlocated"
 (no panic line). When every cited test stays green, the whole --lib suite runs once with
-the mutation applied and "uncited_red" lists the tests that went red ([] = none). If the
+the mutation applied and "uncited_red" lists the tests that went red ([] = none). An edit
+whose old snippet does not occur exactly once in its file, or whose file cannot be read,
+makes the record carry "spec_error" and nothing runs for that mutation. If the
 copy does not diff clean against the real tree, before the pass or after a revert, the
 run prints the differing paths and stops without writing a record.
 """
@@ -253,8 +255,13 @@ def main():
         try:
             for e in m["edits"]:
                 p = os.path.join(COPY, e["file"])
-                with open(p, encoding="utf-8") as f:
-                    text = f.read()
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        text = f.read()
+                except OSError as err:
+                    # Recorded like a snippet that does not occur once, so the
+                    # mutations after it still run.
+                    raise ValueError(f'{e["file"]}: cannot be read ({err.strerror or err})') from err
                 saved.setdefault(p, text)
                 n = text.count(e["old"])
                 if n != 1:
