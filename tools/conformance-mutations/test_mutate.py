@@ -6,7 +6,8 @@ TREE is a did-btcr2-rust tree (the real one or a copy); it is only read. Checks 
 mutate.py locates cited tests and classifies panics as the conformance guard does, that
 its HELPERS equal TOKEN_HELPERS in TREE/tests/conformance.rs, that --check reports a
 broken catalog, that the run refuses the real tree's target dir and a copy that is the
-real tree, lies inside it or contains it, and that report.py --cited counts red per row. Temporary files go to the system temp dir.
+real tree, lies inside it or contains it, that report.py --cited counts red per row, and
+that render_md.py renders the records mutate.py writes. Temporary files go to the system temp dir.
 Prints "ok" and exits 0, or names the first failed check and exits 1. The checks do not
 use assert, so they also hold under python3 -O.
 """
@@ -15,6 +16,7 @@ import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 MUTATE = os.path.join(HERE, "mutate.py")
 REPORT = os.path.join(HERE, "report.py")
+RENDER = os.path.join(HERE, "render_md.py")
 
 
 def check(ok, msg):
@@ -276,6 +278,59 @@ try:
     code, lines, err = cited("no-table", [b_red])
     check(code == 2 and "no `const CURATED" in err,
           f"--cited on a file without CURATED exited {code}: {lines} {err}")
+
+    def fake_pass(name, catalog):
+        """Run mutate.py over catalog against a one-file fake tree and a copy of it.
+        Every mutation must be refused before cargo runs. Returns (exit code, stderr,
+        results path, records)."""
+        base = os.path.join(tmp, "fake-" + name)
+        orig = os.path.join(base, "orig")
+        os.makedirs(os.path.join(orig, "src"))
+        with open(os.path.join(orig, "src", "zcap.rs"), "w", encoding="utf-8") as f:
+            f.write("fn test_round_trip() {}\n")
+        shutil.copytree(orig, os.path.join(base, "scr", "did-btcr2-rust"))
+        spec = os.path.join(base, "spec.json")
+        with open(spec, "w", encoding="utf-8") as f:
+            json.dump(catalog, f)
+        results = os.path.join(base, "results.jsonl")
+        code, _, stderr = run(MUTATE, [spec, results],
+                              {"SCR": os.path.join(base, "scr"), "ORIG": orig})
+        records = []
+        if os.path.exists(results):
+            with open(results, encoding="utf-8") as f:
+                records = [json.loads(line) for line in f if line.strip()]
+        return code, stderr, results, records
+
+    def render(name, results):
+        """render_md.py over results with a template of the three markers alone:
+        (exit code, the output's lines, stderr)."""
+        template = os.path.join(tmp, name + "-template.md")
+        with open(template, "w", encoding="utf-8") as f:
+            f.write("@@TABLE@@\n\n@@FLOOR@@\n\n@@CITATIONS@@\n")
+        out = os.path.join(tmp, name + "-out.md")
+        code, _, stderr = run(RENDER, [template, out, results])
+        lines = []
+        if os.path.exists(out):
+            with open(out, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        return code, lines, stderr
+
+    # A record mutate.py writes when an edit's old snippet does not occur exactly once
+    # carries spec_error and no red, ran or panics; render_md.py says so in its row.
+    code, stderr, results, records = fake_pass("spec-error", [
+        {"row": "r.md:s", "label": "s1", "desc": "d", "tests": ["m::tests::t_s"],
+         "edits": [{"file": "src/zcap.rs", "old": absent, "new": "y"}]}])
+    check(code == 0 and len(records) == 1
+          and records[0].get("spec_error") == "src/zcap.rs: the old snippet occurs 0 times"
+          and "red" not in records[0] and "ran" not in records[0],
+          f"a pass over a broken snippet exited {code} and wrote {records}: {stderr}")
+    code, lines, stderr = render("spec-error", results)
+    check(code == 0, f"render_md.py on a spec_error record exited {code}: {stderr}")
+    check("| `r.md:s` | (s1) d | spec error: src/zcap.rs: the old snippet occurs 0 times | "
+          "—/1 | spec error | yes |" in lines, f"render_md.py rendered {lines}")
+    check("- `r.md:s`: **NO OWN-BODY RED**" in lines
+          and "  - `m::tests::t_s` -> **never red**" in lines,
+          f"render_md.py rendered the floor and citations as {lines}")
 finally:
     shutil.rmtree(tmp)
 
