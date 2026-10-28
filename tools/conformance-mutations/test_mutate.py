@@ -332,6 +332,20 @@ try:
           and "  - `m::tests::t_s` -> **never red**" in lines,
           f"render_md.py rendered the floor and citations as {lines}")
 
+    # An edit of a file that does not exist is recorded as a spec error, and the pass
+    # goes on to the next mutation instead of dying with a traceback.
+    code, stderr, results, records = fake_pass("missing-file", [
+        {"row": "r.md:m", "label": "m1", "desc": "d", "tests": [],
+         "edits": [{"file": "src/no_such_file.rs", "old": "x", "new": "y"}]},
+        {"row": "r.md:m", "label": "m2", "desc": "d", "tests": [],
+         "edits": [{"file": "src/zcap.rs", "old": absent, "new": "y"}]}])
+    check(code == 0 and "Traceback" not in stderr,
+          f"a pass with a missing edit file exited {code}: {stderr}")
+    check([(r["label"], r.get("spec_error")) for r in records] == [
+        ("m1", "src/no_such_file.rs: cannot be read (No such file or directory)"),
+        ("m2", "src/zcap.rs: the old snippet occurs 0 times")],
+        f"a pass with a missing edit file wrote {records}")
+
     # The uncited-red cell says "none" only for a mutation that every test survived in a
     # finished full-suite run; one that was never fully tested says why.
     tested = {"desc": "d", "tests": ["m::tests::t_u"], "timeout": False, "compiled": True,

@@ -78,8 +78,9 @@ bytecode beside it, and never with `-O`.
 
 For each mutation of the catalog, `mutate.py`:
 
-1. applies each edit to the copy (each `old` snippet must occur exactly once in its file; otherwise
-   the record carries `spec_error` and nothing runs);
+1. applies each edit to the copy (each `old` snippet must occur exactly once in its file; otherwise,
+   or when the file cannot be read, the record carries `spec_error`, nothing runs for that
+   mutation, and the pass goes on);
 2. runs `cargo test -p did-btcr2 --lib --locked -- --exact <the row's cited tests>` in the copy;
 3. classifies each red cited test by its first `panicked at file:line`, against spans computed on the
    mutated copy with the conformance guard's rules (module descent by exact indent; a fn body ends at
