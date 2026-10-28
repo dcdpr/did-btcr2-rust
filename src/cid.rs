@@ -107,9 +107,12 @@ impl TryFrom<Vec<u8>> for Cid {
 ///
 /// Only the canonical text parses, the one [`Display`](fmt::Display) writes,
 /// so one CID has one text and a store keyed by it one file name. The
-/// multibase base32 decoder also accepts uppercase, so the parsed CID is
-/// written again and compared with the input; any other text for the same
-/// bytes is refused as [`CidParseError::Base32`].
+/// multibase base32 decoder also accepts uppercase, so the decoded bytes are
+/// encoded again and compared with the input; any other text for the same
+/// bytes is refused as [`CidParseError::Base32`]. That comparison comes before
+/// the bytes are read as a binary CIDv1, so a text that is not canonical is
+/// [`CidParseError::Base32`] whatever it decodes to, and
+/// [`CidParseError::Binary`] is left for canonical text of the wrong bytes.
 impl FromStr for Cid {
     type Err = CidParseError;
 
@@ -120,14 +123,17 @@ impl FromStr for Cid {
             Some('b') => {}
             Some(found) => return Err(CidParseError::Prefix { found }),
         }
-        let bytes = multibase::Base::Base32Lower
+        let base = multibase::Base::Base32Lower;
+        let bytes = base
             .decode(chars.as_str())
             .map_err(|_| CidParseError::Base32)?;
-        let cid = Self::try_from(bytes).map_err(CidParseError::Binary)?;
-        if cid.to_string() != text {
+        // `encode` writes the `b` prefix too, so this is the whole canonical
+        // text of the decoded bytes; for a valid CID it is what `Display`
+        // writes.
+        if multibase::encode(base, &bytes) != text {
             return Err(CidParseError::Base32);
         }
-        Ok(cid)
+        Self::try_from(bytes).map_err(CidParseError::Binary)
     }
 }
 
@@ -253,12 +259,14 @@ pub enum CidParseError {
 
     /// The text after the prefix is not lowercase RFC 4648 base32 without
     /// padding, or is not the canonical text of the bytes it decodes to
-    /// (uppercase letters, a non-zero trailing bit).
+    /// (uppercase letters, a non-zero trailing bit). Checked before the bytes
+    /// are read as a binary CIDv1, so it is the refusal of any non-canonical
+    /// text, whatever the bytes are.
     #[error("a CID text is not lowercase base32 without padding in its canonical form")]
     Base32,
 
-    /// The text decodes to bytes that are not a binary CIDv1 of content
-    /// addressed by its SHA-256.
+    /// The text is the canonical base32 of bytes that are not a binary CIDv1
+    /// of content addressed by its SHA-256.
     #[error("a CID text decodes to bytes that are not a binary CIDv1")]
     Binary(#[source] CidError),
 }
@@ -481,6 +489,46 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(text.parse::<Cid>(), Err(expected), "{text}");
         }
+    }
+
+    /// Text that is not canonical is refused as `Base32` even when the bytes
+    /// it decodes to are not a binary CIDv1 either: the canonical form is
+    /// checked first, so `Binary` names only canonical text of the wrong
+    /// bytes.
+    #[test]
+    fn a_non_canonical_text_of_bytes_that_are_not_a_binary_cid_is_a_base32_refusal() {
+        let text_of = |bytes: &[u8]| multibase::encode(multibase::Base::Base32Lower, bytes);
+        let valid = Cid::from(sha256_of(b"abc")).to_bytes();
+        let short = text_of(&valid[..35]);
+        let long = text_of(&[valid.as_slice(), &[0]].concat());
+        let wrong_version = text_of(&with_byte(0, 0x00));
+        for (name, canonical) in [
+            ("35 bytes", &short),
+            ("37 bytes", &long),
+            ("version 0", &wrong_version),
+        ] {
+            assert!(
+                matches!(canonical.parse::<Cid>(), Err(CidParseError::Binary(_))),
+                "{name}: its canonical text is a binary refusal"
+            );
+            let upper = format!("b{}", canonical[1..].to_uppercase());
+            assert_eq!(
+                upper.parse::<Cid>(),
+                Err(CidParseError::Base32),
+                "{name}, upper-cased"
+            );
+        }
+        // 35 bytes are 280 bits, 56 characters with no spare bit; 37 bytes are
+        // 296 bits in 60 characters, four spare. Setting the lowest spare bit
+        // keeps the bytes and breaks the canonical form.
+        let last = long.chars().last().expect("a non-empty text");
+        let spare = char::from(u8::try_from(last).expect("ASCII") + 1);
+        let trailing = format!("{}{spare}", &long[..long.len() - 1]);
+        assert_eq!(
+            trailing.parse::<Cid>(),
+            Err(CidParseError::Base32),
+            "37 bytes with a non-zero trailing bit"
+        );
     }
 
     /// Each text refusal keeps its message as its `Display`, and the binary
