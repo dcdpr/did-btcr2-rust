@@ -31,15 +31,20 @@ leave a citation unable to fail.
 
 The kit edits a copy of `did-btcr2-rust`, never the real tree, and compares the copy with the real
 tree before the pass and after every revert. Below, `ORIG` is the absolute path of the real
-`did-btcr2-rust` and `SCR` a scratch directory outside it.
+`did-btcr2-rust` and `SCR` a scratch directory. `SCR` must be neither `ORIG`, nor a directory inside
+it, nor one of its ancestors: the copy is `$SCR/did-btcr2-rust`, and with the superproject root as
+`SCR` that path is the real tree itself.
 
 1. Make the copy. It must include `test-suite/`, `fixtures/chain/` and `fixtures/cas/`; it leaves out
-   the build directory, git metadata and the W3C suite checkout:
+   the build directory, git metadata and the W3C suite checkout. Run the commands from this
+   directory; `mutate.py --check-scratch` exits 2, and the `&&` chain stops before `rm`, when the copy
+   would be the real tree, lie inside it or contain it (resolved paths, symbolic links followed):
 
    ```
-   rm -rf "$SCR/did-btcr2-rust" && mkdir -p "$SCR"
-   rsync -a --delete --exclude /target --exclude .git --exclude /w3c-resolution-suite "$ORIG/" "$SCR/did-btcr2-rust/"
-   find "$SCR/did-btcr2-rust" -name .git
+   SCR="$SCR" ORIG="$ORIG" python3 -I -B mutate.py --check-scratch \
+     && rm -rf "$SCR/did-btcr2-rust" && mkdir -p "$SCR" \
+     && rsync -a --delete --exclude /target --exclude .git --exclude /w3c-resolution-suite "$ORIG/" "$SCR/did-btcr2-rust/" \
+     && find "$SCR/did-btcr2-rust" -name .git
    ```
 
    `find` must print nothing: no git command may run inside the copy.
@@ -54,7 +59,8 @@ tree before the pass and after every revert. Below, `ORIG` is the absolute path 
    `CARGO_TARGET_DIR` must differ from `did-btcr2-rust/target`: building the copy there overwrites
    the real tree's build fingerprints, and the real tree's later builds then reuse stale artifacts.
    `mutate.py` builds in `$SCR/target` and refuses to run (exit 2) when that path resolves to the real
-   tree's `target`.
+   tree's `target`, or when `$SCR/did-btcr2-rust` is not a tree apart from the real one (the check
+   of step 1).
 
 3. Check the catalog against the real tree, then run it:
 
@@ -116,6 +122,9 @@ Each `old` must occur exactly once in its file on the tree being tested.
   exactly once (a missing file counts as 0), then `N of M mutations broken`, and exits 1 when N > 0.
   Run it before a pass and after the tree changes; a broken mutation is rewritten to the equivalent
   edit on the current code.
+- `SCR=<scratch> ORIG=<tree> python3 -I -B mutate.py --check-scratch` exits 2, naming the problem, when
+  `$SCR/did-btcr2-rust` is the real tree, lies inside it or contains it, or `$SCR/target` is the real
+  tree's `target`; otherwise it prints nothing and exits 0. A run makes the same checks first.
 - `python3 -I -B report.py --cited <tree>/tests/conformance.rs RESULTS.jsonl...` prints
   `<row id> <Covered|Partial> <citation>` for each citation of a Covered or Partial row that no record
   of the same row lists in `red`, and `<row id> <Covered|Partial> (no record)` for such a row with no
