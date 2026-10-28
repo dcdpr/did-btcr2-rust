@@ -399,23 +399,39 @@ fn set_once(
     value: Option<OsString>,
 ) -> Result<(), CliError> {
     let path = value.parse_path(flag)?;
+    store_once(slot, flag, "<dir>", path)
+}
+
+/// Store a flag's value, refusing a second one: `{flag} {placeholder}
+/// exactly once; it was given twice`.
+fn store_once<T>(
+    slot: &mut Option<T>,
+    flag: &str,
+    placeholder: &str,
+    value: T,
+) -> Result<(), CliError> {
     if slot.is_some() {
         return Err(CliError::MissingRequired(format!(
-            "{flag} <dir> exactly once; it was given twice"
+            "{flag} {placeholder} exactly once; it was given twice"
         )));
     }
-    *slot = Some(path);
+    *slot = Some(value);
     Ok(())
 }
 
 /// Parse the `cas-import` subcommand.
+///
+/// A repeated flag is refused, `--network` included: the last one winning
+/// would capture another network's objects without a word.
 fn parse_cas_import(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
     let mut network: Option<String> = None;
     let mut blocks: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
+            Some(p @ "--network") => {
+                store_once(&mut network, p, "<net>", sub_args.next().parse_str(p)?)?;
+            }
             Some(p @ "--blocks") => set_once(&mut blocks, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
             Some("--help") | Some("-h") => Args::help(),
@@ -477,22 +493,28 @@ fn screened_text(
 /// `--out` path is screened as the report prints it. An argument this parser
 /// does not recognize is echoed in its refusal, so one that is not UTF-8, or
 /// looks like a URL carrying a credential (`--gateway=…` included), is refused
-/// without being echoed.
+/// without being echoed. A repeated flag is refused, as for `cas-import`.
 fn parse_cas_fetch(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
     let mut network: Option<String> = None;
     let mut gateway: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--network") => network = Some(screened_text(p, "<net>", sub_args.next())?),
+            Some(p @ "--network") => {
+                store_once(
+                    &mut network,
+                    p,
+                    "<net>",
+                    screened_text(p, "<net>", sub_args.next())?,
+                )?;
+            }
             Some(p @ "--gateway") => {
-                let url = screened_text(p, "<url>", sub_args.next())?;
-                if gateway.is_some() {
-                    return Err(CliError::MissingRequired(String::from(
-                        "--gateway <url> exactly once; it was given twice",
-                    )));
-                }
-                gateway = Some(url);
+                store_once(
+                    &mut gateway,
+                    p,
+                    "<url>",
+                    screened_text(p, "<url>", sub_args.next())?,
+                )?;
             }
             Some(p @ "--out") => {
                 let value = sub_args.next();
@@ -1246,6 +1268,41 @@ mod tests {
             matches!(error, CliError::MissingRequired(ref m) if m.contains("--network")),
             "{error}"
         );
+    }
+
+    /// A second `--network` in either CAS subcommand is refused rather than
+    /// silently replacing the first, which would capture another network's
+    /// objects.
+    #[test]
+    fn a_repeated_network_is_refused_in_both_cas_subcommands() {
+        for args in [
+            vec![
+                "cas-import",
+                "--network",
+                "signet",
+                "--blocks",
+                "/x",
+                "--network",
+                "testnet4",
+            ],
+            vec![
+                "cas-fetch",
+                "--network",
+                "signet",
+                "--gateway",
+                "https://ipfs.example",
+                "--network",
+                "testnet4",
+            ],
+        ] {
+            let error = Args::parse(args_from_strings(&args)).expect_err("two networks");
+            assert!(
+                matches!(error, CliError::MissingRequired(ref m)
+                    if m == "--network <net> exactly once; it was given twice"),
+                "{}: {error}",
+                args[0]
+            );
+        }
     }
 
     #[test]
