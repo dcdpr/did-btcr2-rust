@@ -3043,10 +3043,6 @@ mod tests {
             captures_and_replays(Network::TestnetV4, "testnet4");
         }
 
-        /// The set's README contract: at `recordedTip` each recorded count is
-        /// at least the stated one. A set whose stated count sits one below
-        /// what its own `recordedTip` gives (a count read a block before the
-        /// tip was recorded) is captured, and replays the pinned count.
         /// A set whose update is served from CAS: the sidecar carries none,
         /// and the update's canonical bytes sit in a CAS store under their CID.
         /// The capture resolves through the store and writes a fixture holding
@@ -3121,6 +3117,10 @@ mod tests {
             set.cleanup();
         }
 
+        /// The set's README contract: at `recordedTip` each recorded count is
+        /// at least the stated one. A set whose stated count sits one below
+        /// what its own `recordedTip` gives (a count read a block before the
+        /// tip was recorded) is captured, and replays the pinned count.
         #[test]
         fn captures_a_pinned_set_whose_stated_confirmations_are_below_the_recorded_tip_count() {
             let set = ScratchSet::new(Network::Signet, "signet", "conf-below");
