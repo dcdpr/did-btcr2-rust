@@ -2,6 +2,8 @@
 
 Usage: python3 -I -B render_md.py TEMPLATE.md OUT.md RESULTS.jsonl [MORE.jsonl ...]
 TEMPLATE holds each of the markers @@TABLE@@, @@FLOOR@@ and @@CITATIONS@@ exactly once.
+A record with "spec_error" (an edit's old snippet did not occur exactly once, so nothing
+ran) carries no "red", "ran" or "panics"; its table row says "spec error" and why.
 """
 import json, sys
 
@@ -39,26 +41,45 @@ def kind(p):
     return p["kind"]
 
 
+def red_of(r):
+    return r.get("red", [])
+
+
+def panic_of(r, t):
+    return r.get("panics", {}).get(t, {"kind": "unlocated"})
+
+
+def panic_kind(r, t):
+    return panic_of(r, t)["kind"]
+
+
 lines = ["| row id | mutation | cited tests red (own / helper / collateral) | ran/cited | uncited red | revert diff clean |",
          "|---|---|---|---|---|---|"]
 for row in row_order:
     for r in by_row[row]:
-        red = ", ".join(f"`{short(t)}` ({kind(r['panics'][t])})" for t in r["red"]) or "none"
-        if r["red"]:
+        if r.get("spec_error"):
+            red = f"spec error: {r['spec_error']}"
+        else:
+            red = ", ".join(f"`{short(t)}` ({kind(panic_of(r, t))})" for t in red_of(r)) or "none"
+        if r.get("spec_error"):
+            uncited = "spec error"
+        elif red_of(r):
             uncited = "—"
         else:
             uncited = ", ".join(r.get("uncited_red", [])) or "none"
-        lines.append(f"| `{row}` | ({r['label']}) {r['desc']} | {red} | {r['ran']}/{len(r['tests'])} | "
-                     f"{uncited} | {'yes' if r['revert_clean'] else 'NO'} |")
+        ran = r.get("ran")
+        lines.append(f"| `{row}` | ({r['label']}) {r['desc']} | {red} | "
+                     f"{'—' if ran is None else ran}/{len(r['tests'])} | "
+                     f"{uncited} | {'yes' if r.get('revert_clean') else 'NO'} |")
 table = "\n".join(lines)
 
 floor = []
 for row in row_order:
     hits = []
     for r in by_row[row]:
-        for t in r["red"]:
-            if r["panics"][t]["kind"] in ("own", "helper"):
-                hits.append(f"`{short(t)}` ({r['panics'][t]['kind']}, {r['label']})")
+        for t in red_of(r):
+            if panic_kind(r, t) in ("own", "helper"):
+                hits.append(f"`{short(t)}` ({panic_kind(r, t)}, {r['label']})")
     floor.append(f"- `{row}`: " + (", ".join(hits) if hits else "**NO OWN-BODY RED**"))
 floor = "\n".join(floor)
 
@@ -71,7 +92,7 @@ for row in row_order:
                 cited.append(t)
     cites.append(f"- `{row}`")
     for t in cited:
-        labels = [f"{r['label']} ({r['panics'][t]['kind']})" for r in by_row[row] if t in r["red"]]
+        labels = [f"{r['label']} ({panic_kind(r, t)})" for r in by_row[row] if t in red_of(r)]
         cites.append(f"  - `{t}` -> " + (", ".join(labels) if labels else "**never red**"))
 cites = "\n".join(cites)
 
