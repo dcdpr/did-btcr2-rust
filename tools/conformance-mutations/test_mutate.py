@@ -5,8 +5,8 @@ Usage: python3 -I -B test_mutate.py TREE
 TREE is a did-btcr2-rust tree (the real one or a copy); it is only read. Checks that
 mutate.py locates cited tests and classifies panics as the conformance guard does, that
 its HELPERS equal TOKEN_HELPERS in TREE/tests/conformance.rs, that --check reports a
-broken catalog, that the run refuses the real tree's target dir, and that
-report.py --cited counts red per row. Temporary files go to the system temp dir.
+broken catalog, that the run refuses the real tree's target dir and a copy that is the
+real tree, lies inside it or contains it, and that report.py --cited counts red per row. Temporary files go to the system temp dir.
 Prints "ok" and exits 0, or names the first failed check and exits 1. The checks do not
 use assert, so they also hold under python3 -O.
 """
@@ -162,6 +162,45 @@ try:
     check(code == 2 and "CARGO_TARGET_DIR must not be did-btcr2-rust/target" in stderr,
           f"a SCR/target resolving to TREE/target exited {code}: {stderr}")
     check(not os.path.exists(os.path.join(tmp, "x.jsonl")), "the refused run wrote a results file")
+
+    # The run refuses a copy that is the real tree, lies inside it or contains it, before
+    # it writes anything, even under -O; --check-scratch makes the same checks alone.
+    real = os.path.join(tmp, "real", "did-btcr2-rust")
+    os.makedirs(os.path.join(real, "src"))
+    sentinel = os.path.join(real, "src", "zcap.rs")
+    with open(sentinel, "w", encoding="utf-8") as f:
+        f.write("fn test_round_trip() {}\n")
+    outer = os.path.join(tmp, "outer")
+    nested = os.path.join(outer, "did-btcr2-rust", "inner", "did-btcr2-rust")
+    os.makedirs(nested)
+    linked = os.path.join(tmp, "linked")
+    os.mkdir(linked)
+    os.symlink(real, os.path.join(linked, "did-btcr2-rust"))
+    with open(os.path.join(tmp, "rename.json"), "w", encoding="utf-8") as f:
+        json.dump([{"row": "r.md:a", "label": "a1", "desc": "d", "tests": [],
+                    "edits": [{"file": "src/zcap.rs", "old": "fn test_round_trip(",
+                               "new": "fn renamed("}]}], f)
+    for name, scr, orig, overlap in [
+        ("the superproject root", os.path.dirname(real), real, "is"),
+        ("a symbolic link to the real tree", linked, real, "is"),
+        ("a directory inside the real tree", os.path.join(real, "scratch"), real, "lies inside"),
+        ("an ancestor of the real tree", outer, nested, "contains"),
+    ]:
+        results = os.path.join(tmp, "overlap.jsonl")
+        code, _, stderr = run(MUTATE, [os.path.join(tmp, "rename.json"), results],
+                              {"SCR": scr, "ORIG": orig}, flags=("-O", "-I", "-B"))
+        check(code == 2 and f"must be a separate copy, but it {overlap} the real tree" in stderr,
+              f"a run with SCR as {name} exited {code}: {stderr}")
+        check(not os.path.exists(results), f"the run with SCR as {name} wrote a results file")
+        code, stdout, stderr = run(MUTATE, ["--check-scratch"], {"SCR": scr, "ORIG": orig})
+        check(code == 2 and f"it {overlap} the real tree" in stderr and stdout == "",
+              f"--check-scratch with SCR as {name} exited {code}: {stdout}{stderr}")
+    with open(sentinel, encoding="utf-8") as f:
+        check(f.read() == "fn test_round_trip() {}\n", "a refused run edited the real tree")
+    code, stdout, stderr = run(MUTATE, ["--check-scratch"],
+                               {"SCR": os.path.join(tmp, "separate"), "ORIG": real})
+    check(code == 0 and stdout == "" and stderr == "",
+          f"--check-scratch with a separate SCR exited {code}: {stdout}{stderr}")
 
     # report.py --cited: a citation counts only when a record of its own row turns it red.
     conf = os.path.join(tmp, "conformance.rs")

@@ -3,13 +3,17 @@ row's cited tests, restore the copy, and append one JSON line per mutation to RE
 
 Usage: python3 -I -B mutate.py SPEC.json RESULTS.jsonl
        python3 -I -B mutate.py --check SPEC.json
+       python3 -I -B mutate.py --check-scratch
 Env: SCR (holds did-btcr2-rust/ and target/), ORIG (the real did-btcr2-rust tree).
 --check needs only ORIG.
 SPEC: [{"row", "label", "desc", "edits": [{"file", "old", "new"}], "tests": [...]}]
 
-The cargo target dir is SCR/target. The run refuses (exit 2) when it resolves to the
-real tree's target dir: building the copy there would overwrite the real tree's build
-fingerprints.
+The copy is SCR/did-btcr2-rust and the cargo target dir SCR/target. Before anything is
+written, the run refuses (exit 2) a copy whose resolved path is the real tree, lies inside
+it or contains it (every edit would land in the real tree, and the clean check would
+compare the tree with itself), and a target dir that resolves to the real tree's (building
+the copy there would overwrite the real tree's build fingerprints). --check-scratch makes
+only these two checks: it prints nothing and exits 0 when both pass.
 
 --check is read-only: it counts each edit's old snippet in ORIG/<file> (a missing file
 counts as 0), prints "<row> <label> <file>: the old snippet occurs N times" for every
@@ -185,8 +189,39 @@ def check(spec_path, orig):
 
 def usage():
     print("usage: python3 -I -B mutate.py SPEC.json RESULTS.jsonl\n"
-          "       python3 -I -B mutate.py --check SPEC.json", file=sys.stderr)
+          "       python3 -I -B mutate.py --check SPEC.json\n"
+          "       python3 -I -B mutate.py --check-scratch", file=sys.stderr)
     sys.exit(2)
+
+
+def copy_overlap(copy, orig):
+    """How the resolved copy path overlaps the resolved real tree, or None when the two
+    are separate: "is", "lies inside" or "contains"."""
+    copy_real, orig_real = os.path.realpath(copy), os.path.realpath(orig)
+    common = os.path.commonpath([copy_real, orig_real])
+    if copy_real == orig_real:
+        return "is"
+    if common == orig_real:
+        return "lies inside"
+    if common == copy_real:
+        return "contains"
+    return None
+
+
+def stop_unless_scratch_is_separate(scr, orig):
+    """Exit 2 unless SCR/did-btcr2-rust is a tree apart from orig and SCR/target is not
+    orig's target dir. Explicit exits, not asserts: python3 -O strips asserts."""
+    copy = os.path.join(scr, "did-btcr2-rust")
+    overlap = copy_overlap(copy, orig)
+    if overlap:
+        print(f"SCR/did-btcr2-rust must be a separate copy, but it {overlap} the real tree: "
+              f"{os.path.realpath(copy)}", file=sys.stderr)
+        sys.exit(2)
+    target = os.path.join(scr, "target")
+    if os.path.realpath(target) == os.path.realpath(os.path.join(orig, "target")):
+        print(f"CARGO_TARGET_DIR must not be did-btcr2-rust/target: {os.path.realpath(target)}",
+              file=sys.stderr)
+        sys.exit(2)
 
 
 def main():
@@ -195,18 +230,19 @@ def main():
         if "ORIG" not in os.environ:
             usage()
         sys.exit(check(sys.argv[2], os.environ["ORIG"]))
+    if len(sys.argv) == 2 and sys.argv[1] == "--check-scratch":
+        if "SCR" not in os.environ or "ORIG" not in os.environ:
+            usage()
+        stop_unless_scratch_is_separate(os.environ["SCR"], os.environ["ORIG"])
+        sys.exit(0)
     if len(sys.argv) != 3 or sys.argv[1].startswith("--") or "SCR" not in os.environ \
             or "ORIG" not in os.environ:
         usage()
     spec_path, out_path = sys.argv[1], sys.argv[2]
     scr, ORIG = os.environ["SCR"], os.environ["ORIG"]
+    stop_unless_scratch_is_separate(scr, ORIG)
     COPY = os.path.join(scr, "did-btcr2-rust")
     target = os.path.join(scr, "target")
-    # An explicit exit, not an assert: python3 -O strips asserts.
-    if os.path.realpath(target) == os.path.realpath(os.path.join(ORIG, "target")):
-        print(f"CARGO_TARGET_DIR must not be did-btcr2-rust/target: {os.path.realpath(target)}",
-              file=sys.stderr)
-        sys.exit(2)
     ENV = dict(os.environ, CARGO_TARGET_DIR=target, BTCR2_REQUIRE_TEST_SUITE="1")
     with open(spec_path, encoding="utf-8") as f:
         muts = json.load(f)
