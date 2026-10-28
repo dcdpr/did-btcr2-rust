@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use did_btcr2::cid::Cid;
+use did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::{ContentSourceError, DirectoryStoreError};
@@ -68,13 +69,18 @@ impl DirectoryContentSource {
     /// Eager on purpose: a corrupted or misnamed object fails here, naming the
     /// file, before any resolve. Entries are read in file-name order, so the
     /// first refusal is reproducible; an entry whose name starts with `.` is
-    /// skipped. Refused, as a [`DirectoryStoreError`]:
+    /// skipped. Symbolic links are not followed. Refused, as a
+    /// [`DirectoryStoreError`]:
     /// - a directory, entry or file that cannot be read, a `dir` that does not
     ///   exist included ([`Unreadable`](DirectoryStoreError::Unreadable)): a
     ///   caller that may face a network with no store decides whether to open
     ///   one at all;
-    /// - an entry that is not a file, such as a subdirectory
+    /// - an entry that is not a regular file, such as a subdirectory or a
+    ///   symbolic link, whatever it points to
     ///   ([`NotAFile`](DirectoryStoreError::NotAFile));
+    /// - a file larger than [`MAX_ANNOUNCEMENT_BYTES`], the largest content
+    ///   the resolver reads, refused before it is read
+    ///   ([`TooLarge`](DirectoryStoreError::TooLarge));
     /// - a name that is not a CID in its canonical text
     ///   ([`FileName`](DirectoryStoreError::FileName));
     /// - bytes whose SHA-256 is not the digest the name carries
@@ -97,11 +103,16 @@ impl DirectoryContentSource {
             }
             let path = entry.path();
             let named = || path.display().to_string();
-            if !std::fs::metadata(&path)
-                .map_err(unreadable(&path))?
-                .is_file()
-            {
+            let metadata = std::fs::symlink_metadata(&path).map_err(unreadable(&path))?;
+            if !metadata.is_file() {
                 return Err(DirectoryStoreError::NotAFile { path: named() });
+            }
+            if metadata.len() > MAX_ANNOUNCEMENT_BYTES as u64 {
+                return Err(DirectoryStoreError::TooLarge {
+                    path: named(),
+                    size: metadata.len(),
+                    limit: MAX_ANNOUNCEMENT_BYTES,
+                });
             }
             // A name that is not UTF-8 is read lossily: the replacement
             // character is not base32, so the parse refuses it.
@@ -302,6 +313,60 @@ mod tests {
                 &err,
                 DirectoryStoreError::NotAFile { path: named }
                     if *named == path.display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// A symbolic link is refused, naming it, even when it is named by the CID
+    /// of the bytes of the regular file it points to: links are not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_is_refused_naming_it() {
+        let dir = scratch_dir("symlink");
+        let elsewhere = scratch_dir("symlink-target");
+        let target = elsewhere.join("object");
+        std::fs::write(&target, OBJECT).expect("object is writable");
+        let link = dir.join(cid_of(OBJECT).to_string());
+        std::os::unix::fs::symlink(&target, &link).expect("symlink is creatable");
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::NotAFile { path: named }
+                    if *named == link.display().to_string()
+            ),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+        std::fs::remove_dir_all(&elsewhere).expect("scratch directory is removable");
+    }
+
+    /// A file over the bound is refused unread, naming it and its size; a file
+    /// exactly at the bound is served.
+    #[test]
+    fn a_file_over_the_content_bound_is_refused_and_one_at_it_is_served() {
+        let dir = scratch_dir("bound");
+        let at_bound = vec![b' '; MAX_ANNOUNCEMENT_BYTES];
+        let held = put(&dir, &at_bound);
+        let source = DirectoryContentSource::open(&dir).expect("a file at the bound opens");
+        assert_eq!(source.fetch(&held).expect("fetch"), Some(at_bound));
+
+        // A sparse file: refused on its size, so its bytes are never read
+        // and need not hash to its name.
+        let path = dir.join(cid_of(b"over").to_string());
+        std::fs::File::create(&path)
+            .and_then(|file| file.set_len(MAX_ANNOUNCEMENT_BYTES as u64 + 1))
+            .expect("the oversized file is creatable");
+        let err = open_err(&dir);
+        assert!(
+            matches!(
+                &err,
+                DirectoryStoreError::TooLarge { path: named, size, limit }
+                    if *named == path.display().to_string()
+                        && *size == MAX_ANNOUNCEMENT_BYTES as u64 + 1
+                        && *limit == MAX_ANNOUNCEMENT_BYTES
             ),
             "{err:?}"
         );
