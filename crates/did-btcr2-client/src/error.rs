@@ -122,11 +122,23 @@ pub enum DirectoryStoreError {
         source: did_btcr2::cid::CidParseError,
     },
 
-    /// An entry that is not a file, such as a subdirectory.
+    /// An entry that is not a regular file, such as a subdirectory or a
+    /// symbolic link.
     #[error("{path}: a content store holds only files named by CID")]
     NotAFile {
         /// The entry.
         path: String,
+    },
+
+    /// A file larger than any content the resolver reads, refused unread.
+    #[error("{path}: the file is {size} bytes, over the {limit}-byte bound on stored content")]
+    TooLarge {
+        /// The file.
+        path: String,
+        /// Its size in bytes.
+        size: u64,
+        /// The bound, [`MAX_ANNOUNCEMENT_BYTES`](did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES).
+        limit: usize,
     },
 
     /// A file whose bytes do not hash to the SHA-256 its CID name carries.
@@ -643,7 +655,7 @@ mod tests {
         for (name, count) in [
             ("Error", 20),
             ("TransportError", 4),
-            ("DirectoryStoreError", 4),
+            ("DirectoryStoreError", 5),
         ] {
             let variants = error_variants(include_str!("error.rs"), name);
             let missing: Vec<&str> = variants
@@ -706,6 +718,11 @@ mod tests {
                 },
                 DirectoryStoreError::NotAFile {
                     path: "x".to_string(),
+                },
+                DirectoryStoreError::TooLarge {
+                    path: "x".to_string(),
+                    size: 2,
+                    limit: 1,
                 },
                 DirectoryStoreError::HashMismatch {
                     path: "x".to_string(),
@@ -808,6 +825,16 @@ mod tests {
             (
                 DirectoryStoreError::NotAFile { path: path() },
                 "/store/bafkx: a content store holds only files named by CID",
+                false,
+            ),
+            (
+                DirectoryStoreError::TooLarge {
+                    path: path(),
+                    size: 4_194_305,
+                    limit: 4_194_304,
+                },
+                "/store/bafkx: the file is 4194305 bytes, over the 4194304-byte bound on stored \
+                 content",
                 false,
             ),
             (
