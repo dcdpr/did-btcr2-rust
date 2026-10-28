@@ -1266,9 +1266,16 @@ pub(crate) enum CasStoreError {
 /// not a file. A file over [`MAX_ANNOUNCEMENT_BYTES`], the largest content the
 /// resolver reads, is refused before it is read. A `dir` that does not exist
 /// is an empty store: a synthetic corpus fetches nothing and ships no `cas/`
-/// directory. (The client's
-/// directory content source refuses a missing directory instead; its caller
-/// decides whether to open one at all.)
+/// directory.
+///
+/// A twin of the client's `DirectoryContentSource::open`
+/// (`crates/did-btcr2-client/src/content.rs`), which chain-capture reads the
+/// same tree with; the core cannot depend on the client. The two share these
+/// rules and their refusal messages ([`CasStoreError`] mirrors the client's
+/// `DirectoryStoreError`), except a missing directory, which the client
+/// refuses: its caller decides whether to open one at all. A rule changed in
+/// one belongs in the other. A client test checks that the client loads, for
+/// each network, exactly the objects [`ALL_CAS_OBJECTS`] lists.
 pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
     let unreadable = |path: &Path| {
         let path = path.display().to_string();

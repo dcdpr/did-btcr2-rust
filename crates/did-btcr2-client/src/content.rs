@@ -85,6 +85,14 @@ impl DirectoryContentSource {
     ///   ([`FileName`](DirectoryStoreError::FileName));
     /// - bytes whose SHA-256 is not the digest the name carries
     ///   ([`HashMismatch`](DirectoryStoreError::HashMismatch)).
+    ///
+    /// The core's test-vector harness reads the same `fixtures/cas/` tree with
+    /// a twin of this reader (`read_cas_store_in` in the core's
+    /// `src/test_vectors.rs`), because the core cannot depend on this crate.
+    /// The two share these rules and messages; only a missing directory
+    /// differs (an empty store there). A rule changed in one belongs in the
+    /// other, and a test of this crate checks that this reader loads, for each
+    /// network, exactly the objects the core lists in `ALL_CAS_OBJECTS`.
     pub fn open(dir: &Path) -> Result<Self, DirectoryStoreError> {
         let unreadable = |path: &Path| {
             let path = path.display().to_string();
@@ -403,6 +411,58 @@ mod tests {
             "{err:?}"
         );
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// The committed CAS objects, read by this reader, are exactly the ones
+    /// the core lists in `ALL_CAS_OBJECTS` for its twin reader. The core's
+    /// list is test-only and crate-private, so it is read from the source. A
+    /// rule changed in only one reader, or an object one of them refuses,
+    /// fails here or in the core's own check of the same tree.
+    #[test]
+    fn the_committed_cas_stores_hold_exactly_the_objects_the_core_lists() {
+        const CORE: &str = include_str!("../../../src/test_vectors.rs");
+        let header = "pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[";
+        let start = CORE
+            .find(header)
+            .expect("the core declares ALL_CAS_OBJECTS")
+            + header.len();
+        let body = &CORE[start..start + CORE[start..].find("];").expect("the list ends")];
+        let mut listed: std::collections::BTreeMap<&str, Vec<Cid>> = Default::default();
+        for entry in body.split('"').skip(1).step_by(2) {
+            let (network, cid) = entry.split_once('/').expect("network/cid");
+            let cid = cid.parse::<Cid>().expect("a listed CID parses");
+            listed.entry(network).or_default().push(cid);
+        }
+        assert_eq!(
+            listed.keys().copied().collect::<Vec<_>>(),
+            ["mutinynet", "regtest", "signet", "testnet4"],
+            "the core lists the four networks"
+        );
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cas");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&root)
+            .expect("fixtures/cas is readable")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        on_disk.sort();
+        assert_eq!(on_disk, listed.keys().copied().collect::<Vec<_>>());
+
+        for (network, mut expected) in listed {
+            let source = DirectoryContentSource::open(&root.join(network))
+                .unwrap_or_else(|e| panic!("{network}: the committed store opens: {e}"));
+            let mut held: Vec<Cid> = source.cids().copied().collect();
+            let by_text = |cid: &Cid| cid.to_string();
+            held.sort_by_key(by_text);
+            expected.sort_by_key(by_text);
+            assert_eq!(held, expected, "{network}");
+        }
     }
 
     /// A directory that does not exist is unreadable, as `read_dir` reports
