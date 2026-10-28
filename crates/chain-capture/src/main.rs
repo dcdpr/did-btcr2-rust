@@ -431,31 +431,62 @@ fn parse_cas_import(mut sub_args: impl Iterator<Item = OsString>) -> Result<Comm
     })
 }
 
+/// Refuse a `cas-fetch` value that carries a credential, naming the flag and
+/// the part, never the value.
+fn refuse_credential(flag: &str, placeholder: &str, value: &str) -> Result<(), CliError> {
+    if let Err(TargetError::CredentialInEndpoint { part }) =
+        targets::reject_credential_in_endpoint(value)
+    {
+        return Err(CliError::MissingRequired(format!(
+            "{flag} {placeholder} without {part}: the session report prints the value, so a \
+             credential in it would be published"
+        )));
+    }
+    Ok(())
+}
+
+/// A `cas-fetch` text value: present, UTF-8 and free of a credential.
+///
+/// A value that is not UTF-8 is refused with a fixed message: `parse_str`
+/// would echo it, and only text can be screened for a credential.
+fn screened_text(
+    flag: &str,
+    placeholder: &str,
+    value: Option<OsString>,
+) -> Result<String, CliError> {
+    let text = value
+        .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
+        .into_string()
+        .map_err(|_| {
+            CliError::MissingRequired(format!(
+                "{flag} {placeholder} in UTF-8; the value given is not, and it is not echoed"
+            ))
+        })?;
+    refuse_credential(flag, placeholder, &text)?;
+    Ok(text)
+}
+
 /// Parse the `cas-fetch` subcommand.
 ///
-/// The gateway URL is checked for a credential as soon as it is read: `run`
-/// prints [`describe`] right after parsing, and that line names the gateway, so
-/// a check any later would print the credential first. The refusal names the
-/// part and never the value. An argument this parser does not recognize is
-/// echoed in its refusal, so one that looks like a URL carrying a credential
-/// (`--gateway=…` included) is refused without being echoed.
+/// Every value is checked for a credential as soon as it is read: `run`
+/// prints [`describe`] right after parsing, and that line names the network,
+/// the gateway and the output root, so a check any later would print the
+/// credential first (an unknown network is also named in its refusal). A
+/// refusal names the flag and the part, never the value. A `--network` or
+/// `--gateway` value that is not UTF-8 is refused without being echoed, and an
+/// `--out` path is screened as the report prints it. An argument this parser
+/// does not recognize is echoed in its refusal, so one that is not UTF-8, or
+/// looks like a URL carrying a credential (`--gateway=…` included), is refused
+/// without being echoed.
 fn parse_cas_fetch(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
     let mut network: Option<String> = None;
     let mut gateway: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
+            Some(p @ "--network") => network = Some(screened_text(p, "<net>", sub_args.next())?),
             Some(p @ "--gateway") => {
-                let url: String = sub_args.next().parse_str(p)?;
-                if let Err(TargetError::CredentialInEndpoint { part }) =
-                    targets::reject_credential_in_endpoint(&url)
-                {
-                    return Err(CliError::MissingRequired(format!(
-                        "--gateway <url> without {part}: the session report prints the gateway, \
-                         so a credential in it would be published"
-                    )));
-                }
+                let url = screened_text(p, "<url>", sub_args.next())?;
                 if gateway.is_some() {
                     return Err(CliError::MissingRequired(String::from(
                         "--gateway <url> exactly once; it was given twice",
@@ -463,12 +494,23 @@ fn parse_cas_fetch(mut sub_args: impl Iterator<Item = OsString>) -> Result<Comma
                 }
                 gateway = Some(url);
             }
-            Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
+            Some(p @ "--out") => {
+                let value = sub_args.next();
+                if let Some(path) = &value {
+                    refuse_credential(p, "<dir>", &path.to_string_lossy())?;
+                }
+                set_once(&mut out, p, value)?;
+            }
             Some("--help") | Some("-h") => Args::help(),
             Some(text) if targets::reject_credential_in_endpoint(text).is_err() => {
                 return Err(CliError::MissingRequired(String::from(
                     "an unrecognized argument carries a userinfo component or a query string; \
                      it is not echoed. Pass the gateway as --gateway <url>, without a credential",
+                )));
+            }
+            None => {
+                return Err(CliError::MissingRequired(String::from(
+                    "an unrecognized argument is not UTF-8; it is not echoed",
                 )));
             }
             _ => return Err(CliError::Unknown(arg)),
@@ -602,7 +644,7 @@ fn describe(command: &Command) -> String {
             out.as_ref()
                 .map_or_else(|| "<fixtures/cas>".to_string(), |p| p.display().to_string()),
         ),
-        // The gateway was checked for a credential while it was parsed.
+        // Every value was checked for a credential while it was parsed.
         Command::CasFetch {
             network,
             gateway,
@@ -1295,6 +1337,125 @@ mod tests {
             parse_cas_fetch(args_from_strings(&["--bogus"]).into_iter()),
             Err(CliError::Unknown(_))
         ));
+    }
+
+    /// `run` prints every `cas-fetch` value in its session report, and an
+    /// unknown network is named in its refusal, so a credential in the network
+    /// or the output root is refused while parsing, naming the flag and never
+    /// the value.
+    #[test]
+    fn a_network_or_output_root_carrying_a_credential_is_refused_without_echoing_it() {
+        for (flag, value, part, secret) in [
+            (
+                "--network",
+                "https://u:p@gw.example",
+                "a userinfo component",
+                "u:p",
+            ),
+            (
+                "--network",
+                "signet?token=s3cret",
+                "a query string",
+                "s3cret",
+            ),
+            (
+                "--out",
+                "https://u:p@gw.example",
+                "a userinfo component",
+                "u:p",
+            ),
+            ("--out", "/o?token=s3cret", "a query string", "s3cret"),
+        ] {
+            let mut args = vec![
+                "--network",
+                "signet",
+                "--gateway",
+                "https://ipfs.example",
+                "--out",
+                "/o",
+            ];
+            let at = args.iter().position(|a| *a == flag).expect("the flag") + 1;
+            args[at] = value;
+            let error = parse_cas_fetch(args_from_strings(&args).into_iter())
+                .expect_err("a credential in the value is refused");
+            assert!(
+                matches!(error, CliError::MissingRequired(ref m) if m.contains(flag) && m.contains(part)),
+                "{flag}: {error}"
+            );
+            let rendered = format!("{error} {error:?}");
+            assert!(!rendered.contains(secret), "{flag}: {rendered}");
+        }
+
+        // A plain output root still parses.
+        let parsed = parse_cas_fetch(
+            args_from_strings(&[
+                "--network",
+                "signet",
+                "--gateway",
+                "https://ipfs.example",
+                "--out",
+                "/data/fixtures/cas",
+            ])
+            .into_iter(),
+        )
+        .expect("a plain output root parses");
+        assert!(
+            matches!(parsed, Command::CasFetch { out: Some(ref o), .. } if o == &PathBuf::from("/data/fixtures/cas"))
+        );
+    }
+
+    /// onlyargs echoes a value that is not UTF-8 in its refusals (`parse_str`
+    /// and an unknown argument), so `cas-fetch` refuses such a value with a
+    /// message that does not hold it. An output root is a path, not text: one
+    /// that is not UTF-8 is screened as the report prints it.
+    #[cfg(unix)]
+    #[test]
+    fn a_cas_fetch_value_that_is_not_utf8_is_refused_without_echoing_it() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let raw = || OsString::from_vec(b"https://u:p@gw.example/\xff".to_vec());
+        let base =
+            || args_from_strings(&["--network", "signet", "--gateway", "https://ipfs.example"]);
+        for flag in ["--network", "--gateway"] {
+            let mut args = base();
+            let at = args.iter().position(|a| a == flag).expect("the flag") + 1;
+            args[at] = raw();
+            let error = parse_cas_fetch(args.into_iter()).expect_err("not UTF-8 is refused");
+            assert!(
+                matches!(error, CliError::MissingRequired(ref m) if m.contains(flag) && m.contains("UTF-8")),
+                "{flag}: {error}"
+            );
+            let rendered = format!("{error} {error:?}");
+            assert!(!rendered.contains("u:p"), "{flag}: {rendered}");
+        }
+
+        let mut stray = base();
+        stray.push(raw());
+        let error = parse_cas_fetch(stray.into_iter()).expect_err("an unknown argument");
+        assert!(
+            matches!(error, CliError::MissingRequired(ref m) if m.contains("not UTF-8")),
+            "{error}"
+        );
+        assert!(!format!("{error} {error:?}").contains("u:p"), "{error:?}");
+
+        let mut out = base();
+        out.extend([OsString::from("--out"), raw()]);
+        let error = parse_cas_fetch(out.into_iter()).expect_err("a credential in the path");
+        assert!(
+            matches!(error, CliError::MissingRequired(ref m) if m.contains("--out") && m.contains("a userinfo component")),
+            "{error}"
+        );
+        assert!(!format!("{error} {error:?}").contains("u:p"), "{error:?}");
+
+        let mut plain = base();
+        plain.extend([
+            OsString::from("--out"),
+            OsString::from_vec(b"/data/\xff".to_vec()),
+        ]);
+        let parsed = parse_cas_fetch(plain.into_iter()).expect("a non-UTF-8 output root parses");
+        assert!(
+            matches!(parsed, Command::CasFetch { out: Some(ref o), .. } if o.as_os_str().as_encoded_bytes() == b"/data/\xff"),
+            "{parsed:?}"
+        );
     }
 
     #[test]
