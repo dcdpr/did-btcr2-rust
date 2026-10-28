@@ -256,7 +256,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   one text; `CidParseError` names what is wrong.
 - `did-btcr2-client`: `DirectoryContentSource`, a `ContentSource` over a
   directory of files named by CID, each checked against its name when opened
-  (`DirectoryStoreError`).
+  (`DirectoryStoreError`). Symbolic links are not followed, and a file over
+  `MAX_ANNOUNCEMENT_BYTES` is refused unread (`DirectoryStoreError::TooLarge`).
 
 ### Changed
 

@@ -10,6 +10,7 @@
 
 use crate::cid::{Cid, CidParseError};
 use crate::identifier::{Network, Sha256Hash};
+use crate::limits::MAX_ANNOUNCEMENT_BYTES;
 use esploda::esplora::{Status, Transaction};
 use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
@@ -1226,11 +1227,23 @@ pub(crate) enum CasStoreError {
         path: String,
     },
 
-    /// An entry that is not a file, such as a subdirectory.
+    /// An entry that is not a regular file, such as a subdirectory or a
+    /// symbolic link.
     #[error("{path}: a content store holds only files named by CID")]
     NotAFile {
         /// The entry.
         path: String,
+    },
+
+    /// A file larger than any content the resolver reads, refused unread.
+    #[error("{path}: the file is {size} bytes, over the {limit}-byte bound on stored content")]
+    TooLarge {
+        /// The file.
+        path: String,
+        /// Its size in bytes.
+        size: u64,
+        /// The bound, [`MAX_ANNOUNCEMENT_BYTES`].
+        limit: usize,
     },
 
     /// The directory, one of its entries, or a file in it could not be read.
@@ -1249,8 +1262,11 @@ pub(crate) enum CasStoreError {
 /// Each file's name is parsed as a CID and the SHA-256 of its bytes, read
 /// exactly and never as text, must be the digest that CID carries. Entries are
 /// read in file-name order, so the first refusal is reproducible; a dot entry
-/// is skipped. A `dir` that does not exist is an empty store: a synthetic
-/// corpus fetches nothing and ships no `cas/` directory. (The client's
+/// is skipped. Symbolic links are not followed: a link, like a subdirectory, is
+/// not a file. A file over [`MAX_ANNOUNCEMENT_BYTES`], the largest content the
+/// resolver reads, is refused before it is read. A `dir` that does not exist
+/// is an empty store: a synthetic corpus fetches nothing and ships no `cas/`
+/// directory. (The client's
 /// directory content source refuses a missing directory instead; its caller
 /// decides whether to open one at all.)
 pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
@@ -1278,11 +1294,16 @@ pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
         }
         let path = entry.path();
         let named = || path.display().to_string();
-        if !std::fs::metadata(&path)
-            .map_err(unreadable(&path))?
-            .is_file()
-        {
+        let metadata = std::fs::symlink_metadata(&path).map_err(unreadable(&path))?;
+        if !metadata.is_file() {
             return Err(CasStoreError::NotAFile { path: named() });
+        }
+        if metadata.len() > MAX_ANNOUNCEMENT_BYTES as u64 {
+            return Err(CasStoreError::TooLarge {
+                path: named(),
+                size: metadata.len(),
+                limit: MAX_ANNOUNCEMENT_BYTES,
+            });
         }
         let cid = Cid::from_str(&name).map_err(|source| CasStoreError::FileName {
             path: named(),
@@ -5696,6 +5717,56 @@ fn a_misnamed_cas_object_fails_the_load() {
     );
 }
 
+/// A symbolic link fails the load as not a file, even when it is named by the
+/// CID of the file it points to: links are not followed.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_a_cas_store_fails_the_load() {
+    let root = TempRoot::new("cas-symlink");
+    let (dir, files) = regtest_cas_copy(&root, "store");
+    let victim = &files[0];
+    let elsewhere = root.0.join("elsewhere");
+    std::fs::rename(victim, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, victim).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::NotAFile { path }) => {
+            assert_eq!(path, victim.display().to_string());
+        }
+        other => panic!("expected NotAFile, got {other:?}"),
+    }
+}
+
+/// A file over the content bound fails the load unread, naming it and its
+/// size; a file exactly at the bound loads.
+#[test]
+fn a_cas_object_over_the_content_bound_fails_the_load() {
+    let root = TempRoot::new("cas-bound");
+    let (dir, _) = regtest_cas_copy(&root, "store");
+    let at_bound = vec![b' '; MAX_ANNOUNCEMENT_BYTES];
+    let held = Cid::from(Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(
+        &at_bound,
+    ))));
+    std::fs::write(dir.join(held.to_string()), &at_bound).unwrap();
+    let store = read_cas_store_in(&dir).expect("a file at the bound loads");
+    assert_eq!(store.len(), 15);
+    assert!(store.hashes().contains(&held.sha256()));
+
+    // A sparse file: refused on its size, so its bytes are never read and
+    // need not hash to its name.
+    let over = dir.join(Cid::from(Sha256Hash::from([0x42; 32])).to_string());
+    std::fs::File::create(&over)
+        .and_then(|file| file.set_len(MAX_ANNOUNCEMENT_BYTES as u64 + 1))
+        .unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::TooLarge { path, size, limit }) => {
+            assert_eq!(path, over.display().to_string());
+            assert_eq!(size, MAX_ANNOUNCEMENT_BYTES as u64 + 1);
+            assert_eq!(limit, MAX_ANNOUNCEMENT_BYTES);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+}
+
 /// The panicking reader names the directory, says a failure is a bug, and
 /// gives the command that re-creates the store.
 #[test]
@@ -5782,6 +5853,15 @@ fn every_cas_store_error_keeps_its_message() {
             "fixtures/cas/regtest/x: a content store holds only files named by CID",
         ),
         (
+            CasStoreError::TooLarge {
+                path: path(),
+                size: 4_194_305,
+                limit: 4_194_304,
+            },
+            "fixtures/cas/regtest/x: the file is 4194305 bytes, over the 4194304-byte bound on \
+             stored content",
+        ),
+        (
             CasStoreError::Unreadable {
                 path: path(),
                 source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
@@ -5798,6 +5878,7 @@ fn every_cas_store_error_keeps_its_message() {
             CasStoreError::HashMismatch { .. } => (1, false),
             CasStoreError::NotAFile { .. } => (2, false),
             CasStoreError::Unreadable { .. } => (3, true),
+            CasStoreError::TooLarge { .. } => (4, false),
         };
         sampled.insert(variant);
         let rendered = error.to_string();
@@ -5814,7 +5895,7 @@ fn every_cas_store_error_keeps_its_message() {
     }
     assert_eq!(
         sampled,
-        BTreeSet::from([0, 1, 2, 3]),
+        BTreeSet::from([0, 1, 2, 3, 4]),
         "one sample per variant"
     );
 }
