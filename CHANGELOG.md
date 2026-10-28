@@ -253,7 +253,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   the requests made and where the request budget runs out are reproducible.
 - `did-btcr2`: `Cid` parses from its canonical text (`FromStr`): `b` and
   lowercase base32 without padding, the `Display` form only, so one CID has
-  one text; `CidParseError` names what is wrong.
+  one text; `CidParseError` names what is wrong. A text that is not canonical
+  is `Base32` whatever it decodes to; `Binary` is canonical text of bytes that
+  are not a binary CIDv1.
 - `did-btcr2-client`: `DirectoryContentSource`, a `ContentSource` over a
   directory of files named by CID, each checked against its name when opened
   (`DirectoryStoreError`). Symbolic links are not followed, and a file over
