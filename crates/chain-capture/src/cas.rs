@@ -279,6 +279,22 @@ pub enum CasError {
     #[error("the gateway URL must be an absolute http or https URL")]
     GatewayNotHttp,
 
+    /// The gateway URL carries a fragment. An object URL is the gateway with
+    /// a path and a query appended, so they would land in the fragment and
+    /// every request would go to the gateway's root. The value is not echoed.
+    #[error("the gateway URL carries a fragment; pass the gateway's base URL alone")]
+    GatewayFragment,
+
+    /// The gateway URL does not form a valid request URI once an object's path
+    /// is appended, for example because it holds a space. The value is not
+    /// echoed; the cause names the fault.
+    #[error("the gateway URL does not form a valid request URI")]
+    GatewayNotAUri {
+        /// The URI parser's reason.
+        #[source]
+        source: http::uri::InvalidUri,
+    },
+
     /// The block directory or one of its files could not be read.
     #[error("{path}: the block directory could not be read")]
     BlocksUnreadable {
@@ -895,11 +911,12 @@ fn import_needed(
 /// `<out_root>/<network_dir>/`.
 ///
 /// Each needed CID is asked for as `<gateway>/ipfs/<cid>?format=raw` through
-/// `transport`, which the caller paces. A gateway URL carrying a userinfo
-/// component or a query string is refused before any request, and so is one
-/// that is not http or https. A non-2xx answer, a body over the role's bound,
-/// or one that fails [`check_object`] is recorded and the fetch goes on; the
-/// result is as for [`import_blocks`].
+/// `transport`, which the caller paces. Refused before any request: a gateway
+/// URL carrying a userinfo component or a query string, one that is not http or
+/// https, one carrying a fragment, and one that does not form a valid request
+/// URI. A non-2xx answer, a body over the role's bound, or one that fails
+/// [`check_object`] is recorded and the fetch goes on; the result is as for
+/// [`import_blocks`].
 pub fn fetch_objects<T: BtcTransport>(
     suite_root: &Path,
     network_dir: &str,
@@ -919,6 +936,12 @@ pub fn fetch_objects<T: BtcTransport>(
     if host.is_none_or(str::is_empty) {
         return Err(CasError::GatewayNotHttp);
     }
+    if gateway.contains('#') {
+        return Err(CasError::GatewayFragment);
+    }
+    // Object URIs differ only in the CID, whose text is lowercase base32, so
+    // one probe judges them all.
+    object_uri(gateway, &Cid::from(Sha256Hash::from([0; 32])))?;
     let network = suite_network(network_dir)?;
     let needed = needed_objects(suite_root, network_dir)?;
     finish(fetch_needed(
@@ -957,6 +980,12 @@ fn fetch_needed<T: BtcTransport>(
     report
 }
 
+/// The request URI of `cid` on `gateway`: `<gateway>/ipfs/<cid>?format=raw`.
+fn object_uri(gateway: &str, cid: &Cid) -> Result<http::Uri, CasError> {
+    http::Uri::try_from(format!("{gateway}/ipfs/{cid}?format=raw"))
+        .map_err(|source| CasError::GatewayNotAUri { source })
+}
+
 /// One gateway GET, refusing a non-2xx answer and a body over the role's bound.
 fn fetch_one<T: BtcTransport>(
     object: &NeededObject,
@@ -964,13 +993,13 @@ fn fetch_one<T: BtcTransport>(
     transport: &T,
 ) -> Result<Vec<u8>, CasError> {
     let cid = object.cid;
-    let failed = |source| CasError::Transport { cid, source };
-    let request = http::Request::builder()
-        .method("GET")
-        .uri(format!("{gateway}/ipfs/{cid}?format=raw"))
-        .body(Vec::new())
-        .map_err(|e| failed(TransportError::Io(std::io::Error::other(e.to_string()))))?;
-    let response = transport.execute(request).map_err(failed)?;
+    // `Request::new` is a GET; the URI is the only fallible part, and
+    // `fetch_objects` has already judged it.
+    let mut request = http::Request::new(Vec::new());
+    *request.uri_mut() = object_uri(gateway, &cid)?;
+    let response = transport
+        .execute(request)
+        .map_err(|source| CasError::Transport { cid, source })?;
     if !response.status().is_success() {
         return Err(CasError::Status {
             cid,
@@ -2050,6 +2079,55 @@ mod tests {
         }
     }
 
+    /// A fragment would swallow the appended object path and query, and the
+    /// URI parser drops it, so every request would fetch the gateway's root
+    /// and fail as a hash mismatch. A character the parser refuses would fail
+    /// every object as a transport error although nothing was sent. Both are
+    /// refused once, before any request, naming the URL's fault and not its
+    /// value.
+    #[test]
+    fn a_gateway_with_a_fragment_or_an_invalid_uri_character_is_refused_before_any_request() {
+        let scratch = Scratch::new("fetch-uri");
+        assert_eq!(
+            http::Uri::try_from("https://gw.example#frag/ipfs/x?format=raw")
+                .expect("the parser accepts a fragment")
+                .to_string(),
+            "https://gw.example/",
+            "the URI parser drops a fragment and whatever follows it"
+        );
+        for (url, fragment) in [
+            ("https://gw.example#frag", true),
+            ("https://gw.example/sub#frag/", true),
+            ("https://gw example", false),
+            ("https://gw.example/a b", false),
+        ] {
+            let gateway = FakeGateway::default();
+            let error = fetch_objects(
+                scratch.path(),
+                "signet",
+                url,
+                gateway.clone(),
+                scratch.path(),
+            )
+            .expect_err("refused");
+            if fragment {
+                assert!(
+                    matches!(error, CasError::GatewayFragment),
+                    "{url}: {error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(error, CasError::GatewayNotAUri { .. }),
+                    "{url}: {error:?}"
+                );
+                let cause = std::error::Error::source(&error).expect("the parser's reason");
+                assert!(cause.is::<http::uri::InvalidUri>(), "{url}: {cause:?}");
+            }
+            assert!(gateway.seen().is_empty(), "{url}: no request is made");
+            assert!(!error.to_string().contains("gw"), "{error}");
+        }
+    }
+
     /// Every CAS error prints a one-line message of its own. The `match` in
     /// `variant_name` forces an arm for a new variant.
     #[test]
@@ -2068,6 +2146,8 @@ mod tests {
                 CasError::AnnouncementDisagrees { .. } => "AnnouncementDisagrees",
                 CasError::GatewayCredential { .. } => "GatewayCredential",
                 CasError::GatewayNotHttp => "GatewayNotHttp",
+                CasError::GatewayFragment => "GatewayFragment",
+                CasError::GatewayNotAUri { .. } => "GatewayNotAUri",
                 CasError::BlocksUnreadable { .. } => "BlocksUnreadable",
                 CasError::Missing { .. } => "Missing",
                 CasError::Status { .. } => "Status",
@@ -2164,6 +2244,16 @@ mod tests {
                 "the gateway URL must be an absolute http or https URL".into(),
             ),
             (
+                CasError::GatewayFragment,
+                "the gateway URL carries a fragment; pass the gateway's base URL alone".into(),
+            ),
+            (
+                CasError::GatewayNotAUri {
+                    source: http::Uri::try_from("https://gw example").expect_err("a space"),
+                },
+                "the gateway URL does not form a valid request URI".into(),
+            ),
+            (
                 CasError::BlocksUnreadable {
                     path: "/b".to_string(),
                     source: std::io::Error::other("gone"),
@@ -2215,7 +2305,7 @@ mod tests {
         ];
 
         let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 19, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 21, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
         }

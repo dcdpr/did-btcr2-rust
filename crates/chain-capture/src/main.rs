@@ -866,7 +866,7 @@ mod tests {
         let enums = [
             (include_str!("main.rs"), "CaptureRunError", 10),
             (include_str!("capture.rs"), "CaptureError", 14),
-            (include_str!("cas.rs"), "CasError", 19),
+            (include_str!("cas.rs"), "CasError", 21),
             (include_str!("chain.rs"), "ChainError", 10),
             (include_str!("fixture.rs"), "FixtureError", 3),
             (include_str!("mint.rs"), "MintError", 28),
