@@ -331,6 +331,35 @@ try:
     check("- `r.md:s`: **NO OWN-BODY RED**" in lines
           and "  - `m::tests::t_s` -> **never red**" in lines,
           f"render_md.py rendered the floor and citations as {lines}")
+
+    # The uncited-red cell says "none" only for a mutation that every test survived in a
+    # finished full-suite run; one that was never fully tested says why.
+    tested = {"desc": "d", "tests": ["m::tests::t_u"], "timeout": False, "compiled": True,
+              "ran": 1, "red": [], "green": ["m::tests::t_u"], "panics": {}, "revert_clean": True}
+    cases = [
+        ("compile", {"compiled": False, "ran": 0, "green": [], "compile_error": "error[E0425]"},
+         "did not compile"),
+        ("timeout", {"timeout": True, "green": []}, "timeout"),
+        ("no-full-suite", {}, "full suite not run"),
+        ("full-suite-timeout", {"full_suite_timeout": True, "uncited_red": []},
+         "full suite timed out"),
+        ("survivor", {"full_suite_timeout": False, "uncited_red": []}, "none"),
+        ("uncited", {"full_suite_timeout": False, "uncited_red": ["m::tests::other"]},
+         "m::tests::other"),
+        ("red", {"red": ["m::tests::t_u"], "green": [],
+                 "panics": {"m::tests::t_u": {"kind": "own", "at": "src/m.rs:3", "msg": "x"}}},
+         "—"),
+    ]
+    results = os.path.join(tmp, "untested.jsonl")
+    with open(results, "w", encoding="utf-8") as f:
+        for label, fields, _ in cases:
+            f.write(json.dumps(dict(tested, row="r.md:u", label=label, **fields)) + "\n")
+    code, lines, stderr = render("untested", results)
+    check(code == 0, f"render_md.py on untested records exited {code}: {stderr}")
+    for label, _, expected in cases:
+        row = [l for l in lines if l.startswith(f"| `r.md:u` | ({label}) ")]
+        check(len(row) == 1 and row[0].split(" | ")[4] == expected,
+              f"the {label} record's uncited cell is not {expected!r}: {row}")
 finally:
     shutil.rmtree(tmp)
 

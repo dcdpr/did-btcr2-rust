@@ -138,7 +138,10 @@ Each `old` must occur exactly once in its file on the tree being tested.
   flags for unusable records (spec errors, compile errors, timeouts, cited tests that did not run).
 - `python3 -I -B render_md.py TEMPLATE.md OUT.md RESULTS.jsonl...` fills the three markers of the
   template, each present exactly once: `@@TABLE@@` (one line per mutation), `@@FLOOR@@` (the own-body
-  red per row) and `@@CITATIONS@@` (each citation and the mutations that turned it red).
+  red per row) and `@@CITATIONS@@` (each citation and the mutations that turned it red). The table's
+  uncited-red cell is `none` only for a mutation that every test survived in a finished full-suite
+  run; it reads `spec error`, `did not compile`, `timeout`, `full suite not run` or
+  `full suite timed out` for one that was not tested that far.
 
 In every results reader a later record of the same `(row, label)` replaces the earlier one, so a
 re-run after a fix-up supersedes the first attempt.

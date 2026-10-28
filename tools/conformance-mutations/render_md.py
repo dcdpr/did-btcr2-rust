@@ -3,7 +3,9 @@
 Usage: python3 -I -B render_md.py TEMPLATE.md OUT.md RESULTS.jsonl [MORE.jsonl ...]
 TEMPLATE holds each of the markers @@TABLE@@, @@FLOOR@@ and @@CITATIONS@@ exactly once.
 A record with "spec_error" (an edit's old snippet did not occur exactly once, so nothing
-ran) carries no "red", "ran" or "panics"; its table row says "spec error" and why.
+ran) carries no "red", "ran" or "panics"; its table row says "spec error" and why. The
+uncited-red column says "none" only for a mutation every test survived; one that did not
+compile, timed out, or whose full-suite run did not happen or did not finish says so.
 """
 import json, sys
 
@@ -53,6 +55,25 @@ def panic_kind(r, t):
     return panic_of(r, t)["kind"]
 
 
+def uncited_cell(r):
+    """The uncited-red cell. "none" only for a mutation that compiled, left every cited
+    test green and turned no other test red in a full-suite run that finished; a
+    mutation that was never tested says why instead."""
+    if r.get("spec_error"):
+        return "spec error"
+    if r.get("compiled") is False:
+        return "did not compile"
+    if r.get("timeout"):
+        return "timeout"
+    if red_of(r):
+        return "—"
+    if "uncited_red" not in r:
+        return "full suite not run"
+    if r.get("full_suite_timeout"):
+        return "full suite timed out"
+    return ", ".join(r["uncited_red"]) or "none"
+
+
 lines = ["| row id | mutation | cited tests red (own / helper / collateral) | ran/cited | uncited red | revert diff clean |",
          "|---|---|---|---|---|---|"]
 for row in row_order:
@@ -61,12 +82,7 @@ for row in row_order:
             red = f"spec error: {r['spec_error']}"
         else:
             red = ", ".join(f"`{short(t)}` ({kind(panic_of(r, t))})" for t in red_of(r)) or "none"
-        if r.get("spec_error"):
-            uncited = "spec error"
-        elif red_of(r):
-            uncited = "—"
-        else:
-            uncited = ", ".join(r.get("uncited_red", [])) or "none"
+        uncited = uncited_cell(r)
         ran = r.get("ran")
         lines.append(f"| `{row}` | ({r['label']}) {r['desc']} | {red} | "
                      f"{'—' if ran is None else ran}/{len(r['tests'])} | "
