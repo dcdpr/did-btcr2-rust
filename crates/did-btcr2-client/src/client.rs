@@ -1498,10 +1498,9 @@ mod tests {
 
     /// A content source that fails fails the resolve as the client's own
     /// error, with no specification code, and no beacon is scanned after it.
-    /// resolve.md:84 raises `NOT_FOUND` when the Genesis Document "cannot be
-    /// retrieved"; this client reserves that for content the source reports it
-    /// does not hold, and reports a source that failed as a client error
-    /// instead (an implementation choice, not a specification rule).
+    /// A resolver that could not reach a service must not raise `NOT_FOUND`
+    /// for the data it could not look for (did-btcr2#393), so `NOT_FOUND`
+    /// (resolve.md:84) stays for content the source reports it does not hold.
     #[test]
     fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {
         let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -4575,9 +4574,9 @@ mod tests {
     /// An update whose stored bytes are not its JCS text: the signal
     /// announces the raw SHA-256 of the bytes, so the store's answer is used,
     /// but the update's JSON Document Hash is not the announced hash, which
-    /// is `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:162).
+    /// is `INVALID_DID_UPDATE` naming both hashes (resolve.md:162).
     #[test]
-    fn an_update_whose_bytes_are_not_canonical_is_invalid_signal_data() {
+    fn an_update_whose_bytes_are_not_canonical_is_invalid_did_update() {
         let (did, update, beacon) = k1_with_update();
         let pretty = serde_json::to_vec_pretty(update.as_ref()).expect("the update serializes");
         let h_raw = sha256_of(&pretty);
@@ -4595,7 +4594,7 @@ mod tests {
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(e.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(e.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert_eq!(
             e.detail(),
             format!(
@@ -5164,8 +5163,7 @@ mod tests {
     /// An announcement whose stored bytes are not its JCS text: the signal
     /// names the raw SHA-256 of the bytes, so the store's answer is used, but
     /// the announcement's JSON Document Hash is not the signal's, which is
-    /// `INVALID_SIGNAL_DATA` naming both hashes, as for an update
-    /// (resolve.md:168, :162).
+    /// `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:168).
     #[test]
     fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
