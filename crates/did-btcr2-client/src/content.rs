@@ -35,9 +35,10 @@ pub trait ContentSource {
     ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
     ///   error as its source and no specification code. The specification
     ///   forbids `NOT_FOUND` and `MISSING_UPDATE_DATA` for data a resolver
-    ///   could not look for because a service was unreachable (did-btcr2#393),
-    ///   so the client keeps those for content the source says it does not
-    ///   hold. The HTTP binding conveys this failure as `INTERNAL_ERROR`.
+    ///   could not look for because a service was unreachable (errors.md:14,
+    ///   did-btcr2#393), so the client keeps those for content the source says
+    ///   it does not hold. The HTTP binding conveys this failure as
+    ///   `INTERNAL_ERROR`.
     fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError>;
 }
 

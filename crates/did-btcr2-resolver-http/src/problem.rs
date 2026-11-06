@@ -18,10 +18,10 @@ pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 /// the table in DID Resolution §HTTP(S) Binding. A did:btcr2 code gets the
 /// status of the DID Resolution code it refines ([`ErrorCode::refines`]),
 /// which a resolver SHOULD send in the HTTP(S) binding (errors.md:12,
-/// did-btcr2#381): `MISSING_UPDATE_DATA` (errors.md:37, did-btcr2#393) and
-/// `INVALID_SIGNAL_DATA` (errors.md:25) refine `INVALID_OPTIONS` (400);
+/// did-btcr2#381): `MISSING_UPDATE_DATA` (errors.md:39, did-btcr2#393) and
+/// `INVALID_SIGNAL_DATA` (errors.md:27) refine `INVALID_OPTIONS` (400);
 /// `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
-/// `INVALID_DID_DOCUMENT` (errors.md:19, :31), which the table does not
+/// `INVALID_DID_DOCUMENT` (errors.md:21, :33), which the table does not
 /// list, so they answer 500. A code that neither the table nor a refinement
 /// covers gets a status the implementation chooses (w3c/did-resolution#358):
 /// this binding answers 503 for `RESOURCE_LIMIT_EXCEEDED` — a limit of this
@@ -116,7 +116,7 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Btcr2Error, Option<Str
         }
         // A resolver that could not reach a service it uses must not raise
         // NOT_FOUND or MISSING_UPDATE_DATA for the data it could not look for
-        // (did-btcr2#393). A store that lacks the content is not this arm: the
+        // (errors.md:14). A store that lacks the content is not this arm: the
         // client answers it not available and the core raises the code for it.
         Error::ContentSource(_) => internal("the content store could not be reached"),
         // The remaining variants (network selection, funding, signing) are
@@ -504,6 +504,49 @@ mod tests {
             body.contains("the Bitcoin backend could not be reached"),
             "{body}"
         );
+    }
+
+    /// The unreachable-service row of the conformance matrix is not applicable
+    /// to the core and names tests in this crate and in the client. The core's
+    /// guard reads only the core's own tests, so this one keeps those names
+    /// real.
+    #[test]
+    fn conformance_names_the_tests_behind_the_unreachable_service_row() {
+        // Reaches outside this crate to the workspace root; fine for an unpublished binary crate.
+        let conformance = include_str!("../../../CONFORMANCE.md");
+        let binding = include_str!("problem.rs");
+        let client = include_str!("../../did-btcr2-client/src/client.rs");
+        let row = conformance
+            .lines()
+            .find(|line| line.contains("`errors.md:unreachable-service-not-reported-as-missing`"))
+            .expect("the matrix has the row");
+        let names = [
+            (
+                "a_failing_content_source_fails_the_resolve_without_a_spec_code",
+                client,
+            ),
+            (
+                "a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code",
+                client,
+            ),
+            ("transport_non_2xx_is_typed_error", client),
+            ("a_content_source_failure_answers_a_fixed_category", binding),
+            (
+                "an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found",
+                binding,
+            ),
+            ("backend_failures_answer_a_fixed_category", binding),
+        ];
+        for (name, source) in names {
+            assert!(
+                row.contains(&format!("`{name}`")),
+                "{name} is not in: {row}"
+            );
+            assert!(
+                source.contains(&format!("fn {name}(")),
+                "no test {name} in the source that owns it"
+            );
+        }
     }
 
     #[test]
