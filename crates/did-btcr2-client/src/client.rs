@@ -1499,7 +1499,7 @@ mod tests {
     /// A content source that fails fails the resolve as the client's own
     /// error, with no specification code, and no beacon is scanned after it.
     /// A resolver that could not reach a service must not raise `NOT_FOUND`
-    /// for the data it could not look for (did-btcr2#393), so `NOT_FOUND`
+    /// for the data it could not look for (errors.md:14), so `NOT_FOUND`
     /// (resolve.md:84) stays for content the source reports it does not hold.
     #[test]
     fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {

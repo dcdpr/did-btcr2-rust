@@ -2095,7 +2095,7 @@ fn announcement_from_content(
     // The specification is silent on content that matches the raw hash but is
     // not an announcement. `INVALID_DID_UPDATE`'s definition covers a BTCR2
     // Update and not an announcement; `INVALID_SIGNAL_DATA`'s does: the content
-    // does not agree with its Signal Bytes (errors.md:23). So this no longer
+    // does not agree with its Signal Bytes (errors.md:25). So this no longer
     // parallels an update, whose mismatch did-btcr2#393 moved to
     // `INVALID_DID_UPDATE` (resolve.md:162). No number check is needed, since
     // an announcement holds only strings.
@@ -9656,7 +9656,7 @@ mod tests {
     /// `update_lookup_table` raises `ErrorCode::MissingUpdateData`
     /// directly — not a sidecar-not-found sentinel and not a panic.
     ///
-    /// Spec: did-btcr2/src/errors.md:33-35 (MISSING_UPDATE_DATA: data needed to
+    /// Spec: did-btcr2/src/errors.md:35-37 (MISSING_UPDATE_DATA: data needed to
     /// find what a Beacon Signal announces is in neither the Sidecar Data nor CAS).
     #[test]
     fn unknown_signal_hash_raises_missing_update_data() {
@@ -14639,7 +14639,7 @@ mod tests {
     }
 
     /// Supplied content that is not JSON does not agree with its Signal
-    /// Bytes (errors.md:23).
+    /// Bytes (errors.md:25).
     #[test]
     fn cas_content_that_is_not_json_is_invalid_signal_data() {
         let (hash, err) = judged_cas_content_error(b"not json");

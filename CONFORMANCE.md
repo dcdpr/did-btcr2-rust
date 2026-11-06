@@ -36,11 +36,11 @@ reports; the binding's media-type headers are tested there
 (`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
-**Totals:** 93 requirements — 57 Covered, 4 Partial, 16 DeferredAggregation, 14 NotApplicable, 2 Gap.
+**Totals:** 94 requirements — 57 Covered, 4 Partial, 16 DeferredAggregation, 15 NotApplicable, 2 Gap.
 
 ## Spec pin and known gaps
 
-Triaged against did-btcr2 `cc96c580`. Two requirements added at `7d135124` are not
+Triaged against did-btcr2 `ac458113`. Two requirements added at `7d135124` are not
 implemented yet; both wait on the re-recorded test-suite vectors, whose updates predate
 them:
 
@@ -76,6 +76,18 @@ them:
   (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented; the CAS test vectors
   drive CAS resolution. The pad-bit MUST is DeferredAggregation below and the other lines carry no
   RFC 2119 keyword.
+
+`ac458113` (did-btcr2#393) changes three things:
+
+- `MISSING_UPDATE_DATA` refines `INVALID_OPTIONS` (errors.md:39), so the HTTP binding answers
+  400.
+- An update whose JSON Document Hash is not `update_hash` raises `INVALID_DID_UPDATE`
+  (resolve.md:162, errors.md:19). The crate raises it too for content whose raw hash matches but
+  which cannot be hashed; the specification names no code for that. A CAS Announcement keeps
+  `INVALID_SIGNAL_DATA` (errors.md:25); the specification is silent on it.
+- A resolver that cannot reach a service SHOULD raise `INTERNAL_ERROR` and MUST NOT raise
+  `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:14). The core
+  makes no network calls; the client and the binding carry it (NotApplicable below).
 
 ## Requirement Matrix
 
@@ -144,6 +156,7 @@ them:
 | `data-structures.md:invocation-target-is-the-did` | MUST | Gap | did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:253). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget` | — |
 | `data-structures.md:root-capability-invocation-target` | MUST | NotApplicable | the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`); the proof-level `invocationTarget` is the Gap row `data-structures.md:invocation-target-is-the-did` | — |
 | `data-structures.md:root-capability-controller` | MUST | NotApplicable | the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`) | — |
+| `errors.md:unreachable-service-not-reported-as-missing` | MUST NOT | NotApplicable | the core makes no network calls, so it cannot tell a service it could not reach from content its caller left out of an answer. `did-btcr2-client` fails the resolve instead of answering: `Error::ContentSource` or `Error::Transport`, with no specification code (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, `transport_non_2xx_is_typed_error`). The HTTP binding answers `INTERNAL_ERROR` 500 (`a_content_source_failure_answers_a_fixed_category`, `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, `backend_failures_answer_a_fixed_category`) | — |
 | `create.md:secp256k1-pubkey-genesis-bytes` | MUST | Covered | `document::tests::deterministically_generate`, `identifier::tests::test_encode_decode_key_based`, `identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point`, `resolver::tests::op_vectors_create_derives_expected_did` | — |
 | `create.md:genesis-document-hashed` | MUST | Covered | `document::tests::test_from_external_intermediate` | — |
 | `deactivate.md:add-deactivated-true` | MUST | Covered | `document::tests::deactivate_update_round_trip`, `resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update` | — |
@@ -215,6 +228,7 @@ The justified non-gaps are:
 - `data-structures.md:root-capability-context` (MUST) — NotApplicable: the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`)
 - `data-structures.md:root-capability-invocation-target` (MUST) — NotApplicable: the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`); the proof-level `invocationTarget` is the Gap row `data-structures.md:invocation-target-is-the-did`
 - `data-structures.md:root-capability-controller` (MUST) — NotApplicable: the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`)
+- `errors.md:unreachable-service-not-reported-as-missing` (MUST NOT) — NotApplicable: the core makes no network calls, so it cannot tell a service it could not reach from content its caller left out of an answer. `did-btcr2-client` fails the resolve instead of answering: `Error::ContentSource` or `Error::Transport`, with no specification code (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, `transport_non_2xx_is_typed_error`). The HTTP binding answers `INTERNAL_ERROR` 500 (`a_content_source_failure_answers_a_fixed_category`, `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, `backend_failures_answer_a_fixed_category`)
 - `resolve.md:version-id-parsed-as-integer-invalid-options` (MUST) — NotApplicable: the core takes typed options (`version_id: Option<NonZeroU64>`, `version_time: Option<DateTime>`), so it parses no text; the HTTP binding parses `versionId` and `versionTime` and answers `INVALID_OPTIONS` for a value that does not parse, 0 or a negative number (did-btcr2-resolver-http tests `invalid_options_rows_are_400`, `post_rejections_are_400_or_501_before_the_resolver`). The companion rule, both options together, is covered by `resolver::tests::version_id_and_version_time_together_are_invalid_options`
 - `resolve.md:ignore-smt-proof-with-non-zero-pad-bits` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `update.md:target-version-id-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the current `versionId` as an explicit argument (`construct_signed_update`, the client's `update`/`deactivate`) and cannot observe whether the caller obtained it from a fresh resolution
