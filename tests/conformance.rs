@@ -431,7 +431,7 @@ struct ConformanceRow {
 
 /// The curated Singleton conformance table.
 ///
-/// One row per method-spec MUST/SHALL line in the vendored snapshot (93 rows).
+/// One row per method-spec MUST/SHALL line in the vendored snapshot (94 rows).
 /// `prefix` values are the normalized 80-char join keys; they MUST match the
 /// INDEX guard's `normalize_prefix` output for the corresponding snippet (the
 /// `index_guard` + `curated_len_matches_parsed_must_rows` tests enforce this).
@@ -1443,6 +1443,24 @@ const CURATED: &[ConformanceRow] = &[
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
     },
+    // ---- errors.md ---------------------------------------------------------
+    ConformanceRow {
+        id: "errors.md:unreachable-service-not-reported-as-missing",
+        file: "did-btcr2/src/errors.md",
+        keyword: "MUST NOT",
+        prefix: "a resolver that cannot reach a service it uses, such as a bitcoin rpc service or",
+        status: Status::NotApplicable(
+            "the core makes no network calls, so it cannot tell a service it could not reach from \
+             content its caller left out of an answer. `did-btcr2-client` fails the resolve instead of \
+             answering: `Error::ContentSource` or `Error::Transport`, with no specification code \
+             (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, \
+             `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, \
+             `transport_non_2xx_is_typed_error`). The HTTP binding answers `INTERNAL_ERROR` 500 \
+             (`a_content_source_failure_answers_a_fixed_category`, \
+             `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, \
+             `backend_failures_answer_a_fixed_category`)",
+        ),
+    },
     // ---- operations/create.md ----------------------------------------------
     ConformanceRow {
         id: "create.md:secp256k1-pubkey-genesis-bytes",
@@ -2042,7 +2060,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 
 /// The did-btcr2 commit the matrix was triaged against; the parent repository's
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
-const SPEC_PIN: &str = "cc96c580";
+const SPEC_PIN: &str = "ac458113";
 
 /// `tests` as a comma-separated list of code spans.
 fn backticked(tests: &[&str]) -> String {
@@ -2184,6 +2202,19 @@ fn render_matrix() -> String {
          (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented; the CAS test vectors\n  \
          drive CAS resolution. The pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
          RFC 2119 keyword.\n\n",
+    );
+
+    out.push_str(
+        "`ac458113` (did-btcr2#393) changes three things:\n\n\
+         - `MISSING_UPDATE_DATA` refines `INVALID_OPTIONS` (errors.md:39), so the HTTP binding answers\n  \
+         400.\n\
+         - An update whose JSON Document Hash is not `update_hash` raises `INVALID_DID_UPDATE`\n  \
+         (resolve.md:162, errors.md:19). The crate raises it too for content whose raw hash matches but\n  \
+         which cannot be hashed; the specification names no code for that. A CAS Announcement keeps\n  \
+         `INVALID_SIGNAL_DATA` (errors.md:25); the specification is silent on it.\n\
+         - A resolver that cannot reach a service SHOULD raise `INTERNAL_ERROR` and MUST NOT raise\n  \
+         `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:14). The core\n  \
+         makes no network calls; the client and the binding carry it (NotApplicable below).\n\n",
     );
 
     // Matrix table
