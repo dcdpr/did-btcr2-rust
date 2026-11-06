@@ -160,7 +160,10 @@ pub enum Error {
     /// (see [`ContentSource`](crate::ContentSource)). The source could not say
     /// whether it holds the content, so this is not a resolution outcome and
     /// carries no specification code; content a source does not hold is
-    /// answered not available instead.
+    /// answered not available instead. The layer that conveys the failure
+    /// reports it as `INTERNAL_ERROR`: a resolver that could not reach a
+    /// service must not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for the data
+    /// it could not look for (did-btcr2#393).
     #[error("a content-addressed storage request failed")]
     ContentSource(#[from] ContentSourceError),
 

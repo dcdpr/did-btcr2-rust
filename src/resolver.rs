@@ -1862,11 +1862,11 @@ pub enum ResolverState {
     /// not the requested hash is not used, the same as not available
     /// (update-data-distribution.md:50); an update over
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`; an
-    /// update that is not JSON, gives a member name twice, is not I-JSON, or
-    /// whose JSON Document Hash is not the requested hash is
-    /// `INVALID_SIGNAL_DATA` (resolve.md:162); one that is not a BTCR2 Signed
-    /// Update is `INVALID_DID_UPDATE`. An update that passes joins the
-    /// updates the sidecar supplied, so it is not asked for again. A CAS
+    /// update that is not JSON, gives a member name twice, is not I-JSON, has
+    /// a JSON Document Hash that is not the requested hash (resolve.md:162)
+    /// or is not a BTCR2 Signed Update is `INVALID_DID_UPDATE`. An update that
+    /// passes joins the updates the sidecar supplied, so it is not asked for
+    /// again. A CAS
     /// Announcement is checked the same way, against its own bound: not
     /// available is `MISSING_UPDATE_DATA`; over
     /// [`crate::limits::MAX_ANNOUNCEMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`;
@@ -2025,18 +2025,21 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
     // signal's `update_hash` (resolve.md:162). The repeated-name and number
     // checks only name the fault earlier: parsing keeps the last of two
     // equal names and JCS rewrites an inexact number, so either would
-    // otherwise end in a JSON Document Hash mismatch, the same code. Which
-    // error a resolver raises for content that cannot be hashed at all is an
-    // open question to the spec authors.
+    // otherwise end in a JSON Document Hash mismatch, the same code.
+    // resolve.md:162 names `INVALID_DID_UPDATE` for the mismatch only; the
+    // specification names no code for content that cannot be hashed at all,
+    // which remains an open question to the spec authors. These bytes take
+    // the same code because their fault is in the update, not a disagreement
+    // with the Signal Bytes.
     let not_json = || {
-        Btcr2Error::invalid_signal_data(format!(
+        Btcr2Error::invalid_did_update(format!(
             "update_hash={hex}: the supplied content is not JSON"
         ))
     };
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
-            return Err(Btcr2Error::invalid_signal_data(format!(
+            return Err(Btcr2Error::invalid_did_update(format!(
                 "update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
         }
@@ -2045,7 +2048,7 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| not_json().with_source(e))?;
     let not_i_json = |e| {
-        Btcr2Error::invalid_signal_data(format!(
+        Btcr2Error::invalid_did_update(format!(
             "update_hash={hex}: the supplied content is not I-JSON"
         ))
         .with_source(e)
@@ -2053,7 +2056,7 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
     crate::jcs::check_numbers(&value).map_err(not_i_json)?;
     let json_document_hash = crate::jcs::hash(&value).map_err(not_i_json)?;
     if json_document_hash != hash {
-        return Err(Btcr2Error::invalid_signal_data(format!(
+        return Err(Btcr2Error::invalid_did_update(format!(
             "update_hash={hex}: the JSON Document Hash of the supplied content is {}",
             hex::encode(json_document_hash.as_bytes())
         )));
@@ -2089,10 +2092,13 @@ fn announcement_from_content(
         RawContent::Within => {}
     }
 
-    // The spec is silent on content that matches the raw hash but is not an
-    // announcement; these codes mirror resolve.md:162 for an update: the
-    // content does not agree with its Signal Bytes (errors.md:23). No number
-    // check is needed, since an announcement holds only strings.
+    // The specification is silent on content that matches the raw hash but is
+    // not an announcement. `INVALID_DID_UPDATE`'s definition covers a BTCR2
+    // Update and not an announcement; `INVALID_SIGNAL_DATA`'s does: the content
+    // does not agree with its Signal Bytes (errors.md:23). So this no longer
+    // parallels an update, whose mismatch did-btcr2#393 moved to
+    // `INVALID_DID_UPDATE` (resolve.md:162). No number check is needed, since
+    // an announcement holds only strings.
     let not_json = || {
         Btcr2Error::invalid_signal_data(format!(
             "map_update_hash={hex}: the supplied content is not JSON"
@@ -13930,10 +13936,10 @@ mod tests {
         (hash, result.expect_err("the supplied content is refused"))
     }
 
-    /// An `INVALID_SIGNAL_DATA` whose detail names the requested hash and
+    /// An `INVALID_DID_UPDATE` whose detail names the requested hash and
     /// contains `phrase`, which only one raise site writes.
-    fn assert_invalid_signal_data(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
-        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+    fn assert_invalid_did_update(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         let detail = err.detail();
         assert!(
             detail.starts_with(&format!("update_hash={}: ", hex::encode(hash.as_bytes()))),
@@ -14025,19 +14031,19 @@ mod tests {
     }
 
     /// Supplied content that is not JSON cannot have the signal's JSON
-    /// Document Hash (resolve.md:162).
+    /// Document Hash (resolve.md:162), and the fault is in the update.
     #[test]
-    fn an_answered_update_that_is_not_json_is_invalid_signal_data() {
+    fn an_answered_update_that_is_not_json_is_invalid_did_update() {
         let (hash, err) = judged_content_error(b"not json");
-        assert_invalid_signal_data(hash, &err, "is not JSON");
+        assert_invalid_did_update(hash, &err, "is not JSON");
     }
 
     /// A repeated member name is named at its pointer before the parse keeps
     /// only the last value.
     #[test]
-    fn an_answered_update_repeating_a_member_name_is_invalid_signal_data() {
+    fn an_answered_update_repeating_a_member_name_is_invalid_did_update() {
         let (hash, err) = judged_content_error(br#"{"a":1,"a":2}"#);
-        assert_invalid_signal_data(hash, &err, "more than once");
+        assert_invalid_did_update(hash, &err, "more than once");
         assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
     }
 
@@ -14045,19 +14051,19 @@ mod tests {
     /// fits a `u64`, so it is refused the same way with or without
     /// serde_json's `arbitrary_precision`.
     #[test]
-    fn an_answered_update_that_is_not_i_json_is_invalid_signal_data() {
+    fn an_answered_update_that_is_not_i_json_is_invalid_did_update() {
         let (hash, err) = judged_content_error(br#"{"a":9007199254740993}"#);
-        assert_invalid_signal_data(hash, &err, "is not I-JSON");
+        assert_invalid_did_update(hash, &err, "is not I-JSON");
     }
 
     /// The update's own JSON, pretty-printed: the raw hash matches the bytes,
     /// but their JSON Document Hash is v2's, not the announced hash.
     #[test]
-    fn an_answered_update_not_in_jcs_form_is_invalid_signal_data() {
+    fn an_answered_update_not_in_jcs_form_is_invalid_did_update() {
         let (_initial, v2, _v3) = chained_two_updates();
         let pretty = serde_json::to_vec_pretty(&v2.json).expect("the update serializes");
         let (hash, err) = judged_content_error(&pretty);
-        assert_invalid_signal_data(hash, &err, "JSON Document Hash of the supplied content");
+        assert_invalid_did_update(hash, &err, "JSON Document Hash of the supplied content");
         assert!(
             err.detail()
                 .ends_with(&hex::encode(v2.json_document_hash().as_bytes())),
@@ -14749,7 +14755,7 @@ mod tests {
     /// (did-btcr2/src/data-structures.md:426). An entry naming the raw
     /// SHA-256 of a non-canonical text of v2 fetches that text, whose raw
     /// hash matches, but its JSON Document Hash is v2's, not the entry, so
-    /// the update is refused as INVALID_SIGNAL_DATA (resolve.md:162). The
+    /// the update is refused as INVALID_DID_UPDATE (resolve.md:162). The
     /// sidecar's v2, keyed by its JSON Document Hash, is not that entry
     /// either.
     #[test]
@@ -14772,7 +14778,7 @@ mod tests {
         );
         assert_eq!(rounds, vec![vec![raw]], "the sidecar's v2 is not the entry");
         let err = result.expect_err("the entry is not v2's JSON Document Hash");
-        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert_eq!(
             err.detail(),
             format!(
@@ -14912,7 +14918,7 @@ mod tests {
     /// round asks for; a later Singleton signal's update is answered in the
     /// first round with bytes that are not JSON. The first walk collects v2
     /// and stops at the Singleton tuple; the final walk judges those bytes
-    /// again and raises the same INVALID_SIGNAL_DATA (resolve.md:162). Had
+    /// again and raises the same INVALID_DID_UPDATE (resolve.md:162). Had
     /// the second round's answers replaced the first's, the bytes would be
     /// gone and the result MISSING_UPDATE_DATA.
     #[test]
@@ -14934,7 +14940,7 @@ mod tests {
         );
         assert_eq!(rounds, vec![vec![y], vec![h2]]);
         let err = result.expect_err("the Singleton signal's content is not JSON");
-        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert_eq!(
             err.detail(),
             format!(

@@ -183,7 +183,7 @@ with `N of 14 needed CAS objects were not captured`.
 | `the bytes' SHA-256 is not the CID's digest` | The block or the answer is not that object. From the gateway, a broken or substituted answer: re-run later. From the blockstore it cannot happen, since the import keys by the hash. |
 | `the object is N bytes, over the M-byte bound of its role` | No resolver would accept it; report the set upstream. |
 | `the object is not JSON` / `does not parse as the … it is needed as` | The bytes hash right but are not a genesis document, update or announcement the core accepts; report the set upstream. |
-| `the … is not in JCS form: its raw SHA-256 is not the SHA-256 of its canonical JSON` | A conformant resolver refuses this object (`INVALID_SIGNAL_DATA`), so the sets using it cannot resolve as their outputs say. A question for the vector author; never patch the bytes here. |
+| `the … is not in JCS form: its raw SHA-256 is not the SHA-256 of its canonical JSON` | A conformant resolver refuses this object (`INVALID_DID_UPDATE` for an update, `INVALID_SIGNAL_DATA` for a CAS Announcement, `INVALID_DID` for a genesis document), so the sets using it cannot resolve as their outputs say. A question for the vector author; never patch the bytes here. |
 | `the genesis document mints …, not …` | Either the bytes are not canonical, or the document belongs to another DID: the resolver refuses it (`INVALID_DID`). A question for the vector author. |
 | `the CAS Announcement's entry for … is not the update that DID's set signals` | The set's update file and its announcement disagree. A question for the vector author. |
 | `needed by …, but no block holds it` | The blockstore lacks the object: check the archive is the suite's current export. |

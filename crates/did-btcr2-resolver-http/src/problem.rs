@@ -18,9 +18,9 @@ pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 /// the table in DID Resolution §HTTP(S) Binding. A did:btcr2 code gets the
 /// status of the DID Resolution code it refines ([`ErrorCode::refines`]),
 /// which a resolver SHOULD send in the HTTP(S) binding (errors.md:12,
-/// did-btcr2#381): `MISSING_UPDATE_DATA` refines `NOT_FOUND` (404,
-/// errors.md:37) and `INVALID_SIGNAL_DATA` refines `INVALID_OPTIONS` (400,
-/// errors.md:25); `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
+/// did-btcr2#381): `MISSING_UPDATE_DATA` (errors.md:37, did-btcr2#393) and
+/// `INVALID_SIGNAL_DATA` (errors.md:25) refine `INVALID_OPTIONS` (400);
+/// `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
 /// `INVALID_DID_DOCUMENT` (errors.md:19, :31), which the table does not
 /// list, so they answer 500. A code that neither the table nor a refinement
 /// covers gets a status the implementation chooses (w3c/did-resolution#358):
@@ -114,6 +114,11 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Btcr2Error, Option<Str
         Error::Transport(TransportError::Malformed(_)) | Error::Json(_) => {
             internal("the Bitcoin backend returned a malformed response")
         }
+        // A resolver that could not reach a service it uses must not raise
+        // NOT_FOUND or MISSING_UPDATE_DATA for the data it could not look for
+        // (did-btcr2#393). A store that lacks the content is not this arm: the
+        // client answers it not available and the core raises the code for it.
+        Error::ContentSource(_) => internal("the content store could not be reached"),
         // The remaining variants (network selection, funding, signing) are
         // not resolution outcomes; a `_` arm also keeps this compiling as the
         // facade grows.
@@ -145,7 +150,7 @@ mod tests {
             (ErrorCode::InternalError, 500),
             (ErrorCode::InvalidSidecarData, 500),
             (ErrorCode::LatePublishing, 500),
-            (ErrorCode::MissingUpdateData, 404),
+            (ErrorCode::MissingUpdateData, 400),
             (ErrorCode::InvalidUpdateProof, 500),
             (ErrorCode::InvalidDidUpdate, 500),
             (ErrorCode::ProofVerificationError, 500),
@@ -317,6 +322,90 @@ mod tests {
         }
     }
 
+    /// A content store that failed answers a fixed category with no source;
+    /// what it said goes to the diagnostic only.
+    #[test]
+    fn a_content_source_failure_answers_a_fixed_category() {
+        use did_btcr2_client::{ContentSourceError, Error};
+        let err = Error::ContentSource(ContentSourceError::new(
+            "connect ECONNREFUSED secret-store.example",
+        ));
+        let (mapped, diagnostic) = map_client_error(err);
+        assert_eq!(mapped.code(), ErrorCode::InternalError);
+        assert_eq!(mapped.detail(), "the content store could not be reached");
+        assert!(std::error::Error::source(&mapped).is_none(), "{mapped:?}");
+        assert_eq!(status_for(mapped.code()), 500);
+        let body = String::from_utf8(problem_response(&mapped, None).body).expect("UTF-8");
+        assert!(!body.contains("secret-store.example"), "{body}");
+        let diagnostic = diagnostic.expect("a 500 keeps the operator diagnostic");
+        assert!(diagnostic.contains("secret-store.example"), "{diagnostic}");
+    }
+
+    /// Through the real client, a store that failed and a store that lacks
+    /// the object answer differently: an outage does not read as "this data
+    /// does not exist". An x1 DID's resolution asks for the chain tip, then
+    /// for its genesis document.
+    #[test]
+    fn an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found() {
+        use did_btcr2::cid::Cid;
+        use did_btcr2_client::{
+            BtcTransport, Client, ContentSource, ContentSourceError, ResolutionOptions,
+            TransportError,
+        };
+
+        struct TipTransport;
+        impl BtcTransport for TipTransport {
+            fn execute(
+                &self,
+                _req: http::Request<Vec<u8>>,
+            ) -> Result<http::Response<Vec<u8>>, TransportError> {
+                Ok(http::Response::new(b"200".to_vec()))
+            }
+        }
+        struct FailingStore;
+        impl ContentSource for FailingStore {
+            fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+                Err(ContentSourceError::new("secret-store.example refused"))
+            }
+        }
+        struct EmptyStore;
+        impl ContentSource for EmptyStore {
+            fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+                Ok(None)
+            }
+        }
+
+        let did = "did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq"
+            .parse::<did_btcr2::identifier::Did>()
+            .expect("a valid x1 DID");
+
+        let err = Client::new("http://fake".to_string(), TipTransport)
+            .with_content_source(FailingStore)
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the store is down");
+        let (mapped, diagnostic) = map_client_error(err);
+        assert_eq!(
+            mapped.code(),
+            ErrorCode::InternalError,
+            "an outage is neither NOT_FOUND nor MISSING_UPDATE_DATA"
+        );
+        assert_eq!(status_for(mapped.code()), 500);
+        assert_eq!(mapped.detail(), "the content store could not be reached");
+        let body = String::from_utf8(problem_response(&mapped, None).body).expect("UTF-8");
+        assert!(!body.contains("secret-store.example"), "{body}");
+        let diagnostic = diagnostic.expect("a 500 keeps the operator diagnostic");
+        assert!(diagnostic.contains("secret-store.example"), "{diagnostic}");
+
+        let err = Client::new("http://fake".to_string(), TipTransport)
+            .with_content_source(EmptyStore)
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the store does not hold the genesis document");
+        let (mapped, diagnostic) = map_client_error(err);
+        assert_eq!(mapped.code(), ErrorCode::NotFound, "{mapped:?}");
+        assert_eq!(status_for(mapped.code()), 404);
+        assert_eq!(diagnostic, None);
+    }
+
     /// The errors the binding builds itself render the DID Resolution `type`
     /// and `title`, byte for byte, with the detail written here, and carry no
     /// source.
@@ -385,7 +474,7 @@ mod tests {
         // stays in the body.
         let missing = Btcr2Error::missing_update_data([0u8; 32].into());
         let response = problem_response(&missing, None);
-        assert_eq!(response.status, 404);
+        assert_eq!(response.status, 400);
         let body: Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(
             body["didResolutionMetadata"]["error"]["type"],

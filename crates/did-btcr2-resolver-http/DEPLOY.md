@@ -548,7 +548,7 @@ gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-
 ## 10. POST with sidecar: show an updated and a deactivated DID
 
 The GET binding resolves with no sidecar, so a DID whose Singleton beacon has announced an
-update answers `404 MISSING_UPDATE_DATA` (did-btcr2#381: it refines `NOT_FOUND`): the on-chain
+update answers `400 MISSING_UPDATE_DATA` (did-btcr2#393: it refines `INVALID_OPTIONS`): the on-chain
 signal is a 32-byte commitment and the update itself is off-chain. `POST` carries that update in the body (§1). Two mutinynet DIDs are
 kept for this (records in `FIXTURES.md` §7): one updated to version 2 by the
 `did-btcr2-cli/RUNBOOK.md` flow, whose sidecar is committed at `demo/updated-v2.sidecar.json`
@@ -564,7 +564,7 @@ jq -c '{sidecar: .}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json
 jq -c '{sidecar: ., versionId: 1}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
 jq -c '{sidecar: .sidecar}' fixtures/chain/minted/clean-rotating-beacons.json > /tmp/deactivated.body
 head -c 2048 /dev/zero > /tmp/2k.bin
-curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 404 MISSING_UPDATE_DATA — GET cannot show it
+curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 400 MISSING_UPDATE_DATA — GET cannot show it
 sleep 3
 curl -sS -i -H "$H" -H "$J" --data-binary @/tmp/updated.body "https://$HOST/1.0/identifiers/$UPDATED_DID"               # 200, versionId "2", assertionMethod has two entries
 sleep 3
@@ -588,7 +588,7 @@ hosted endpoint rate-limits (§1).
 Journal evidence (`journalctl -u did-btcr2-resolver-http | grep identifiers` on the droplet):
 each `POST` line carries `"cache":"bypass"`, a non-zero `"body_bytes"` and
 `"sidecar_updates":1` (the updated DID) or `3` (the deactivated one); the `GET` line carries
-`"cache":"miss"` and `"status":404`; the `415` and `400` lines carry `"cache":"n/a"` and
+`"cache":"miss"` and `"status":400`; the `415` and query-string `400` lines carry `"cache":"n/a"` and
 `"sidecar_updates":null`; the last row leaves no journal line at all — Caddy answered it. One
 line in the ten-field order, the DID and the two measured values elided:
 ```
@@ -604,7 +604,7 @@ does; the resolution options of a `POST` live in the body only.
 
 **What a sidecar that does not verify answers:** a `genesisDocument` whose hash does not match
 an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal →
-`404 MISSING_UPDATE_DATA`, because did-btcr2#381 declares that it refines `NOT_FOUND`; an update
+`400 MISSING_UPDATE_DATA`, because did-btcr2#393 declares that it refines `INVALID_OPTIONS`; an update
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
 `INVALID_DID_DOCUMENT` (also 500). Both type URIs are kept verbatim under `https://btcr2.dev/`.
 DID Resolution's HTTP(S) binding table does not list these types, and since `w3c/did-resolution`

@@ -33,10 +33,11 @@ pub trait ContentSource {
     /// - `Err`: the source failed (unreachable, timed out, or answered with
     ///   neither content nor its absence), and the resolve fails as
     ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
-    ///   error as its source and no specification code. This is the client's
-    ///   choice, not a specification rule: resolve.md:84 raises `NOT_FOUND`
-    ///   when a genesis document "cannot be retrieved", and the client keeps
-    ///   that for content the source reports it does not hold.
+    ///   error as its source and no specification code. The specification
+    ///   forbids `NOT_FOUND` and `MISSING_UPDATE_DATA` for data a resolver
+    ///   could not look for because a service was unreachable (did-btcr2#393),
+    ///   so the client keeps those for content the source says it does not
+    ///   hold. The HTTP binding conveys this failure as `INTERNAL_ERROR`.
     fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError>;
 }
 

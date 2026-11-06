@@ -744,6 +744,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `regtest` network were missing.
 - `did-btcr2`: a DID document declaring a CAS beacon resolves; it was
   `UNSUPPORTED_BEACON`. An SMT beacon still is.
+- **Breaking:** `did-btcr2`: `ErrorCode::MissingUpdateData` refines
+  `InvalidOptions`, not `NotFound`. An update supplied by hash that is not
+  JSON, repeats a member name, is not I-JSON or has another JSON Document Hash
+  is `INVALID_DID_UPDATE`, not `INVALID_SIGNAL_DATA`; a CAS Announcement keeps
+  `INVALID_SIGNAL_DATA` (did-btcr2#393).
+- **Breaking:** `did-btcr2-resolver-http`: `MISSING_UPDATE_DATA` answers 400
+  (it was 404, superseding the entry for did-btcr2#381 above), those update
+  faults answer 500 (they were 400), and a content source that failed answers
+  `INTERNAL_ERROR` with the fixed category "the content store could not be
+  reached".
 
 ### Deprecated
 

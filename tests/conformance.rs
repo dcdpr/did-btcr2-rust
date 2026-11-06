@@ -1357,7 +1357,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "ErrorCode::InvalidSignalData",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
                     ],
@@ -1676,7 +1676,7 @@ const CURATED: &[ConformanceRow] = &[
         // Test code that inserts under a foreign hash (e.g.
         // `unconfirmed_needed_signal_is_skipped`) is test-only. CAS arm: an
         // update retrieved from CAS (content the caller supplies) whose JSON
-        // Document Hash is not the signal is INVALID_SIGNAL_DATA
+        // Document Hash is not the signal is INVALID_DID_UPDATE
         // (`update_from_content`), proven by the pretty-printed update whose
         // raw hash matches; the vector driver applies the updates of the CAS
         // test vectors retrieved from CAS through that comparison.
@@ -1684,7 +1684,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data",
+                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1696,9 +1696,9 @@ const CURATED: &[ConformanceRow] = &[
                         ],
                     ),
                     (
-                        "ErrorCode::InvalidSignalData",
+                        "ErrorCode::InvalidDidUpdate",
                         &[
-                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data",
+                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -2342,9 +2342,9 @@ fn render_matrix() -> String {
          fetched content are resolver policy: past them the DID is not invalid, and the\n\
          resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the\n\
          HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent\n\
-         from its table to the implementation). `MISSING_UPDATE_DATA` answers 404 and\n\
-         `INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they refine\n\
-         (did-btcr2#381). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
+         from its table to the implementation). `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA`\n\
+         answer 400, the status of `INVALID_OPTIONS`, the DID Resolution error they refine\n\
+         (did-btcr2#381, did-btcr2#393). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
@@ -2922,7 +2922,7 @@ fn names_token(body: &[&str], token: &str) -> bool {
 /// is not listed because no `by` test asserts through it.
 const TOKEN_HELPERS: &[&str] = &[
     "document::tests::invalid_did_update_detail",
-    "resolver::tests::assert_invalid_signal_data",
+    "resolver::tests::assert_invalid_did_update",
 ];
 
 /// The last `::` segment of a path: the fn name.
