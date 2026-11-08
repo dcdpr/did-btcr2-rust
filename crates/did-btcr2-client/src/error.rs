@@ -230,10 +230,6 @@ pub struct NoCasEndpoint {
 impl NoCasEndpoint {
     /// The cause for a DID anchored to `network`, named as the `--network`
     /// flag names it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no resolve attaches the cause yet")
-    )]
     pub(crate) fn new(network: &'static str) -> Self {
         Self { network }
     }

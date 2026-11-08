@@ -16,7 +16,7 @@ use did_btcr2::cid::Cid;
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
 };
-use did_btcr2::error::Btcr2Error;
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
 use did_btcr2::key::PublicKey;
 use did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES;
@@ -29,7 +29,7 @@ use json_patch::Patch;
 use secp256k1::SecretKey;
 
 use crate::content::{ContentSource, NoContentSource};
-use crate::error::{Error, TransportError};
+use crate::error::{Error, NoCasEndpoint, TransportError};
 use crate::esplora;
 use crate::funding::{self, Fee};
 use crate::signing::sign_beacon_tx;
@@ -167,10 +167,19 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// (see [`Client::resolve`]); any other failed fetch fails it as
     /// [`Error::ContentSource`]. Replaces any source set before.
     pub fn with_content_source<D: ContentSource>(self, source: D) -> Client<T, D> {
+        self.with_optional_content_source(Some(source))
+    }
+
+    /// As [`Client::with_content_source`], for a caller that decides at run
+    /// time whether it has a source: `None` is a client with no content
+    /// source, which answers every content request not available and, when
+    /// that is why a resolve fails, says no CAS endpoint is configured (see
+    /// [`Client::resolve`]). Replaces any source set before.
+    pub fn with_optional_content_source<D: ContentSource>(self, source: Option<D>) -> Client<T, D> {
         Client {
             base_url: self.base_url,
             transport: self.transport,
-            content_source: Some(source),
+            content_source: source,
             request_budget: self.request_budget,
             content_byte_cap: self.content_byte_cap,
         }
@@ -274,6 +283,12 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// and more than [`MAX_CONTENT_BYTES_PER_RESOLVE`] in total. A content
     /// source that fails any other way fails the resolve as
     /// [`Error::ContentSource`], with no specification code.
+    ///
+    /// A client with no content source answers every content request not
+    /// available. When it skipped such a request and the resolve then fails
+    /// `NOT_FOUND` or `MISSING_UPDATE_DATA`, the error carries a
+    /// [`NoCasEndpoint`] cause naming the DID's network; its code and detail
+    /// are unchanged, and its problem-details `detail` ends with the cause.
     pub fn resolve(
         &self,
         did: &Did,
@@ -301,8 +316,12 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
         // typed responses back.
         let mut fsm = Document::resolve(did, opts)?;
         let mut tally = ContentTally::new(self.content_byte_cap);
+        let mut skipped_round = false;
         let result = loop {
-            match fsm.resolve()? {
+            match fsm
+                .resolve()
+                .map_err(|e| missing_endpoint_cause(e, skipped_round, did))?
+            {
                 ResolverState::Requests(next_state, beacons) => {
                     // Each request is one beacon address; the core expects the
                     // address's COMPLETE confirmed history back, which Esplora
@@ -353,27 +372,32 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for data
                     // it could not look for (did-btcr2/src/errors.md:14). A
                     // client without a source answers every hash not
-                    // available, makes no request and spends nothing.
+                    // available, makes no request and spends nothing, and
+                    // remembers that it skipped a round, so a failure the
+                    // resolver then reports can say why.
                     let mut answers = HashMap::new();
-                    if let Some(source) = &self.content_source {
-                        for hash in hashes {
-                            budget.spend()?;
-                            let cid = Cid::from(hash);
-                            match source.fetch(&cid) {
-                                Ok(Some(bytes)) if bytes.len() > MAX_ANNOUNCEMENT_BYTES => {
-                                    return Err(content_over_the_bound(&cid));
-                                }
-                                Ok(Some(bytes)) => {
-                                    tally.add(bytes.len())?;
-                                    answers.insert(hash, bytes);
-                                }
-                                Ok(None) => {}
-                                Err(e) => match e.too_large_limit() {
-                                    Some(limit) => {
-                                        return Err(content_over_the_source_bound(&cid, limit));
+                    match &self.content_source {
+                        None => skipped_round |= !hashes.is_empty(),
+                        Some(source) => {
+                            for hash in hashes {
+                                budget.spend()?;
+                                let cid = Cid::from(hash);
+                                match source.fetch(&cid) {
+                                    Ok(Some(bytes)) if bytes.len() > MAX_ANNOUNCEMENT_BYTES => {
+                                        return Err(content_over_the_bound(&cid));
                                     }
-                                    None => return Err(Error::ContentSource(e)),
-                                },
+                                    Ok(Some(bytes)) => {
+                                        tally.add(bytes.len())?;
+                                        answers.insert(hash, bytes);
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => match e.too_large_limit() {
+                                        Some(limit) => {
+                                            return Err(content_over_the_source_bound(&cid, limit));
+                                        }
+                                        None => return Err(Error::ContentSource(e)),
+                                    },
+                                }
                             }
                         }
                     }
@@ -721,6 +745,23 @@ fn address_segment(path: &str) -> Result<&str, Error> {
         Ok(segments[n - 2])
     } else {
         Err(Error::UnroutableRequest(path.to_string()))
+    }
+}
+
+/// Attach the reason a client with no content source failed: it skipped a
+/// content round, so it never looked for the content the resolver then
+/// reports missing. The code and detail stay the core's; the wire detail
+/// gains the cause through the source chain. Only `NOT_FOUND` and
+/// `MISSING_UPDATE_DATA` are what an unanswered content round raises, and an
+/// error that already has a cause keeps it (`with_source` replaces).
+fn missing_endpoint_cause(e: Btcr2Error, skipped_round: bool, did: &Did) -> Btcr2Error {
+    if skipped_round
+        && matches!(e.code(), ErrorCode::NotFound | ErrorCode::MissingUpdateData)
+        && std::error::Error::source(&e).is_none()
+    {
+        e.with_source(NoCasEndpoint::new(network_name(did.components().network())))
+    } else {
+        e
     }
 }
 
@@ -2627,8 +2668,243 @@ mod tests {
 
         assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
         assert_eq!(
+            no_cas_endpoint(&err),
+            Some(NoCasEndpoint::new("regtest")),
+            "{err:?}"
+        );
+        assert_eq!(
             client.transport.seen_paths(),
             vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// The [`NoCasEndpoint`] a resolution failure carries as its source, if
+    /// it is a specification error with that cause.
+    fn no_cas_endpoint(err: &Error) -> Option<NoCasEndpoint> {
+        let Error::Btcr2(e) = err else {
+            return None;
+        };
+        std::error::Error::source(e)
+            .and_then(|cause| cause.downcast_ref::<NoCasEndpoint>())
+            .copied()
+    }
+
+    /// The detail a resolution failure carries on the wire: its own detail
+    /// and then its cause chain.
+    fn wire_detail(err: &Error) -> String {
+        let details = err
+            .spec_error()
+            .expect("a resolution failure is a spec error")
+            .problem_details();
+        details["detail"]
+            .as_str()
+            .expect("the problem details carry a detail")
+            .to_string()
+    }
+
+    /// A client with no content source that skipped the genesis round says
+    /// why the resolve failed: the code and the detail are the core's
+    /// `NOT_FOUND`, and the cause names the missing CAS endpoint and the DID's
+    /// network, so the wire detail ends with it. A client that holds nothing
+    /// fails with the same detail, so the detail is unchanged.
+    #[test]
+    fn a_client_without_a_source_names_the_missing_cas_endpoint() {
+        let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_optional_content_source::<FakeCas>(None);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        let holds_nothing = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([]))
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the source holds nothing");
+        let Error::Btcr2(core) = &holds_nothing else {
+            panic!("expected Error::Btcr2(_), got {holds_nothing:?}");
+        };
+        assert_eq!(e.detail(), core.detail(), "the detail is the core's");
+        let cause = no_cas_endpoint(&err).expect("the cause is the missing endpoint");
+        assert_eq!(cause.network(), "regtest");
+        assert_eq!(
+            wire_detail(&err),
+            format!(
+                "{}: no CAS endpoint (IPFS gateway) is configured for network `regtest`",
+                e.detail()
+            )
+        );
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// A client with a source that holds nothing asked it, so its `NOT_FOUND`
+    /// carries no missing-endpoint cause and no such text.
+    #[test]
+    fn a_client_with_a_source_that_holds_nothing_adds_no_endpoint_text() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_optional_content_source(Some(FakeCas::new([])));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the source holds nothing");
+
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert!(std::error::Error::source(e).is_none(), "{err:?}");
+        assert!(!wire_detail(&err).contains("CAS endpoint"), "{err:?}");
+        assert_eq!(fetched(&client), vec![cid]);
+    }
+
+    /// A client with no content source that skipped an update's round
+    /// attaches the same cause to `MISSING_UPDATE_DATA`, naming the DID's
+    /// network; the code and the detail stay the core's.
+    #[test]
+    fn missing_update_data_without_a_source_names_the_missing_cas_endpoint() {
+        let (did, update, beacon) = k1_with_update();
+        let h = update.json_document_hash();
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(0x700f, 100, &beacon, h)])),
+        );
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the update");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            e.detail(),
+            format!("update_hash={}", hex::encode(h.as_bytes()))
+        );
+        assert_eq!(
+            no_cas_endpoint(&err),
+            Some(NoCasEndpoint::new("mutinynet")),
+            "{err:?}"
+        );
+        assert_eq!(
+            wire_detail(&err),
+            format!(
+                "update_hash={}: no CAS endpoint (IPFS gateway) is configured for network `mutinynet`",
+                hex::encode(h.as_bytes())
+            )
+        );
+    }
+
+    /// A `NOT_FOUND` the core raises before any content round (a `versionId`
+    /// past the DID's history) carries no missing-endpoint cause: the client
+    /// skipped no round, so its missing source is not why the resolve
+    /// failed. The same resolve through a client with a source asks it for
+    /// nothing and fails the same way, which shows no round happened.
+    #[test]
+    fn a_failure_before_any_content_round_adds_no_endpoint_text() {
+        let did = fresh_k1_did();
+        let opts = || {
+            let mut opts = ResolutionOptions::default();
+            opts.version_id = Some(NonZeroU64::new(2).expect("2 is non-zero"));
+            opts
+        };
+
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let err = client
+            .resolve(&did, opts())
+            .expect_err("the history ends at version 1");
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert!(e.detail().contains("history ends at version 1"), "{err:?}");
+        assert!(std::error::Error::source(e).is_none(), "{err:?}");
+        assert!(!wire_detail(&err).contains("CAS endpoint"), "{err:?}");
+
+        let twin = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([]));
+        let twin_err = twin
+            .resolve(&did, opts())
+            .expect_err("the history ends at version 1");
+        assert_eq!(twin_err.spec_code(), Some(ErrorCode::NotFound));
+        assert!(fetched(&twin).is_empty(), "{:?}", fetched(&twin));
+    }
+
+    /// `with_optional_content_source(None)` is a client with no source: the
+    /// same requests, the same failure and the same wire detail as a client
+    /// built without one.
+    #[test]
+    fn an_optional_source_of_none_is_a_client_without_a_source() {
+        let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let plain = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let none = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_optional_content_source::<FakeCas>(None);
+
+        let plain_err = plain
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+        let none_err = none
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+
+        assert_eq!(none_err.spec_code(), plain_err.spec_code());
+        assert_eq!(wire_detail(&none_err), wire_detail(&plain_err));
+        assert_eq!(no_cas_endpoint(&none_err), no_cas_endpoint(&plain_err));
+        assert_eq!(none.transport.seen_paths(), plain.transport.seen_paths());
+        assert!(none.content_source.is_none());
+    }
+
+    /// The cause goes only where an unanswered content round explains the
+    /// failure: after a skipped round, on `NOT_FOUND` or
+    /// `MISSING_UPDATE_DATA` with no cause of its own. A failure with any
+    /// other code, one after no skipped round, and one that already has a
+    /// cause are returned as they are.
+    #[test]
+    fn the_missing_endpoint_cause_goes_only_on_an_unanswered_rounds_codes() {
+        let did = did_on(Network::TestnetV4);
+        let attached = |e: &Btcr2Error| {
+            std::error::Error::source(e)
+                .and_then(|cause| cause.downcast_ref::<NoCasEndpoint>())
+                .copied()
+        };
+
+        let unanswered: [fn() -> Btcr2Error; 2] = [
+            || Btcr2Error::not_found("x"),
+            || Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])),
+        ];
+        for make in unanswered {
+            let (code, detail) = (make().code(), make().detail().to_string());
+            let out = missing_endpoint_cause(make(), true, &did);
+            assert_eq!((out.code(), out.detail()), (code, detail.as_str()));
+            assert_eq!(attached(&out), Some(NoCasEndpoint::new("testnet4")));
+
+            let out = missing_endpoint_cause(make(), false, &did);
+            assert!(std::error::Error::source(&out).is_none(), "{out:?}");
+        }
+
+        for e in [
+            Btcr2Error::resource_limit_exceeded("x"),
+            Btcr2Error::invalid_did_update("x"),
+            Btcr2Error::internal_error("x"),
+        ] {
+            let out = missing_endpoint_cause(e, true, &did);
+            assert!(std::error::Error::source(&out).is_none(), "{out:?}");
+        }
+
+        let with_cause = Btcr2Error::not_found("x").with_source(std::fmt::Error);
+        let out = missing_endpoint_cause(with_cause, true, &did);
+        assert!(
+            std::error::Error::source(&out)
+                .is_some_and(|cause| cause.downcast_ref::<std::fmt::Error>().is_some()),
+            "an existing cause is kept: {out:?}"
         );
     }
 
