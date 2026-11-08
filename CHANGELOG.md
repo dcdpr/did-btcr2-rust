@@ -181,8 +181,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   is asked for once. Genesis bytes that are not JSON
   are `INVALID_DID`, and parsed ones are judged exactly as a sidecar
   `genesisDocument`. A client without a content source answers every content
-  round not available; the CLI and the HTTP binding give it none, so they
-  return the results they did.
+  round not available; the CLI and the HTTP binding give it one only when
+  `--ipfs-gateway` names an IPFS gateway, and return the results they did
+  without it.
 - `did-btcr2`: `resolver::DriverError::UnrequestedContent`: an answer to a
   content round that holds a hash the round did not request.
 - `did-btcr2`: `identifier::is_did_url`, whether a string is a DID URL (a DID
@@ -216,7 +217,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   specification code: the client keeps resolve.md:84's `NOT_FOUND` for a
   genesis document the source reports it does not hold, an implementation
   choice). A source reports its failure as `ContentSourceError`, an opaque
-  error wrapping any cause, which converts only into `Error::ContentSource`.
+  error wrapping any cause, which converts into `Error::ContentSource`, or,
+  for content over the source's bound (`ContentSourceError::too_large`), into
+  `RESOURCE_LIMIT_EXCEEDED`.
   Each content fetch spends one request from the request budget before it is
   made. `Client` gains a second type parameter, defaulted, so `Client<T>` is
   a client with no content source.
@@ -260,6 +263,61 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   directory of files named by CID, each checked against its name when opened
   (`DirectoryStoreError`). Symbolic links are not followed, and a file over
   `MAX_ANNOUNCEMENT_BYTES` is refused unread (`DirectoryStoreError::TooLarge`).
+- `did-btcr2-client`: `IpfsGateway`, a `ContentSource` that fetches raw blocks
+  by CID from an IPFS gateway: `GET <gateway>/ipfs/<cid>?format=raw` with
+  `Accept: application/vnd.ipld.raw`. A success is the bytes (the core checks
+  them against the CID); 404 and 410 are not available; any other status, a
+  connection failure or a timeout is a failed source, so an unreachable
+  gateway is never reported as missing data (did-btcr2 errors.md:14). A
+  success body is read to at most 4 MiB (`MAX_ANNOUNCEMENT_BYTES`), stopping
+  after 4 MiB + 1 decoded bytes, so a compressed body is bounded after
+  decompression; the body of any other answer is not read. Redirects are
+  followed. `IpfsGateway::new` checks the URL and `fetch_raw` returns the
+  typed answer.
+- `did-btcr2-client`: `ipfs_gateway_base_url`, the one gateway URL rule the
+  client, the CLI, the HTTP binding and chain-capture apply: an absolute
+  `http` or `https` URL with no userinfo, query or fragment, trailing slashes
+  trimmed. Its error, `GatewayUrlError` (`NotHttp`, `UserInfo`, `Query`,
+  `Fragment`, `NotAUri`), never echoes the URL, which may carry a credential.
+- `did-btcr2-client`: `GatewayFetchError` (`Status`, `Transport`,
+  `TooLarge`), the failure of one gateway fetch.
+- `did-btcr2-client`: `BtcTransport::execute_bounded`, a provided method that
+  refuses a success body over a bound and drops the body of any other answer;
+  `UreqTransport` overrides it to stop reading at the bound.
+  `TransportError::BodyTooLarge { limit }` reports the refusal.
+- `did-btcr2-client`: `ContentSourceError::too_large(limit)` and
+  `ContentSourceError::too_large_limit`, a source's report that content is
+  over the most it reads for one object.
+- `did-btcr2-client`: `Client::with_optional_content_source`, so a caller that
+  decides at run time whether it has a source builds one client type.
+- `did-btcr2-client`: `MAX_CONTENT_BYTES_PER_RESOLVE` (64 MiB), the most
+  content one resolve fetches in total; not configurable.
+- `did-btcr2-client`: `NoCasEndpoint`, the cause a client with no content
+  source attaches when a resolve that skipped a content round fails
+  `NOT_FOUND` or `MISSING_UPDATE_DATA`: "no CAS endpoint (IPFS gateway) is
+  configured for network" and the network's name (`NoCasEndpoint::network`).
+- `did-btcr2-client`: `Error::InvalidGatewayUrl`, wrapping a
+  `GatewayUrlError`; it carries no specification code.
+- `did-btcr2-cli`: `--ipfs-gateway <url>` on `resolve`, `update` and
+  `deactivate`: the IPFS gateway content held only in CAS is fetched from,
+  checked by the client's URL rule while the arguments are parsed. A refusal
+  names the flag and never the URL. Without it the CLI has no content source.
+  `create` refuses the flag.
+- `did-btcr2-resolver-http`: `--ipfs-gateway <network>=<url>`, repeatable, keyed
+  and refused as `--esplora-url` is (malformed, unknown network, duplicate,
+  empty or refused URL), never quoting the entry or the URL. A network with no
+  entry has no CAS endpoint. The gateways are checked before the listener is
+  bound, so a refused URL fails startup without taking the port.
+- `did-btcr2-resolver-http`: `ClientResolver::with_gateways(HashMap<String,
+  String>) -> Result<Self, GatewayConfigError>`, which checks and builds each
+  network's `IpfsGateway` once, on clones of the resolver's transport (one
+  connection pool), so a resolution never builds a gateway. A refused URL is
+  `GatewayConfigError::InvalidUrl`, which names the network and never the
+  URL, with the `GatewayUrlError` as its source. `ClientResolver::gateway_for`
+  returns the gateway for a DID's network, and each resolution hands it to the
+  client as its content source.
+- `did-btcr2-resolver-http`: `GatewayConfigError` (re-exported from the crate
+  root) and `GatewayConfigError::network`.
 
 ### Changed
 
@@ -754,6 +812,34 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   faults answer 500 (they were 400), and a content source that failed answers
   `INTERNAL_ERROR` with the fixed category "the content store could not be
   reached".
+- `did-btcr2-client`: content over a bound fails the resolve as
+  `RESOURCE_LIMIT_EXCEEDED` (503 in the HTTP binding), not as
+  `Error::ContentSource`: bytes over 4 MiB for one object, or more than 64 MiB
+  of content in one resolve. The detail names the bound applied: "content
+  <cid> is larger than 4194304 bytes, the most this resolver fetches for one
+  object" for bytes the client measured, "content <cid> is larger than <limit>
+  bytes, the most the content source reads for one object" when the source
+  reports `too_large`, and "the resolve fetched more than 67108864 bytes of
+  content, the most this resolver fetches for one resolution" for the total.
+  A source that fails any other way is still `Error::ContentSource`.
+- **Breaking:** `did-btcr2-client`: `ContentSourceError::get_ref` returns
+  `Option` (`None` for the too-large kind, which wraps no cause).
+- `did-btcr2-client`: a client with no content source that skipped a content
+  round attaches `NoCasEndpoint` to a `NOT_FOUND` or `MISSING_UPDATE_DATA`
+  that follows, so the wire detail reads `<detail>: no CAS endpoint (IPFS
+  gateway) is configured for network <name>`, the name in backticks. The code
+  and status are unchanged, and any other failure is untouched.
+- `chain-capture`: `cas-fetch` fetches through the client's `IpfsGateway`,
+  so it sends `Accept: application/vnd.ipld.raw`, reads at most 4 MiB of an
+  answer (through the pacing and recording transports too) and refuses a
+  gateway URL with the client's reasons, as `the gateway URL is not usable`
+  (fragments and URLs that are not `http` or `https` included). A 404 or 410
+  is reported as `the gateway does not hold it (HTTP 404 or 410)`, and an
+  answer over the read bound as `the gateway answered more than 4194304
+  bytes`.
+- `did-btcr2-resolver-http`: `--request-budget` counts IPFS gateway fetches as
+  well as Esplora requests, and its help says so. `--bind`'s help notes that
+  its default, `127.0.0.1:8080`, is also a local Kubo gateway's port.
 
 ### Deprecated
 
@@ -907,6 +993,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Security
 
+- `did-btcr2-cli` and `did-btcr2-resolver-http`: an unrecognized argument that
+  looks like a URL (`--ipfs-gateway=<url>`, `--esplora-url=<url>` or a stray
+  URL) is refused without echoing it, since it may carry a credential.
 - A signed update can no longer exhaust memory or stack through JSON Patch
   `copy` amplification or `move` nesting.
 - A resolution request can no longer make the resolver scan an unbounded

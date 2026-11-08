@@ -25,7 +25,9 @@ Exactly this, and nothing more:
   It is sandboxed — no capabilities, read-only filesystem, seccomp-filtered — and §5 records the
   reasoning, including what the block deliberately leaves out.
 - **Loopback only:** `--bind 127.0.0.1:8080`. The binary speaks plain HTTP and is never exposed
-  directly.
+  directly. `127.0.0.1:8080` is also where a local Kubo node publishes its gateway (the Polar
+  regtest stack does), so on a host that runs one, bind the binary elsewhere, for example
+  `--bind 127.0.0.1:8081`, and point the proxy there.
 - **A TLS-terminating reverse proxy in front** that forwards the request URI byte-for-byte —
   the path must reach the binary without re-decoding. The binding percent-decodes the DID path
   segment exactly once. The test that matters is the binary's own log: after a request for
@@ -56,6 +58,51 @@ Exactly this, and nothing more:
   > does it help a stream of distinct DIDs. For either, a private Esplora instance is the
   > remaining option. Mainnet `blockstream.info` showed no such limit (200 for 12 back-to-back
   > address calls).
+- **CAS endpoint (optional): an IPFS gateway per network.** A DID whose genesis document or
+  updates are held only in content-addressed storage resolves with no sidecar only if its
+  network has a gateway. No gateway is compiled in; each is named with
+  `--ipfs-gateway <network>=<url>`, repeatable, keyed by the same network names as
+  `--esplora-url`. For the test suite's public networks:
+  ```
+  --ipfs-gateway mutinynet=https://ipfs.jintek.co --ipfs-gateway signet=https://ipfs.jintek.co --ipfs-gateway testnet4=https://ipfs.jintek.co
+  ```
+  The URL is a gateway base URL serving `/ipfs/<cid>?format=raw`; the binary sends that with
+  `Accept: application/vnd.ipld.raw`. A URL with a credential, a query or a fragment, or one that
+  is not `http` or `https`, is refused at startup, before the listener is bound, with a message
+  naming the flag and never the URL. Name an IPFS gateway: other resolvers of the DID cannot
+  read another store.
+  - **A network with no entry has no CAS endpoint.** A DID on it that needs CAS content answers
+    `404 NOT_FOUND` (its genesis document) or `400 MISSING_UPDATE_DATA` (an update), the detail
+    ending `` no CAS endpoint (IPFS gateway) is configured for network `<name>` ``. A DID that needs
+    no CAS content resolves there as before.
+  - **What each gateway answer becomes.** A success is the bytes, which the resolver checks
+    against the requested CID before using them. `404` and `410` are "not available": the same
+    `404 NOT_FOUND` or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint cause.
+    Every other status (a proxy's `502` and a gateway's `504` included), a connection failure
+    and a timeout fail the resolution as `500 INTERNAL_ERROR` with the fixed detail "the content
+    store could not be reached"; the journal line after it carries the error chain, and the wire
+    never carries the gateway URL. A gateway that cannot answer is a failure, never missing data:
+    did-btcr2 `errors.md` says a resolver "MUST NOT raise `NOT_FOUND` or `MISSING_UPDATE_DATA`
+    for data that it could not look for because the service was unreachable".
+  - **Bounds.** A gateway body is read to at most 4 MiB (decoded, so a compressed body counts
+    after decompression); past it the resolution answers `503 RESOURCE_LIMIT_EXCEEDED`, the
+    detail naming the CID and the bound. More than 64 MiB of content in one resolution answers
+    the same `503`. Neither is an operator setting. The body of a non-success answer is not read.
+  - **Redirects** are followed, up to ten (ureq's default; past that the fetch fails as `500`).
+    Where the bytes came from does not matter: they count only if they hash to the requested CID,
+    and a subdomain gateway (`dweb.link`) answers path requests with a redirect.
+  - **Timeouts.** The binary's HTTP client gives every request 30 s end to end (`timeout_global`
+    in `crates/did-btcr2-client/src/transport.rs`, `build_agent`). A gateway that retrieves
+    content from the IPFS network itself has its own limit: Kubo's `Gateway.RetrievalTimeout`,
+    30 s by default, after which Kubo answers `504` if it has not started writing the response
+    ([Kubo `docs/config.md`](https://github.com/ipfs/kubo/blob/master/docs/config.md),
+    `Gateway.RetrievalTimeout`). Against such a gateway a slow retrieval meets both limits at
+    about the same time, and either way it surfaces as `500 INTERNAL_ERROR`, not as missing data.
+    The test suite's gateway does not fetch from the network: it answers an object it does not
+    hold `404` in well under a second.
+  - Each gateway fetch spends one request of `--request-budget` (below), before it is made.
+  - Outbound connections to each gateway's host and port: TCP 443 for an `https` gateway, the
+    URL's port for an `http` one.
 - **One small in-memory cache, otherwise no state:** successful resolution results are kept for
   60 s, keyed by DID and `versionId`/`versionTime`/`minConf` (never by `Accept`), at most 1024
   entries — expired entries are evicted first, then the oldest. Errors are never cached, so a
@@ -91,8 +138,9 @@ Exactly this, and nothing more:
 - **Resource limits:** what one request can make the resolver spend is bounded, and every bound
   fails with a typed answer rather than a slow one.
   - `--request-budget <n>` (default 1000; `0` is refused at the flag) is the number of upstream
-    Esplora requests one resolution may make. Counted: the chain-tip fetch, each address-history
-    page, each block request. The request that would exceed it is not made; the resolution
+    requests, Esplora and IPFS gateway together, one resolution may make. Counted: the chain-tip
+    fetch, each address-history page, each block request, each gateway fetch. The request that
+    would exceed it is not made; the resolution
     answers `503` with type `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` and a detail
     naming the budget. A genesis-only resolution is four calls, so the default leaves room for a
     long history and still ends a walk over an address whose history never ends.
@@ -107,7 +155,7 @@ Exactly this, and nothing more:
     1000 patch operations, is invalid. A sidecar update over the operation limit is refused
     while the body is parsed (`400 INVALID_OPTIONS`, like any malformed sidecar).
   - What the budget does not do: it bounds one resolution, not the service's total upstream
-    traffic. One unauthenticated `POST` can still cost up to the budget in Esplora calls, and a
+    traffic. One unauthenticated `POST` can still cost up to the budget in upstream calls, and a
     stream of them costs that each time, so a hosted Esplora's rate limit is protected only by
     rate limiting at the proxy, not by the `503`. And one counted call is one request handed to
     the HTTP client, which follows up to 10 redirects (ureq's default) — so one counted call can
@@ -237,6 +285,8 @@ StartLimitIntervalSec=0
 User=btcr2
 Group=btcr2
 ExecStart=/usr/local/bin/did-btcr2-resolver-http --bind 127.0.0.1:8080
+# Optional, for DIDs whose content is held only in CAS (§1), in place of the line above:
+# ExecStart=/usr/local/bin/did-btcr2-resolver-http --bind 127.0.0.1:8080 --ipfs-gateway mutinynet=https://ipfs.jintek.co
 Restart=on-failure
 RestartSec=2
 
@@ -290,7 +340,8 @@ Verification line: `ss -ltn` lists `127.0.0.1:8080` and no `0.0.0.0:8080`; the j
 `--request-budget 1000` (§1).
 
 **Why the sandbox block can be this aggressive.** The binary's complete runtime requirement set
-is: listen on TCP `127.0.0.1:8080`; connect outbound on TCP 443 and resolve DNS; read
+is: listen on TCP `127.0.0.1:8080`; connect outbound on TCP 443 (Esplora, and an `https` IPFS
+gateway when `--ipfs-gateway` names one; an `http` gateway needs its own port) and resolve DNS; read
 `/etc/resolv.conf`; write stderr; run its threads (one main, `--threads` workers, default 4, and
 the shell library's accept and connection threads; §6 counts them); call
 `getrandom()` for TLS handshakes. That is the whole set — it reads no files at runtime, because
@@ -305,7 +356,9 @@ Directive by directive, where it is not self-evident:
 - `CapabilityBoundingSet=` and `AmbientCapabilities=` are empty because the process needs no
   capability at all: 8080 is above 1024, so binding it takes none.
 - `SocketBindDeny=any` with `SocketBindAllow=tcp:8080` constrains `bind()` only. Outbound
-  `connect()` to Esplora on 443 is untouched by it; this is not an egress control.
+  `connect()` to Esplora or an IPFS gateway is untouched by it; this is not an egress control.
+  A host that binds the binary to another port (§1, Kubo on 8080) changes `SocketBindAllow` to
+  match.
 - `RestrictAddressFamilies=AF_INET AF_INET6` omits `AF_UNIX`, which is correct for the musl
   build of §3: musl's resolver reads `/etc/resolv.conf` directly, with no NSS and no nscd. Ship
   the gnu fallback binary instead and DNS may need `AF_UNIX` back — the unit carries that

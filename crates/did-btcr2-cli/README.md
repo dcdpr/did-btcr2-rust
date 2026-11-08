@@ -15,9 +15,11 @@ This crate is `publish = false` — it is a workspace-local tool, run with
 ## Status
 
 Pre-1.0, tracking the in-progress
-[did:btcr2 method specification](https://github.com/dcdpr/did-btcr2). Only the
-**Singleton** beacon path is implemented (single-party, single beacon); the CAS
-and Sparse Merkle Tree beacon paths are not. See the
+[did:btcr2 method specification](https://github.com/dcdpr/did-btcr2).
+`update` and `deactivate` announce on **Singleton** beacons only (single-party,
+single beacon). `resolve` follows Singleton and CAS beacons, and fetches
+content held only in CAS through `--ipfs-gateway` (below); Sparse Merkle Tree
+beacons are not resolved. See the
 [workspace CONFORMANCE.md](../../CONFORMANCE.md) for the full matrix.
 
 ## Commands
@@ -59,6 +61,40 @@ DID:
 Omitting it errors with
 `regtest has no default Esplora endpoint; pass --esplora-url`
 rather than falling back to testnet.
+
+## CAS endpoint (`--ipfs-gateway`)
+
+A DID whose genesis document or updates are held only in content-addressed
+storage needs either a `--sidecar` carrying them or `--ipfs-gateway <url>`, an
+IPFS gateway to fetch them from. `resolve`, `update` and `deactivate` take one
+gateway URL per run (the last two resolve the DID first); `create` makes no
+network calls and refuses the flag. The URL is the gateway's base URL, serving
+`/ipfs/<cid>?format=raw`; a URL with a credential, a query or a fragment, or
+one that is not `http` or `https`, is refused before any request with a message
+naming the flag and never the URL. No gateway is compiled in. Name an IPFS
+gateway: other resolvers of the DID cannot read another store.
+
+The test suite's objects are served by `https://ipfs.jintek.co` (mutinynet,
+signet and testnet4) and, for regtest, by the Polar stack's Kubo gateway:
+
+```bash
+did-btcr2 resolve <regtest did> --esplora-url http://localhost:3000 --ipfs-gateway http://127.0.0.1:8080
+```
+
+Without `--ipfs-gateway`, a DID that needs CAS content fails with the spec
+code, `NOT_FOUND` for its genesis document or `MISSING_UPDATE_DATA` for an
+update, and the cause names the missing endpoint:
+
+```
+  Caused by: no CAS endpoint (IPFS gateway) is configured for network `regtest`
+  Code: NOT_FOUND
+```
+
+A gateway that fails (any answer but success, 404 or 410, a connection failure
+or a timeout) prints `a content-addressed storage request failed` and no
+`Code:` line: a failed store is never reported as missing data. Content over
+4 MiB for one object, or over 64 MiB in one resolution, fails as
+`RESOURCE_LIMIT_EXCEEDED`.
 
 ## Supplying the secret key (`update` / `deactivate`)
 
@@ -164,7 +200,7 @@ cargo run -p did-btcr2-cli -- --version
 
 `create` mints a `did:btcr2` document and prints the DID identifier plus the
 document as JSON. It makes **zero network calls** — no broadcast, and
-`--esplora-url` does not apply. Beacon selection is not exposed: the default
+`--esplora-url` and `--ipfs-gateway` do not apply. Beacon selection is not exposed: the default
 singleton beacon set is emitted. `create` has two modes: key-based (default,
 mints a `k1` DID) and external (`--intermediate-document`, mints an `x1` DID).
 
@@ -302,7 +338,8 @@ from the chain. It covers two distinct flows:
 `--sidecar` is a *resolve-time* **input**. Note the distinction from create's
 `--sidecar-out`, which is an **output**: `create` does not accept `--sidecar` (a
 resolve input), but it does accept `--sidecar-out` to produce a genesis sidecar
-for a later resolve. `create` still rejects `--esplora-url`. See
+for a later resolve. `create` still rejects `--esplora-url` and
+`--ipfs-gateway`. See
 [RUNBOOK-REPRODUCIBLE.md](./RUNBOOK-REPRODUCIBLE.md) for both the
 on-chain-vs-sidecar update flow and the `x1` external-creation lifecycle.
 
