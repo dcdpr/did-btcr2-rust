@@ -306,7 +306,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `deactivate`: the IPFS gateway content held only in CAS is fetched from,
   checked by the client's URL rule while the arguments are parsed. A refusal
   names the flag and never the URL. Without it the CLI has no content source.
-  `create` refuses the flag.
+  `create` refuses the flag. Content fetched through it is not written to an
+  `update` or `deactivate` `--sidecar-out` file, so resolving that file needs
+  the same gateway.
 - `did-btcr2-resolver-http`: `--ipfs-gateway <network>=<url>`, repeatable, keyed
   and refused as `--esplora-url` is (malformed, unknown network, duplicate,
   empty or refused URL), never quoting the entry or the URL. A network with no

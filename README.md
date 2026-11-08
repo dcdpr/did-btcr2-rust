@@ -130,7 +130,9 @@ transaction spent from one of the document's Singleton beacons.
 - `--ipfs-gateway <url>` — as for `resolve`.
 - `--sidecar <file>` — as for `resolve`.
 - `--sidecar-out <file>` — after a broadcast, write the `--sidecar` input plus
-  the new update to this file.
+  the new update to this file. Content fetched through `--ipfs-gateway` is not
+  written, so a later `resolve --sidecar <file>` of a DID with content held
+  only in CAS needs the same gateway.
 - `--min-conf <n>` — as for `resolve`.
 
 ### deactivate

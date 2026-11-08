@@ -91,6 +91,15 @@ update, and the cause names the missing endpoint:
   Code: NOT_FOUND
 ```
 
+`update` and `deactivate` resolve through the gateway, but their
+`--sidecar-out` file holds only the `--sidecar` input and the new update:
+content fetched through `--ipfs-gateway` (a genesis document or earlier
+updates held only in CAS) is not written to it. A later
+`resolve --sidecar <file>` of such a DID needs the same `--ipfs-gateway`; the
+file alone fails `NOT_FOUND` or `MISSING_UPDATE_DATA`. The new update itself
+exists only in that file, since a Singleton beacon signal carries only its
+hash, so keep the file as well.
+
 A gateway that fails (any answer but success, 404 or 410, a connection failure
 or a timeout) prints `a content-addressed storage request failed` and no
 `Code:` line: a failed store is never reported as missing data. Content over
