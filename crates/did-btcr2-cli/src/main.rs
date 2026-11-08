@@ -81,8 +81,9 @@ enum Command {
         ipfs_gateway: Option<String>,
         sidecar: Option<PathBuf>,
         /// Write the merged wire `SidecarData` (input `--sidecar` chain + the
-        /// newly-signed update) to this path AFTER a successful broadcast, so a
-        /// later `resolve --sidecar` completes the round-trip.
+        /// newly-signed update) to this path AFTER a successful broadcast, for
+        /// a later `resolve --sidecar`. Content fetched through
+        /// `--ipfs-gateway` is not in it, so that resolve needs the gateway too.
         sidecar_out: Option<PathBuf>,
         /// `--min-conf <n>` for the resolve the update is built against.
         min_conf: Option<NonZeroU32>,
@@ -107,7 +108,8 @@ enum Command {
         sidecar: Option<PathBuf>,
         /// Write the merged wire `SidecarData` (input `--sidecar` chain + the
         /// newly-signed deactivation update) to this path AFTER a successful
-        /// broadcast, so a later `resolve --sidecar` completes the round-trip.
+        /// broadcast, for a later `resolve --sidecar`. Content fetched through
+        /// `--ipfs-gateway` is not in it, so that resolve needs the gateway too.
         sidecar_out: Option<PathBuf>,
         /// `--min-conf <n>` for the resolve the deactivation is built against.
         min_conf: Option<NonZeroU32>,
@@ -452,7 +454,10 @@ impl Args {
         "    --yes                       Skip the broadcast confirm prompt.\n",
         "    --sidecar-out <file>        After a broadcast, write the --sidecar input\n",
         "                                plus the new update to this file, for a later\n",
-        "                                `resolve --sidecar <file>`.\n",
+        "                                `resolve --sidecar <file>`. Content fetched\n",
+        "                                through --ipfs-gateway is not written, so that\n",
+        "                                resolve of a DID with content held only in\n",
+        "                                CAS needs the same gateway.\n",
         "    --network / --esplora-url / --ipfs-gateway / --sidecar / --min-conf   As for resolve.\n",
         "\n",
         "  deactivate <did>             Deactivate a did:btcr2 document via a beacon\n",
