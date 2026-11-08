@@ -18,7 +18,7 @@ use did_btcr2_client::{
     BtcTransport, Client, ContentSource, Fee, IpfsGateway, ResolutionOptions, UreqTransport,
 };
 use error_iter::ErrorIter as _;
-use onlyargs::{CliError, OnlyArgs, traits::*};
+use onlyargs::{CliError, traits::*};
 use onlyerror::Error;
 use std::ffi::OsString;
 use std::fs::File;
@@ -314,6 +314,33 @@ enum CliRunError {
     /// credential. An operator fault: it carries no specification code.
     #[error("--esplora-url <url> is refused")]
     EsploraUrl(#[source] did_btcr2_client::EsploraUrlRefusal),
+
+    /// `--ipfs-gateway` names a URL the client's gateway rule refuses. The
+    /// reason is the source, and neither names the URL, which may carry a
+    /// credential. Refused while the arguments are parsed.
+    #[error("--ipfs-gateway <url> is refused")]
+    IpfsGateway(#[source] did_btcr2_client::GatewayUrlError),
+
+    /// A URL flag's value is not UTF-8. It is refused unread and never
+    /// echoed, since it may carry a credential.
+    #[error("{flag} takes a URL in UTF-8; the value given is not, and it is not echoed")]
+    NotUtf8 {
+        /// The flag, as typed.
+        flag: &'static str,
+    },
+
+    /// An unrecognized argument that looks like a URL: a URL glued to its
+    /// flag with `=`, or a stray URL. Refused without echo, since it may
+    /// carry a credential; any other unrecognized argument is
+    /// `CliError::Unknown`, which names it.
+    #[error(
+        "an unrecognized argument looks like a URL and is not echoed; pass a URL as the value after its flag, as in --esplora-url <url> or --ipfs-gateway <url>"
+    )]
+    UrlArgument,
+
+    /// The first argument after the global flags names no command.
+    #[error("unknown command; expected create, resolve, update or deactivate")]
+    UnknownCommand,
 }
 
 /// Print `text` to stdout and exit 0, as `--help` and `--version` do in
@@ -328,7 +355,14 @@ fn print_and_exit(text: &str) -> ! {
     std::process::exit(0);
 }
 
-impl OnlyArgs for Args {
+/// The command line is parsed here rather than through `onlyargs::OnlyArgs`,
+/// whose `parse` can only return `CliError`: this binary's own refusals (a
+/// URL flag's value that is refused or not UTF-8, an unrecognized argument
+/// that looks like a URL, an unknown command) are typed `CliRunError`
+/// variants, never laundered through a `CliError` variant that would
+/// misdescribe them. onlyargs' value parsers and its `CliError` serve the
+/// rest.
+impl Args {
     // The version names the binary, did-btcr2, not the package;
     // onlyargs::impl_version!() names the package, so it does not apply here.
     const VERSION: &'static str = concat!(
@@ -437,7 +471,7 @@ impl OnlyArgs for Args {
         print_and_exit(Self::VERSION)
     }
 
-    fn parse(args: Vec<OsString>) -> Result<Self, CliError> {
+    fn parse(args: Vec<OsString>) -> Result<Self, CliRunError> {
         let mut positional_args = Vec::new();
         let mut args = args.into_iter();
         // Scan leading global flags until the first non-flag token (the
@@ -461,7 +495,8 @@ impl OnlyArgs for Args {
         if positional_args.is_empty() {
             return Err(CliError::MissingRequired(String::from(
                 "A command is required ('create', 'resolve', 'update', or 'deactivate')",
-            )));
+            ))
+            .into());
         }
 
         let subcommand = positional_args[0].to_string_lossy().to_string();
@@ -472,11 +507,7 @@ impl OnlyArgs for Args {
             "resolve" => parse_resolve(sub_args)?,
             "update" => parse_write(sub_args, WriteKind::Update)?,
             "deactivate" => parse_write(sub_args, WriteKind::Deactivate)?,
-            _ => {
-                return Err(CliError::MissingRequired(String::from(
-                    "Unknown command. Expected 'create', 'resolve', 'update', or 'deactivate'",
-                )));
-            }
+            _ => return Err(CliRunError::UnknownCommand),
         };
 
         Ok(Self { command })
@@ -501,7 +532,7 @@ impl OnlyArgs for Args {
 /// `--fee`, …) do not apply to the offline `create` and are rejected as
 /// Unknown; an argument that looks like a URL is refused without being echoed
 /// ([`unknown_argument`]).
-fn parse_create(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
+fn parse_create(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliRunError> {
     let mut network: Option<String> = None;
     let mut key_file: Option<PathBuf> = None;
     let mut key_stdin = false;
@@ -531,38 +562,39 @@ fn parse_create(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command,
     })
 }
 
-/// `--ipfs-gateway <url>`: the value, checked by the client's gateway rule
-/// ([`did_btcr2_client::ipfs_gateway_base_url`]) while parsing and returned
-/// normalized. A refusal names the flag and why, never the value, which may
-/// carry a credential; a value that is not UTF-8 is refused unread.
-fn gateway_flag(flag: &str, value: Option<OsString>) -> Result<String, CliError> {
-    let text = value
+/// The value after a URL flag, as UTF-8 text. A missing value is
+/// `CliError::MissingValue`; a value that is not UTF-8 is
+/// [`CliRunError::NotUtf8`], refused unread and never echoed, since it may
+/// carry a credential (onlyargs' own parser would quote it).
+fn url_value(flag: &'static str, value: Option<OsString>) -> Result<String, CliRunError> {
+    value
         .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
         .into_string()
-        .map_err(|_| {
-            CliError::MissingRequired(format!(
-                "{flag} <url> in UTF-8; the value given is not, and it is not echoed"
-            ))
-        })?;
-    did_btcr2_client::ipfs_gateway_base_url(&text)
-        .map_err(|e| CliError::MissingRequired(format!("{flag} <url>: {e}")))
+        .map_err(|_| CliRunError::NotUtf8 { flag })
+}
+
+/// `--ipfs-gateway <url>`: the value, checked by the client's gateway rule
+/// ([`did_btcr2_client::ipfs_gateway_base_url`]) while parsing and returned
+/// normalized. A refusal is [`CliRunError::IpfsGateway`], naming the flag
+/// and why, never the value, which may carry a credential.
+fn gateway_flag(value: Option<OsString>) -> Result<String, CliRunError> {
+    let text = url_value("--ipfs-gateway", value)?;
+    did_btcr2_client::ipfs_gateway_base_url(&text).map_err(CliRunError::IpfsGateway)
 }
 
 /// An unrecognized argument, refused. One that looks like a URL
-/// (`--ipfs-gateway=<url>`, `--esplora-url=<url>` or a stray URL) is refused
-/// without echo, since it may carry a credential; any other is named.
-fn unknown_argument(arg: OsString) -> CliError {
+/// (`--ipfs-gateway=<url>`, `--esplora-url=<url>` or a stray URL) is
+/// [`CliRunError::UrlArgument`], refused without echo, since it may carry a
+/// credential; any other is `CliError::Unknown`, which names it.
+fn unknown_argument(arg: OsString) -> CliRunError {
     let text = arg.to_string_lossy();
     if text.contains("://")
         || text.starts_with("--ipfs-gateway=")
         || text.starts_with("--esplora-url=")
     {
-        return CliError::MissingRequired(String::from(
-            "an unrecognized argument looks like a URL; it is not echoed. Pass a URL as the value \
-             after its flag, as in --esplora-url <url> or --ipfs-gateway <url>",
-        ));
+        return CliRunError::UrlArgument;
     }
-    CliError::Unknown(arg)
+    CliRunError::Cli(CliError::Unknown(arg))
 }
 
 /// Map a `--network` string to a [`did_btcr2::identifier::Network`] for
@@ -614,7 +646,7 @@ fn resolve_create_key_mode(
 }
 
 /// Parse the `resolve` subcommand.
-fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
+fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliRunError> {
     let mut did: Option<String> = None;
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
@@ -624,8 +656,10 @@ fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--esplora-url") => esplora_url = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--ipfs-gateway") => ipfs_gateway = Some(gateway_flag(p, sub_args.next())?),
+            Some("--esplora-url") => {
+                esplora_url = Some(url_value("--esplora-url", sub_args.next())?)
+            }
+            Some("--ipfs-gateway") => ipfs_gateway = Some(gateway_flag(sub_args.next())?),
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
             // `NonZeroU32`'s parser rejects `0` as an integer parse error, so a
             // zero — which would let an unconfirmed-by-any-block signal count —
@@ -665,7 +699,7 @@ enum WriteKind {
 fn parse_write(
     mut sub_args: impl Iterator<Item = OsString>,
     kind: WriteKind,
-) -> Result<Command, CliError> {
+) -> Result<Command, CliRunError> {
     let mut did: Option<String> = None;
     let mut patch: Option<PathBuf> = None;
     let mut vm_id: Option<String> = None;
@@ -702,8 +736,10 @@ fn parse_write(
             Some("--dry-run") => dry_run = true,
             Some("--yes") => yes = true,
             Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--esplora-url") => esplora_url = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--ipfs-gateway") => ipfs_gateway = Some(gateway_flag(p, sub_args.next())?),
+            Some("--esplora-url") => {
+                esplora_url = Some(url_value("--esplora-url", sub_args.next())?)
+            }
+            Some("--ipfs-gateway") => ipfs_gateway = Some(gateway_flag(sub_args.next())?),
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--sidecar-out") => sidecar_out = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--min-conf") => {
@@ -1550,7 +1586,7 @@ fn confirm_broadcast() -> Result<bool, CliRunError> {
 }
 
 fn run() -> Result<(), CliRunError> {
-    let args: Args = onlyargs::parse()?;
+    let args = Args::parse(std::env::args_os().skip(1).collect())?;
     let result = match args.command {
         Command::Create {
             network,
@@ -1883,8 +1919,8 @@ mod tests {
     #[test]
     fn version_and_help_name_the_binary() {
         let header = format!("did-btcr2 v{}", env!("CARGO_PKG_VERSION"));
-        assert_eq!(<Args as OnlyArgs>::VERSION, format!("{header}\n"));
-        assert_eq!(<Args as OnlyArgs>::HELP.lines().next(), Some(&*header));
+        assert_eq!(Args::VERSION, format!("{header}\n"));
+        assert_eq!(Args::HELP.lines().next(), Some(&*header));
     }
 
     /// `deactivate` applies no patch, so a `--patch` is refused by name
@@ -1899,7 +1935,7 @@ mod tests {
         ]))
         .expect_err("deactivate takes no patch");
         assert!(
-            matches!(err, CliError::Unknown(ref a) if a == "--patch"),
+            matches!(err, CliRunError::Cli(CliError::Unknown(ref a)) if a == "--patch"),
             "got {err:?}"
         );
     }
@@ -2052,7 +2088,7 @@ mod tests {
         // Reaches outside this crate to the workspace root; fine for an
         // unpublished binary crate.
         let readme = readme_flags(include_str!("../../../README.md"));
-        let help = help_flags(<Args as OnlyArgs>::HELP);
+        let help = help_flags(Args::HELP);
         let commands: BTreeSet<&str> = COMMANDS.into_iter().collect();
         assert_eq!(help.keys().copied().collect::<BTreeSet<_>>(), commands);
         assert_eq!(readme.keys().copied().collect::<BTreeSet<_>>(), commands);
@@ -2079,7 +2115,7 @@ mod tests {
         };
         !matches!(
             Args::parse(args_from_strings(&args)),
-            Err(CliError::Unknown(arg)) if arg.to_string_lossy() == flag
+            Err(CliRunError::Cli(CliError::Unknown(arg))) if arg.to_string_lossy() == flag
         )
     }
 
@@ -2138,7 +2174,7 @@ mod tests {
     /// takes; the help cannot advertise a flag the parser refuses.
     #[test]
     fn every_flag_in_the_help_is_accepted_by_its_command() {
-        for (command, flags) in help_flags(<Args as OnlyArgs>::HELP) {
+        for (command, flags) in help_flags(Args::HELP) {
             for flag in &flags {
                 assert!(
                     accepts(command, flag),
@@ -2159,7 +2195,7 @@ mod tests {
                 "the scan finds {flag}: {literals:?}"
             );
         }
-        let help = help_flags(<Args as OnlyArgs>::HELP);
+        let help = help_flags(Args::HELP);
         for command in COMMANDS {
             let accepted: BTreeSet<String> = literals
                 .iter()
@@ -2309,46 +2345,112 @@ mod tests {
         assert_eq!(ipfs_gateway, None);
     }
 
-    /// A gateway URL the client's rule refuses fails while parsing, naming the
-    /// flag and the reason, and no part of the value: it may carry a
-    /// credential. A value that is not UTF-8 is refused unread.
+    /// `args` for `command` on `SAMPLE_DID` (with the `--patch` `update`
+    /// requires), followed by `flag` and `value`.
+    fn command_with(command: &str, flag: &str, value: OsString) -> Vec<OsString> {
+        let mut args = args_from_strings(&[command, SAMPLE_DID, "--patch", "p.json"]);
+        if command != "update" {
+            args.truncate(2);
+        }
+        args.push(OsString::from(flag));
+        args.push(value);
+        args
+    }
+
+    /// No refusal prints as onlyargs' "Missing required argument", and none
+    /// quotes any of `leaked`.
+    fn assert_refusal_hides(printed: &str, leaked: &[&str]) {
+        assert!(!printed.contains("Missing required"), "{printed}");
+        for text in leaked {
+            assert!(!printed.contains(text), "echoes {text}: {printed}");
+        }
+    }
+
+    /// A gateway URL the client's rule refuses fails while parsing: stderr
+    /// names the flag, then the reason, and no part of the value, which may
+    /// carry a credential.
     #[test]
     fn an_unusable_ipfs_gateway_is_refused_without_echo() {
-        use std::os::unix::ffi::OsStringExt as _;
-        let mut values: Vec<(&str, OsString)> = [
-            "https://u:p@ipfs.example",
-            "https://ipfs.example/?k=v",
-            "https://ipfs.example#f",
-            "ftp://ipfs.example",
-        ]
-        .into_iter()
-        .map(|v| (v, OsString::from(v)))
-        .collect();
-        values.push(("<0xff>", OsString::from_vec(vec![0xff])));
-        for command in ["resolve", "update", "deactivate"] {
-            for (label, value) in &values {
-                let mut args = args_from_strings(&[command, SAMPLE_DID, "--patch", "p.json"]);
-                if command != "update" {
-                    args.truncate(2);
-                }
-                args.push(OsString::from("--ipfs-gateway"));
-                args.push(value.clone());
+        for (value, reason) in [
+            (
+                "https://u:p@ipfs.example",
+                "the IPFS gateway URL carries a userinfo component; pass the gateway's base URL \
+                 alone",
+            ),
+            (
+                "https://ipfs.example/?k=v",
+                "the IPFS gateway URL carries a query string; pass the gateway's base URL alone",
+            ),
+            (
+                "https://ipfs.example#f",
+                "the IPFS gateway URL carries a fragment; pass the gateway's base URL alone",
+            ),
+            (
+                "ftp://ipfs.example",
+                "the IPFS gateway URL must be an absolute http or https URL",
+            ),
+        ] {
+            for command in ["resolve", "update", "deactivate"] {
+                let args = command_with(command, "--ipfs-gateway", OsString::from(value));
                 let err = Args::parse(args).expect_err("an unusable gateway URL is refused");
-                let CliError::MissingRequired(ref message) = err else {
-                    panic!("{command} `{label}`: expected MissingRequired, got {err:?}");
-                };
                 assert!(
-                    message.starts_with("--ipfs-gateway <url>"),
-                    "{command} `{label}`: {message}"
+                    matches!(err, CliRunError::IpfsGateway(_)),
+                    "{command} `{value}`: got {err:?}"
                 );
-                let shown = err.to_string();
-                for leaked in ["u:p", "k=v", "#f", "ipfs.example"] {
-                    assert!(
-                        !shown.contains(leaked),
-                        "{command} `{label}` echoes {leaked}: {shown}"
-                    );
-                }
+                let printed = render_error(&err);
+                assert_eq!(
+                    printed,
+                    format!("Error: --ipfs-gateway <url> is refused\n  Caused by: {reason}\n"),
+                    "{command} `{value}`"
+                );
+                assert_refusal_hides(&printed, &["u:p", "k=v", "#f", "ipfs.example"]);
             }
+        }
+    }
+
+    /// A URL flag's value that is not UTF-8 is refused unread: stderr names
+    /// the flag and quotes no byte of the value. onlyargs' own string parser
+    /// would quote it.
+    #[test]
+    fn a_url_flag_value_that_is_not_utf8_is_refused_without_echo() {
+        use std::os::unix::ffi::OsStringExt as _;
+        for flag in ["--ipfs-gateway", "--esplora-url"] {
+            for command in ["resolve", "update", "deactivate"] {
+                let value = OsString::from_vec(b"https://u:p@h.example/\xff".to_vec());
+                let err = Args::parse(command_with(command, flag, value))
+                    .expect_err("a value that is not UTF-8 is refused");
+                assert!(
+                    matches!(err, CliRunError::NotUtf8 { flag: f } if f == flag),
+                    "{command} {flag}: got {err:?}"
+                );
+                let printed = render_error(&err);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "Error: {flag} takes a URL in UTF-8; the value given is not, and it is \
+                         not echoed\n"
+                    ),
+                    "{command} {flag}"
+                );
+                assert_refusal_hides(&printed, &["u:p", "h.example"]);
+            }
+        }
+    }
+
+    /// `--esplora-url` is checked when the client is built, not while
+    /// parsing; a UTF-8 value parses as given.
+    #[test]
+    fn an_esplora_url_value_parses_as_given() {
+        for command in ["resolve", "update", "deactivate"] {
+            let args = command_with(command, "--esplora-url", OsString::from("http://h/api/"));
+            let parsed = Args::parse(args).expect("a UTF-8 value parses");
+            let esplora_url = match parsed.command {
+                Command::Resolve { esplora_url, .. }
+                | Command::Update { esplora_url, .. }
+                | Command::Deactivate { esplora_url, .. } => esplora_url,
+                Command::Create { .. } => panic!("{command}: not a resolving command"),
+            };
+            assert_eq!(esplora_url.as_deref(), Some("http://h/api/"), "{command}");
         }
     }
 
@@ -2361,10 +2463,15 @@ mod tests {
         ]))
         .expect_err("the flag needs a value");
         assert!(
-            matches!(err, CliError::MissingValue(ref flag) if flag == "--ipfs-gateway"),
+            matches!(err, CliRunError::Cli(CliError::MissingValue(ref flag)) if flag == "--ipfs-gateway"),
             "got {err:?}"
         );
     }
+
+    /// What stderr shows for an unrecognized argument that looks like a URL.
+    const URL_ARGUMENT_PRINTED: &str = "Error: an unrecognized argument looks like a URL and is \
+        not echoed; pass a URL as the value after its flag, as in --esplora-url <url> or \
+        --ipfs-gateway <url>\n";
 
     /// An unrecognized argument that looks like a URL is refused without echo
     /// by every resolving command: a URL glued to its flag with `=`, or a
@@ -2381,18 +2488,17 @@ mod tests {
                 let err = Args::parse(args_from_strings(&[command, SAMPLE_DID, stray]))
                     .expect_err("a URL-shaped unrecognized argument is refused");
                 assert!(
-                    matches!(err, CliError::MissingRequired(_)),
+                    matches!(err, CliRunError::UrlArgument),
                     "{command} `{stray}`: got {err:?}"
                 );
-                assert!(
-                    !err.to_string().contains("u:p"),
-                    "{command} `{stray}`: {err}"
-                );
+                let printed = render_error(&err);
+                assert_eq!(printed, URL_ARGUMENT_PRINTED, "{command} `{stray}`");
+                assert_refusal_hides(&printed, &["u:p", "@h"]);
             }
             let err = Args::parse(args_from_strings(&[command, SAMPLE_DID, "--bogus"]))
                 .expect_err("an unknown flag is refused");
             assert!(
-                matches!(err, CliError::Unknown(ref arg) if arg == "--bogus"),
+                matches!(err, CliRunError::Cli(CliError::Unknown(ref arg)) if arg == "--bogus"),
                 "{command}: got {err:?}"
             );
         }
@@ -2413,16 +2519,18 @@ mod tests {
             let err = Args::parse(args_from_strings(args))
                 .expect_err("a URL-shaped unrecognized argument is refused");
             assert!(
-                matches!(err, CliError::MissingRequired(_)),
+                matches!(err, CliRunError::UrlArgument),
                 "{args:?}: got {err:?}"
             );
-            assert!(!err.to_string().contains("u:p"), "{args:?}: {err}");
+            let printed = render_error(&err);
+            assert_eq!(printed, URL_ARGUMENT_PRINTED, "{args:?}");
+            assert_refusal_hides(&printed, &["u:p", "@h"]);
         }
         let cases: [&[&str]; 2] = [&["--bogus", "resolve", SAMPLE_DID], &["create", "--bogus"]];
         for args in cases {
             let err = Args::parse(args_from_strings(args)).expect_err("an unknown flag is refused");
             assert!(
-                matches!(err, CliError::Unknown(ref arg) if arg == "--bogus"),
+                matches!(err, CliRunError::Cli(CliError::Unknown(ref arg)) if arg == "--bogus"),
                 "{args:?}: got {err:?}"
             );
         }
@@ -2459,7 +2567,7 @@ mod tests {
             ]))
             .expect_err("a minConf that is not a positive integer is refused");
             assert!(
-                matches!(err, CliError::ParseIntError(ref flag, ..) if flag == "--min-conf"),
+                matches!(err, CliRunError::Cli(CliError::ParseIntError(ref flag, ..)) if flag == "--min-conf"),
                 "`{bad}`: got {err:?}"
             );
         }
@@ -2508,16 +2616,40 @@ mod tests {
     fn test_parse_no_command() {
         assert!(matches!(
             Args::parse(args_from_strings(&[])).unwrap_err(),
-            CliError::MissingRequired(_)
+            CliRunError::Cli(CliError::MissingRequired(_))
         ));
+    }
+
+    /// A first argument that names no command is refused as such, without
+    /// being described as a missing argument and without quoting it.
+    #[test]
+    fn test_parse_unknown_command() {
+        for command in ["frobnicate", "https://u:p@h"] {
+            let err = Args::parse(args_from_strings(&[command, SAMPLE_DID])).unwrap_err();
+            assert!(
+                matches!(err, CliRunError::UnknownCommand),
+                "{command}: {err:?}"
+            );
+            let printed = render_error(&err);
+            assert_eq!(
+                printed,
+                "Error: unknown command; expected create, resolve, update or deactivate\n"
+            );
+            assert_refusal_hides(&printed, &[command]);
+        }
     }
 
     #[test]
     fn test_parse_unknown_flag() {
-        assert!(matches!(
-            Args::parse(args_from_strings(&["resolve", "--bogus", SAMPLE_DID])).unwrap_err(),
-            CliError::Unknown(_)
-        ));
+        let err = Args::parse(args_from_strings(&["resolve", "--bogus", SAMPLE_DID])).unwrap_err();
+        assert!(
+            matches!(err, CliRunError::Cli(CliError::Unknown(_))),
+            "{err:?}"
+        );
+        assert_eq!(
+            render_error(&err),
+            "Error: invalid command-line arguments\n  Caused by: Unknown argument: \"--bogus\"\n"
+        );
     }
 
     #[test]
@@ -2582,7 +2714,7 @@ mod tests {
                 "k.hex"
             ]))
             .unwrap_err(),
-            CliError::MissingRequired(_)
+            CliRunError::Cli(CliError::MissingRequired(_))
         ));
     }
 
@@ -4332,7 +4464,7 @@ mod tests {
         // create takes no positional <did>.
         assert!(matches!(
             Args::parse(args_from_strings(&["create", SAMPLE_DID])).unwrap_err(),
-            CliError::Unknown(_)
+            CliRunError::Cli(CliError::Unknown(_))
         ));
     }
 
@@ -4346,11 +4478,11 @@ mod tests {
                 "https://node.example/api"
             ]))
             .unwrap_err(),
-            CliError::Unknown(_)
+            CliRunError::Cli(CliError::Unknown(_))
         ));
         assert!(matches!(
             Args::parse(args_from_strings(&["create", "--sidecar", "/tmp/s.json"])).unwrap_err(),
-            CliError::Unknown(_)
+            CliRunError::Cli(CliError::Unknown(_))
         ));
         assert!(matches!(
             Args::parse(args_from_strings(&[
@@ -4359,7 +4491,7 @@ mod tests {
                 "https://ipfs.example"
             ]))
             .unwrap_err(),
-            CliError::Unknown(ref arg) if arg == "--ipfs-gateway"
+            CliRunError::Cli(CliError::Unknown(ref arg)) if arg == "--ipfs-gateway"
         ));
         // Glued to its flag, the URL is one unrecognized argument; it is
         // refused without being echoed.
@@ -4368,11 +4500,11 @@ mod tests {
             "--esplora-url=https://u:p@h",
         ] {
             let err = Args::parse(args_from_strings(&["create", glued])).unwrap_err();
-            let CliError::MissingRequired(ref message) = err else {
-                panic!("`{glued}`: expected MissingRequired, got {err:?}");
-            };
-            assert!(!message.contains("u:p"), "`{glued}`: {message}");
-            assert!(!err.to_string().contains("u:p"), "`{glued}`: {err}");
+            assert!(
+                matches!(err, CliRunError::UrlArgument),
+                "`{glued}`: {err:?}"
+            );
+            assert_refusal_hides(&render_error(&err), &["u:p", "@h"]);
         }
     }
 
@@ -4639,15 +4771,20 @@ mod tests {
             flag: "signet".to_string(),
             did_network: "mainnet".to_string(),
         });
-        let min_conf = CliRunError::Cli(
-            Args::parse(args_from_strings(&[
-                "resolve",
-                "--min-conf",
-                "six",
-                SAMPLE_DID,
-            ]))
-            .expect_err("`six` is not a minConf"),
-        );
+        let min_conf = Args::parse(args_from_strings(&[
+            "resolve",
+            "--min-conf",
+            "six",
+            SAMPLE_DID,
+        ]))
+        .expect_err("`six` is not a minConf");
+        let gateway = Args::parse(args_from_strings(&[
+            "resolve",
+            SAMPLE_DID,
+            "--ipfs-gateway",
+            "ftp://h",
+        ]))
+        .expect_err("not an http gateway");
         let unreachable = CliRunError::Client(did_btcr2_client::Error::Transport(
             did_btcr2_client::TransportError::Io(std::io::Error::other("connection refused")),
         ));
@@ -4658,6 +4795,13 @@ mod tests {
             bogus,
             mismatch,
             min_conf,
+            gateway,
+            CliRunError::EsploraUrl(did_btcr2_client::EsploraUrlRefusal::Query),
+            CliRunError::NotUtf8 {
+                flag: "--esplora-url",
+            },
+            CliRunError::UrlArgument,
+            CliRunError::UnknownCommand,
             unreachable,
         ];
         for err in cases {
@@ -4745,7 +4889,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 16),
+            (include_str!("main.rs"), "CliRunError", 20),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -4790,6 +4934,10 @@ mod tests {
                 CliRunError::NoMatchingBeacon { .. } => "NoMatchingBeacon",
                 CliRunError::AmbiguousBeacon { .. } => "AmbiguousBeacon",
                 CliRunError::EsploraUrl(_) => "EsploraUrl",
+                CliRunError::IpfsGateway(_) => "IpfsGateway",
+                CliRunError::NotUtf8 { .. } => "NotUtf8",
+                CliRunError::UrlArgument => "UrlArgument",
+                CliRunError::UnknownCommand => "UnknownCommand",
             }
         }
 
@@ -4802,15 +4950,13 @@ mod tests {
         );
         let samples: Vec<(CliRunError, &str)> = vec![
             (
-                CliRunError::Cli(
-                    Args::parse(args_from_strings(&[
-                        "resolve",
-                        "--min-conf",
-                        "six",
-                        SAMPLE_DID,
-                    ]))
-                    .expect_err("`six` is not a minConf"),
-                ),
+                Args::parse(args_from_strings(&[
+                    "resolve",
+                    "--min-conf",
+                    "six",
+                    SAMPLE_DID,
+                ]))
+                .expect_err("`six` is not a minConf"),
                 "invalid command-line arguments",
             ),
             (
@@ -4892,11 +5038,30 @@ mod tests {
                 CliRunError::EsploraUrl(did_btcr2_client::EsploraUrlRefusal::UserInfo),
                 "--esplora-url <url> is refused",
             ),
+            (
+                CliRunError::IpfsGateway(did_btcr2_client::GatewayUrlError::Query),
+                "--ipfs-gateway <url> is refused",
+            ),
+            (
+                CliRunError::NotUtf8 {
+                    flag: "--ipfs-gateway",
+                },
+                "--ipfs-gateway takes a URL in UTF-8; the value given is not, and it is not echoed",
+            ),
+            (
+                CliRunError::UrlArgument,
+                "an unrecognized argument looks like a URL and is not echoed; pass a URL as the \
+                 value after its flag, as in --esplora-url <url> or --ipfs-gateway <url>",
+            ),
+            (
+                CliRunError::UnknownCommand,
+                "unknown command; expected create, resolve, update or deactivate",
+            ),
         ];
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 16, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 20, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();

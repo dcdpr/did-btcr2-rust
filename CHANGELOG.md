@@ -990,6 +990,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   decodes to more bytes than a compressed key Multikey holds.
 - `did-btcr2-cli`: `deactivate --patch` is refused as an unknown argument; it
   was accepted and ignored.
+- `did-btcr2-cli` and `did-btcr2-resolver-http`: a refused URL flag value, an
+  unrecognized argument that looks like a URL, a refused `<network>=<url>`
+  entry and an unknown CLI command no longer print as onlyargs'
+  ``Missing required argument `…` `` for an argument that was given. Each is a
+  typed error of its binary that names the flag, with the URL rule's reason as
+  its `Caused by:` line, e.g. `Error: --ipfs-gateway <url> is refused` /
+  `Caused by: the IPFS gateway URL carries a query string; pass the gateway's
+  base URL alone`. An `--esplora-url` value that is not UTF-8 is refused
+  without being quoted, as an `--ipfs-gateway` one already was.
 
 ### Security
 
