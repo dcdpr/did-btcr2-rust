@@ -1455,10 +1455,14 @@ const CURATED: &[ConformanceRow] = &[
              answering: `Error::ContentSource` or `Error::Transport`, with no specification code \
              (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, \
              `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, \
-             `transport_non_2xx_is_typed_error`). The HTTP binding answers `INTERNAL_ERROR` 500 \
+             `transport_non_2xx_is_typed_error`); its IPFS gateway source reports every answer other \
+             than 404 or 410 (`gateway_answers_map_by_status`), a connection failure and a timeout \
+             (`a_gateway_transport_failure_is_a_failed_source`, \
+             `a_gateway_with_no_listener_is_a_failed_source`) as a failed source. The HTTP binding answers `INTERNAL_ERROR` 500 \
              (`a_content_source_failure_answers_a_fixed_category`, \
              `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, \
-             `backend_failures_answer_a_fixed_category`)",
+             `backend_failures_answer_a_fixed_category`), and does for a gateway that fails \
+             (`a_gateway_failure_answers_internal_error_without_the_gateway_url`)",
         ),
     },
     // ---- operations/create.md ----------------------------------------------
