@@ -45,7 +45,9 @@ Exactly this, and nothing more:
 - **Outbound HTTPS** to the Esplora endpoint of every network the host serves — for this
   shakedown `https://mutinynet.com/api` (the built-in default for mutinynet); mainnet needs no
   flag: the built-in default is `https://blockstream.info/api` (`crates/did-btcr2-client/src/url.rs`),
-  overridable with `--esplora-url mainnet=<url>`. TLS roots are
+  overridable with `--esplora-url mainnet=<url>`. A refused `--esplora-url` entry fails startup
+  with a message naming the flag and the reason, never the entry or the URL, which may carry a
+  credential. TLS roots are
   compiled in (`webpki-roots`), so the host needs no CA bundle for that.
   > **The hosted mutinynet Esplora rate-limits.** `mutinynet.com/api` (nginx behind Cloudflare)
   > answers HTTP 429 after roughly eight uncached calls in about 1.5 s, with no `Retry-After`.
