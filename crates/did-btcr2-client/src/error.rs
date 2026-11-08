@@ -7,7 +7,8 @@
 //! bound) and [`ContentSourceError`] for the content-source seam;
 //! [`DirectoryStoreError`] refuses a directory that cannot serve as a content
 //! store; [`GatewayUrlError`] refuses an IPFS gateway URL without echoing it,
-//! and [`GatewayFetchError`] is an IPFS gateway answer that is neither the
+//! as [`EsploraUrlRefusal`] does an Esplora base URL, and
+//! [`GatewayFetchError`] is an IPFS gateway answer that is neither the
 //! content nor its absence. [`NoCasEndpoint`] is the cause attached to a
 //! resolution outcome when the client had nowhere to look for content.
 //! [`Error`] is the facade as a whole (transport, a content source that
@@ -180,6 +181,39 @@ pub enum GatewayUrlError {
     /// object's path is appended (for example because it holds a space). The
     /// parser's reason is not kept: it adds nothing an operator acts on.
     #[error("the IPFS gateway URL does not form a valid request URI")]
+    NotAUri,
+}
+
+/// An Esplora base URL that requests cannot be formed from, refused by
+/// [`esplora_base_url_without_echo`](crate::esplora_base_url_without_echo).
+/// The core's [`EsploraUrlError`](did_btcr2::resolver::EsploraUrlError)
+/// quotes the URL; no variant of this one names or echoes it, since it may
+/// carry a credential.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum EsploraUrlRefusal {
+    /// The URL is not absolute, has no host, or its scheme is neither http
+    /// nor https.
+    #[error("the Esplora URL must be an absolute http or https URL")]
+    NotHttp,
+
+    /// The URL carries user information, which would be copied into every
+    /// request URI.
+    #[error("the Esplora URL carries a userinfo component; pass the Esplora base URL alone")]
+    UserInfo,
+
+    /// The URL carries a query string, which would land in the middle of
+    /// every request path.
+    #[error("the Esplora URL carries a query string; pass the Esplora base URL alone")]
+    Query,
+
+    /// The URL carries a fragment, which would swallow every request path.
+    #[error("the Esplora URL carries a fragment; pass the Esplora base URL alone")]
+    Fragment,
+
+    /// The URL is empty or does not parse as a URI. The parser's reason is
+    /// not kept: it adds nothing an operator acts on.
+    #[error("the Esplora URL does not parse as a URI")]
     NotAUri,
 }
 
@@ -829,6 +863,7 @@ mod tests {
             ("TransportError", 5),
             ("DirectoryStoreError", 5),
             ("GatewayUrlError", 5),
+            ("EsploraUrlRefusal", 5),
             ("GatewayFetchError", 3),
         ] {
             let variants = error_variants(include_str!("error.rs"), name);
@@ -888,6 +923,15 @@ mod tests {
                 GatewayUrlError::Query,
                 GatewayUrlError::Fragment,
                 GatewayUrlError::NotAUri,
+            ]
+        };
+        let esplora_url = || {
+            [
+                EsploraUrlRefusal::NotHttp,
+                EsploraUrlRefusal::UserInfo,
+                EsploraUrlRefusal::Query,
+                EsploraUrlRefusal::Fragment,
+                EsploraUrlRefusal::NotAUri,
             ]
         };
         let gateway_fetch = || {
@@ -988,6 +1032,11 @@ mod tests {
             "one sample per GatewayUrlError variant"
         );
         assert_eq!(
+            esplora_url().len(),
+            error_variants(include_str!("error.rs"), "EsploraUrlRefusal").len(),
+            "one sample per EsploraUrlRefusal variant"
+        );
+        assert_eq!(
             gateway_fetch().len(),
             error_variants(include_str!("error.rs"), "GatewayFetchError").len(),
             "one sample per GatewayFetchError variant"
@@ -997,6 +1046,7 @@ mod tests {
             .map(ToString::to_string)
             .chain(directory_store().iter().map(ToString::to_string))
             .chain(gateway_url().iter().map(ToString::to_string))
+            .chain(esplora_url().iter().map(ToString::to_string))
             .chain(gateway_fetch().iter().map(ToString::to_string))
             .chain(errors.iter().map(ToString::to_string))
             .chain([
@@ -1138,6 +1188,39 @@ mod tests {
             transport.source().is_some_and(|s| s.is::<TransportError>()),
             "{transport:?}"
         );
+    }
+
+    /// Each Esplora URL refusal keeps its message, which names the fault and
+    /// never the URL, and has no cause.
+    #[test]
+    fn every_esplora_url_refusal_keeps_its_message() {
+        use std::error::Error as _;
+        let cases = [
+            (
+                EsploraUrlRefusal::NotHttp,
+                "the Esplora URL must be an absolute http or https URL",
+            ),
+            (
+                EsploraUrlRefusal::UserInfo,
+                "the Esplora URL carries a userinfo component; pass the Esplora base URL alone",
+            ),
+            (
+                EsploraUrlRefusal::Query,
+                "the Esplora URL carries a query string; pass the Esplora base URL alone",
+            ),
+            (
+                EsploraUrlRefusal::Fragment,
+                "the Esplora URL carries a fragment; pass the Esplora base URL alone",
+            ),
+            (
+                EsploraUrlRefusal::NotAUri,
+                "the Esplora URL does not parse as a URI",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+            assert!(error.source().is_none(), "{expected}");
+        }
     }
 
     /// Content over a source's bound is its own kind: it names the bound,

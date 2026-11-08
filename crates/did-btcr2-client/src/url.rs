@@ -7,8 +7,9 @@
 //! endpoint selection.
 
 use did_btcr2::identifier::Network;
+use did_btcr2::resolver::{EsploraUrlError, esplora_base_url};
 
-use crate::error::Error;
+use crate::error::{Error, EsploraUrlRefusal};
 
 /// Map a `--network` name to the core [`Network`]. The six names the CLI
 /// accepts (`testnet` is `TestnetV3`, `testnet4` is `TestnetV4`); anything
@@ -57,6 +58,24 @@ pub fn network_base_url(network: &str) -> Option<&'static str> {
     }
 }
 
+/// Check an Esplora base URL by the core's rule
+/// ([`esplora_base_url`]) and return it normalized, with a refusal that
+/// does not echo it. The core's refusals quote the URL; a binary that
+/// reports a refused `--esplora-url` value uses this instead, since the URL
+/// may carry a credential.
+pub fn esplora_base_url_without_echo(url: &str) -> Result<String, EsploraUrlRefusal> {
+    esplora_base_url(url).map_err(|error| match error {
+        EsploraUrlError::NotAUri { .. } => EsploraUrlRefusal::NotAUri,
+        EsploraUrlError::NotAbsolute { .. } | EsploraUrlError::Scheme { .. } => {
+            EsploraUrlRefusal::NotHttp
+        }
+        EsploraUrlError::Query { .. } => EsploraUrlRefusal::Query,
+        EsploraUrlError::Fragment { .. } => EsploraUrlRefusal::Fragment,
+        EsploraUrlError::UserInfo { .. } => EsploraUrlRefusal::UserInfo,
+        _ => EsploraUrlRefusal::NotAUri,
+    })
+}
+
 /// Resolve the Esplora base URL. `esplora_url` wins, checked and normalized by
 /// [`did_btcr2::resolver::esplora_base_url`] (trailing slashes trimmed; a URL
 /// that is not an absolute http or https URI, or carries a query string, a
@@ -73,7 +92,7 @@ pub fn resolve_base_url(
         // The core's rule, so the client never forms a request from a URL the
         // resolver would refuse. Consumers concatenate with a leading slash
         // (`{base}/blocks/tip/height`), and the rule drops trailing slashes.
-        return Ok(did_btcr2::resolver::esplora_base_url(&url)?);
+        return Ok(esplora_base_url(&url)?);
     }
     let net = network.unwrap_or("testnet");
     if net == "regtest" {
@@ -153,6 +172,53 @@ mod tests {
                 resolve_base_url(Some("regtest"), Some(url.to_string())).unwrap(),
                 base
             );
+        }
+    }
+
+    /// The flag rule refuses what the core's rule refuses, naming the fault
+    /// and no part of the URL, and returns the same normalized base for a URL
+    /// the core accepts.
+    #[test]
+    fn an_esplora_url_is_refused_without_echo() {
+        for (url, expected) in [
+            ("ftp://h.example/api", EsploraUrlRefusal::NotHttp),
+            ("ws://h.example/api", EsploraUrlRefusal::NotHttp),
+            ("/api", EsploraUrlRefusal::NotHttp),
+            ("", EsploraUrlRefusal::NotAUri),
+            ("http://h.example/api?k=v", EsploraUrlRefusal::Query),
+            ("http://h.example/api#frag", EsploraUrlRefusal::Fragment),
+            ("http://u:p@h.example/api", EsploraUrlRefusal::UserInfo),
+            ("http://u:p@h example/api", EsploraUrlRefusal::NotAUri),
+        ] {
+            let error = esplora_base_url_without_echo(url).expect_err("refused");
+            assert_eq!(
+                std::mem::discriminant(&error),
+                std::mem::discriminant(&expected),
+                "{url:?}: {error:?}"
+            );
+            assert!(
+                esplora_base_url(url).is_err(),
+                "{url:?}: the core's rule refuses it too"
+            );
+            let message = error.to_string();
+            for fragment in [
+                "u:p",
+                "h.example",
+                "h example",
+                "k=v",
+                "#frag",
+                "ftp:",
+                "ws:",
+            ] {
+                assert!(!message.contains(fragment), "{url:?}: {message}");
+            }
+        }
+        for (url, base) in [
+            ("http://h.example/api", "http://h.example/api"),
+            ("https://h.example/api//", "https://h.example/api"),
+        ] {
+            assert_eq!(esplora_base_url_without_echo(url).expect("valid"), base);
+            assert_eq!(esplora_base_url(url).expect("valid"), base);
         }
     }
 
