@@ -25,6 +25,34 @@ pub trait BtcTransport {
         &self,
         req: http::Request<Vec<u8>>,
     ) -> Result<http::Response<Vec<u8>>, TransportError>;
+
+    /// As [`BtcTransport::execute`], reading the body of a 2xx response only
+    /// and holding at most `max_body` bytes of it. A longer 2xx body is
+    /// [`TransportError::BodyTooLarge`]. A response that is not 2xx comes back
+    /// with an empty body, unread: its status is all a caller of this method
+    /// acts on, so an oversized error page can never become a size failure.
+    ///
+    /// The default reads the whole body through `execute` and then checks it,
+    /// which bounds what is kept but not what is read; [`UreqTransport`]
+    /// overrides it to stop reading at `max_body + 1` decoded bytes. A
+    /// wrapping transport (a pacing or recording one in a developer tool) must
+    /// override it too and forward to its inner transport's
+    /// `execute_bounded`; one that only delegates `execute` inherits this
+    /// default and reads the whole body.
+    fn execute_bounded(
+        &self,
+        req: http::Request<Vec<u8>>,
+        max_body: usize,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
+        let response = self.execute(req)?;
+        if !response.status().is_success() {
+            return Ok(response.map(|_| Vec::new()));
+        }
+        if response.body().len() > max_body {
+            return Err(TransportError::BodyTooLarge { limit: max_body });
+        }
+        Ok(response)
+    }
 }
 
 /// Build a configured HTTP agent.
