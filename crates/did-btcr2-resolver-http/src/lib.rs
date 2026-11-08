@@ -48,8 +48,8 @@ pub use options::{BodyOptions, OptionsError, parse_body_options, parse_options};
 pub use path::{DecodeError, HEALTH_PATH, Route, percent_decode, route};
 pub use problem::{RESOLUTION_RESULT, error_body, map_client_error, problem_response, status_for};
 pub use resolve::{
-    CACHE_CAPACITY, CACHE_TTL, CacheOutcome, CachingResolver, ClientResolver, Clock, Resolve,
-    SystemClock,
+    CACHE_CAPACITY, CACHE_TTL, CacheOutcome, CachingResolver, ClientResolver, Clock,
+    GatewayConfigError, Resolve, SystemClock,
 };
 
 /// The most request-body bytes the shell reads: 1 MiB, fixed. A signed update

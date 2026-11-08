@@ -1,7 +1,9 @@
 //! `did-btcr2-resolver-http` — serve the W3C DID Resolution GET and POST bindings for
 //! `did:btcr2` over plain HTTP. One process serves every network: the Esplora
 //! endpoint is derived from each DID's own network, with `--esplora-url`
-//! overrides for networks that have no hosted default (regtest, custom). Successful results are cached in memory for 60 s per DID and
+//! overrides for networks that have no hosted default (regtest, custom), and
+//! each network's CAS endpoint is the IPFS gateway `--ipfs-gateway` names for
+//! it (none by default). Successful results are cached in memory for 60 s per DID and
 //! option set, and every request is logged as one JSON object on stderr; TLS
 //! belongs to a fronting proxy. `/health` (GET or HEAD) is a liveness route
 //! for the supervisor, the proxy and uptime pollers: it answers without
@@ -12,7 +14,8 @@
 #![forbid(unsafe_code)]
 
 use did_btcr2_resolver_http::{
-    CACHE_CAPACITY, CACHE_TTL, CachingResolver, ClientResolver, abort_on_unhandled_panic, serve,
+    CACHE_CAPACITY, CACHE_TTL, CachingResolver, ClientResolver, GatewayConfigError,
+    abort_on_unhandled_panic, serve,
 };
 use error_iter::ErrorIter as _;
 use onlyargs::{CliError, OnlyArgs, traits::*};
@@ -23,8 +26,9 @@ use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-/// The keys `--esplora-url` accepts: the `did_btcr2_client::network_name`
-/// outputs, which is also how the resolver looks an override up.
+/// The keys `--esplora-url` and `--ipfs-gateway` accept: the
+/// `did_btcr2_client::network_name` outputs, which is also how the resolver
+/// looks an override or a gateway up.
 const NETWORK_NAMES: [&str; 7] = [
     "mainnet",
     "signet",
@@ -47,14 +51,19 @@ const HELP_TEXT: &str = concat!(
     "  did-btcr2-resolver-http [flags]\n",
     "\n",
     "Flags:\n",
-    "  --bind <addr>                  Listen address (default 127.0.0.1:8080)\n",
+    "  --bind <addr>                  Listen address (default 127.0.0.1:8080, also a local Kubo gateway's port)\n",
     "  --esplora-url <network>=<url>  Esplora base URL for a network; repeatable.\n",
     "                                 Networks: mainnet, signet, regtest, testnet, testnet4, mutinynet, custom.\n",
     "                                 mainnet, signet, testnet, testnet4 and mutinynet have hosted defaults;\n",
     "                                 regtest and custom need an override or answer 501. Every custom\n",
     "                                 network shares the one `custom` override.\n",
+    "  --ipfs-gateway <network>=<url> IPFS gateway for a network's CAS content; repeatable, same networks.\n",
+    "                                 A base URL serving /ipfs/<cid>?format=raw, with no credential, query or\n",
+    "                                 fragment. A network with no entry has no CAS endpoint: a DID whose genesis\n",
+    "                                 document or updates are only in CAS answers 404 NOT_FOUND or 400\n",
+    "                                 MISSING_UPDATE_DATA. Name an IPFS gateway, which other resolvers can read.\n",
     "  --threads <n>                  Request-handler threads (default 4; must be > 0)\n",
-    "  --request-budget <n>           Upstream Esplora requests one resolution may make (default 1000;\n",
+    "  --request-budget <n>           Upstream requests (Esplora and IPFS gateway) one resolution may make (default 1000;\n",
     "                                 must be > 0); past it the answer is 503 RESOURCE_LIMIT_EXCEEDED\n",
     "  -h, --help                     Show this help\n",
     "  -V, --version                  Show the version\n",
@@ -80,6 +89,8 @@ struct Args {
     request_budget: NonZeroUsize,
     /// `--esplora-url <network>=<url>` entries, keyed by network name.
     esplora_urls: HashMap<String, String>,
+    /// `--ipfs-gateway <network>=<url>` entries, keyed by network name.
+    ipfs_gateways: HashMap<String, String>,
 }
 
 impl OnlyArgs for Args {
@@ -103,6 +114,7 @@ impl OnlyArgs for Args {
         let mut threads: Option<NonZeroUsize> = None;
         let mut request_budget: Option<NonZeroUsize> = None;
         let mut raw_urls: Vec<String> = Vec::new();
+        let mut raw_gateways: Vec<String> = Vec::new();
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some(p @ "--bind") => bind = Some(args.next().parse_str(p)?),
@@ -117,54 +129,128 @@ impl OnlyArgs for Args {
                     request_budget = Some(args.next().parse_int::<NonZeroUsize, _>(p)?);
                 }
                 Some(p @ "--esplora-url") => raw_urls.push(args.next().parse_str(p)?),
+                Some(p @ "--ipfs-gateway") => raw_gateways.push(screened_value(p, args.next())?),
                 Some("--help") | Some("-h") => Self::help(),
                 Some("--version") | Some("-V") => Self::version(),
-                _ => return Err(CliError::Unknown(arg)),
+                _ => return Err(unknown_argument(arg)),
             }
         }
         Ok(Self {
             bind: bind.unwrap_or_else(|| "127.0.0.1:8080".to_string()),
             threads: threads.unwrap_or(NonZeroUsize::new(4).expect("4 is non-zero")),
             request_budget: request_budget.unwrap_or(did_btcr2_client::DEFAULT_REQUEST_BUDGET),
-            esplora_urls: parse_overrides(raw_urls)?,
+            esplora_urls: parse_network_urls(&ESPLORA_URL, raw_urls)?,
+            ipfs_gateways: parse_network_urls(&IPFS_GATEWAY, raw_gateways)?,
         })
     }
 }
 
-/// `<network>=<url>` entries -> a map keyed by network name. A malformed,
-/// unknown-network, duplicated or URL-less entry, or a URL the core's
-/// `esplora_base_url` refuses (not an absolute http or https URI, or carrying
-/// a query string, a fragment or user information), is a typed error naming
-/// the flag, so a typo cannot silently resolve against the wrong backend. The
-/// stored URL is the normalized one.
-fn parse_overrides(entries: Vec<String>) -> Result<HashMap<String, String>, CliError> {
-    let mut overrides = HashMap::new();
+/// The value after `flag`, as UTF-8 text. A missing value is
+/// `CliError::MissingValue`; a value that is not UTF-8 is refused unread and
+/// never echoed, since it may carry a credential.
+fn screened_value(flag: &str, value: Option<OsString>) -> Result<String, CliError> {
+    value
+        .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
+        .into_string()
+        .map_err(|_| {
+            CliError::MissingRequired(format!(
+                "{flag} <network>=<url> in UTF-8; the value given is not, and it is not echoed"
+            ))
+        })
+}
+
+/// An unrecognized argument, refused. One that looks like a URL
+/// (`--ipfs-gateway=<entry>`, `--esplora-url=<entry>` or a stray URL) is
+/// refused without echo, since it may carry a credential; any other is named.
+fn unknown_argument(arg: OsString) -> CliError {
+    let text = arg.to_string_lossy();
+    if text.contains("://")
+        || text.starts_with("--ipfs-gateway=")
+        || text.starts_with("--esplora-url=")
+    {
+        return CliError::MissingRequired(String::from(
+            "an unrecognized argument looks like a URL; it is not echoed. Pass a URL as the value \
+             after its flag, as in --esplora-url <network>=<url> or --ipfs-gateway <network>=<url>",
+        ));
+    }
+    CliError::Unknown(arg)
+}
+
+/// How one `<network>=<url>` flag checks its URL and whether a refusal may
+/// quote the entry.
+struct NetworkUrlFlag {
+    /// The flag, as typed.
+    name: &'static str,
+    /// Whether a refusal may quote the entry and the URL. Never for a URL that
+    /// may carry a credential.
+    echo: bool,
+    /// The URL rule: the normalized URL, or the reason it is refused (which
+    /// must not quote the URL when `echo` is false).
+    check: fn(&str) -> Result<String, String>,
+}
+
+/// `--esplora-url`: the core's Esplora URL rule, whose reasons quote the URL.
+const ESPLORA_URL: NetworkUrlFlag = NetworkUrlFlag {
+    name: "--esplora-url",
+    echo: true,
+    check: |url| did_btcr2::resolver::esplora_base_url(url).map_err(|e| e.to_string()),
+};
+
+/// `--ipfs-gateway`: the client's gateway rule, whose reasons never quote the
+/// URL, which may carry a credential.
+const IPFS_GATEWAY: NetworkUrlFlag = NetworkUrlFlag {
+    name: "--ipfs-gateway",
+    echo: false,
+    check: |url| did_btcr2_client::ipfs_gateway_base_url(url).map_err(|e| e.to_string()),
+};
+
+/// `<network>=<url>` entries of `flag` -> a map keyed by network name. A
+/// malformed, unknown-network, duplicated or URL-less entry, or a URL the
+/// flag's rule refuses (for `--esplora-url` the core's `esplora_base_url`, for
+/// `--ipfs-gateway` the client's `ipfs_gateway_base_url`: not an absolute http
+/// or https URI, or carrying a query string, a fragment or user information),
+/// is a typed error naming the flag, so a typo cannot silently resolve against
+/// the wrong backend. A flag whose URLs may carry a credential never has a
+/// refusal quote the entry. The stored URL is the normalized one.
+fn parse_network_urls(
+    flag: &NetworkUrlFlag,
+    entries: Vec<String>,
+) -> Result<HashMap<String, String>, CliError> {
+    let name = flag.name;
+    let mut urls = HashMap::new();
     for entry in entries {
         let Some((network, url)) = entry.split_once('=') else {
-            return Err(CliError::MissingRequired(format!(
-                "--esplora-url expects <network>=<url>, got `{entry}`"
-            )));
+            return Err(CliError::MissingRequired(if flag.echo {
+                format!("{name} expects <network>=<url>, got `{entry}`")
+            } else {
+                format!("{name} expects <network>=<url>; the value given is not echoed")
+            }));
         };
         if !NETWORK_NAMES.contains(&network) {
-            return Err(CliError::MissingRequired(format!(
-                "--esplora-url: unknown network `{network}`; expected one of {}",
-                NETWORK_NAMES.join(", ")
-            )));
+            let expected = NETWORK_NAMES.join(", ");
+            return Err(CliError::MissingRequired(if flag.echo {
+                format!("{name}: unknown network `{network}`; expected one of {expected}")
+            } else {
+                format!(
+                    "{name}: unknown network; expected one of {expected}; the value given is not \
+                     echoed"
+                )
+            }));
         }
         if url.is_empty() {
             return Err(CliError::MissingRequired(format!(
-                "--esplora-url: empty URL for `{network}`"
+                "{name}: empty URL for `{network}`"
             )));
         }
-        let url = did_btcr2::resolver::esplora_base_url(url)
-            .map_err(|e| CliError::MissingRequired(format!("--esplora-url: {e}")))?;
-        if overrides.insert(network.to_string(), url).is_some() {
+        let url = (flag.check)(url)
+            .map_err(|reason| CliError::MissingRequired(format!("{name}: {reason}")))?;
+        if urls.insert(network.to_string(), url).is_some() {
             return Err(CliError::MissingRequired(format!(
-                "--esplora-url: network `{network}` given more than once"
+                "{name}: network `{network}` given more than once"
             )));
         }
     }
-    Ok(overrides)
+    Ok(urls)
 }
 
 /// Top-level error: argument parsing, the bind failure and the workers
@@ -174,6 +260,12 @@ enum RunError {
     /// Argument parsing error.
     #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
+
+    /// A configured IPFS gateway URL was refused when the resolver was built.
+    /// The flag parse refuses the same URLs first, so the binary does not
+    /// reach this; it is reported, not unwrapped.
+    #[error("the IPFS gateways could not be configured")]
+    Gateways(#[from] GatewayConfigError),
 
     /// The listener could not be bound. `tiny_http` reports the cause as a
     /// boxed `dyn Error`, which `onlyerror` cannot chain as a source, so the
@@ -196,6 +288,9 @@ enum RunError {
 fn run() -> Result<(), RunError> {
     abort_on_unhandled_panic();
     let args: Args = onlyargs::parse()?;
+    let resolver = ClientResolver::new(args.esplora_urls)
+        .with_gateways(args.ipfs_gateways)?
+        .with_request_budget(args.request_budget);
     let server = tiny_http::Server::http(&args.bind).map_err(|e| RunError::Bind {
         addr: args.bind.clone(),
         reason: e.to_string(),
@@ -204,11 +299,7 @@ fn run() -> Result<(), RunError> {
     let workers = serve(
         Arc::new(server),
         args.threads,
-        CachingResolver::new(
-            ClientResolver::new(args.esplora_urls).with_request_budget(args.request_budget),
-            CACHE_TTL,
-            CACHE_CAPACITY,
-        ),
+        CachingResolver::new(resolver, CACHE_TTL, CACHE_CAPACITY),
     );
     Err(wait_for_workers(workers))
 }
@@ -286,7 +377,7 @@ mod tests {
     /// source checks every variant, sampled or not.
     #[test]
     fn every_error_variant_has_an_explicit_message() {
-        let enums = [(include_str!("main.rs"), "RunError", 3)];
+        let enums = [(include_str!("main.rs"), "RunError", 4)];
         for (src, name, count) in enums {
             let variants = error_variants(src, name);
             let missing: Vec<&str> = variants
@@ -312,6 +403,7 @@ mod tests {
         fn variant_name(e: &RunError) -> &'static str {
             match e {
                 RunError::Cli(_) => "Cli",
+                RunError::Gateways(_) => "Gateways",
                 RunError::Bind { .. } => "Bind",
                 RunError::WorkersStopped => "WorkersStopped",
             }
@@ -321,6 +413,13 @@ mod tests {
             (
                 RunError::Cli(CliError::MissingRequired("--bind".to_string())),
                 "invalid command-line arguments",
+            ),
+            (
+                RunError::Gateways(GatewayConfigError::InvalidUrl {
+                    network: "regtest".to_string(),
+                    source: did_btcr2_client::GatewayUrlError::Query,
+                }),
+                "the IPFS gateways could not be configured",
             ),
             (
                 RunError::Bind {
@@ -336,7 +435,7 @@ mod tests {
         ];
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 3, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 4, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
@@ -388,6 +487,7 @@ mod tests {
             did_btcr2_client::DEFAULT_REQUEST_BUDGET
         );
         assert!(parsed.esplora_urls.is_empty());
+        assert!(parsed.ipfs_gateways.is_empty());
     }
 
     #[test]
@@ -532,10 +632,157 @@ mod tests {
         assert!(matches!(error, CliError::Unknown(_)), "{error:?}");
     }
 
+    /// The message of a `--ipfs-gateway` refusal: it names the flag and quotes
+    /// none of `absent`.
+    fn gateway_refusal(args: &[&str], absent: &[&str]) -> String {
+        let error = Args::parse(args_from_strings(args)).expect_err("the entry is refused");
+        let CliError::MissingRequired(message) = error else {
+            panic!("{args:?}: expected MissingRequired, got {error:?}");
+        };
+        assert!(message.starts_with("--ipfs-gateway"), "{message}");
+        for text in absent {
+            assert!(!message.contains(text), "{args:?} echoed {text}: {message}");
+        }
+        message
+    }
+
+    #[test]
+    fn ipfs_gateway_parses_per_network() {
+        let parsed = Args::parse(args_from_strings(&[
+            "--ipfs-gateway",
+            "regtest=http://127.0.0.1:8081/",
+            "--ipfs-gateway",
+            "signet=https://ipfs.example",
+        ]))
+        .expect("both entries are valid");
+        let expected: HashMap<String, String> = [
+            ("regtest".to_string(), "http://127.0.0.1:8081".to_string()),
+            ("signet".to_string(), "https://ipfs.example".to_string()),
+        ]
+        .into();
+        assert_eq!(parsed.ipfs_gateways, expected);
+        assert!(parsed.esplora_urls.is_empty());
+    }
+
+    #[test]
+    fn ipfs_gateway_without_equals_is_rejected_without_echo() {
+        let message = gateway_refusal(
+            &["--ipfs-gateway", "https://u:p@h"],
+            &["u:p", "https://", "@h"],
+        );
+        assert!(message.contains("<network>=<url>"), "{message}");
+    }
+
+    #[test]
+    fn ipfs_gateway_unknown_network_is_rejected_without_echo() {
+        for entry in ["user:pass@h/x?a=b", "bogus=https://h"] {
+            let message = gateway_refusal(
+                &["--ipfs-gateway", entry],
+                &["user:pass", "a=b", "bogus", "https://h"],
+            );
+            assert!(message.contains("unknown network"), "{message}");
+            assert!(message.contains("mainnet"), "{message}");
+        }
+    }
+
+    #[test]
+    fn ipfs_gateway_duplicate_network_is_rejected() {
+        let message = gateway_refusal(
+            &[
+                "--ipfs-gateway",
+                "regtest=https://a",
+                "--ipfs-gateway",
+                "regtest=https://b",
+            ],
+            &["https://a", "https://b"],
+        );
+        assert!(message.contains("regtest"), "{message}");
+        assert!(message.contains("more than once"), "{message}");
+    }
+
+    #[test]
+    fn ipfs_gateway_empty_url_is_rejected() {
+        let message = gateway_refusal(&["--ipfs-gateway", "regtest="], &[]);
+        assert!(message.contains("empty"), "{message}");
+    }
+
+    /// A URL the client's gateway rule refuses is refused at the flag with the
+    /// rule's reason, which never quotes the URL; so is a value that is not
+    /// UTF-8, and a flag with no value at all.
+    #[test]
+    fn an_unusable_ipfs_gateway_url_is_rejected_without_echo() {
+        for (entry, reason) in [
+            ("regtest=https://u:p@h", "userinfo"),
+            ("regtest=https://h/?k=v", "query"),
+            ("regtest=https://h/#f", "fragment"),
+            ("regtest=ftp://h", "http or https"),
+        ] {
+            let message = gateway_refusal(
+                &["--ipfs-gateway", entry],
+                &["u:p", "k=v", "#f", "ftp://", "://h"],
+            );
+            assert!(message.contains(reason), "{entry}: {message}");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let args = vec![
+                OsString::from("--ipfs-gateway"),
+                OsString::from_vec(b"regtest=https://u:p@h/\xff".to_vec()),
+            ];
+            let error = Args::parse(args).expect_err("a value that is not UTF-8 is refused");
+            let CliError::MissingRequired(message) = error else {
+                panic!("expected MissingRequired, got {error:?}");
+            };
+            assert!(message.starts_with("--ipfs-gateway"), "{message}");
+            assert!(message.contains("UTF-8"), "{message}");
+            assert!(!message.contains("u:p"), "{message}");
+        }
+
+        let error = Args::parse(args_from_strings(&["--ipfs-gateway"]))
+            .expect_err("the flag needs a value");
+        assert!(
+            matches!(error, CliError::MissingValue(ref flag) if flag == "--ipfs-gateway"),
+            "{error:?}"
+        );
+    }
+
+    /// An unrecognized argument that looks like a URL may carry a credential:
+    /// it is refused without echo. Any other unrecognized argument is named.
+    #[test]
+    fn an_unrecognized_url_argument_is_rejected_without_echo() {
+        for arg in [
+            "--ipfs-gateway=regtest=https://u:p@h",
+            "--esplora-url=regtest=https://u:p@h",
+            "https://u:p@h",
+        ] {
+            let error = Args::parse(args_from_strings(&[arg]))
+                .expect_err("an unrecognized argument is refused");
+            let CliError::MissingRequired(message) = error else {
+                panic!("{arg}: expected MissingRequired, got {error:?}");
+            };
+            assert!(message.contains("looks like a URL"), "{message}");
+            assert!(!message.contains("u:p"), "{arg}: {message}");
+            assert!(!message.contains("@h"), "{arg}: {message}");
+        }
+        let error =
+            Args::parse(args_from_strings(&["--bogus"])).expect_err("an unknown flag is an error");
+        assert!(
+            matches!(error, CliError::Unknown(ref arg) if arg == "--bogus"),
+            "{error:?}"
+        );
+    }
+
     #[test]
     fn help_text_documents_the_networks_and_the_custom_sharing() {
         assert!(HELP_TEXT.contains("--bind"));
         assert!(HELP_TEXT.contains("--esplora-url <network>=<url>"));
+        assert!(HELP_TEXT.contains("--ipfs-gateway <network>=<url>"));
+        assert!(HELP_TEXT.contains("Upstream requests (Esplora and IPFS gateway)"));
+        assert!(HELP_TEXT.contains("8080"));
+        assert!(HELP_TEXT.contains("also a local Kubo gateway's port"));
+        assert!(HELP_TEXT.contains("A network with no entry has no CAS endpoint"));
         assert!(HELP_TEXT.contains("--threads"));
         assert!(HELP_TEXT.contains("--request-budget"));
         assert!(HELP_TEXT.contains("503 RESOURCE_LIMIT_EXCEEDED"));
