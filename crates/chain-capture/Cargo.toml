@@ -35,3 +35,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # tool itself never applies a patch — the core crate does that inside the
 # resolver — so this is a test-only dependency.
 json-patch = "4"
+# The loopback server of the bounded-read tests (already locked through the HTTP
+# binding).
+tiny_http = "0.12"
+# A gzip body that decodes past the read bound (already locked through ureq).
+flate2 = "1"
