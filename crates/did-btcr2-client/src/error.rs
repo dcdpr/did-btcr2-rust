@@ -2,16 +2,21 @@
 //!
 //! Two layers, mirroring the CLI's `CliRunError` shape. The seams have their
 //! own errors: [`TransportError`] for the HTTP seam (a genuine network
-//! failure, an I/O read error, a typed non-2xx status, or a well-formed
-//! response whose body has the wrong shape) and [`ContentSourceError`] for the
-//! content-source seam; [`DirectoryStoreError`] refuses a directory that
-//! cannot serve as a content store. [`Error`] is the facade as a whole (transport, a
-//! content source that failed, JSON parsing, the sans-I/O core's document and
-//! resolution errors, and the endpoint-selection rejections: an unknown
-//! network name, a network with no hosted endpoint, an Esplora base URL
-//! request URIs cannot be formed from, or a `--network` that contradicts the
-//! DID).
+//! failure, an I/O read error, a typed non-2xx status, a well-formed
+//! response whose body has the wrong shape, or a body over the caller's
+//! bound) and [`ContentSourceError`] for the content-source seam;
+//! [`DirectoryStoreError`] refuses a directory that cannot serve as a content
+//! store; [`GatewayUrlError`] refuses an IPFS gateway URL without echoing it,
+//! and [`GatewayFetchError`] is an IPFS gateway answer that is neither the
+//! content nor its absence. [`NoCasEndpoint`] is the cause attached to a
+//! resolution outcome when the client had nowhere to look for content.
+//! [`Error`] is the facade as a whole (transport, a content source that
+//! failed, JSON parsing, the sans-I/O core's document and resolution errors,
+//! and the endpoint-selection rejections: an unknown network name, a network
+//! with no hosted endpoint, an Esplora base URL or an IPFS gateway URL request
+//! URIs cannot be formed from, or a `--network` that contradicts the DID).
 
+use did_btcr2::cid::Cid;
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use onlyerror::Error;
 
@@ -22,6 +27,8 @@ use onlyerror::Error;
 /// response arrives as a `Response` the facade inspects and maps to
 /// [`TransportError::Status`]. A [`TransportError::Http`] is reserved for a
 /// genuine ureq failure (DNS, connect, timeout, TLS).
+/// [`TransportError::BodyTooLarge`] is raised only by a bounded execute,
+/// which holds at most a caller-set number of body bytes.
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// A genuine ureq transport failure (DNS, connect, timeout, TLS).
@@ -51,47 +58,203 @@ pub enum TransportError {
         /// The response body, as a lossy UTF-8 string.
         body: String,
     },
+
+    /// A 2xx response whose body is longer than the bound the caller set; at
+    /// most bound + 1 bytes were read.
+    #[error("the response body is larger than {limit} bytes")]
+    BodyTooLarge {
+        /// The bound, in bytes.
+        limit: usize,
+    },
 }
 
-/// A content source that failed: it could not say whether it holds the
-/// content it was asked for (unreachable, timed out, or an answer that is
-/// neither the content nor its absence). Content the source does not hold is
-/// not an error; [`ContentSource::fetch`](crate::ContentSource::fetch)
-/// answers it `Ok(None)`.
+/// A content source error, of one of two kinds.
+///
+/// - A failed source: it could not say whether it holds the content it was
+///   asked for (unreachable, timed out, or an answer that is neither the
+///   content nor its absence). The client reports it as
+///   [`Error::ContentSource`].
+/// - Content over the source's bound ([`ContentSourceError::too_large`]): the
+///   source holds the content, but it is longer than the most the source
+///   reads. The store answered, so the client reports a
+///   `RESOURCE_LIMIT_EXCEEDED` resolution failure rather than a failed source.
+///
+/// Content the source does not hold is not an error;
+/// [`ContentSource::fetch`](crate::ContentSource::fetch) answers it
+/// `Ok(None)`.
 ///
 /// Opaque, because sources are heterogeneous (an IPFS gateway, a local store,
-/// a test fake), so the cause can be any error. It displays the cause's own
-/// message and reports the cause's source as its own, so a chain printer
-/// shows the cause once, below [`Error::ContentSource`]'s message;
-/// [`ContentSourceError::get_ref`] reaches the cause itself, for a caller that
-/// downcasts it.
+/// a test fake), so the cause of a failed source can be any error. A failed
+/// source displays the cause's own message and reports the cause's source as
+/// its own, so a chain printer shows the cause once, below
+/// [`Error::ContentSource`]'s message; [`ContentSourceError::get_ref`] reaches
+/// the cause itself, for a caller that downcasts it.
 #[derive(Debug)]
-pub struct ContentSourceError(Box<dyn std::error::Error + Send + Sync + 'static>);
+pub struct ContentSourceError(Repr);
+
+/// The two kinds of [`ContentSourceError`].
+#[derive(Debug)]
+enum Repr {
+    /// A failed source, with its cause.
+    Failed(Box<dyn std::error::Error + Send + Sync + 'static>),
+    /// Content longer than the source's bound.
+    TooLarge { limit: usize },
+}
 
 impl ContentSourceError {
     /// A content source failure caused by `cause`. A `&str` or a `String`
     /// gives a cause with that message and no source of its own.
     pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>) -> Self {
-        Self(cause.into())
+        Self(Repr::Failed(cause.into()))
     }
 
-    /// The cause this failure was built from.
-    pub fn get_ref(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
-        &*self.0
+    /// The source holds the content but it is longer than `limit` bytes, the
+    /// most the source reads. The client fails the resolve as
+    /// `RESOURCE_LIMIT_EXCEEDED`, not as a failed source.
+    pub fn too_large(limit: usize) -> Self {
+        Self(Repr::TooLarge { limit })
+    }
+
+    /// The bound, in bytes, for content over the source's bound
+    /// ([`ContentSourceError::too_large`]); `None` for a failed source.
+    pub fn too_large_limit(&self) -> Option<usize> {
+        match &self.0 {
+            Repr::TooLarge { limit } => Some(*limit),
+            Repr::Failed(_) => None,
+        }
+    }
+
+    /// The cause a failed source was built from; `None` for content over the
+    /// source's bound, which has no cause.
+    pub fn get_ref(&self) -> Option<&(dyn std::error::Error + Send + Sync + 'static)> {
+        match &self.0 {
+            Repr::Failed(cause) => Some(&**cause),
+            Repr::TooLarge { .. } => None,
+        }
     }
 }
 
 impl std::fmt::Display for ContentSourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
+        match &self.0 {
+            Repr::Failed(cause) => std::fmt::Display::fmt(cause, f),
+            Repr::TooLarge { limit } => write!(f, "the content is larger than {limit} bytes"),
+        }
     }
 }
 
 impl std::error::Error for ContentSourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source()
+        match &self.0 {
+            Repr::Failed(cause) => cause.source(),
+            Repr::TooLarge { .. } => None,
+        }
     }
 }
+
+/// An IPFS gateway URL that requests cannot be formed from. No variant names
+/// or echoes the URL, which may carry a credential.
+#[derive(Debug, Error)]
+pub enum GatewayUrlError {
+    /// The URL is empty, not absolute, has no host, or its scheme is neither
+    /// http nor https.
+    #[error("the IPFS gateway URL must be an absolute http or https URL")]
+    NotHttp,
+
+    /// The URL carries user information, which would be copied into every
+    /// request URI.
+    #[error("the IPFS gateway URL carries a userinfo component; pass the gateway's base URL alone")]
+    UserInfo,
+
+    /// The URL carries a query string, which would land in the middle of
+    /// every object path.
+    #[error("the IPFS gateway URL carries a query string; pass the gateway's base URL alone")]
+    Query,
+
+    /// The URL carries a fragment: an object's path and query would land in
+    /// it, and every request would go to the gateway's root.
+    #[error("the IPFS gateway URL carries a fragment; pass the gateway's base URL alone")]
+    Fragment,
+
+    /// The URL does not parse, or does not form a valid request URI once an
+    /// object's path is appended (for example because it holds a space). The
+    /// parser's reason is not kept: it adds nothing an operator acts on.
+    #[error("the IPFS gateway URL does not form a valid request URI")]
+    NotAUri,
+}
+
+/// An IPFS gateway answer that is neither the content nor its absence, or
+/// content over the bound.
+#[derive(Debug, Error)]
+pub enum GatewayFetchError {
+    /// The gateway answered a status that is neither success nor "not held"
+    /// (404, 410).
+    #[error("{cid}: the IPFS gateway answered HTTP {status}")]
+    Status {
+        /// The requested object's CID.
+        cid: Cid,
+        /// The HTTP status code.
+        status: u16,
+    },
+
+    /// The request did not complete: no connection, a timeout, or a read
+    /// that failed.
+    #[error("{cid}: the IPFS gateway request did not complete")]
+    Transport {
+        /// The requested object's CID.
+        cid: Cid,
+        /// The transport's reason.
+        #[source]
+        source: TransportError,
+    },
+
+    /// The gateway answered success with a body longer than the bound; the
+    /// rest of the body was not read.
+    #[error("{cid}: the IPFS gateway answered more than {limit} bytes")]
+    TooLarge {
+        /// The requested object's CID.
+        cid: Cid,
+        /// The bound, in bytes.
+        limit: usize,
+    },
+}
+
+/// The cause a client with no content source attaches to a `NOT_FOUND` or
+/// `MISSING_UPDATE_DATA` raised after it skipped a content round: the content
+/// may exist, but this client has nowhere to look. The code is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoCasEndpoint {
+    network: &'static str,
+}
+
+impl NoCasEndpoint {
+    /// The cause for a DID anchored to `network`, named as the `--network`
+    /// flag names it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no resolve attaches the cause yet")
+    )]
+    pub(crate) fn new(network: &'static str) -> Self {
+        Self { network }
+    }
+
+    /// The network of the DID being resolved.
+    pub fn network(&self) -> &'static str {
+        self.network
+    }
+}
+
+impl std::fmt::Display for NoCasEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no CAS endpoint (IPFS gateway) is configured for network `{}`",
+            self.network
+        )
+    }
+}
+
+impl std::error::Error for NoCasEndpoint {}
 
 /// A directory of CID-named content that cannot serve as a content store:
 /// unreadable, or holding an entry that is not a file named by the CID of its
@@ -201,6 +364,12 @@ pub enum Error {
     /// resolution outcome, so it carries no specification code.
     #[error("invalid Esplora base URL")]
     InvalidEsploraUrl(#[from] did_btcr2::resolver::EsploraUrlError),
+
+    /// An IPFS gateway URL that requests cannot be formed from (see
+    /// [`GatewayUrlError`]). An operator configuration fault, not a resolution
+    /// outcome; no specification code.
+    #[error("invalid IPFS gateway URL")]
+    InvalidGatewayUrl(#[from] GatewayUrlError),
 
     /// `--network` named a chain other than the one the DID is anchored to.
     /// The DID's network is authoritative; the flag may only confirm it.
@@ -580,7 +749,11 @@ mod tests {
         let Error::ContentSource(source) = &err else {
             panic!("a content source failure is Error::ContentSource: {err:?}")
         };
-        assert!(source.get_ref().is::<GatewayDown>(), "{source:?}");
+        assert!(
+            source.get_ref().is_some_and(|c| c.is::<GatewayDown>()),
+            "{source:?}"
+        );
+        assert_eq!(source.too_large_limit(), None);
         assert_eq!(
             err.to_string(),
             "a content-addressed storage request failed"
@@ -656,9 +829,11 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         for (name, count) in [
-            ("Error", 20),
-            ("TransportError", 4),
+            ("Error", 21),
+            ("TransportError", 5),
             ("DirectoryStoreError", 5),
+            ("GatewayUrlError", 5),
+            ("GatewayFetchError", 3),
         ] {
             let variants = error_variants(include_str!("error.rs"), name);
             let missing: Vec<&str> = variants
@@ -707,6 +882,27 @@ mod tests {
                     status: 500,
                     body: "x".to_string(),
                 },
+                TransportError::BodyTooLarge { limit: 1 },
+            ]
+        };
+        let gateway_url = || {
+            [
+                GatewayUrlError::NotHttp,
+                GatewayUrlError::UserInfo,
+                GatewayUrlError::Query,
+                GatewayUrlError::Fragment,
+                GatewayUrlError::NotAUri,
+            ]
+        };
+        let gateway_fetch = || {
+            let cid = Cid::from(Sha256Hash::from([0; 32]));
+            [
+                GatewayFetchError::Status { cid, status: 500 },
+                GatewayFetchError::Transport {
+                    cid,
+                    source: TransportError::Io(std::io::Error::other("x")),
+                },
+                GatewayFetchError::TooLarge { cid, limit: 1 },
             ]
         };
         let directory_store = || {
@@ -742,6 +938,7 @@ mod tests {
             Error::from(
                 did_btcr2::resolver::esplora_base_url("ftp://h/api").expect_err("not http"),
             ),
+            Error::InvalidGatewayUrl(GatewayUrlError::Query),
             Error::NetworkMismatch {
                 flag: "signet".to_string(),
                 did_network: "mainnet".to_string(),
@@ -789,11 +986,27 @@ mod tests {
             error_variants(include_str!("error.rs"), "DirectoryStoreError").len(),
             "one sample per DirectoryStoreError variant"
         );
+        assert_eq!(
+            gateway_url().len(),
+            error_variants(include_str!("error.rs"), "GatewayUrlError").len(),
+            "one sample per GatewayUrlError variant"
+        );
+        assert_eq!(
+            gateway_fetch().len(),
+            error_variants(include_str!("error.rs"), "GatewayFetchError").len(),
+            "one sample per GatewayFetchError variant"
+        );
         let messages: Vec<String> = transport()
             .iter()
             .map(ToString::to_string)
             .chain(directory_store().iter().map(ToString::to_string))
+            .chain(gateway_url().iter().map(ToString::to_string))
+            .chain(gateway_fetch().iter().map(ToString::to_string))
             .chain(errors.iter().map(ToString::to_string))
+            .chain([
+                ContentSourceError::too_large(1).to_string(),
+                NoCasEndpoint::new("regtest").to_string(),
+            ])
             .collect();
         let breaking: Vec<&String> = messages
             .iter()
@@ -850,6 +1063,145 @@ mod tests {
             assert_eq!(error.to_string(), expected);
             assert_eq!(error.source().is_some(), has_source, "{expected}");
         }
+    }
+
+    /// Each IPFS gateway error keeps its message. A URL refusal names the
+    /// fault and never the URL; a fetch failure names the CID and leaves a
+    /// transport cause to `source()`.
+    #[test]
+    fn every_gateway_error_keeps_its_message() {
+        use std::error::Error as _;
+        let cid = Cid::from(Sha256Hash::from([0; 32]));
+        let cases: [(Box<dyn std::error::Error>, String, bool); 9] = [
+            (
+                Box::new(GatewayUrlError::NotHttp),
+                "the IPFS gateway URL must be an absolute http or https URL".to_string(),
+                false,
+            ),
+            (
+                Box::new(GatewayUrlError::UserInfo),
+                "the IPFS gateway URL carries a userinfo component; pass the gateway's base URL \
+                 alone"
+                    .to_string(),
+                false,
+            ),
+            (
+                Box::new(GatewayUrlError::Query),
+                "the IPFS gateway URL carries a query string; pass the gateway's base URL alone"
+                    .to_string(),
+                false,
+            ),
+            (
+                Box::new(GatewayUrlError::Fragment),
+                "the IPFS gateway URL carries a fragment; pass the gateway's base URL alone"
+                    .to_string(),
+                false,
+            ),
+            (
+                Box::new(GatewayUrlError::NotAUri),
+                "the IPFS gateway URL does not form a valid request URI".to_string(),
+                false,
+            ),
+            (
+                Box::new(GatewayFetchError::Status { cid, status: 502 }),
+                format!("{cid}: the IPFS gateway answered HTTP 502"),
+                false,
+            ),
+            (
+                Box::new(GatewayFetchError::Transport {
+                    cid,
+                    source: TransportError::Io(std::io::Error::other("connection reset")),
+                }),
+                format!("{cid}: the IPFS gateway request did not complete"),
+                true,
+            ),
+            (
+                Box::new(GatewayFetchError::TooLarge {
+                    cid,
+                    limit: 4_194_304,
+                }),
+                format!("{cid}: the IPFS gateway answered more than 4194304 bytes"),
+                false,
+            ),
+            (
+                Box::new(TransportError::BodyTooLarge { limit: 7 }),
+                "the response body is larger than 7 bytes".to_string(),
+                false,
+            ),
+        ];
+        for (error, expected, has_source) in cases {
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(error.source().is_some(), has_source, "{expected}");
+        }
+
+        let transport = GatewayFetchError::Transport {
+            cid,
+            source: TransportError::Io(std::io::Error::other("connection reset")),
+        };
+        assert!(
+            transport.source().is_some_and(|s| s.is::<TransportError>()),
+            "{transport:?}"
+        );
+    }
+
+    /// Content over a source's bound is its own kind: it names the bound,
+    /// has no cause, and is told apart from a failed source by
+    /// `too_large_limit`. A failed source keeps its cause and has no bound.
+    #[test]
+    fn a_too_large_content_source_error_is_its_own_kind() {
+        use std::error::Error as _;
+
+        let too_large = ContentSourceError::too_large(5);
+        assert_eq!(too_large.to_string(), "the content is larger than 5 bytes");
+        assert!(too_large.source().is_none(), "{too_large:?}");
+        assert!(too_large.get_ref().is_none(), "{too_large:?}");
+        assert_eq!(too_large.too_large_limit(), Some(5));
+
+        let failed = ContentSourceError::new("x");
+        assert_eq!(failed.too_large_limit(), None);
+        assert!(failed.get_ref().is_some(), "{failed:?}");
+        assert_eq!(failed.to_string(), "x");
+        assert!(failed.source().is_none(), "{failed:?}");
+
+        let err = Error::from(ContentSourceError::too_large(5));
+        assert_eq!(
+            err.to_string(),
+            "a content-addressed storage request failed"
+        );
+        assert_eq!(err.spec_code(), None);
+    }
+
+    /// The missing-endpoint cause names the DID's network and has no cause
+    /// of its own.
+    #[test]
+    fn no_cas_endpoint_names_the_network() {
+        use std::error::Error as _;
+
+        let cause = NoCasEndpoint::new("regtest");
+        assert_eq!(
+            cause.to_string(),
+            "no CAS endpoint (IPFS gateway) is configured for network `regtest`"
+        );
+        assert!(cause.source().is_none(), "{cause:?}");
+        assert_eq!(cause.network(), "regtest");
+    }
+
+    /// An unusable IPFS gateway URL is an operator fault with no
+    /// specification code; the reason is its source, printed once, and
+    /// neither message carries the URL.
+    #[test]
+    fn an_invalid_gateway_url_has_no_code_and_keeps_its_reason() {
+        let err = Error::from(GatewayUrlError::Query);
+        assert!(matches!(err, Error::InvalidGatewayUrl(_)), "{err:?}");
+        assert_eq!(err.spec_code(), None);
+        assert_eq!(spec_code_in_chain(&err), None);
+        assert_eq!(
+            chain(&err),
+            [
+                "invalid IPFS gateway URL",
+                "the IPFS gateway URL carries a query string; pass the gateway's base URL alone",
+            ]
+        );
     }
 
     /// The unroutable-request message is one line: no backslash, newline or

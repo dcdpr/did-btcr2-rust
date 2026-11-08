@@ -54,7 +54,8 @@ mod url;
 pub use client::{Client, DEFAULT_REQUEST_BUDGET};
 pub use content::{ContentSource, DirectoryContentSource, NoContentSource};
 pub use error::{
-    ContentSourceError, DirectoryStoreError, Error, TransportError, spec_code_in_chain,
+    ContentSourceError, DirectoryStoreError, Error, GatewayFetchError, GatewayUrlError,
+    NoCasEndpoint, TransportError, spec_code_in_chain,
 };
 pub use funding::{
     DEFAULT_CONF_TARGET, EsploraUtxo, Fee, UtxoStatus, confirmed_total, fetch_fee_estimates,
