@@ -7,8 +7,10 @@
 //! bytes back unjudged; the core checks every answered byte. An in-process
 //! store implementing the trait is injected for offline tests. A client built
 //! without a source has [`NoContentSource`] and answers every content request
-//! not available. [`DirectoryContentSource`] serves a fixture tree of files
-//! named by CID, each verified against its name when the directory is opened.
+//! not available. [`IpfsGateway`](crate::IpfsGateway) is the production
+//! source: it fetches raw blocks by CID from an IPFS gateway.
+//! [`DirectoryContentSource`] serves a fixture tree of files named by CID,
+//! each verified against its name when the directory is opened.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -30,8 +32,14 @@ pub trait ContentSource {
     /// - `Ok(None)`: the source does not hold them, so the resolver treats the
     ///   content as not available and raises the specification's error for
     ///   it.
-    /// - `Err`: the source failed (unreachable, timed out, or answered with
-    ///   neither content nor its absence), and the resolve fails as
+    /// - `Err` from [`ContentSourceError::too_large`]: the source holds the
+    ///   content but it is longer than the most the source reads. The store
+    ///   answered, so the client fails the resolve as
+    ///   `RESOURCE_LIMIT_EXCEEDED`, whose detail names that bound. (Bytes
+    ///   returned as `Ok(Some)` longer than the client's own per-object bound
+    ///   fail the same way.)
+    /// - Any other `Err`: the source failed (unreachable, timed out, or
+    ///   answered with neither content nor its absence), and the resolve fails as
     ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
     ///   error as its source and no specification code. The specification
     ///   forbids `NOT_FOUND` and `MISSING_UPDATE_DATA` for data a resolver

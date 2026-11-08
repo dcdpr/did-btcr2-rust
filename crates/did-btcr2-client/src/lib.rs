@@ -53,7 +53,7 @@ mod signing;
 mod transport;
 mod url;
 
-pub use client::{Client, DEFAULT_REQUEST_BUDGET};
+pub use client::{Client, DEFAULT_REQUEST_BUDGET, MAX_CONTENT_BYTES_PER_RESOLVE};
 pub use content::{ContentSource, DirectoryContentSource, NoContentSource};
 pub use error::{
     ContentSourceError, DirectoryStoreError, Error, GatewayFetchError, GatewayUrlError,
