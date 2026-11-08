@@ -39,6 +39,10 @@ mod secret;
 mod targets;
 #[cfg(test)]
 mod test_addresses;
+// The client's loopback upstreams, shared with the client, CLI and binding tests.
+#[cfg(test)]
+#[path = "../../did-btcr2-client/tests/support/upstream.rs"]
+mod upstream;
 mod validate;
 
 use crate::pace::{PacePolicy, PaceState, PacedTransport, SystemClock};

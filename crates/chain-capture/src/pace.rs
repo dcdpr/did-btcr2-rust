@@ -137,12 +137,13 @@ impl<T: BtcTransport, C: Clock> PacedTransport<T, C> {
         }
         self.state.borrow_mut().last_start = Some(self.clock.now());
     }
-}
 
-impl<T: BtcTransport, C: Clock> BtcTransport for PacedTransport<T, C> {
-    fn execute(
+    /// Send `req` through `send`, spaced against the session and with a 429
+    /// retried, as both reads of [`BtcTransport`] do here.
+    fn with_retries(
         &self,
         req: http::Request<Vec<u8>>,
+        send: impl Fn(http::Request<Vec<u8>>) -> Result<http::Response<Vec<u8>>, TransportError>,
     ) -> Result<http::Response<Vec<u8>>, TransportError> {
         // `http::Request` is not `Clone`; a retry rebuilds it from its parts.
         let (parts, body) = req.into_parts();
@@ -158,8 +159,9 @@ impl<T: BtcTransport, C: Clock> BtcTransport for PacedTransport<T, C> {
         let attempts = self.policy.max_attempts.max(1);
         for attempt in 1..=attempts {
             self.wait_turn();
-            // A network failure is not a rate limit: it is returned at once.
-            let resp = self.inner.execute(rebuild())?;
+            // A network failure is not a rate limit: it is returned at once,
+            // and so is a body over a bounded read's limit.
+            let resp = send(rebuild())?;
             if resp.status().as_u16() != TOO_MANY_REQUESTS {
                 return Ok(resp);
             }
@@ -182,6 +184,28 @@ impl<T: BtcTransport, C: Clock> BtcTransport for PacedTransport<T, C> {
              this capture; wait and re-run the capture",
             parts.uri
         ))))
+    }
+}
+
+impl<T: BtcTransport, C: Clock> BtcTransport for PacedTransport<T, C> {
+    fn execute(
+        &self,
+        req: http::Request<Vec<u8>>,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
+        self.with_retries(req, |r| self.inner.execute(r))
+    }
+
+    /// Paced and retried as [`PacedTransport::execute`], reading through the
+    /// inner transport's bounded read, so wrapping a transport never loosens
+    /// its bound. A 429 comes back from the bounded read with its status and
+    /// no body; the retry reads only the status and whatever `Retry-After`
+    /// header the inner transport keeps.
+    fn execute_bounded(
+        &self,
+        req: http::Request<Vec<u8>>,
+        max_body: usize,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
+        self.with_retries(req, |r| self.inner.execute_bounded(r, max_body))
     }
 }
 
@@ -216,6 +240,11 @@ fn retry_after(resp: &http::Response<Vec<u8>>) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::record::RecordingTransport;
+    use crate::upstream::{Reply, Upstream};
+    use did_btcr2::cid::Cid;
+    use did_btcr2::identifier::Sha256Hash;
+    use did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES;
+    use did_btcr2_client::{GatewayFetchError, IpfsGateway, UreqTransport};
     use std::collections::{BTreeMap, VecDeque};
 
     const BASE: &str = "https://indexer.example/api";
@@ -676,5 +705,229 @@ mod tests {
             serde_json::from_str::<Vec<serde_json::Value>>(tx).unwrap()
         );
         assert_eq!(inner.seen().len(), 2);
+    }
+
+    /// One queued answer of [`BoundedOnly`]: a status and a body.
+    type BoundedAnswer = (u16, Vec<u8>);
+
+    /// An inner transport that answers only through its bounded read: `execute`
+    /// panics, and `execute_bounded` replays queued `(status, body)` answers
+    /// (the last one repeats) and records each `max_body` it was given.
+    #[derive(Clone, Default)]
+    struct BoundedOnly {
+        answers: Rc<RefCell<VecDeque<BoundedAnswer>>>,
+        bounds: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl BoundedOnly {
+        fn answering(answers: &[(u16, &str)]) -> Self {
+            let fake = Self::default();
+            fake.answers.borrow_mut().extend(
+                answers
+                    .iter()
+                    .map(|(status, body)| (*status, body.as_bytes().to_vec())),
+            );
+            fake
+        }
+
+        fn bounds(&self) -> Vec<usize> {
+            self.bounds.borrow().clone()
+        }
+    }
+
+    impl BtcTransport for BoundedOnly {
+        fn execute(
+            &self,
+            _req: http::Request<Vec<u8>>,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            panic!("the bounded read fell back to execute");
+        }
+
+        fn execute_bounded(
+            &self,
+            _req: http::Request<Vec<u8>>,
+            max_body: usize,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            self.bounds.borrow_mut().push(max_body);
+            let (status, body) = {
+                let mut answers = self.answers.borrow_mut();
+                if answers.len() > 1 {
+                    answers.pop_front().expect("a non-empty queue")
+                } else {
+                    answers.front().cloned().expect("a queued answer")
+                }
+            };
+            Ok(http::Response::builder()
+                .status(status)
+                .body(body)
+                .expect("a valid status and body"))
+        }
+    }
+
+    fn paced_bounded(
+        inner: BoundedOnly,
+        clock: &FakeClock,
+    ) -> PacedTransport<BoundedOnly, FakeClock> {
+        PacedTransport::sharing(
+            inner,
+            clock.clone(),
+            PacePolicy::public_indexer(),
+            Rc::new(RefCell::new(PaceState::default())),
+        )
+    }
+
+    #[test]
+    fn a_paced_bounded_read_reaches_the_inner_bounded_read() {
+        let inner = BoundedOnly::answering(&[(200, "100")]);
+        let clock = FakeClock::new();
+        let transport = paced_bounded(inner.clone(), &clock);
+
+        let resp = transport
+            .execute_bounded(get("/blocks/tip/height"), 1234)
+            .expect("answered");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.body(), b"100");
+        assert_eq!(inner.bounds(), vec![1234], "the bound is passed through");
+        assert!(clock.sleeps().is_empty());
+    }
+
+    #[test]
+    fn a_paced_bounded_read_retries_a_rate_limit_like_execute() {
+        let inner = BoundedOnly::answering(&[(429, ""), (200, "100")]);
+        let clock = FakeClock::new();
+        let transport = paced_bounded(inner.clone(), &clock);
+
+        let resp = transport
+            .execute_bounded(get("/blocks/tip/height"), 77)
+            .expect("retried");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            inner.bounds(),
+            vec![77, 77],
+            "two inner calls, each bounded"
+        );
+        assert_eq!(clock.sleeps(), secs(&[1]), "one backoff wait");
+
+        // `execute` over the same script waits the same.
+        let scripted = ScriptedTransport::default();
+        scripted.reply("/api/blocks/tip/height", 429, "").reply(
+            "/api/blocks/tip/height",
+            200,
+            "100",
+        );
+        let execute_clock = FakeClock::new();
+        paced(scripted, &execute_clock, PacePolicy::public_indexer())
+            .execute(get("/blocks/tip/height"))
+            .expect("retried");
+        assert_eq!(execute_clock.sleeps(), clock.sleeps());
+    }
+
+    #[test]
+    fn a_paced_bounded_read_gives_up_after_the_attempts_like_execute() {
+        let inner = BoundedOnly::answering(&[(429, "")]);
+        let clock = FakeClock::new();
+        let err = paced_bounded(inner.clone(), &clock)
+            .execute_bounded(get("/blocks/tip/height"), 77)
+            .expect_err("five 429s are a failure");
+        assert_eq!(inner.bounds().len(), 5);
+        assert_eq!(clock.sleeps(), secs(&[1, 2, 4, 8]));
+
+        let scripted = ScriptedTransport::default();
+        scripted.reply("/api/blocks/tip/height", 429, "");
+        let execute_err = paced(scripted, &FakeClock::new(), PacePolicy::public_indexer())
+            .execute(get("/blocks/tip/height"))
+            .expect_err("five 429s are a failure");
+        assert_eq!(chain(&err), chain(&execute_err));
+        assert!(
+            chain(&err).contains(&format!(
+                "HTTP 429 from {BASE}/blocks/tip/height after 5 attempts"
+            )),
+            "{}",
+            chain(&err)
+        );
+    }
+
+    const MIB: usize = 1024 * 1024;
+
+    /// A small gzip body that decodes to 50 MiB of zeros.
+    fn gzip_bomb() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![0; MIB];
+        for _ in 0..50 {
+            encoder.write_all(&zeros).expect("compress");
+        }
+        let gzip = encoder.finish().expect("compress");
+        assert!(gzip.len() < MAX_ANNOUNCEMENT_BYTES, "{}", gzip.len());
+        gzip
+    }
+
+    /// A loopback upstream that gives every request the same answer.
+    fn answering(reply: impl Fn() -> Reply + Send + 'static) -> Upstream {
+        Upstream::serve(move |_, _| reply())
+    }
+
+    /// `UreqTransport` paced as `cas-fetch` paces it, with no waits.
+    fn paced_ureq() -> PacedTransport<UreqTransport, SystemClock> {
+        PacedTransport::sharing(
+            UreqTransport::new(),
+            SystemClock,
+            PacePolicy::unpaced(),
+            Rc::new(RefCell::new(PaceState::default())),
+        )
+    }
+
+    /// The bounded read of `GET <server>/ipfs/x` through a recording over a
+    /// pacing over `UreqTransport`, stacked as a capture stacks them.
+    fn read_through_the_wrapped_stack(server: &Upstream) -> TransportError {
+        let request = http::Request::get(format!("{}/ipfs/x", server.base_url()))
+            .body(Vec::new())
+            .expect("a valid request");
+        RecordingTransport::new(paced_ureq())
+            .execute_bounded(request, MAX_ANNOUNCEMENT_BYTES)
+            .expect_err("over the bound")
+    }
+
+    #[test]
+    fn a_wrapped_ureq_transport_stops_a_gzip_body_at_the_bound() {
+        let gzip = gzip_bomb();
+        let server =
+            answering(move || Reply::ok(gzip.clone()).with_header("Content-Encoding", "gzip"));
+        let error = read_through_the_wrapped_stack(&server);
+        assert!(
+            matches!(error, TransportError::BodyTooLarge { limit } if limit == MAX_ANNOUNCEMENT_BYTES),
+            "{error:?}"
+        );
+    }
+
+    /// The whole-body read stops at ureq's 10 MiB with a transport error, so
+    /// this answer is `BodyTooLarge` only when both wrappers read through the
+    /// inner transport's bounded read.
+    #[test]
+    fn a_wrapped_ureq_transport_stops_a_body_past_ureqs_read_limit_at_the_bound() {
+        let server = answering(|| Reply::ok(vec![b' '; 11 * MIB]));
+        let error = read_through_the_wrapped_stack(&server);
+        assert!(
+            matches!(error, TransportError::BodyTooLarge { limit } if limit == MAX_ANNOUNCEMENT_BYTES),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn cas_fetch_through_the_paced_transport_stops_a_gzip_body_at_the_bound() {
+        let gzip = gzip_bomb();
+        let server =
+            answering(move || Reply::ok(gzip.clone()).with_header("Content-Encoding", "gzip"));
+        let gateway = IpfsGateway::new(&server.base_url(), paced_ureq()).expect("a usable URL");
+        let cid = Cid::from(Sha256Hash::from([7; 32]));
+        let error = gateway.fetch_raw(&cid).expect_err("over the bound");
+        assert!(
+            matches!(
+                error,
+                GatewayFetchError::TooLarge { cid: c, limit } if c == cid && limit == MAX_ANNOUNCEMENT_BYTES
+            ),
+            "{error:?}"
+        );
+        assert_eq!(server.seen().len(), 1, "one request, not retried");
     }
 }
