@@ -27,8 +27,8 @@ use onlyerror::Error;
 /// response arrives as a `Response` the facade inspects and maps to
 /// [`TransportError::Status`]. A [`TransportError::Http`] is reserved for a
 /// genuine ureq failure (DNS, connect, timeout, TLS).
-/// [`TransportError::BodyTooLarge`] is raised only by a bounded execute,
-/// which holds at most a caller-set number of body bytes.
+/// [`TransportError::BodyTooLarge`] is raised only by
+/// [`BtcTransport::execute_bounded`](crate::BtcTransport::execute_bounded).
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// A genuine ureq transport failure (DNS, connect, timeout, TLS).
