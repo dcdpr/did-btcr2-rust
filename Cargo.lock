@@ -450,6 +450,7 @@ dependencies = [
  "secp256k1",
  "serde",
  "serde_json",
+ "tiny_http",
  "ureq",
 ]
 

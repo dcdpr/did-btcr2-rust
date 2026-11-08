@@ -89,6 +89,11 @@ resolution result as JSON.
 - `--network <net>` — default: the DID's network.
 - `--esplora-url <url>` — Esplora base URL override, no trailing slash;
   required for `regtest`.
+- `--ipfs-gateway <url>` — an IPFS gateway base URL serving
+  `/ipfs/<cid>?format=raw`, for a genesis document or updates held only in
+  CAS; no credential, query or fragment. None by default: without it a
+  CAS-delivered DID fails `NOT_FOUND` (genesis) or `MISSING_UPDATE_DATA`
+  (update) with a detail saying no CAS endpoint is configured.
 - `--sidecar <file>` — sidecar data JSON file.
 - `--min-conf <n>` — confirmations a beacon signal needs before it is
   processed; default 6, at least 1.
@@ -121,6 +126,7 @@ transaction spent from one of the document's Singleton beacons.
 - `--yes` — broadcast without the confirmation prompt.
 - `--network <net>` — as for `resolve`.
 - `--esplora-url <url>` — as for `resolve`.
+- `--ipfs-gateway <url>` — as for `resolve`.
 - `--sidecar <file>` — as for `resolve`.
 - `--sidecar-out <file>` — after a broadcast, write the `--sidecar` input plus
   the new update to this file.
@@ -144,6 +150,7 @@ patch, and takes no patch of its own.
 - `--yes` — as for `update`.
 - `--network <net>` — as for `update`.
 - `--esplora-url <url>` — as for `update`.
+- `--ipfs-gateway <url>` — as for `update`.
 - `--sidecar <file>` — as for `update`.
 - `--sidecar-out <file>` — as for `update`.
 - `--min-conf <n>` — as for `update`.

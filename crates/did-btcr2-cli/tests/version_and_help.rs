@@ -55,5 +55,6 @@ fn help_is_printed_to_stdout() {
     for flag in ["--help", "-h"] {
         let help = printed_to_stdout(flag);
         assert!(help.contains("\nCommands:\n"), "{flag}: {help}");
+        assert!(help.contains("--ipfs-gateway <url>"), "{flag}: {help}");
     }
 }
