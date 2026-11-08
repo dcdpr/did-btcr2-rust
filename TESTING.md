@@ -48,8 +48,9 @@ feature, which a dependent such as `ssi` enables. With
 the default-build arms of the tests that assert whichever behavior applies.
 
 The HTTP binding's suite (`did-btcr2-resolver-http`, third line) runs offline
-against a scripted resolver; only `smoke` opens a socket, on loopback at an
-ephemeral port. `conformance` is the GET binding's rows against the W3C suite;
+against a scripted resolver, except two targets that open sockets on loopback
+at ephemeral ports: `smoke`, and `cas`, which drives `handle` over a real
+`ClientResolver` against a fake Esplora and fake IPFS gateways. `conformance` is the GET binding's rows against the W3C suite;
 `post` is the POST binding's own rows — DID Resolution §12.1 makes POST a MAY
 and the pinned suite issues GET only, so they claim no `CONFORMANCE.md` row
 (the binding note there lists them; `guard` checks the list against the file).
@@ -61,11 +62,11 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 865 lib + 35 conformance + 36 doctests |
-| `did-btcr2-client` | 158 + 1 e2e |
-| `did-btcr2-cli` | 98 + 2 broken-pipe + 2 version-and-help |
-| `chain-capture` | 352 + 2 gateway-credentials |
-| `did-btcr2-resolver-http` | 79 lib + 15 bin + 50 conformance + 10 fixtures + 14 guard + 2 panic + 19 post + 5 schema + 6 smoke + 5 doctests |
+| `did-btcr2` | 868 lib + 35 conformance + 36 doctests |
+| `did-btcr2-client` | 185 + 2 cas-resolve + 1 e2e + 10 gateway-http |
+| `did-btcr2-cli` | 107 + 2 broken-pipe + 4 cas-resolve + 2 version-and-help |
+| `chain-capture` | 365 + 2 gateway-credentials |
+| `did-btcr2-resolver-http` | 85 lib + 22 bin + 8 cas + 50 conformance + 10 fixtures + 14 guard + 2 panic + 19 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -75,7 +76,10 @@ on-chain replays from a captured fixture. Content retrieval (genesis
 documents, CAS Announcements and updates) is tested in `did-btcr2-client`
 against an in-process content store keyed by CID, and the vector harness
 answers the resolver's content rounds from the CAS objects committed under
-`fixtures/cas/` (§7); no test contacts a CAS gateway.
+`fixtures/cas/` (§7). The IPFS gateway source, the CLI's `--ipfs-gateway` and
+the binding's per-network gateways are tested against loopback fakes on
+127.0.0.1 (`crates/did-btcr2-client/tests/support/upstream.rs`, which the CLI,
+binding and chain-capture tests include); no test contacts a real gateway.
 
 ## 3. The operation-vector ledger
 
