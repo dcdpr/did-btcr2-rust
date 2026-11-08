@@ -277,8 +277,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-client`: `ipfs_gateway_base_url`, the one gateway URL rule the
   client, the CLI, the HTTP binding and chain-capture apply: an absolute
   `http` or `https` URL with no userinfo, query or fragment, trailing slashes
-  trimmed. Its error, `GatewayUrlError` (`NotHttp`, `UserInfo`, `Query`,
-  `Fragment`, `NotAUri`), never echoes the URL, which may carry a credential.
+  trimmed, whose path does not end in `/ipfs`: a URL copied with the
+  gateway's `/ipfs/` path would send every request to `/ipfs/ipfs/<cid>`,
+  which a gateway answers 404, and every CAS-delivered DID would read as
+  missing its content. Its error, `GatewayUrlError` (`NotHttp`, `UserInfo`,
+  `Query`, `Fragment`, `NotAUri`, `IpfsPath`), never echoes the URL, which may
+  carry a credential.
 - `did-btcr2-client`: `GatewayFetchError` (`Status`, `Transport`,
   `TooLarge`), the failure of one gateway fetch.
 - `did-btcr2-client`: `BtcTransport::execute_bounded`, a provided method that

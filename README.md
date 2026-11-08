@@ -91,7 +91,8 @@ resolution result as JSON.
   required for `regtest`.
 - `--ipfs-gateway <url>` — an IPFS gateway base URL serving
   `/ipfs/<cid>?format=raw`, for a genesis document or updates held only in
-  CAS; no credential, query or fragment. None by default: without it a
+  CAS; without the `/ipfs` path and with no credential, query or fragment.
+  None by default: without it a
   CAS-delivered DID fails `NOT_FOUND` (genesis) or `MISSING_UPDATE_DATA`
   (update) with a detail saying no CAS endpoint is configured.
 - `--sidecar <file>` — sidecar data JSON file.
@@ -163,8 +164,9 @@ to fetch them from. No gateway is compiled in: the CLI takes one
 `--ipfs-gateway <url>` for `resolve`, `update` and `deactivate`, and the HTTP
 binding (`did-btcr2-resolver-http`) takes `--ipfs-gateway <network>=<url>`,
 repeatable, one per network. Either way the URL is a gateway base URL serving
-`/ipfs/<cid>?format=raw`, with no credential, query or fragment. Name an IPFS
-gateway: other resolvers of the DID cannot read another store.
+`/ipfs/<cid>?format=raw`, without the `/ipfs` path (`https://ipfs.jintek.co`,
+not `https://ipfs.jintek.co/ipfs/`) and with no credential, query or fragment.
+Name an IPFS gateway: other resolvers of the DID cannot read another store.
 
 The test suite's objects are served by `https://ipfs.jintek.co` for
 mutinynet, signet and testnet4 (no authentication), and for regtest by the
