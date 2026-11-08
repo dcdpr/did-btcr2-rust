@@ -88,9 +88,9 @@ Exactly this, and nothing more:
     after decompression); past it the resolution answers `503 RESOURCE_LIMIT_EXCEEDED`, the
     detail naming the CID and the bound. More than 64 MiB of content in one resolution answers
     the same `503`. Neither is an operator setting. The body of a non-success answer is not read.
-  - **Redirects** are followed, up to ten (ureq's default; past that the fetch fails as `500`).
-    Where the bytes came from does not matter: they count only if they hash to the requested CID,
-    and a subdomain gateway (`dweb.link`) answers path requests with a redirect.
+  - **Redirects** are followed, up to ten (ureq's default; past that the fetch fails as `500`), so
+    a subdomain gateway such as `dweb.link`, which answers a path request with a redirect, works.
+    Where the bytes came from does not matter: they count only if they hash to the requested CID.
   - **Timeouts.** The binary's HTTP client gives every request 30 s end to end (`timeout_global`
     in `crates/did-btcr2-client/src/transport.rs`, `build_agent`). A gateway that retrieves
     content from the IPFS network itself has its own limit: Kubo's `Gateway.RetrievalTimeout`,
