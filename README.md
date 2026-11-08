@@ -155,6 +155,38 @@ patch, and takes no patch of its own.
 - `--sidecar-out <file>` — as for `update`.
 - `--min-conf <n>` — as for `update`.
 
+## CAS endpoint
+
+A DID whose genesis document or updates are held only in content-addressed
+storage resolves without a sidecar when the resolver is given an IPFS gateway
+to fetch them from. No gateway is compiled in: the CLI takes one
+`--ipfs-gateway <url>` for `resolve`, `update` and `deactivate`, and the HTTP
+binding (`did-btcr2-resolver-http`) takes `--ipfs-gateway <network>=<url>`,
+repeatable, one per network. Either way the URL is a gateway base URL serving
+`/ipfs/<cid>?format=raw`, with no credential, query or fragment. Name an IPFS
+gateway: other resolvers of the DID cannot read another store.
+
+The test suite's objects are served by `https://ipfs.jintek.co` for
+mutinynet, signet and testnet4 (no authentication), and for regtest by the
+Polar stack's Kubo gateway at `http://127.0.0.1:8080`. The HTTP binding's
+default `--bind 127.0.0.1:8080` is the same address, so a local regtest run of
+the binding binds elsewhere, for example `--bind 127.0.0.1:8081`. Against
+the Polar stack (its Esplora at `http://localhost:3000`):
+
+```bash
+did-btcr2 resolve <regtest did> --esplora-url http://localhost:3000 --ipfs-gateway http://127.0.0.1:8080
+did-btcr2-resolver-http --bind 127.0.0.1:8081 --esplora-url regtest=http://localhost:3000 \
+  --ipfs-gateway regtest=http://127.0.0.1:8080
+```
+
+Without a gateway, such a DID fails `NOT_FOUND` (its genesis document) or
+`MISSING_UPDATE_DATA` (an update) with a detail ending in the cause "no CAS
+endpoint (IPFS gateway) is configured for network", followed by the DID's
+network in backticks. A gateway that fails, rather than answering that it does
+not hold the object, is never reported as missing data. The binding's
+[DEPLOY.md](https://github.com/dcdpr/did-btcr2-rust/blob/main/crates/did-btcr2-resolver-http/DEPLOY.md)
+states what each gateway answer becomes and the bounds on what is read.
+
 ## One-time Setup
 
 You must initialize the git submodules after cloning the repo:
