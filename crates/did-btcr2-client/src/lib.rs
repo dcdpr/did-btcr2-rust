@@ -56,8 +56,8 @@ mod url;
 pub use client::{Client, DEFAULT_REQUEST_BUDGET, MAX_CONTENT_BYTES_PER_RESOLVE};
 pub use content::{ContentSource, DirectoryContentSource, NoContentSource};
 pub use error::{
-    ContentSourceError, DirectoryStoreError, Error, GatewayFetchError, GatewayUrlError,
-    NoCasEndpoint, TransportError, spec_code_in_chain,
+    ContentSourceError, DirectoryStoreError, Error, EsploraUrlRefusal, GatewayFetchError,
+    GatewayUrlError, NoCasEndpoint, TransportError, spec_code_in_chain,
 };
 pub use funding::{
     DEFAULT_CONF_TARGET, EsploraUtxo, Fee, UtxoStatus, confirmed_total, fetch_fee_estimates,
@@ -66,7 +66,10 @@ pub use funding::{
 pub use gateway::{IpfsGateway, ipfs_gateway_base_url};
 pub use signing::sign_beacon_tx;
 pub use transport::{BtcTransport, UreqTransport};
-pub use url::{network_base_url, network_from_name, network_name, resolve_base_url};
+pub use url::{
+    esplora_base_url_without_echo, network_base_url, network_from_name, network_name,
+    resolve_base_url,
+};
 
 // Re-export the resolve option/result surface a facade caller needs, so callers
 // do not depend on `did-btcr2` paths directly for the common case.

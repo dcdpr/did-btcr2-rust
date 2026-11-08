@@ -996,6 +996,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-cli` and `did-btcr2-resolver-http`: an unrecognized argument that
   looks like a URL (`--ipfs-gateway=<url>`, `--esplora-url=<url>` or a stray
   URL) is refused without echoing it, since it may carry a credential.
+- `did-btcr2-cli` and `did-btcr2-resolver-http`: a refused `--esplora-url`
+  names the flag and the reason, never the URL, as a refused `--ipfs-gateway`
+  does; the core's refusal quoted the URL, credential included. The binding
+  no longer quotes an `--esplora-url` entry it refuses as malformed or as
+  naming an unknown network. `did-btcr2-client` adds the rule both use,
+  `esplora_base_url_without_echo`, and its error, `EsploraUrlRefusal`.
 - A signed update can no longer exhaust memory or stack through JSON Patch
   `copy` amplification or `move` nesting.
 - A resolution request can no longer make the resolver scan an unbounded

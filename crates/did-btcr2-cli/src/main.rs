@@ -308,6 +308,12 @@ enum CliRunError {
         /// `, `.
         ids: String,
     },
+
+    /// `--esplora-url` names a URL request URIs cannot be formed from. The
+    /// reason is the source, and neither names the URL, which may carry a
+    /// credential. An operator fault: it carries no specification code.
+    #[error("--esplora-url <url> is refused")]
+    EsploraUrl(#[source] did_btcr2_client::EsploraUrlRefusal),
 }
 
 /// Print `text` to stdout and exit 0, as `--help` and `--version` do in
@@ -901,9 +907,13 @@ fn run_resolve(
 
 /// The production client for `did`: Esplora over [`UreqTransport`], and the
 /// IPFS gateway as its content source when one was given. The gateway shares
-/// the Esplora transport's connection pool (a clone of it). The URL was
-/// checked at the flag; [`IpfsGateway::new`] applies the same rule again, and
-/// its refusal, which the command line cannot reach, is
+/// the Esplora transport's connection pool (a clone of it).
+///
+/// An `--esplora-url` the core's rule refuses is
+/// [`CliRunError::EsploraUrl`], before any request, with a reason that does
+/// not echo the URL ([`did_btcr2_client::esplora_base_url_without_echo`]).
+/// The gateway URL was checked at the flag; [`IpfsGateway::new`] applies the
+/// same rule again, and its refusal, which the command line cannot reach, is
 /// [`did_btcr2_client::Error::InvalidGatewayUrl`].
 fn client_for(
     did: &did_btcr2::identifier::Did,
@@ -911,6 +921,11 @@ fn client_for(
     esplora_url: Option<String>,
     ipfs_gateway: Option<String>,
 ) -> Result<Client<UreqTransport, IpfsGateway<UreqTransport>>, CliRunError> {
+    let esplora_url = esplora_url
+        .as_deref()
+        .map(did_btcr2_client::esplora_base_url_without_echo)
+        .transpose()
+        .map_err(CliRunError::EsploraUrl)?;
     let transport = UreqTransport::new();
     let gateway = ipfs_gateway
         .map(|url| IpfsGateway::new(&url, transport.clone()))
@@ -4580,21 +4595,35 @@ mod tests {
 
     /// An `--esplora-url` request URIs cannot be formed from is refused
     /// before any request, as an operator fault: the printed error names the
-    /// URL and carries no `Code:` line.
+    /// flag and the reason, never the URL, which may carry a credential, and
+    /// carries no `Code:` line.
     #[test]
-    fn resolve_with_an_unusable_esplora_url_names_it_without_a_code() {
-        for url in ["ftp://h/api", "http://h/api?x=1", "http://u:p@h/api"] {
+    fn resolve_with_an_unusable_esplora_url_names_the_flag_without_the_url() {
+        for (url, reason) in [
+            ("ftp://esplora.example/api", "absolute http or https URL"),
+            ("http://esplora.example/api?k=v", "query string"),
+            ("http://esplora.example/api#frag", "fragment"),
+            ("http://u:p@esplora.example/api", "userinfo"),
+        ] {
             let err = run_resolve(SAMPLE_DID, None, Some(url.to_string()), None, None, None)
                 .expect_err("an unusable URL is refused");
             assert!(
-                matches!(
-                    err,
-                    CliRunError::Client(did_btcr2_client::Error::InvalidEsploraUrl(_))
-                ),
+                matches!(err, CliRunError::EsploraUrl(_)),
                 "{url}: got {err:?}"
             );
             let printed = render_error(&err);
-            assert!(printed.contains(url), "{printed}");
+            assert!(
+                printed.starts_with("Error: --esplora-url <url> is refused\n  Caused by: "),
+                "{printed}"
+            );
+            assert!(printed.contains(reason), "{url}: {printed}");
+            assert_eq!(caused_by_lines(&printed), 1, "{printed}");
+            for leaked in ["esplora.example", "u:p", "k=v", "#frag", "ftp:"] {
+                assert!(
+                    !printed.contains(leaked),
+                    "{url} echoes {leaked}: {printed}"
+                );
+            }
             assert!(!printed.contains("Code:"), "{printed}");
         }
     }
@@ -4716,7 +4745,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 15),
+            (include_str!("main.rs"), "CliRunError", 16),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -4760,6 +4789,7 @@ mod tests {
                 CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
                 CliRunError::NoMatchingBeacon { .. } => "NoMatchingBeacon",
                 CliRunError::AmbiguousBeacon { .. } => "AmbiguousBeacon",
+                CliRunError::EsploraUrl(_) => "EsploraUrl",
             }
         }
 
@@ -4858,11 +4888,15 @@ mod tests {
                 },
                 r#"--beacon "P2WPKH" (the default) matches more than one beacon: "did:btcr2:k1x#initialP2WPKH", "did:btcr2:k1x#second""#,
             ),
+            (
+                CliRunError::EsploraUrl(did_btcr2_client::EsploraUrlRefusal::UserInfo),
+                "--esplora-url <url> is refused",
+            ),
         ];
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 15, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 16, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();

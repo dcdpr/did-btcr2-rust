@@ -176,31 +176,26 @@ fn unknown_argument(arg: OsString) -> CliError {
     CliError::Unknown(arg)
 }
 
-/// How one `<network>=<url>` flag checks its URL and whether a refusal may
-/// quote the entry.
+/// How one `<network>=<url>` flag checks its URL.
 struct NetworkUrlFlag {
     /// The flag, as typed.
     name: &'static str,
-    /// Whether a refusal may quote the entry and the URL. Never for a URL that
-    /// may carry a credential.
-    echo: bool,
-    /// The URL rule: the normalized URL, or the reason it is refused (which
-    /// must not quote the URL when `echo` is false).
+    /// The URL rule: the normalized URL, or the reason it is refused, which
+    /// never quotes the URL.
     check: fn(&str) -> Result<String, String>,
 }
 
-/// `--esplora-url`: the core's Esplora URL rule, whose reasons quote the URL.
+/// `--esplora-url`: the core's Esplora URL rule, with reasons that do not
+/// quote the URL ([`did_btcr2_client::esplora_base_url_without_echo`]).
 const ESPLORA_URL: NetworkUrlFlag = NetworkUrlFlag {
     name: "--esplora-url",
-    echo: true,
-    check: |url| did_btcr2::resolver::esplora_base_url(url).map_err(|e| e.to_string()),
+    check: |url| did_btcr2_client::esplora_base_url_without_echo(url).map_err(|e| e.to_string()),
 };
 
 /// `--ipfs-gateway`: the client's gateway rule, whose reasons never quote the
-/// URL, which may carry a credential.
+/// URL.
 const IPFS_GATEWAY: NetworkUrlFlag = NetworkUrlFlag {
     name: "--ipfs-gateway",
-    echo: false,
     check: |url| did_btcr2_client::ipfs_gateway_base_url(url).map_err(|e| e.to_string()),
 };
 
@@ -210,8 +205,8 @@ const IPFS_GATEWAY: NetworkUrlFlag = NetworkUrlFlag {
 /// `--ipfs-gateway` the client's `ipfs_gateway_base_url`: not an absolute http
 /// or https URI, or carrying a query string, a fragment or user information),
 /// is a typed error naming the flag, so a typo cannot silently resolve against
-/// the wrong backend. A flag whose URLs may carry a credential never has a
-/// refusal quote the entry. The stored URL is the normalized one.
+/// the wrong backend. No refusal quotes the entry or the URL, which may carry
+/// a credential. The stored URL is the normalized one.
 fn parse_network_urls(
     flag: &NetworkUrlFlag,
     entries: Vec<String>,
@@ -220,22 +215,16 @@ fn parse_network_urls(
     let mut urls = HashMap::new();
     for entry in entries {
         let Some((network, url)) = entry.split_once('=') else {
-            return Err(CliError::MissingRequired(if flag.echo {
-                format!("{name} expects <network>=<url>, got `{entry}`")
-            } else {
-                format!("{name} expects <network>=<url>; the value given is not echoed")
-            }));
+            return Err(CliError::MissingRequired(format!(
+                "{name} expects <network>=<url>; the value given is not echoed"
+            )));
         };
         if !NETWORK_NAMES.contains(&network) {
             let expected = NETWORK_NAMES.join(", ");
-            return Err(CliError::MissingRequired(if flag.echo {
-                format!("{name}: unknown network `{network}`; expected one of {expected}")
-            } else {
-                format!(
-                    "{name}: unknown network; expected one of {expected}; the value given is not \
-                     echoed"
-                )
-            }));
+            return Err(CliError::MissingRequired(format!(
+                "{name}: unknown network; expected one of {expected}; the value given is not \
+                 echoed"
+            )));
         }
         if url.is_empty() {
             return Err(CliError::MissingRequired(format!(
@@ -545,26 +534,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn esplora_url_without_equals_is_rejected() {
-        let error = Args::parse(args_from_strings(&["--esplora-url", "http://no-equals"]))
-            .expect_err("an entry without `=` names no network");
-        assert!(
-            matches!(error, CliError::MissingRequired(ref m)
-                if m.contains("--esplora-url") && m.contains("<network>=<url>")),
-            "{error:?}"
-        );
+    /// The message of a refusal of `flag`'s entry: it names the flag and
+    /// quotes none of `absent`.
+    fn refusal(flag: &str, args: &[&str], absent: &[&str]) -> String {
+        let error = Args::parse(args_from_strings(args)).expect_err("the entry is refused");
+        let CliError::MissingRequired(message) = error else {
+            panic!("{args:?}: expected MissingRequired, got {error:?}");
+        };
+        assert!(message.starts_with(flag), "{message}");
+        for text in absent {
+            assert!(!message.contains(text), "{args:?} echoed {text}: {message}");
+        }
+        message
     }
 
     #[test]
-    fn esplora_url_unknown_network_is_rejected() {
-        let error = Args::parse(args_from_strings(&["--esplora-url", "bogus=http://h"]))
-            .expect_err("an unknown network name is a typo, not a new network");
-        assert!(
-            matches!(error, CliError::MissingRequired(ref m)
-                if m.contains("bogus") && m.contains("mainnet")),
-            "{error:?}"
+    fn esplora_url_without_equals_is_rejected_without_echo() {
+        let message = refusal(
+            "--esplora-url",
+            &["--esplora-url", "https://u:p@no-equals"],
+            &["u:p", "https://", "no-equals"],
         );
+        assert!(message.contains("<network>=<url>"), "{message}");
+    }
+
+    #[test]
+    fn esplora_url_unknown_network_is_rejected_without_echo() {
+        for entry in ["bogus=http://h", "https://u:p@h/api?k=v"] {
+            let message = refusal(
+                "--esplora-url",
+                &["--esplora-url", entry],
+                &["bogus", "u:p", "http", "k=v", "://h"],
+            );
+            assert!(message.contains("unknown network"), "{message}");
+            assert!(message.contains("mainnet"), "{message}");
+        }
     }
 
     #[test]
@@ -594,25 +598,33 @@ mod tests {
     }
 
     /// A URL request URIs cannot be formed from is refused at startup, naming
-    /// the flag and the URL, never per request; a trailing slash is dropped.
+    /// the flag and the reason and never the URL, which may carry a
+    /// credential; never per request. A trailing slash is dropped.
     #[test]
-    fn esplora_url_with_a_non_http_scheme_is_rejected() {
-        for url in [
-            "ftp://h",
-            "ws://h/api",
-            "http://h/api?x=1",
-            "http://h/api#x",
-            "http://u:p@h/api",
-            "/api",
+    fn an_unusable_esplora_url_is_rejected_without_echo() {
+        for (url, reason) in [
+            ("ftp://esplora.example", "http or https"),
+            ("ws://esplora.example/api", "http or https"),
+            ("/api", "http or https"),
+            ("http://esplora.example/api?k=v", "query"),
+            ("http://esplora.example/api#frag", "fragment"),
+            ("http://u:p@esplora.example/api", "userinfo"),
         ] {
             let entry = format!("regtest={url}");
-            let error = Args::parse(args_from_strings(&["--esplora-url", &entry]))
-                .expect_err("an unusable URL is refused");
-            assert!(
-                matches!(error, CliError::MissingRequired(ref m)
-                    if m.contains("--esplora-url") && m.contains(url)),
-                "{url}: {error:?}"
+            let message = refusal(
+                "--esplora-url",
+                &["--esplora-url", &entry],
+                &[
+                    "esplora.example",
+                    "u:p",
+                    "k=v",
+                    "#frag",
+                    "ftp:",
+                    "ws:",
+                    "/api",
+                ],
             );
+            assert!(message.contains(reason), "{url}: {message}");
         }
         let parsed = Args::parse(args_from_strings(&[
             "--esplora-url",
@@ -635,15 +647,7 @@ mod tests {
     /// The message of a `--ipfs-gateway` refusal: it names the flag and quotes
     /// none of `absent`.
     fn gateway_refusal(args: &[&str], absent: &[&str]) -> String {
-        let error = Args::parse(args_from_strings(args)).expect_err("the entry is refused");
-        let CliError::MissingRequired(message) = error else {
-            panic!("{args:?}: expected MissingRequired, got {error:?}");
-        };
-        assert!(message.starts_with("--ipfs-gateway"), "{message}");
-        for text in absent {
-            assert!(!message.contains(text), "{args:?} echoed {text}: {message}");
-        }
-        message
+        refusal("--ipfs-gateway", args, absent)
     }
 
     #[test]
