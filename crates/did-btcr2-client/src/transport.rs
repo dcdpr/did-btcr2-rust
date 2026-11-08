@@ -6,6 +6,7 @@
 //! trait is injected for offline tests. No HTTP code lives in the sans-I/O core
 //! — it all lives behind this trait.
 
+use std::io::Read as _;
 use std::time::Duration;
 
 use crate::error::TransportError;
@@ -114,6 +115,38 @@ impl BtcTransport for UreqTransport {
         // The facade only inspects status + body; response headers are not
         // forwarded. A `Response::builder().status(<valid status>).body(_)` is
         // infallible, so this `expect` is statically justified.
+        http::Response::builder()
+            .status(status)
+            .body(body)
+            .map_err(|e| TransportError::Io(std::io::Error::other(e.to_string())))
+    }
+
+    fn execute_bounded(
+        &self,
+        req: http::Request<Vec<u8>>,
+        max_body: usize,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
+        let mut resp = self.agent.run(req)?;
+        let status = resp.status();
+        let mut body = Vec::new();
+        if status.is_success() {
+            // `take` bounds the decoded stream: ureq's own body limit counts
+            // the bytes on the wire, before gzip or brotli is undone, so it
+            // does not bound memory.
+            let cap = u64::try_from(max_body)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            // `ureq::Error::from` unwraps a ureq error carried inside the I/O
+            // error, such as a timeout while reading the body.
+            resp.body_mut()
+                .as_reader()
+                .take(cap)
+                .read_to_end(&mut body)
+                .map_err(|e| TransportError::Http(ureq::Error::from(e)))?;
+            if body.len() > max_body {
+                return Err(TransportError::BodyTooLarge { limit: max_body });
+            }
+        }
         http::Response::builder()
             .status(status)
             .body(body)

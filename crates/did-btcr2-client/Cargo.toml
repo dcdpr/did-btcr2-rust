@@ -21,3 +21,9 @@ sha2 = "0.10"
 [dev-dependencies]
 bitcoin = "0.30"
 hex = "0.4"
+# Loopback fake Esplora and IPFS gateway (already locked through the HTTP
+# binding).
+tiny_http = "0.12"
+# A gzip body that decodes past the gateway's bound (already locked through
+# ureq).
+flate2 = "1"

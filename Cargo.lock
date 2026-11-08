@@ -459,6 +459,7 @@ dependencies = [
  "chrono",
  "did-btcr2",
  "esploda",
+ "flate2",
  "hex",
  "http",
  "json-patch",
@@ -467,6 +468,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tiny_http",
  "ureq",
 ]
 
