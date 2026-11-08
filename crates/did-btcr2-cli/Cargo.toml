@@ -26,3 +26,8 @@ serde_json = "1"
 secp256k1 = { version = "0.27", features = ["rand"] }
 hex = "0.4"
 esploda = "0.2"
+
+[dev-dependencies]
+# A loopback fake Esplora and IPFS gateway for the tests of the built binary;
+# already locked through the HTTP binding.
+tiny_http = "0.12"
