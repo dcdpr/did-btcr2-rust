@@ -1,0 +1,374 @@
+//! The binding's CAS endpoint, end to end: `handle` runs in-process over a
+//! real `ClientResolver`, and only Esplora and the IPFS gateways are loopback
+//! fakes on 127.0.0.1 (no test contacts a real one).
+//!
+//! These rows live apart from `conformance.rs`, which answers through a
+//! scripted `Resolve` with no port, thread or network, so a CAS row there
+//! would prove nothing; and apart from `post.rs`, whose tests `guard.rs`
+//! lists. They are binding rules, not rows of the W3C suite, which `guard.rs`
+//! scans `conformance.rs` and `schema.rs` for.
+
+#[path = "../../did-btcr2-client/tests/support/upstream.rs"]
+mod upstream;
+
+use std::collections::{BTreeSet, HashMap};
+
+use did_btcr2::error::ErrorCode;
+use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
+use did_btcr2_resolver_http::{ClientResolver, Request, Response, handle};
+use serde_json::Value;
+use upstream::{Reply, Upstream, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did};
+
+const FULL: &str = "application/did-resolution";
+
+/// The detail suffix a resolver with no CAS endpoint for `network` adds.
+fn missing_endpoint(network: &str) -> String {
+    format!("no CAS endpoint (IPFS gateway) is configured for network `{network}`")
+}
+
+/// A GET request. The request-target is split on the first `?` exactly as
+/// the `tiny_http` shell splits it.
+fn get(path: &str, headers: &[(&str, &str)]) -> Request {
+    request("GET", path, headers)
+}
+
+fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {
+    let (path, query) = path
+        .split_once('?')
+        .map(|(p, q)| (p.to_string(), Some(q.to_string())))
+        .unwrap_or((path.to_string(), None));
+    Request {
+        method: method.into(),
+        path,
+        query,
+        headers: headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body: Vec::new(),
+    }
+}
+
+fn resolve_path(did: &str) -> String {
+    format!("/1.0/identifiers/{did}")
+}
+
+/// A GET for `did` asking for the full resolution result.
+fn full(did: &str) -> Request {
+    get(&resolve_path(did), &[("Accept", FULL)])
+}
+
+fn body(resp: &Response) -> Value {
+    serde_json::from_slice(&resp.body).expect("body is JSON")
+}
+
+fn body_text(resp: &Response) -> &str {
+    std::str::from_utf8(&resp.body).expect("body is UTF-8")
+}
+
+fn error_type(resp: &Response) -> String {
+    body(resp)["didResolutionMetadata"]["error"]["type"]
+        .as_str()
+        .expect("error.type is a string")
+        .to_string()
+}
+
+fn error_detail(resp: &Response) -> String {
+    body(resp)["didResolutionMetadata"]["error"]["detail"]
+        .as_str()
+        .expect("error.detail is a string")
+        .to_string()
+}
+
+/// A production resolver whose Esplora for each listed network is the given
+/// fake, and whose IPFS gateway for each listed network is the given fake.
+fn resolver(esplora: &[(&str, &Upstream)], gateways: &[(&str, &Upstream)]) -> ClientResolver {
+    let urls = |pairs: &[(&str, &Upstream)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(network, upstream)| (network.to_string(), upstream.base_url()))
+            .collect()
+    };
+    ClientResolver::new(urls(esplora))
+        .with_gateways(urls(gateways))
+        .expect("loopback gateway URLs pass the rule")
+}
+
+/// The CIDs a fake gateway was asked for, each request checked to be a raw
+/// block request (`?format=raw` with the raw-block `Accept`).
+fn cids_asked(gateway: &Upstream) -> BTreeSet<String> {
+    gateway
+        .seen()
+        .iter()
+        .map(|request| {
+            assert_eq!(request.query.as_deref(), Some("format=raw"), "{request:?}");
+            assert_eq!(
+                request.accept.as_deref(),
+                Some("application/vnd.ipld.raw"),
+                "{request:?}"
+            );
+            request
+                .path
+                .strip_prefix("/ipfs/")
+                .unwrap_or_else(|| panic!("a CID path: {request:?}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// The regtest DID whose one update is delivered only through CAS (not
+/// deactivated).
+fn regtest_update_from_cas() -> Value {
+    chain_fixture("regtest", "k1", "qgphrh53")
+}
+
+/// The DID on `network` whose genesis document and two updates are delivered
+/// only through CAS, the last update deactivating it.
+fn deactivated_from_cas(network: &str) -> Value {
+    let id = match network {
+        "regtest" => "qtg5vcwk",
+        "signet" => "qxtpqesc",
+        "mutinynet" => "q5k5xn0z",
+        other => panic!("no CAS-delivered deactivated fixture for {other}"),
+    };
+    chain_fixture(network, "x1", id)
+}
+
+/// A GET with no sidecar resolves a DID whose update is only in CAS, through
+/// its network's gateway.
+#[test]
+fn a_get_with_no_sidecar_resolves_a_cas_delivered_did() {
+    let fixture = regtest_update_from_cas();
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 200, "{}", body_text(&resp));
+    let deactivated = &body(&resp)["didDocumentMetadata"]["deactivated"];
+    assert!(
+        deactivated.is_null() || deactivated == &Value::Bool(false),
+        "{deactivated}"
+    );
+    let asked = cids_asked(&gateway);
+    assert!(!asked.is_empty(), "the gateway was asked for the update");
+    let held = cids_in("regtest");
+    assert!(asked.is_subset(&held), "{asked:?}");
+}
+
+/// A DID deactivated by an update delivered only through CAS answers 410.
+#[test]
+fn a_cas_delivered_deactivated_did_answers_410() {
+    let fixture = deactivated_from_cas("regtest");
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 410, "{}", body_text(&resp));
+    assert_eq!(
+        body(&resp)["didDocumentMetadata"]["deactivated"],
+        Value::Bool(true)
+    );
+    assert!(!cids_asked(&gateway).is_empty(), "the gateway was asked");
+}
+
+/// One resolver with a gateway per network: each DID's content is fetched
+/// only from its own network's gateway.
+#[test]
+fn each_network_fetches_only_from_its_own_gateway() {
+    let regtest = deactivated_from_cas("regtest");
+    let signet = deactivated_from_cas("signet");
+    let regtest_esplora = fake_esplora(&regtest);
+    let signet_esplora = fake_esplora(&signet);
+    let gateway_a = fake_gateway("regtest");
+    let gateway_b = fake_gateway("signet");
+    let resolver = resolver(
+        &[("regtest", &regtest_esplora), ("signet", &signet_esplora)],
+        &[("regtest", &gateway_a), ("signet", &gateway_b)],
+    );
+
+    for fixture in [&regtest, &signet] {
+        let resp = handle(&full(&fixture_did(fixture)), &resolver);
+        assert_eq!(resp.status, 410, "{}", body_text(&resp));
+    }
+
+    let asked_a = cids_asked(&gateway_a);
+    let asked_b = cids_asked(&gateway_b);
+    assert!(!asked_a.is_empty(), "the regtest gateway was asked");
+    assert!(!asked_b.is_empty(), "the signet gateway was asked");
+    let held_a = cids_in("regtest");
+    let held_b = cids_in("signet");
+    for cid in &asked_a {
+        assert!(held_a.contains(cid), "regtest gateway asked for {cid}");
+        assert!(!asked_b.contains(cid), "{cid} asked of both gateways");
+    }
+    for cid in &asked_b {
+        assert!(held_b.contains(cid), "signet gateway asked for {cid}");
+    }
+}
+
+/// A network with an Esplora and no gateway has no CAS endpoint: a DID whose
+/// genesis document is only in CAS answers 404 naming the missing endpoint
+/// and the network, while the other networks' gateways are not asked.
+#[test]
+fn a_network_with_no_gateway_answers_not_found_naming_the_missing_endpoint() {
+    let regtest = deactivated_from_cas("regtest");
+    let signet = deactivated_from_cas("signet");
+    let mutinynet = deactivated_from_cas("mutinynet");
+    let regtest_esplora = fake_esplora(&regtest);
+    let signet_esplora = fake_esplora(&signet);
+    let mutinynet_esplora = fake_esplora(&mutinynet);
+    let gateway_a = fake_gateway("regtest");
+    let gateway_b = fake_gateway("signet");
+    let resolver = resolver(
+        &[
+            ("regtest", &regtest_esplora),
+            ("signet", &signet_esplora),
+            ("mutinynet", &mutinynet_esplora),
+        ],
+        &[("regtest", &gateway_a), ("signet", &gateway_b)],
+    );
+
+    let resp = handle(&full(&fixture_did(&mutinynet)), &resolver);
+
+    assert_eq!(resp.status, 404, "{}", body_text(&resp));
+    assert_eq!(error_type(&resp), ErrorCode::NotFound.type_uri());
+    let detail = error_detail(&resp);
+    assert!(detail.contains(&missing_endpoint("mutinynet")), "{detail}");
+    assert!(gateway_a.seen().is_empty(), "{:?}", gateway_a.seen());
+    assert!(gateway_b.seen().is_empty(), "{:?}", gateway_b.seen());
+}
+
+/// A DID whose update is only in CAS, on a network with no gateway, answers
+/// 400 `MISSING_UPDATE_DATA` naming the missing endpoint and the network.
+#[test]
+fn missing_update_data_without_a_gateway_names_the_missing_endpoint() {
+    let fixture = regtest_update_from_cas();
+    let esplora = fake_esplora(&fixture);
+    let other = fake_gateway("signet");
+    let resolver = resolver(&[("regtest", &esplora)], &[("signet", &other)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 400, "{}", body_text(&resp));
+    assert_eq!(error_type(&resp), ErrorCode::MissingUpdateData.type_uri());
+    let detail = error_detail(&resp);
+    assert!(detail.contains(&missing_endpoint("regtest")), "{detail}");
+    assert!(other.seen().is_empty(), "{:?}", other.seen());
+}
+
+/// A gateway that fails is not missing data (did-btcr2/src/errors.md:14): it
+/// answers 500 with the fixed category, and the gateway's address stays in
+/// the operator diagnostic, never on the wire.
+#[test]
+fn a_gateway_failure_answers_internal_error_without_the_gateway_url() {
+    let fixture = deactivated_from_cas("regtest");
+    let esplora = fake_esplora(&fixture);
+    let gateway = Upstream::serve(|_, _| Reply::status(502));
+    let port = gateway
+        .base_url()
+        .rsplit_once(':')
+        .map(|(_, port)| port.to_string())
+        .expect("the base URL names a port");
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 500, "{}", body_text(&resp));
+    assert_eq!(error_type(&resp), ErrorCode::InternalError.type_uri());
+    assert_eq!(
+        error_detail(&resp),
+        "the content store could not be reached"
+    );
+    let text = body_text(&resp);
+    assert!(!text.contains("127.0.0.1"), "{text}");
+    assert!(!text.contains(&port), "{text}");
+    let diagnostic = resp
+        .diagnostic
+        .as_deref()
+        .expect("a 500 keeps a diagnostic");
+    assert!(diagnostic.contains("HTTP 502"), "{diagnostic}");
+    assert!(!gateway.seen().is_empty(), "the gateway was asked");
+}
+
+/// A gateway answering more than the content source reads for one object
+/// answers 503, naming the bound the gateway source applied.
+#[test]
+fn an_oversized_gateway_answer_answers_503_naming_the_bound() {
+    let fixture = deactivated_from_cas("regtest");
+    let esplora = fake_esplora(&fixture);
+    let gateway = Upstream::serve(|path, _| {
+        if path.starts_with("/ipfs/") {
+            Reply::ok(vec![b'x'; did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES + 1])
+        } else {
+            Reply::status(404)
+        }
+    });
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 503, "{}", body_text(&resp));
+    assert_eq!(
+        error_type(&resp),
+        ErrorCode::ResourceLimitExceeded.type_uri()
+    );
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains(
+            "larger than 4194304 bytes, the most the content source reads for one object"
+        ),
+        "{detail}"
+    );
+}
+
+/// A key-based regtest DID with no updates, re-parsed from its string form
+/// exactly as a request would carry it.
+fn key_based_regtest_did() -> Did {
+    let public_key = did_btcr2::KeyPair::generate().public_key;
+    let components =
+        DidComponents::new(DidVersion::One, Network::Regtest, IdType::from(public_key))
+            .expect("the components are valid");
+    Did::try_from(components)
+        .expect("the DID encodes")
+        .encode()
+        .parse()
+        .expect("the encoded DID parses back")
+}
+
+/// A resolver whose only gateway is another network's still resolves a DID
+/// that needs no CAS content, and asks no gateway.
+#[test]
+fn a_did_on_a_network_without_a_gateway_resolves_when_it_needs_no_cas() {
+    let esplora = Upstream::serve(|path, _| {
+        if path == "/blocks/tip/height" {
+            Reply::ok("100")
+        } else if path.starts_with("/address/") && path.ends_with("/txs") {
+            Reply::ok("[]")
+        } else {
+            Reply::status(404)
+        }
+    });
+    let signet_gateway = fake_gateway("signet");
+    let resolver = resolver(&[("regtest", &esplora)], &[("signet", &signet_gateway)]);
+    let did = key_based_regtest_did();
+
+    let resp = handle(&full(did.encode()), &resolver);
+
+    assert_eq!(resp.status, 200, "{}", body_text(&resp));
+    assert!(
+        signet_gateway.seen().is_empty(),
+        "{:?}",
+        signet_gateway.seen()
+    );
+    assert!(
+        esplora
+            .seen()
+            .iter()
+            .any(|request| request.path == "/blocks/tip/height"),
+        "the resolver fetched the tip from the regtest Esplora"
+    );
+}
