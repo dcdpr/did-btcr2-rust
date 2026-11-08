@@ -58,8 +58,9 @@ const HELP_TEXT: &str = concat!(
     "                                 regtest and custom need an override or answer 501. Every custom\n",
     "                                 network shares the one `custom` override.\n",
     "  --ipfs-gateway <network>=<url> IPFS gateway for a network's CAS content; repeatable, same networks.\n",
-    "                                 A base URL serving /ipfs/<cid>?format=raw, with no credential, query or\n",
-    "                                 fragment. A network with no entry has no CAS endpoint: a DID whose genesis\n",
+    "                                 A base URL serving /ipfs/<cid>?format=raw, without the /ipfs path and with\n",
+    "                                 no credential, query or fragment.\n",
+    "                                 A network with no entry has no CAS endpoint: a DID whose genesis\n",
     "                                 document or updates are only in CAS answers 404 NOT_FOUND or 400\n",
     "                                 MISSING_UPDATE_DATA. Name an IPFS gateway, which other resolvers can read.\n",
     "  --threads <n>                  Request-handler threads (default 4; must be > 0)\n",
@@ -920,6 +921,11 @@ mod tests {
             (
                 "regtest=ftp://h",
                 "the IPFS gateway URL must be an absolute http or https URL",
+            ),
+            (
+                "regtest=https://h/ipfs/",
+                "the IPFS gateway URL ends in /ipfs; pass the gateway's base URL, without the \
+                 /ipfs path",
             ),
         ] {
             let (error, printed) = refusal(
