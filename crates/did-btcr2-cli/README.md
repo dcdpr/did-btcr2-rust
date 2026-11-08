@@ -69,9 +69,10 @@ storage needs either a `--sidecar` carrying them or `--ipfs-gateway <url>`, an
 IPFS gateway to fetch them from. `resolve`, `update` and `deactivate` take one
 gateway URL per run (the last two resolve the DID first); `create` makes no
 network calls and refuses the flag. The URL is the gateway's base URL, serving
-`/ipfs/<cid>?format=raw`; a URL with a credential, a query or a fragment, or
-one that is not `http` or `https`, is refused before any request with a message
-naming the flag and never the URL. No gateway is compiled in. Name an IPFS
+`/ipfs/<cid>?format=raw`; a URL with a credential, a query or a fragment, one
+whose path ends in `/ipfs` (the object path adds it), or one that is not
+`http` or `https`, is refused before any request with a message naming the
+flag and never the URL. No gateway is compiled in. Name an IPFS
 gateway: other resolvers of the DID cannot read another store.
 
 The test suite's objects are served by `https://ipfs.jintek.co` (mutinynet,

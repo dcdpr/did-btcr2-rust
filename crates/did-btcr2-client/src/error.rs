@@ -182,6 +182,14 @@ pub enum GatewayUrlError {
     /// parser's reason is not kept: it adds nothing an operator acts on.
     #[error("the IPFS gateway URL does not form a valid request URI")]
     NotAUri,
+
+    /// The URL's path already ends in the `/ipfs` segment every object path
+    /// adds, so each request would go to `/ipfs/ipfs/<cid>`, which a gateway
+    /// answers 404 (every object read as not available) or 400.
+    #[error(
+        "the IPFS gateway URL ends in /ipfs; pass the gateway's base URL, without the /ipfs path"
+    )]
+    IpfsPath,
 }
 
 /// An Esplora base URL that requests cannot be formed from, refused by
@@ -862,7 +870,7 @@ mod tests {
             ("Error", 21),
             ("TransportError", 5),
             ("DirectoryStoreError", 5),
-            ("GatewayUrlError", 5),
+            ("GatewayUrlError", 6),
             ("EsploraUrlRefusal", 5),
             ("GatewayFetchError", 3),
         ] {
@@ -923,6 +931,7 @@ mod tests {
                 GatewayUrlError::Query,
                 GatewayUrlError::Fragment,
                 GatewayUrlError::NotAUri,
+                GatewayUrlError::IpfsPath,
             ]
         };
         let esplora_url = || {
@@ -1118,7 +1127,7 @@ mod tests {
     fn every_gateway_error_keeps_its_message() {
         use std::error::Error as _;
         let cid = Cid::from(Sha256Hash::from([0; 32]));
-        let cases: [(Box<dyn std::error::Error>, String, bool); 9] = [
+        let cases: [(Box<dyn std::error::Error>, String, bool); 10] = [
             (
                 Box::new(GatewayUrlError::NotHttp),
                 "the IPFS gateway URL must be an absolute http or https URL".to_string(),
@@ -1146,6 +1155,13 @@ mod tests {
             (
                 Box::new(GatewayUrlError::NotAUri),
                 "the IPFS gateway URL does not form a valid request URI".to_string(),
+                false,
+            ),
+            (
+                Box::new(GatewayUrlError::IpfsPath),
+                "the IPFS gateway URL ends in /ipfs; pass the gateway's base URL, without the \
+                 /ipfs path"
+                    .to_string(),
                 false,
             ),
             (

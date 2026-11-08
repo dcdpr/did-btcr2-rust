@@ -422,9 +422,10 @@ impl Args {
         "                                required for regtest).\n",
         "    --ipfs-gateway <url>        IPFS gateway for a genesis document or updates\n",
         "                                held only in CAS: a base URL serving\n",
-        "                                /ipfs/<cid>?format=raw, with no credential,\n",
-        "                                query or fragment. None by default. Name an\n",
-        "                                IPFS gateway, which other resolvers can read.\n",
+        "                                /ipfs/<cid>?format=raw, without the /ipfs\n",
+        "                                path and with no credential, query or\n",
+        "                                fragment. None by default. Name an IPFS\n",
+        "                                gateway, which other resolvers can read.\n",
         "    --sidecar <file>            Path to a sidecar data JSON file.\n",
         "    --min-conf <n>              Confirmations a beacon signal needs before it\n",
         "                                is processed (default 6; must be at least 1).\n",
@@ -2388,6 +2389,11 @@ mod tests {
             (
                 "ftp://ipfs.example",
                 "the IPFS gateway URL must be an absolute http or https URL",
+            ),
+            (
+                "https://ipfs.example/ipfs/",
+                "the IPFS gateway URL ends in /ipfs; pass the gateway's base URL, without the \
+                 /ipfs path",
             ),
         ] {
             for command in ["resolve", "update", "deactivate"] {

@@ -40,13 +40,18 @@ const RAW_BLOCK: &str = "application/vnd.ipld.raw";
 ///   ([`Fragment`](GatewayUrlError::Fragment));
 /// - user information, a credential that would be copied into every request
 ///   URI ([`UserInfo`](GatewayUrlError::UserInfo));
+/// - a path whose last segment is `ipfs`, as in a URL copied with its
+///   `/ipfs/` path: every request would go to `/ipfs/ipfs/<cid>`, which a
+///   gateway answers 404, so every object would read as not available
+///   rather than the gateway as misconfigured
+///   ([`IpfsPath`](GatewayUrlError::IpfsPath));
 /// - a base that does not form a valid request URI once an object's path is
 ///   appended, for example because it holds a space
 ///   ([`NotAUri`](GatewayUrlError::NotAUri)).
 ///
-/// The checks are the core's rule for an Esplora base URL
-/// ([`esplora_base_url`]), whose refusals name the URL; this function maps
-/// them to refusals that do not.
+/// The checks but the `/ipfs` one are the core's rule for an Esplora base
+/// URL ([`esplora_base_url`]), whose refusals name the URL; this function
+/// maps them to refusals that do not.
 pub fn ipfs_gateway_base_url(url: &str) -> Result<String, GatewayUrlError> {
     let base = esplora_base_url(url).map_err(|error| match error {
         EsploraUrlError::NotAUri { .. } => GatewayUrlError::NotAUri,
@@ -58,6 +63,17 @@ pub fn ipfs_gateway_base_url(url: &str) -> Result<String, GatewayUrlError> {
         EsploraUrlError::UserInfo { .. } => GatewayUrlError::UserInfo,
         _ => GatewayUrlError::NotAUri,
     })?;
+    // The path, not the string: a host named `ipfs` is a base like any other.
+    // The base has no trailing slash, so its last segment is the path's.
+    let path_ends_in_ipfs = http::Uri::try_from(base.as_str())
+        .map_err(|_| GatewayUrlError::NotAUri)?
+        .path()
+        .rsplit('/')
+        .next()
+        == Some("ipfs");
+    if path_ends_in_ipfs {
+        return Err(GatewayUrlError::IpfsPath);
+    }
     // Object URIs differ only in the CID, whose text is lowercase base32, so
     // one probe judges them all.
     let probe = Cid::from(Sha256Hash::from([0; 32]));
@@ -392,6 +408,16 @@ mod tests {
             ("gw.example", GatewayUrlError::NotHttp),
             ("https://gw example", GatewayUrlError::NotAUri),
             ("https://gw.example/a b", GatewayUrlError::NotAUri),
+            ("https://gw.example/ipfs", GatewayUrlError::IpfsPath),
+            ("https://gw.example/ipfs/", GatewayUrlError::IpfsPath),
+            (
+                "https://gw.example/prefix/ipfs//",
+                GatewayUrlError::IpfsPath,
+            ),
+            (
+                "https://user:pass@gw.example/ipfs",
+                GatewayUrlError::UserInfo,
+            ),
         ] {
             let fake = FakeGateway::default();
             let error = IpfsGateway::new(url, fake.clone()).expect_err("refused");
@@ -414,7 +440,9 @@ mod tests {
     }
 
     /// Trailing slashes are dropped, so an object path never holds `//`; a
-    /// path prefix is kept.
+    /// path prefix is kept, unless its last segment is `ipfs`. A host named
+    /// `ipfs`, or a segment that only contains the word, is a base like any
+    /// other.
     #[test]
     fn a_gateway_base_url_is_normalized() {
         for (url, base) in [
@@ -424,6 +452,13 @@ mod tests {
             ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
             ("https://gw.example/prefix", "https://gw.example/prefix"),
             ("https://gw.example/prefix/", "https://gw.example/prefix"),
+            ("http://ipfs", "http://ipfs"),
+            ("http://ipfs:8080/", "http://ipfs:8080"),
+            (
+                "https://gw.example/ipfs/prefix",
+                "https://gw.example/ipfs/prefix",
+            ),
+            ("https://gw.example/my-ipfs", "https://gw.example/my-ipfs"),
         ] {
             assert_eq!(ipfs_gateway_base_url(url).expect("valid"), base, "{url}");
         }

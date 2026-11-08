@@ -69,8 +69,9 @@ Exactly this, and nothing more:
   --ipfs-gateway mutinynet=https://ipfs.jintek.co --ipfs-gateway signet=https://ipfs.jintek.co --ipfs-gateway testnet4=https://ipfs.jintek.co
   ```
   The URL is a gateway base URL serving `/ipfs/<cid>?format=raw`; the binary sends that with
-  `Accept: application/vnd.ipld.raw`. A URL with a credential, a query or a fragment, or one that
-  is not `http` or `https`, is refused at startup, before the listener is bound, with a message
+  `Accept: application/vnd.ipld.raw`. A URL with a credential, a query or a fragment, one whose
+  path ends in `/ipfs` (the object path adds it), or one that is not `http` or `https`, is
+  refused at startup, before the listener is bound, with a message
   naming the flag and never the URL. Name an IPFS gateway: other resolvers of the DID cannot
   read another store.
   - **A network with no entry has no CAS endpoint.** A DID on it that needs CAS content answers
