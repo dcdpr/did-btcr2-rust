@@ -16,8 +16,10 @@ use did_btcr2::cid::Cid;
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
 };
+use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
 use did_btcr2::key::PublicKey;
+use did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES;
 use did_btcr2::resolver::ResolverState;
 use did_btcr2::{SignedBeaconTx, Update};
 use esploda::bitcoin::address::NetworkUnchecked;
@@ -42,6 +44,15 @@ pub const DEFAULT_REQUEST_BUDGET: NonZeroUsize = match NonZeroUsize::new(1000) {
     None => panic!("the default request budget is non-zero"),
 };
 
+/// Content bytes one [`Client::resolve`] may fetch in total: 64 MiB. Each
+/// answer is held until the resolver takes the round, and only the request
+/// budget bounds how many answers there are, so without this cap a resolve
+/// could hold the budget times the per-object bound (4 MiB,
+/// [`MAX_ANNOUNCEMENT_BYTES`](did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES)).
+/// The specification names no number; this is this resolver's own limit.
+/// Past it the resolve fails as `RESOURCE_LIMIT_EXCEEDED`.
+pub const MAX_CONTENT_BYTES_PER_RESOLVE: usize = 64 * 1024 * 1024;
+
 /// The `did:btcr2` client facade.
 ///
 /// Holds the Esplora base URL, an injected [`BtcTransport`], an optional
@@ -54,6 +65,9 @@ pub struct Client<T: BtcTransport, C: ContentSource = NoContentSource> {
     transport: T,
     content_source: Option<C>,
     request_budget: NonZeroUsize,
+    /// The content bytes one resolve may fetch: always
+    /// [`MAX_CONTENT_BYTES_PER_RESOLVE`] outside this module's tests.
+    content_byte_cap: usize,
 }
 
 impl<T: BtcTransport> Client<T> {
@@ -78,6 +92,7 @@ impl<T: BtcTransport> Client<T> {
             transport,
             content_source: None,
             request_budget: DEFAULT_REQUEST_BUDGET,
+            content_byte_cap: MAX_CONTENT_BYTES_PER_RESOLVE,
         }
     }
 
@@ -148,15 +163,25 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// Fetch the content the sidecar lacks (a genesis document, or a signed
     /// update the resolver asks for by hash) from `source`, by its CID. A
     /// fetch `source` answers with nothing is content that is not available;
-    /// a fetch that fails fails the resolve ([`Error::ContentSource`]).
-    /// Replaces any source set before.
+    /// content over a bound fails the resolve as `RESOURCE_LIMIT_EXCEEDED`
+    /// (see [`Client::resolve`]); any other failed fetch fails it as
+    /// [`Error::ContentSource`]. Replaces any source set before.
     pub fn with_content_source<D: ContentSource>(self, source: D) -> Client<T, D> {
         Client {
             base_url: self.base_url,
             transport: self.transport,
             content_source: Some(source),
             request_budget: self.request_budget,
+            content_byte_cap: self.content_byte_cap,
         }
+    }
+
+    /// Lower the per-resolve content cap, so a test can reach it with small
+    /// content. Not public: the cap is not configurable.
+    #[cfg(test)]
+    pub(crate) fn with_content_byte_cap(mut self, cap: usize) -> Self {
+        self.content_byte_cap = cap;
+        self
     }
 
     /// The per-resolve request budget.
@@ -240,6 +265,15 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// exceed it is not made; the resolve fails with
     /// [`ErrorCode::ResourceLimitExceeded`](did_btcr2::error::ErrorCode::ResourceLimitExceeded)
     /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
+    ///
+    /// Content has two more limits, each `RESOURCE_LIMIT_EXCEEDED` with a
+    /// detail naming the CID or the cap: one object longer than
+    /// [`MAX_ANNOUNCEMENT_BYTES`](did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES)
+    /// (4 MiB), or a smaller bound the source itself reports
+    /// ([`ContentSourceError::too_large`](crate::ContentSourceError::too_large)),
+    /// and more than [`MAX_CONTENT_BYTES_PER_RESOLVE`] in total. A content
+    /// source that fails any other way fails the resolve as
+    /// [`Error::ContentSource`], with no specification code.
     pub fn resolve(
         &self,
         did: &Did,
@@ -266,6 +300,7 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
         // to issue; the facade runs them through the transport and feeds the
         // typed responses back.
         let mut fsm = Document::resolve(did, opts)?;
+        let mut tally = ContentTally::new(self.content_byte_cap);
         let result = loop {
             match fsm.resolve()? {
                 ResolverState::Requests(next_state, beacons) => {
@@ -308,17 +343,37 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // runs out is deterministic too. Content the source does
                     // not hold is left out of the answer, which the core reads
                     // as not available, and the core judges every answered
-                    // byte. A source that fails fails the resolve as
-                    // `Error::ContentSource` (the only conversion from its
-                    // error). A client without a source answers every hash not
+                    // byte. Content over the per-object bound, whether the
+                    // source reports it or returns it anyway, and content past
+                    // the per-resolve cap fail the resolve as
+                    // `RESOURCE_LIMIT_EXCEEDED`: the store answered, so this is
+                    // this resolver's own limit, as the request budget is. Any
+                    // other source error fails it as `Error::ContentSource`,
+                    // never as content that is not available: a resolver must
+                    // not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for data
+                    // it could not look for (did-btcr2/src/errors.md:14). A
+                    // client without a source answers every hash not
                     // available, makes no request and spends nothing.
                     let mut answers = HashMap::new();
                     if let Some(source) = &self.content_source {
                         for hash in hashes {
                             budget.spend()?;
                             let cid = Cid::from(hash);
-                            if let Some(bytes) = source.fetch(&cid)? {
-                                answers.insert(hash, bytes);
+                            match source.fetch(&cid) {
+                                Ok(Some(bytes)) if bytes.len() > MAX_ANNOUNCEMENT_BYTES => {
+                                    return Err(content_over_the_bound(&cid));
+                                }
+                                Ok(Some(bytes)) => {
+                                    tally.add(bytes.len())?;
+                                    answers.insert(hash, bytes);
+                                }
+                                Ok(None) => {}
+                                Err(e) => match e.too_large_limit() {
+                                    Some(limit) => {
+                                        return Err(content_over_the_source_bound(&cid, limit));
+                                    }
+                                    None => return Err(Error::ContentSource(e)),
+                                },
                             }
                         }
                     }
@@ -669,6 +724,52 @@ fn address_segment(path: &str) -> Result<&str, Error> {
     }
 }
 
+/// The coded failure for bytes the client measured over the per-object bound:
+/// the store answered, so this is this resolver's own fetch limit (as the
+/// request budget is), not a failed source.
+fn content_over_the_bound(cid: &Cid) -> Error {
+    Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
+        "content {cid} is larger than {MAX_ANNOUNCEMENT_BYTES} bytes, the most this resolver fetches for one object"
+    )))
+}
+
+/// The coded failure for content a source reports over its own bound
+/// ([`ContentSourceError::too_large`](crate::ContentSourceError::too_large)).
+/// The detail names the source's bound, which a third-party source may set
+/// below this resolver's, so it is not attributed to the resolver.
+fn content_over_the_source_bound(cid: &Cid, limit: usize) -> Error {
+    Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
+        "content {cid} is larger than {limit} bytes, the most the content source reads for one object"
+    )))
+}
+
+/// The content bytes one resolve has fetched, against the cap.
+struct ContentTally {
+    used: usize,
+    cap: usize,
+}
+
+impl ContentTally {
+    fn new(cap: usize) -> Self {
+        Self { used: 0, cap }
+    }
+
+    /// Count `len` more bytes, or fail as `RESOURCE_LIMIT_EXCEEDED` naming the
+    /// cap if the total would pass it. A refused add counts nothing.
+    fn add(&mut self, len: usize) -> Result<(), Error> {
+        match self.used.checked_add(len) {
+            Some(total) if total <= self.cap => {
+                self.used = total;
+                Ok(())
+            }
+            _ => Err(Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
+                "the resolve fetched more than {} bytes of content, the most this resolver fetches for one resolution",
+                self.cap
+            )))),
+        }
+    }
+}
+
 /// Lowercase-hex encode a byte slice (the `POST /tx` body is raw tx hex). Kept
 /// local so the facade carries no extra hex dependency for this single use.
 fn hex_encode(bytes: &[u8]) -> String {
@@ -746,6 +847,31 @@ mod tests {
     impl ContentSource for FailingCas {
         fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
             Err(ContentSourceError::new("the content store is unreachable"))
+        }
+    }
+
+    /// A content store that stops reading at 1000 bytes and holds content
+    /// longer than that under every CID: every fetch reports the content
+    /// over its bound. Records every CID fetched.
+    #[derive(Default)]
+    struct TooLargeCas {
+        fetched: RefCell<Vec<Cid>>,
+    }
+
+    impl ContentSource for TooLargeCas {
+        fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+            self.fetched.borrow_mut().push(*cid);
+            Err(ContentSourceError::too_large(1000))
+        }
+    }
+
+    /// A content store with no bound of its own, answering every CID with one
+    /// byte more than the most this resolver fetches for one object.
+    struct OversizedCas;
+
+    impl ContentSource for OversizedCas {
+        fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+            Ok(Some(vec![b'x'; MAX_ANNOUNCEMENT_BYTES + 1]))
         }
     }
 
@@ -2502,6 +2628,161 @@ mod tests {
         assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
         assert_eq!(
             client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// The detail of a `RESOURCE_LIMIT_EXCEEDED` resolution failure, read
+    /// through its code.
+    fn limit_exceeded_detail(err: &Error) -> &str {
+        assert_eq!(
+            err.spec_code(),
+            Some(ErrorCode::ResourceLimitExceeded),
+            "{err:?}"
+        );
+        match err {
+            Error::Btcr2(e) => e.detail(),
+            other => panic!("expected Error::Btcr2(_), got {other:?}"),
+        }
+    }
+
+    /// A source that holds the content but reports it over its own bound
+    /// fails the resolve as `RESOURCE_LIMIT_EXCEEDED`, not as a failed source:
+    /// the store answered. The detail names the source's bound, which is not
+    /// this resolver's, and no beacon is scanned after it.
+    #[test]
+    fn a_source_reporting_too_large_content_fails_as_a_resource_limit() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(TooLargeCas::default());
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the genesis document is over the source's bound");
+
+        assert!(!matches!(err, Error::ContentSource(_)), "{err:?}");
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            format!(
+                "content {cid} is larger than 1000 bytes, the most the content source reads for one object"
+            )
+        );
+        let source = client.content_source.as_ref().expect("a source");
+        assert_eq!(*source.fetched.borrow(), vec![cid]);
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// Bytes a source returns over the most this resolver fetches for one
+    /// object (a source with no bound of its own) fail the resolve as
+    /// `RESOURCE_LIMIT_EXCEEDED`, with a detail naming that bound.
+    #[test]
+    fn oversized_bytes_from_a_source_fail_as_a_resource_limit() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(OversizedCas);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the answer is over the bound");
+
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            format!(
+                "content {cid} is larger than {MAX_ANNOUNCEMENT_BYTES} bytes, the most this resolver fetches for one object"
+            )
+        );
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// Bytes of exactly the per-object bound are not refused by the client:
+    /// the core judges them, and since they do not hash to the genesis hash
+    /// the genesis document is not available (`NOT_FOUND`, resolve.md:84).
+    #[test]
+    fn content_at_the_bound_is_left_to_the_core() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(cid, vec![b'x'; MAX_ANNOUNCEMENT_BYTES])]));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the bytes are not the genesis document");
+
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        assert_eq!(fetched(&client), vec![cid]);
+    }
+
+    /// The tally admits content up to the cap exactly (sixteen objects of the
+    /// per-object bound fill the default cap) and refuses one byte more,
+    /// naming the cap.
+    #[test]
+    fn the_content_tally_allows_the_cap_and_refuses_one_byte_more() {
+        assert_eq!(
+            MAX_CONTENT_BYTES_PER_RESOLVE,
+            16 * MAX_ANNOUNCEMENT_BYTES,
+            "the cap is sixteen objects of the per-object bound"
+        );
+        let mut tally = ContentTally::new(MAX_CONTENT_BYTES_PER_RESOLVE);
+        for _ in 0..16 {
+            tally
+                .add(MAX_ANNOUNCEMENT_BYTES)
+                .expect("the cap admits sixteen objects of the bound");
+        }
+        let err = tally.add(1).expect_err("one byte past the cap");
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            "the resolve fetched more than 67108864 bytes of content, the most this resolver fetches for one resolution"
+        );
+
+        let mut tally = ContentTally::new(10);
+        tally.add(7).expect("under the cap");
+        let err = tally.add(usize::MAX).expect_err("an overflowing total");
+        limit_exceeded_detail(&err);
+        tally
+            .add(3)
+            .expect("a refused add counts nothing, so the cap still admits three");
+    }
+
+    /// The per-resolve cap is wired into the content round: with the cap at
+    /// the genesis document's length the resolve succeeds, and one byte lower
+    /// it fails `RESOURCE_LIMIT_EXCEEDED` naming the cap. The fetch is made
+    /// once in both cases, and the failing one scans no beacon after it.
+    #[test]
+    fn a_resolve_at_the_content_cap_succeeds_and_one_byte_lower_fails() {
+        let (did, cid, bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let len = bytes.len();
+        let client = |cap: usize| {
+            Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+                .with_content_source(FakeCas::new([(cid, bytes.clone())]))
+                .with_content_byte_cap(cap)
+        };
+
+        let at_cap = client(len);
+        let result = at_cap
+            .resolve(&did, ResolutionOptions::default())
+            .expect("content of exactly the cap is fetched");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        assert_eq!(fetched(&at_cap), vec![cid]);
+
+        let below = client(len - 1);
+        let err = below
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the genesis document is over the cap");
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            format!(
+                "the resolve fetched more than {} bytes of content, the most this resolver fetches for one resolution",
+                len - 1
+            )
+        );
+        assert_eq!(fetched(&below), vec![cid]);
+        assert_eq!(
+            below.transport.seen_paths(),
             vec!["/blocks/tip/height".to_string()]
         );
     }
