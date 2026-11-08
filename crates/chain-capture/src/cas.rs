@@ -15,7 +15,8 @@
 //!   as the regtest Kubo blockstore after `unzip -j`, hashes every file and keeps
 //!   the needed ones;
 //! - `cas-fetch` ([`fetch_objects`]) asks an IPFS gateway the operator names for
-//!   each needed CID. No gateway is built in.
+//!   each needed CID, through the client's gateway source. No gateway is built
+//!   in.
 //!
 //! Every object is checked by role before it is written ([`check_object`]): its
 //! raw SHA-256 must be the CID's digest, its size within the bound the resolver
@@ -33,7 +34,9 @@ use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::{Did, IdType, Network, Sha256Hash};
 use did_btcr2::limits::{MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
 use did_btcr2::{CasAnnouncement, CasAnnouncementError, Update};
-use did_btcr2_client::{BtcTransport, TransportError};
+use did_btcr2_client::{
+    BtcTransport, GatewayFetchError, GatewayUrlError, IpfsGateway, TransportError,
+};
 use error_iter::ErrorIter as _;
 use onlyerror::Error;
 use serde_json::Value;
@@ -267,33 +270,10 @@ pub enum CasError {
         did: String,
     },
 
-    /// The gateway URL carries a credential. Names the part, never the value.
-    #[error("the gateway URL carries {part}; pass the gateway's base URL alone")]
-    GatewayCredential {
-        /// `a userinfo component` or `a query string`.
-        part: &'static str,
-    },
-
-    /// The gateway URL is empty or not an http or https URL. The value is not
-    /// echoed.
-    #[error("the gateway URL must be an absolute http or https URL")]
-    GatewayNotHttp,
-
-    /// The gateway URL carries a fragment. An object URL is the gateway with
-    /// a path and a query appended, so they would land in the fragment and
-    /// every request would go to the gateway's root. The value is not echoed.
-    #[error("the gateway URL carries a fragment; pass the gateway's base URL alone")]
-    GatewayFragment,
-
-    /// The gateway URL does not form a valid request URI once an object's path
-    /// is appended, for example because it holds a space. The value is not
-    /// echoed; the cause names the fault.
-    #[error("the gateway URL does not form a valid request URI")]
-    GatewayNotAUri {
-        /// The URI parser's reason.
-        #[source]
-        source: http::uri::InvalidUri,
-    },
+    /// The gateway URL was refused by the client's gateway rule; the reason is
+    /// the source and never echoes the URL.
+    #[error("the gateway URL is not usable")]
+    GatewayUrl(#[source] GatewayUrlError),
 
     /// The block directory or one of its files could not be read.
     #[error("{path}: the block directory could not be read")]
@@ -314,7 +294,26 @@ pub enum CasError {
         users: String,
     },
 
-    /// The gateway answered a non-2xx status.
+    /// The gateway answered that it does not hold the object (HTTP 404 or
+    /// 410).
+    #[error("{cid}: the gateway does not hold it (HTTP 404 or 410)")]
+    NotHeld {
+        /// The object's CID.
+        cid: Cid,
+    },
+
+    /// The gateway's answer was over the most the client reads for one
+    /// object; it was not read past that.
+    #[error("{cid}: the gateway answered more than {limit} bytes")]
+    GatewayTooLarge {
+        /// The object's CID.
+        cid: Cid,
+        /// The most the client reads for one object, in bytes.
+        limit: usize,
+    },
+
+    /// The gateway answered a status that is neither the object nor its
+    /// absence.
     #[error("{cid}: the gateway answered HTTP {status}")]
     Status {
         /// The object's CID.
@@ -910,13 +909,17 @@ fn import_needed(
 /// Fetch the objects the sets of `network_dir` need from an IPFS gateway into
 /// `<out_root>/<network_dir>/`.
 ///
-/// Each needed CID is asked for as `<gateway>/ipfs/<cid>?format=raw` through
-/// `transport`, which the caller paces. Refused before any request: a gateway
-/// URL carrying a userinfo component or a query string, one that is not http or
-/// https, one carrying a fragment, and one that does not form a valid request
-/// URI. A non-2xx answer, a body over the role's bound, or one that fails
-/// [`check_object`] is recorded and the fetch goes on; the result is as for
-/// [`import_blocks`].
+/// Requests go through the client's [`IpfsGateway`] over `transport`, which
+/// the caller paces, so the fixture tool, the client and the bindings share one
+/// gateway rule and one request: `<gateway>/ipfs/<cid>?format=raw` with
+/// `Accept: application/vnd.ipld.raw`, trailing slashes trimmed, the body read
+/// no further than the most the client reads for one object. A gateway URL the
+/// client's rule refuses is refused before any request, with the client's
+/// reason as the source and the URL never echoed. Each object's answer is then
+/// recorded and the fetch goes on: a 404 or 410 as not held, any other non-2xx
+/// answer, a request that did not complete, a body over the client's read bound
+/// or over the role's bound, or one that fails [`check_object`]. The result is
+/// as for [`import_blocks`].
 pub fn fetch_objects<T: BtcTransport>(
     suite_root: &Path,
     network_dir: &str,
@@ -924,32 +927,14 @@ pub fn fetch_objects<T: BtcTransport>(
     transport: T,
     out_root: &Path,
 ) -> Result<CasReport, CasError> {
-    let gateway = gateway.strip_suffix('/').unwrap_or(gateway);
-    if let Err(TargetError::CredentialInEndpoint { part }) =
-        targets::reject_credential_in_endpoint(gateway)
-    {
-        return Err(CasError::GatewayCredential { part });
-    }
-    let host = gateway
-        .strip_prefix("https://")
-        .or_else(|| gateway.strip_prefix("http://"));
-    if host.is_none_or(str::is_empty) {
-        return Err(CasError::GatewayNotHttp);
-    }
-    if gateway.contains('#') {
-        return Err(CasError::GatewayFragment);
-    }
-    // Object URIs differ only in the CID, whose text is lowercase base32, so
-    // one probe judges them all.
-    object_uri(gateway, &Cid::from(Sha256Hash::from([0; 32])))?;
+    let gateway = IpfsGateway::new(gateway, transport).map_err(CasError::GatewayUrl)?;
     let network = suite_network(network_dir)?;
     let needed = needed_objects(suite_root, network_dir)?;
     finish(fetch_needed(
         &needed,
         network,
         network_dir,
-        gateway,
-        &transport,
+        &gateway,
         out_root,
     ))
 }
@@ -960,13 +945,12 @@ fn fetch_needed<T: BtcTransport>(
     needed: &BTreeMap<String, NeededObject>,
     network: Network,
     network_dir: &str,
-    gateway: &str,
-    transport: &T,
+    gateway: &IpfsGateway<T>,
     out_root: &Path,
 ) -> CasReport {
     let mut report = CasReport::default();
     for object in needed.values() {
-        let outcome = fetch_one(object, gateway, transport).and_then(|bytes| {
+        let outcome = fetch_one(object, gateway).and_then(|bytes| {
             check_object(object, network, &bytes)?;
             write_object(out_root, network_dir, &object.cid, &bytes)
         });
@@ -980,33 +964,26 @@ fn fetch_needed<T: BtcTransport>(
     report
 }
 
-/// The request URI of `cid` on `gateway`: `<gateway>/ipfs/<cid>?format=raw`.
-fn object_uri(gateway: &str, cid: &Cid) -> Result<http::Uri, CasError> {
-    http::Uri::try_from(format!("{gateway}/ipfs/{cid}?format=raw"))
-        .map_err(|source| CasError::GatewayNotAUri { source })
-}
-
-/// One gateway GET, refusing a non-2xx answer and a body over the role's bound.
+/// One object through the gateway, mapping its typed answer onto a report row
+/// and refusing a body over the role's bound.
 fn fetch_one<T: BtcTransport>(
     object: &NeededObject,
-    gateway: &str,
-    transport: &T,
+    gateway: &IpfsGateway<T>,
 ) -> Result<Vec<u8>, CasError> {
     let cid = object.cid;
-    // `Request::new` is a GET; the URI is the only fallible part, and
-    // `fetch_objects` has already judged it.
-    let mut request = http::Request::new(Vec::new());
-    *request.uri_mut() = object_uri(gateway, &cid)?;
-    let response = transport
-        .execute(request)
-        .map_err(|source| CasError::Transport { cid, source })?;
-    if !response.status().is_success() {
-        return Err(CasError::Status {
-            cid,
-            status: response.status().as_u16(),
-        });
-    }
-    let body = response.into_body();
+    let body = match gateway.fetch_raw(&cid) {
+        Ok(Some(body)) => body,
+        Ok(None) => return Err(CasError::NotHeld { cid }),
+        Err(GatewayFetchError::Status { status, .. }) => {
+            return Err(CasError::Status { cid, status });
+        }
+        Err(GatewayFetchError::Transport { source, .. }) => {
+            return Err(CasError::Transport { cid, source });
+        }
+        Err(GatewayFetchError::TooLarge { limit, .. }) => {
+            return Err(CasError::GatewayTooLarge { cid, limit });
+        }
+    };
     let limit = object.role.byte_limit();
     if body.len() > limit {
         return Err(CasError::TooLarge {
@@ -1863,11 +1840,14 @@ mod tests {
     type Answer = Option<(u16, Vec<u8>)>;
 
     /// A gateway that answers from a table keyed by the full request URI and
-    /// records every URI it is asked for.
+    /// records every URI it is asked for, with the request's `Accept` header.
+    /// It implements `execute` only, so the transport's default bounded read
+    /// applies.
     #[derive(Clone, Default)]
     struct FakeGateway {
         answers: Rc<RefCell<BTreeMap<String, Answer>>>,
         seen: Rc<RefCell<Vec<String>>>,
+        accepts: Rc<RefCell<Vec<Option<String>>>>,
     }
 
     impl FakeGateway {
@@ -1884,6 +1864,10 @@ mod tests {
         fn seen(&self) -> Vec<String> {
             self.seen.borrow().clone()
         }
+
+        fn accepts(&self) -> Vec<Option<String>> {
+            self.accepts.borrow().clone()
+        }
     }
 
     impl BtcTransport for FakeGateway {
@@ -1893,6 +1877,11 @@ mod tests {
         ) -> Result<http::Response<Vec<u8>>, TransportError> {
             let uri = req.uri().to_string();
             self.seen.borrow_mut().push(uri.clone());
+            self.accepts.borrow_mut().push(
+                req.headers()
+                    .get(http::header::ACCEPT)
+                    .map(|v| v.to_str().expect("an ASCII header").to_string()),
+            );
             let answer = self
                 .answers
                 .borrow()
@@ -1920,40 +1909,55 @@ mod tests {
         let wrong = announcement(DID_A, hash(3));
         let oversized = announcement(DID_A, hash(4));
         let dropped = announcement(DID_A, hash(5));
+        let gone = announcement(DID_A, hash(6));
+        let failed = announcement(DID_A, hash(7));
+        let over_role = announcement(DID_A, hash(8));
         let mut needed = BTreeMap::new();
-        for bytes in [&good, &not_found, &wrong, &oversized] {
+        for bytes in [&good, &not_found, &wrong, &oversized, &gone, &failed] {
             let object = entry(cid_of(bytes), Role::Announcement);
             needed.insert(object.cid.to_string(), object);
         }
-        let update = entry(cid_of(&dropped), Role::Update);
-        needed.insert(update.cid.to_string(), update);
+        for bytes in [&dropped, &over_role] {
+            let update = entry(cid_of(bytes), Role::Update);
+            needed.insert(update.cid.to_string(), update);
+        }
 
-        let gateway = FakeGateway::default();
-        gateway.answer(&gateway_uri(cid_of(&good)), 200, good.clone());
-        gateway.answer(&gateway_uri(cid_of(&not_found)), 404, Vec::new());
-        gateway.answer(&gateway_uri(cid_of(&wrong)), 200, b"{}".to_vec());
-        gateway.answer(
+        let fake = FakeGateway::default();
+        fake.answer(&gateway_uri(cid_of(&good)), 200, good.clone());
+        fake.answer(&gateway_uri(cid_of(&not_found)), 404, Vec::new());
+        fake.answer(&gateway_uri(cid_of(&gone)), 410, Vec::new());
+        fake.answer(&gateway_uri(cid_of(&failed)), 500, Vec::new());
+        fake.answer(&gateway_uri(cid_of(&wrong)), 200, b"{}".to_vec());
+        // Over the most the client reads for one object: refused while reading.
+        fake.answer(
             &gateway_uri(cid_of(&oversized)),
             200,
             vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1],
         );
-        gateway.fail(&gateway_uri(cid_of(&dropped)));
-
-        let report = fetch_needed(
-            &needed,
-            Network::Signet,
-            "signet",
-            "https://gw.example",
-            &gateway,
-            scratch.path(),
+        // Under that, but over an update's bound: refused by the role's check.
+        fake.answer(
+            &gateway_uri(cid_of(&over_role)),
+            200,
+            vec![b' '; MAX_DOCUMENT_BYTES + 1],
         );
+        fake.fail(&gateway_uri(cid_of(&dropped)));
+
+        let gateway = IpfsGateway::new("https://gw.example", fake.clone()).expect("a usable URL");
+        let report = fetch_needed(&needed, Network::Signet, "signet", &gateway, scratch.path());
         assert_eq!(
-            gateway.seen(),
+            fake.seen(),
             needed
                 .values()
                 .map(|o| gateway_uri(o.cid))
                 .collect::<Vec<_>>(),
             "one request per needed CID, in CID order"
+        );
+        assert!(
+            fake.accepts()
+                .iter()
+                .all(|a| a.as_deref() == Some("application/vnd.ipld.raw")),
+            "every request asks for a raw block: {:?}",
+            fake.accepts()
         );
         let outcome = |bytes: &[u8]| {
             &report
@@ -1964,13 +1968,17 @@ mod tests {
                 .outcome
         };
         assert!(matches!(outcome(&good), Ok(WriteOutcome::Written)));
+        for bytes in [&not_found, &gone] {
+            assert!(
+                matches!(outcome(bytes), Err(CasError::NotHeld { cid }) if *cid == cid_of(bytes)),
+                "{:?}",
+                outcome(bytes)
+            );
+        }
         assert!(
-            matches!(
-                outcome(&not_found),
-                Err(CasError::Status { status: 404, .. })
-            ),
+            matches!(outcome(&failed), Err(CasError::Status { status: 500, .. })),
             "{:?}",
-            outcome(&not_found)
+            outcome(&failed)
         );
         assert!(
             matches!(outcome(&wrong), Err(CasError::RawHashMismatch { .. })),
@@ -1980,10 +1988,19 @@ mod tests {
         assert!(
             matches!(
                 outcome(&oversized),
-                Err(CasError::TooLarge { limit, .. }) if *limit == MAX_ANNOUNCEMENT_BYTES
+                Err(CasError::GatewayTooLarge { limit, .. }) if *limit == MAX_ANNOUNCEMENT_BYTES
             ),
             "{:?}",
             outcome(&oversized)
+        );
+        assert!(
+            matches!(
+                outcome(&over_role),
+                Err(CasError::TooLarge { found, limit, .. })
+                    if *found == MAX_DOCUMENT_BYTES + 1 && *limit == MAX_DOCUMENT_BYTES
+            ),
+            "{:?}",
+            outcome(&over_role)
         );
         assert!(
             matches!(outcome(&dropped), Err(CasError::Transport { .. })),
@@ -2000,13 +2017,13 @@ mod tests {
             })
             .collect();
         assert_eq!(written, vec![cid_of(&good).to_string()]);
-        let error = finish(report).expect_err("four of five fail");
+        let error = finish(report).expect_err("seven of eight fail");
         assert!(
             matches!(
                 error,
                 CasError::Incomplete {
-                    failed: 4,
-                    total: 5
+                    failed: 7,
+                    total: 8
                 }
             ),
             "{error:?}"
@@ -2014,68 +2031,89 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_trims_one_trailing_slash_from_the_gateway() {
+    fn a_fetch_trims_trailing_slashes_from_the_gateway() {
         if !test_suite_present() {
             return;
         }
-        let scratch = Scratch::new("fetch-slash");
         let root = test_suite_root();
         let needed = needed_objects(&root, "regtest").expect("the needed set");
-        let gateway = FakeGateway::default();
-        for object in needed.values() {
-            gateway.answer(&gateway_uri(object.cid), 200, rebuilt(object));
+        for url in ["https://gw.example/", "https://gw.example//"] {
+            let scratch = Scratch::new("fetch-slash");
+            let gateway = FakeGateway::default();
+            for object in needed.values() {
+                gateway.answer(&gateway_uri(object.cid), 200, rebuilt(object));
+            }
+            let report = fetch_objects(&root, "regtest", url, gateway.clone(), scratch.path())
+                .expect("every object is served");
+            assert_eq!(report.objects.len(), 14, "{url}");
+            assert_eq!(gateway.seen().len(), 14, "{url}");
+            assert!(
+                gateway
+                    .seen()
+                    .iter()
+                    .all(|u| u.starts_with("https://gw.example/ipfs/b")),
+                "{url}: {:?}",
+                gateway.seen()
+            );
+            assert_eq!(
+                gateway.accepts(),
+                vec![Some("application/vnd.ipld.raw".to_string()); 14],
+                "{url}"
+            );
         }
-        let report = fetch_objects(
-            &root,
-            "regtest",
-            "https://gw.example/",
+    }
+
+    /// Asserts that a gateway URL refusal is `expected`, made before any
+    /// request, and that no message in its chain holds a part of the URL.
+    fn assert_refused_without_echo(url: &str, expected: &GatewayUrlError) {
+        let scratch = Scratch::new("fetch-refused");
+        let gateway = FakeGateway::default();
+        let error = fetch_objects(
+            scratch.path(),
+            "signet",
+            url,
             gateway.clone(),
             scratch.path(),
         )
-        .expect("every object is served");
-        assert_eq!(report.objects.len(), 14);
-        assert_eq!(gateway.seen().len(), 14);
+        .expect_err("refused");
         assert!(
-            gateway
-                .seen()
-                .iter()
-                .all(|u| u.starts_with("https://gw.example/ipfs/b"))
+            matches!(
+                &error,
+                CasError::GatewayUrl(e)
+                    if std::mem::discriminant(e) == std::mem::discriminant(expected)
+            ),
+            "{url:?}: {error:?}"
         );
+        let cause = std::error::Error::source(&error).expect("the rule's reason");
+        assert!(cause.is::<GatewayUrlError>(), "{url:?}: {cause:?}");
+        assert!(gateway.seen().is_empty(), "{url:?}: no request is made");
+        for message in error.sources().map(|e| e.to_string()) {
+            for part in [
+                "user:pass",
+                "k=v",
+                "#frag",
+                "gw.example",
+                "gw example",
+                "/a b",
+            ] {
+                assert!(!message.contains(part), "{url:?}: {message}");
+            }
+        }
     }
 
     #[test]
     fn a_gateway_carrying_a_credential_or_no_http_scheme_is_refused_before_any_request() {
-        let scratch = Scratch::new("fetch-refused");
-        for (url, part) in [
-            ("https://user:pass@gw.example", Some("a userinfo component")),
-            ("https://gw.example/?k=v", Some("a query string")),
-            ("", None),
-            ("ftp://gw.example", None),
-            ("https://", None),
-            ("gw.example", None),
+        for (url, expected) in [
+            ("https://user:pass@gw.example", GatewayUrlError::UserInfo),
+            ("https://gw.example/?k=v", GatewayUrlError::Query),
+            // The query is judged before the userinfo.
+            ("https://user:pass@gw.example/?k=v", GatewayUrlError::Query),
+            ("", GatewayUrlError::NotAUri),
+            ("ftp://gw.example", GatewayUrlError::NotHttp),
+            ("https://", GatewayUrlError::NotHttp),
+            ("gw.example", GatewayUrlError::NotHttp),
         ] {
-            let gateway = FakeGateway::default();
-            let error = fetch_objects(
-                scratch.path(),
-                "signet",
-                url,
-                gateway.clone(),
-                scratch.path(),
-            )
-            .expect_err("refused");
-            match part {
-                Some(part) => assert!(
-                    matches!(error, CasError::GatewayCredential { part: p } if p == part),
-                    "{url}: {error:?}"
-                ),
-                None => assert!(
-                    matches!(error, CasError::GatewayNotHttp),
-                    "{url}: {error:?}"
-                ),
-            }
-            assert!(gateway.seen().is_empty(), "{url}: no request is made");
-            assert!(!error.to_string().contains("pass@"), "{error}");
-            assert!(!error.to_string().contains("k=v"), "{error}");
+            assert_refused_without_echo(url, &expected);
         }
     }
 
@@ -2087,7 +2125,6 @@ mod tests {
     /// value.
     #[test]
     fn a_gateway_with_a_fragment_or_an_invalid_uri_character_is_refused_before_any_request() {
-        let scratch = Scratch::new("fetch-uri");
         assert_eq!(
             http::Uri::try_from("https://gw.example#frag/ipfs/x?format=raw")
                 .expect("the parser accepts a fragment")
@@ -2095,36 +2132,13 @@ mod tests {
             "https://gw.example/",
             "the URI parser drops a fragment and whatever follows it"
         );
-        for (url, fragment) in [
-            ("https://gw.example#frag", true),
-            ("https://gw.example/sub#frag/", true),
-            ("https://gw example", false),
-            ("https://gw.example/a b", false),
+        for (url, expected) in [
+            ("https://gw.example#frag", GatewayUrlError::Fragment),
+            ("https://gw.example/sub#frag/", GatewayUrlError::Fragment),
+            ("https://gw example", GatewayUrlError::NotAUri),
+            ("https://gw.example/a b", GatewayUrlError::NotAUri),
         ] {
-            let gateway = FakeGateway::default();
-            let error = fetch_objects(
-                scratch.path(),
-                "signet",
-                url,
-                gateway.clone(),
-                scratch.path(),
-            )
-            .expect_err("refused");
-            if fragment {
-                assert!(
-                    matches!(error, CasError::GatewayFragment),
-                    "{url}: {error:?}"
-                );
-            } else {
-                assert!(
-                    matches!(error, CasError::GatewayNotAUri { .. }),
-                    "{url}: {error:?}"
-                );
-                let cause = std::error::Error::source(&error).expect("the parser's reason");
-                assert!(cause.is::<http::uri::InvalidUri>(), "{url}: {cause:?}");
-            }
-            assert!(gateway.seen().is_empty(), "{url}: no request is made");
-            assert!(!error.to_string().contains("gw"), "{error}");
+            assert_refused_without_echo(url, &expected);
         }
     }
 
@@ -2144,12 +2158,11 @@ mod tests {
                 CasError::NotCanonical { .. } => "NotCanonical",
                 CasError::MintsAnotherDid { .. } => "MintsAnotherDid",
                 CasError::AnnouncementDisagrees { .. } => "AnnouncementDisagrees",
-                CasError::GatewayCredential { .. } => "GatewayCredential",
-                CasError::GatewayNotHttp => "GatewayNotHttp",
-                CasError::GatewayFragment => "GatewayFragment",
-                CasError::GatewayNotAUri { .. } => "GatewayNotAUri",
+                CasError::GatewayUrl(_) => "GatewayUrl",
                 CasError::BlocksUnreadable { .. } => "BlocksUnreadable",
                 CasError::Missing { .. } => "Missing",
+                CasError::NotHeld { .. } => "NotHeld",
+                CasError::GatewayTooLarge { .. } => "GatewayTooLarge",
                 CasError::Status { .. } => "Status",
                 CasError::Transport { .. } => "Transport",
                 CasError::Conflict { .. } => "Conflict",
@@ -2234,24 +2247,8 @@ mod tests {
                 ),
             ),
             (
-                CasError::GatewayCredential {
-                    part: "a query string",
-                },
-                "the gateway URL carries a query string; pass the gateway's base URL alone".into(),
-            ),
-            (
-                CasError::GatewayNotHttp,
-                "the gateway URL must be an absolute http or https URL".into(),
-            ),
-            (
-                CasError::GatewayFragment,
-                "the gateway URL carries a fragment; pass the gateway's base URL alone".into(),
-            ),
-            (
-                CasError::GatewayNotAUri {
-                    source: http::Uri::try_from("https://gw example").expect_err("a space"),
-                },
-                "the gateway URL does not form a valid request URI".into(),
+                CasError::GatewayUrl(GatewayUrlError::Query),
+                "the gateway URL is not usable".into(),
             ),
             (
                 CasError::BlocksUnreadable {
@@ -2266,6 +2263,17 @@ mod tests {
                     users: "regtest/x1/a, regtest/x1/b".to_string(),
                 },
                 format!("{c}: needed by regtest/x1/a, regtest/x1/b, but no block holds it"),
+            ),
+            (
+                CasError::NotHeld { cid: c },
+                format!("{c}: the gateway does not hold it (HTTP 404 or 410)"),
+            ),
+            (
+                CasError::GatewayTooLarge {
+                    cid: c,
+                    limit: MAX_ANNOUNCEMENT_BYTES,
+                },
+                format!("{c}: the gateway answered more than 4194304 bytes"),
             ),
             (
                 CasError::Status {
@@ -2305,7 +2313,7 @@ mod tests {
         ];
 
         let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 21, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 20, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
         }
