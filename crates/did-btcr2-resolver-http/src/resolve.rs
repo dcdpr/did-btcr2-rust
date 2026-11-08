@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
 use did_btcr2::identifier::Did;
-use did_btcr2_client::{Client, DEFAULT_REQUEST_BUDGET, Error, UreqTransport, network_name};
+use did_btcr2_client::{
+    Client, DEFAULT_REQUEST_BUDGET, Error, GatewayUrlError, IpfsGateway, UreqTransport,
+    network_name,
+};
 
 /// How long a successful result is served from memory before the next request
 /// for it resolves again: one block interval, so `confirmations` and a freshly
@@ -297,13 +300,43 @@ impl<R: Resolve> Resolve for CachingResolver<R> {
     }
 }
 
+/// An IPFS gateway URL [`ClientResolver::with_gateways`] refused. It names the
+/// network and keeps the rule's reason as its source; it never names or echoes
+/// the URL, which may carry a credential.
+#[derive(Debug, onlyerror::Error)]
+pub enum GatewayConfigError {
+    /// The URL configured for `network` is refused by the client's gateway
+    /// rule.
+    #[error("invalid IPFS gateway URL for network `{network}`")]
+    InvalidUrl {
+        /// The network key the URL was configured under.
+        network: String,
+        /// Why the rule refused it.
+        #[source]
+        source: GatewayUrlError,
+    },
+}
+
+impl GatewayConfigError {
+    /// The network whose gateway URL was refused.
+    pub fn network(&self) -> &str {
+        match self {
+            Self::InvalidUrl { network, .. } => network,
+        }
+    }
+}
+
 /// Production resolver: one `did-btcr2-client` per request, for the DID's own
-/// network. Cloning shares the `ureq` agent (connection pool); the override
-/// map is small and immutable, so cloning it per worker is fine.
+/// network. Cloning shares the `ureq` agent (connection pool). The override
+/// and gateway maps are small and immutable, so cloning them per worker is
+/// fine, and a cloned gateway shares the transport's pool.
 #[derive(Clone, Debug)]
 pub struct ClientResolver {
     /// `network_name()` string -> Esplora base URL, from `--esplora-url`.
     overrides: HashMap<String, String>,
+    /// `network_name()` string -> IPFS gateway, built from `--ipfs-gateway`;
+    /// each shares the resolver's transport pool.
+    gateways: HashMap<String, IpfsGateway<UreqTransport>>,
     transport: UreqTransport,
     /// Upstream requests one resolution may make; from `--request-budget`.
     request_budget: NonZeroUsize,
@@ -313,22 +346,50 @@ impl ClientResolver {
     /// Build a resolver with the given per-network endpoint overrides. Keys
     /// are `did_btcr2_client::network_name` outputs: `mainnet`, `signet`,
     /// `regtest`, `testnet`, `testnet4`, `mutinynet`, `custom` (every custom
-    /// network shares one override). The request budget starts at
-    /// [`DEFAULT_REQUEST_BUDGET`].
+    /// network shares one override). It has no IPFS gateway until
+    /// [`with_gateways`](Self::with_gateways) gives it some. The request
+    /// budget starts at [`DEFAULT_REQUEST_BUDGET`].
     pub fn new(overrides: HashMap<String, String>) -> Self {
         Self {
             overrides,
+            gateways: HashMap::new(),
             transport: UreqTransport::new(),
             request_budget: DEFAULT_REQUEST_BUDGET,
         }
     }
 
-    /// Bound every resolution this resolver runs to `budget` upstream Esplora
-    /// requests (the chain tip, each address-history page, each block). Past
-    /// it the resolution fails as `RESOURCE_LIMIT_EXCEEDED`, which the binding
-    /// answers with 503. The budget is not part of the cache key: it changes
-    /// whether a resolution completes, never what a completed one returns, and
-    /// errors are never cached.
+    /// Give each network in `gateways` (keys as for [`ClientResolver::new`],
+    /// values the gateway's base URL) an IPFS gateway as its CAS endpoint,
+    /// replacing any set before. Each URL is checked by the client's gateway
+    /// rule and built now, from a clone of this resolver's transport, so the
+    /// gateways share its connection pool and no request can fail on a URL. A
+    /// network with no entry has no CAS endpoint. The first refused URL, in
+    /// network name order, is the error; it names the network, not the URL.
+    pub fn with_gateways(
+        mut self,
+        gateways: HashMap<String, String>,
+    ) -> Result<Self, GatewayConfigError> {
+        let mut entries: Vec<(String, String)> = gateways.into_iter().collect();
+        entries.sort();
+        let mut built = HashMap::with_capacity(entries.len());
+        for (network, url) in entries {
+            match IpfsGateway::new(&url, self.transport.clone()) {
+                Ok(gateway) => {
+                    built.insert(network, gateway);
+                }
+                Err(source) => return Err(GatewayConfigError::InvalidUrl { network, source }),
+            }
+        }
+        self.gateways = built;
+        Ok(self)
+    }
+
+    /// Bound every resolution this resolver runs to `budget` upstream requests
+    /// (the chain tip, each address-history page, each block, each IPFS gateway
+    /// fetch). Past it the resolution fails as `RESOURCE_LIMIT_EXCEEDED`, which
+    /// the binding answers with 503. The budget is not part of the cache key:
+    /// it changes whether a resolution completes, never what a completed one
+    /// returns, and errors are never cached.
     pub fn with_request_budget(mut self, budget: NonZeroUsize) -> Self {
         self.request_budget = budget;
         self
@@ -345,6 +406,11 @@ impl ClientResolver {
             .get(network_name(did.components().network()))
             .map(String::as_str)
     }
+
+    /// The IPFS gateway for the DID's network, if one was configured.
+    pub fn gateway_for(&self, did: &Did) -> Option<&IpfsGateway<UreqTransport>> {
+        self.gateways.get(network_name(did.components().network()))
+    }
 }
 
 impl Resolve for ClientResolver {
@@ -354,9 +420,11 @@ impl Resolve for ClientResolver {
         // given and fails with `NoDefaultEndpoint` for regtest / custom. `resolve` fetches the chain tip on every call, so every
         // response reports current confirmations; nothing is cached here —
         // the cache is [`CachingResolver`], which wraps this type in
-        // production.
+        // production. The content source is the DID's network's gateway, or
+        // none, which answers every content round "not available".
         Client::for_did(did, None, esplora_url, self.transport.clone())?
             .with_request_budget(self.request_budget)
+            .with_optional_content_source(self.gateway_for(did).cloned())
             .resolve(did, opts)
     }
 }
@@ -416,6 +484,111 @@ mod tests {
             );
         }
         assert_eq!(resolver.override_for(&did_on(Network::Mainnet)), None);
+    }
+
+    #[test]
+    fn gateway_is_keyed_by_network_name() {
+        let resolver = ClientResolver::new(HashMap::new())
+            .with_gateways(overrides(&[
+                ("testnet4", "http://h:1"),
+                ("custom", "http://c:2"),
+            ]))
+            .expect("the URLs are valid");
+        assert!(resolver.gateway_for(&did_on(Network::TestnetV4)).is_some());
+        assert!(resolver.gateway_for(&did_on(Network::Regtest)).is_none());
+        // Every custom network (nibble 12..=15) shares the one `custom` key.
+        for nibble in 12..=15 {
+            assert!(
+                resolver
+                    .gateway_for(&did_on(Network::Custom(nibble)))
+                    .is_some(),
+                "custom nibble {nibble}"
+            );
+        }
+        assert!(resolver.gateway_for(&did_on(Network::Mainnet)).is_none());
+        // A resolver never given gateways has none, and a later call replaces
+        // the earlier set rather than adding to it.
+        assert!(
+            ClientResolver::new(HashMap::new())
+                .gateway_for(&did_on(Network::TestnetV4))
+                .is_none()
+        );
+        let replaced = resolver
+            .with_gateways(overrides(&[("regtest", "http://r:3")]))
+            .expect("the URL is valid");
+        assert!(replaced.gateway_for(&did_on(Network::Regtest)).is_some());
+        assert!(replaced.gateway_for(&did_on(Network::TestnetV4)).is_none());
+    }
+
+    /// A gateway URL the client's rule refuses is refused when the resolver
+    /// is configured, naming the network and never the URL, which may carry
+    /// a credential. With more than one refused, the first in network name
+    /// order is reported, whatever the map's iteration order.
+    #[test]
+    fn with_gateways_refuses_a_bad_url_naming_the_network_without_echo() {
+        let err = ClientResolver::new(HashMap::new())
+            .with_gateways(overrides(&[
+                ("signet", "http://h:1"),
+                ("regtest", "https://u:p@h/?k=v"),
+            ]))
+            .expect_err("a URL with a query is refused");
+        assert!(
+            matches!(
+                err,
+                GatewayConfigError::InvalidUrl { ref network, source: GatewayUrlError::Query }
+                    if network == "regtest"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "invalid IPFS gateway URL for network `regtest`"
+        );
+        let source = std::error::Error::source(&err).expect("the rule's reason is the source");
+        assert!(
+            source.downcast_ref::<GatewayUrlError>().is_some(),
+            "{source:?}"
+        );
+        for text in [err.to_string(), source.to_string()] {
+            for secret in ["u:p", "k=v", "h/"] {
+                assert!(!text.contains(secret), "{secret} echoed: {text}");
+            }
+        }
+
+        for (pairs, network) in [
+            (
+                [("testnet4", "ftp://h"), ("mainnet", "https://u:p@h")],
+                "mainnet",
+            ),
+            (
+                [("mainnet", "https://h/#f"), ("custom", "https://h/?k=v")],
+                "custom",
+            ),
+        ] {
+            for _ in 0..8 {
+                let err = ClientResolver::new(HashMap::new())
+                    .with_gateways(overrides(&pairs))
+                    .expect_err("both URLs are refused");
+                assert_eq!(err.network(), network, "{pairs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gateway_config_error_names_the_network() {
+        let err = GatewayConfigError::InvalidUrl {
+            network: "mutinynet".to_string(),
+            source: GatewayUrlError::UserInfo,
+        };
+        assert_eq!(err.network(), "mutinynet");
+        assert_eq!(
+            err.to_string(),
+            "invalid IPFS gateway URL for network `mutinynet`"
+        );
+        assert_eq!(
+            std::error::Error::source(&err).map(ToString::to_string),
+            Some(GatewayUrlError::UserInfo.to_string())
+        );
     }
 
     /// With no override, `Client::for_did` fails before any request is made
