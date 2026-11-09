@@ -48,7 +48,7 @@ mod validate;
 use crate::pace::{PacePolicy, PaceState, PacedTransport, SystemClock};
 use crate::secret::Secret;
 use crate::targets::TargetError;
-use did_btcr2_client::UreqTransport;
+use did_btcr2_client::{UreqTransport, ipfs_gateway_base_url};
 use error_iter::ErrorIter as _;
 use onlyargs::{CliError, OnlyArgs, traits::*};
 use onlyerror::Error;
@@ -130,8 +130,10 @@ enum Command {
         /// `testnet4`, `signet`.
         network: String,
         /// The gateway base URL; each object is read from
-        /// `{gateway}/ipfs/{cid}?format=raw`. Refused while parsing when it
-        /// carries a userinfo component or a query string.
+        /// `{gateway}/ipfs/{cid}?format=raw`. Refused while parsing unless it
+        /// passes the client's gateway URL rule: an absolute `http` or `https`
+        /// URL with no userinfo, query or fragment, whose path does not end in
+        /// `/ipfs`.
         gateway: String,
         /// The output root that receives `{network}/{cid}`; the repository's
         /// `fixtures/cas/` when absent.
@@ -275,8 +277,10 @@ const HELP_TEXT: &str = concat!(
     "    --network <net>             REQUIRED. Same values as capture; no default.\n",
     "    --gateway <url>             REQUIRED. Gateway base URL; each object is read\n",
     "                                from <url>/ipfs/<cid>?format=raw.\n",
-    "                                No gateway is built in. A URL carrying a\n",
-    "                                credential (userinfo or a query) is refused.\n",
+    "                                No gateway is built in. The URL must be\n",
+    "                                absolute http or https, with no userinfo,\n",
+    "                                query or fragment, and a path not ending in\n",
+    "                                /ipfs; any other is refused.\n",
     "    --out <dir>                 Write objects under <dir> instead of\n",
     "                                fixtures/cas/.\n",
 );
@@ -486,13 +490,38 @@ fn screened_text(
     Ok(text)
 }
 
+/// A `cas-fetch` gateway: a [`screened_text`] value, returned as given once it
+/// also passes the client's IPFS gateway URL rule.
+///
+/// The fetch applies the same rule, but `run` prints the gateway in its
+/// session report first, so a URL the rule refuses would be printed and then
+/// refused. The refusal names the flag and the rule's reason, which never
+/// holds the URL. The credential screen runs first, so a userinfo component
+/// or a query string is refused with its own wording.
+fn screened_gateway(
+    flag: &str,
+    placeholder: &str,
+    value: Option<OsString>,
+) -> Result<String, CliError> {
+    let text = screened_text(flag, placeholder, value)?;
+    ipfs_gateway_base_url(&text).map_err(|reason| {
+        CliError::MissingRequired(format!(
+            "{flag} {placeholder} the IPFS gateway URL rule accepts: {reason}"
+        ))
+    })?;
+    Ok(text)
+}
+
 /// Parse the `cas-fetch` subcommand.
 ///
 /// Every value is checked for a credential as soon as it is read: `run`
 /// prints [`describe`] right after parsing, and that line names the network,
 /// the gateway and the output root, so a check any later would print the
 /// credential first (an unknown network is also named in its refusal). A
-/// refusal names the flag and the part, never the value. A `--network` or
+/// refusal names the flag and the part, never the value. For the same reason
+/// the `--gateway` value must also pass the client's IPFS gateway URL rule
+/// ([`ipfs_gateway_base_url`]) while it is parsed; a refusal names the flag and
+/// the rule's reason, never the value. A `--network` or
 /// `--gateway` value that is not UTF-8 is refused without being echoed, and an
 /// `--out` path is screened as the report prints it. An argument this parser
 /// does not recognize is echoed in its refusal, so one that is not UTF-8, or
@@ -517,7 +546,7 @@ fn parse_cas_fetch(mut sub_args: impl Iterator<Item = OsString>) -> Result<Comma
                     &mut gateway,
                     p,
                     "<url>",
-                    screened_text(p, "<url>", sub_args.next())?,
+                    screened_gateway(p, "<url>", sub_args.next())?,
                 )?;
             }
             Some(p @ "--out") => {
@@ -670,7 +699,8 @@ fn describe(command: &Command) -> String {
             out.as_ref()
                 .map_or_else(|| "<fixtures/cas>".to_string(), |p| p.display().to_string()),
         ),
-        // Every value was checked for a credential while it was parsed.
+        // Every value was checked for a credential while it was parsed, and the
+        // gateway passed the client's gateway URL rule.
         Command::CasFetch {
             network,
             gateway,
@@ -1400,6 +1430,80 @@ mod tests {
             parse_cas_fetch(args_from_strings(&["--bogus"]).into_iter()),
             Err(CliError::Unknown(_))
         ));
+    }
+
+    /// `run` prints the gateway in its session report right after parsing, so
+    /// a gateway the client's gateway URL rule refuses is refused while
+    /// parsing, naming the flag and the rule's reason, never the value. The
+    /// reason texts name the faulty part generically ("a fragment", "/ipfs"),
+    /// so the assertions look for the host and the operator's own text.
+    #[test]
+    fn a_gateway_the_url_rule_refuses_is_refused_while_parsing_without_echoing_it() {
+        for (url, reason, echoes) in [
+            (
+                "https://gw.example#frag",
+                "carries a fragment",
+                &["gw.example", "#frag"][..],
+            ),
+            (
+                "ftp://gw.example",
+                "absolute http or https URL",
+                &["gw.example", "ftp:"][..],
+            ),
+            (
+                "https://gw.example/ipfs/",
+                "ends in /ipfs",
+                &["gw.example"][..],
+            ),
+            (
+                "https://gw.example/ipfs",
+                "ends in /ipfs",
+                &["gw.example"][..],
+            ),
+            (
+                "gw.example",
+                "absolute http or https URL",
+                &["gw.example"][..],
+            ),
+            (
+                "https://gw example",
+                "does not form a valid request URI",
+                &["gw example"][..],
+            ),
+        ] {
+            let error = parse_cas_fetch(
+                args_from_strings(&["--network", "signet", "--gateway", url]).into_iter(),
+            )
+            .expect_err("a gateway the rule refuses is refused while parsing");
+            assert!(
+                matches!(error, CliError::MissingRequired(ref m) if m.contains("--gateway <url>") && m.contains(reason)),
+                "{url}: {error}"
+            );
+            let rendered = format!("{error} {error:?}");
+            for echoed in echoes {
+                assert!(!rendered.contains(echoed), "{url}: {rendered}");
+            }
+        }
+
+        // A gateway with a path prefix passes the rule and is stored as typed.
+        let parsed = parse_cas_fetch(
+            args_from_strings(&[
+                "--network",
+                "signet",
+                "--gateway",
+                "https://gw.example/prefix/",
+            ])
+            .into_iter(),
+        )
+        .expect("a gateway with a path prefix parses");
+        assert_eq!(
+            describe(&parsed),
+            "cas-fetch (network=signet, gateway=https://gw.example/prefix/, out=<fixtures/cas>)"
+        );
+        assert!(
+            matches!(parsed, Command::CasFetch { ref gateway, .. } if gateway == "https://gw.example/prefix/"),
+            "{parsed:?}"
+        );
     }
 
     /// `run` prints every `cas-fetch` value in its session report, and an
