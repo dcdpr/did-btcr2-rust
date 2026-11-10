@@ -395,7 +395,7 @@
  {
   "row": "data-structures.md:target-version-id-plus-one",
   "label": "a",
-  "desc": "`src/resolver.rs` the signal walk: the version-gap check (`return Err(Error::LatePublishingError)`) disabled",
+  "desc": "`src/resolver.rs` `apply_signals`: the version-gap check (`return Err(Btcr2Error::late_publishing(..))`) disabled",
   "edits": [
    {
     "file": "src/resolver.rs",
