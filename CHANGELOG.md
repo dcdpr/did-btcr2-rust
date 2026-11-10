@@ -328,6 +328,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   binding: both refuse it as `INVALID_DID` before any request.
 - `did-btcr2-client`: `MAX_ESPLORA_BODY_BYTES` (64 MiB of decoded bytes,
   every Esplora endpoint).
+- `limits::text_depth_breach`, `TextDepthBreach`, `PATCH_TEXT_EXTRA_DEPTH`,
+  `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
+  nesting scan run before parsing caller text.
 
 ### Changed
 
@@ -1035,6 +1038,17 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   data-structures.md:56-58); an embedded context map is accepted. A document
   that breaks this is `INVALID_DID_DOCUMENT` (`INVALID_DID_UPDATE` through an
   update).
+- A genesis document, update or CAS Announcement fetched by hash, and sidecar
+  text, nested past the 64-level document bound get the bound's code at any
+  depth; past serde_json's own limit (127) they used to fail as "not JSON"
+  with another code (`INVALID_DID` for a fetched genesis document,
+  `INVALID_OPTIONS` for a sidecar). For text with a single fault the code at
+  depth 65-127 is unchanged. The depth breach now wins over every other fault
+  of the same text: sidecar text with a sidecar fault and a too-deep
+  `genesisDocument` is `INVALID_DID_DOCUMENT`, no longer `INVALID_OPTIONS`.
+  An unreferenced sidecar `updates` entry nested past the bound, and an update
+  with a deep unknown member, now fail the resolution with
+  `INVALID_DID_UPDATE`; before, they were never checked.
 
 ### Security
 
