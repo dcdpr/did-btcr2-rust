@@ -60,6 +60,21 @@ Exactly this, and nothing more:
   > does it help a stream of distinct DIDs. For either, a private Esplora instance is the
   > remaining option. Mainnet `blockstream.info` showed no such limit (200 for 12 back-to-back
   > address calls).
+
+  > **Trust in the endpoints.** The binding forwards every caller's resolution to the Esplora
+  > endpoint of the DID's network (the default or the `--esplora-url` entry) and to its IPFS
+  > gateway (next bullet), so those endpoints learn which DIDs this service's callers resolve:
+  > the beacon addresses queried, and the content hashes requested (for an `x1` DID with no
+  > genesis document in a `POST` sidecar, the DID's own payload). The hosted defaults are third
+  > parties: blockstream.info, mempool.space and mutinynet.com. Run against endpoints the
+  > operator trusts, ideally its own nodes. The resolver checks proofs and hashes, not that the
+  > chain data is real. An Esplora endpoint can omit beacon signals (an earlier version is then
+  > returned as current, so a rotated-away or deactivated key stays valid), skew block heights,
+  > times and confirmations, and make a valid DID fail to resolve (`400 MISSING_UPDATE_DATA`
+  > for a fabricated signal whose update no one holds, `500 INTERNAL_ERROR` for a signal-shaped
+  > transaction reported without an input's prevout), but it cannot make the resolver accept an
+  > update the controller did not sign. A gateway can withhold content but cannot substitute it:
+  > the bytes count only if they hash to the requested CID.
 - **CAS endpoint (optional): an IPFS gateway per network.** A DID whose genesis document or
   updates are held only in content-addressed storage resolves with no sidecar only if its
   network has a gateway. No gateway is compiled in; each is named with

@@ -848,6 +848,12 @@ pub struct ResolutionOptions {
     /// dropped. Sans-I/O caller-injected config, same category as
     /// `chain_tip_height`; the `did-btcr2-client` crate fills it from the
     /// network name.
+    ///
+    /// The endpoint is trusted: the resolver takes each address history it
+    /// serves as complete and takes block heights and times from it, with no
+    /// check against the chain, and the endpoint learns every beacon address
+    /// resolved. See
+    /// [the crate documentation](crate#trust-in-the-chain-data-and-content-sources).
     pub esplora_url: Option<String>,
 }
 
