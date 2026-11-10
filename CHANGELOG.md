@@ -324,6 +324,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   client as its content source.
 - `did-btcr2-resolver-http`: `GatewayConfigError` (re-exported from the crate
   root) and `GatewayConfigError::network`.
+- Tests feed a DID with a Bech32 (constant 1) checksum to the CLI and the HTTP
+  binding: both refuse it as `INVALID_DID` before any request.
 
 ### Changed
 
