@@ -50,7 +50,7 @@ use crate::secret::Secret;
 use crate::targets::TargetError;
 use did_btcr2_client::{UreqTransport, ipfs_gateway_base_url};
 use error_iter::ErrorIter as _;
-use onlyargs::{CliError, OnlyArgs, traits::*};
+use onlyargs::{CliError, traits::*};
 use onlyerror::Error;
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -153,9 +153,94 @@ struct Args {
 /// never panics.
 #[derive(Debug, Error)]
 enum CaptureRunError {
-    /// Argument parsing error.
+    /// A refusal onlyargs reports: a flag with no value, a required argument
+    /// or command that is missing, or a path flag's value it refuses.
     #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
+
+    /// The first positional argument is not one of the four subcommands. The
+    /// token is not echoed.
+    #[error("unknown command; expected `capture`, `mint`, `cas-import` or `cas-fetch`")]
+    UnknownCommand,
+
+    /// An unrecognized argument whose flag part (the text before its first
+    /// `=`) is a plain flag name. Only that part is named: a value joined to
+    /// it with `=` may be a credential.
+    #[error("unknown argument `{flag}`")]
+    UnknownFlag {
+        /// The flag part of the argument, as typed.
+        flag: String,
+    },
+
+    /// An unrecognized argument that is not a flag, or whose flag part is not
+    /// a plain flag name. Not echoed: it may be a URL carrying a credential.
+    #[error("an unrecognized argument that is not a flag name; it is not echoed")]
+    NotAFlag,
+
+    /// An unrecognized argument that is not UTF-8. Not echoed.
+    #[error("an unrecognized argument is not UTF-8; it is not echoed")]
+    ArgumentNotUtf8,
+
+    /// A flag's value is not UTF-8. It is refused unread and never echoed,
+    /// since it may carry a credential.
+    #[error("{flag} takes a UTF-8 value; the value given is not, and it is not echoed")]
+    ValueNotUtf8 {
+        /// The flag whose value was refused.
+        flag: String,
+    },
+
+    /// A flag that may be given once was given twice: which value applies
+    /// would be a guess.
+    #[error("{flag} is given twice; pass it once")]
+    GivenTwice {
+        /// The repeated flag.
+        flag: String,
+    },
+
+    /// `capture --suite-root` names no set: the suite root is read for the one
+    /// set `--vector` names.
+    #[error("--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>")]
+    SuiteRootWithoutVector,
+
+    /// A `cas-fetch` value carries a userinfo component or a query string. The
+    /// session report prints the value, so it is refused while parsing; the
+    /// value is not echoed.
+    #[error(
+        "{flag} carries {part}: the session report prints the value, so a credential in it would be published"
+    )]
+    CredentialInValue {
+        /// The flag whose value was refused.
+        flag: String,
+        /// Which part carries the credential: `a userinfo component` or `a
+        /// query string`.
+        part: &'static str,
+    },
+
+    /// A `--gateway` value the client's IPFS gateway URL rule refuses. The
+    /// rule's reason is the source; neither quotes the URL.
+    #[error("{flag} names a URL the IPFS gateway URL rule refuses")]
+    GatewayRefused {
+        /// The flag whose value was refused.
+        flag: String,
+        /// Why the rule refuses the URL.
+        #[source]
+        source: did_btcr2_client::GatewayUrlError,
+    },
+
+    /// A numeric flag's value is not a whole number. The value is not echoed:
+    /// a flag given without its value takes the next argument as one, which
+    /// may be a joined `--flag=<credential>`.
+    #[error(
+        "{flag} takes a whole number of satoshis; the value given is not one, and it is not echoed"
+    )]
+    InvalidNumber {
+        /// The flag whose value was refused.
+        flag: String,
+        /// Why the value is not a number; the standard library's messages
+        /// never quote the value.
+        #[source]
+        source: std::num::ParseIntError,
+    },
 
     /// JSON (de)serialization error (fixture body or scenario state).
     #[error("JSON (de)serialization failed")]
@@ -285,7 +370,14 @@ const HELP_TEXT: &str = concat!(
     "                                fixtures/cas/.\n",
 );
 
-impl OnlyArgs for Args {
+/// The command line is parsed here rather than through `onlyargs::OnlyArgs`,
+/// whose `parse` can only return `CliError`: this tool's own refusals (an
+/// unrecognized argument or command, a flag given twice, a value that is not
+/// UTF-8, carries a credential, breaks the gateway URL rule or is not a
+/// number) are typed [`CaptureRunError`] variants, never laundered through a
+/// `CliError` variant that would misdescribe them or echo the value.
+/// onlyargs' value parsers and its `CliError` serve the rest.
+impl Args {
     // onlyargs::impl_version!() expands to this with a trailing `;`, which Rust 1.99 reports as
     // semicolon_in_expressions_from_non_local_macros; use the macro again once onlyargs drops it.
     const VERSION: &'static str = concat!(
@@ -300,7 +392,14 @@ impl OnlyArgs for Args {
         std::process::exit(0);
     }
 
-    fn parse(args: Vec<OsString>) -> Result<Self, CliError> {
+    /// Print the version on stderr and exit 0, as `onlyargs::OnlyArgs`'
+    /// default does.
+    fn version() -> ! {
+        eprintln!("{}", Self::VERSION);
+        std::process::exit(0);
+    }
+
+    fn parse(args: Vec<OsString>) -> Result<Self, CaptureRunError> {
         let mut positional_args = Vec::new();
         let mut args = args.into_iter();
         // Scan leading global flags until the first non-flag token (the
@@ -317,33 +416,80 @@ impl OnlyArgs for Args {
                     positional_args.extend(args);
                     break;
                 }
-                _ => return Err(CliError::Unknown(arg)),
+                _ => return Err(unknown_argument(arg)),
             }
         }
 
-        if positional_args.is_empty() {
+        let mut sub_args = positional_args.into_iter();
+        let Some(subcommand) = sub_args.next() else {
             return Err(CliError::MissingRequired(String::from(
                 "A command is required ('capture', 'mint', 'cas-import' or 'cas-fetch')",
-            )));
-        }
+            ))
+            .into());
+        };
 
-        let subcommand = positional_args[0].to_string_lossy().to_string();
-        let sub_args = positional_args.into_iter().skip(1);
-
-        let command = match subcommand.as_ref() {
-            "capture" => parse_capture(sub_args)?,
-            "mint" => parse_mint(sub_args)?,
-            "cas-import" => parse_cas_import(sub_args)?,
-            "cas-fetch" => parse_cas_fetch(sub_args)?,
-            _ => {
-                return Err(CliError::MissingRequired(String::from(
-                    "Unknown command. Expected 'capture', 'mint', 'cas-import' or 'cas-fetch'",
-                )));
-            }
+        let command = match subcommand.to_str() {
+            Some("capture") => parse_capture(sub_args)?,
+            Some("mint") => parse_mint(sub_args)?,
+            Some("cas-import") => parse_cas_import(sub_args)?,
+            Some("cas-fetch") => parse_cas_fetch(sub_args)?,
+            _ => return Err(CaptureRunError::UnknownCommand),
         };
 
         Ok(Self { command })
     }
+}
+
+/// An unrecognized argument, refused without echoing a value.
+///
+/// A flag is named by its flag part only, the text before the first `=`, so a
+/// joined `--flag=<value>` never prints the value, which may be a credential
+/// (`--bitcoind-auth=user:password`, `--gateway=https://user:secret@…`). The
+/// flag part is named only when it is a plain flag name (one or two dashes,
+/// then ASCII letters, digits and dashes, starting with a letter or digit);
+/// any other token, a stray URL included, is [`CaptureRunError::NotAFlag`],
+/// and one that is not UTF-8 is [`CaptureRunError::ArgumentNotUtf8`].
+fn unknown_argument(arg: OsString) -> CaptureRunError {
+    let Some(text) = arg.to_str() else {
+        return CaptureRunError::ArgumentNotUtf8;
+    };
+    if !text.starts_with('-') {
+        return CaptureRunError::NotAFlag;
+    }
+    let flag = text.split_once('=').map_or(text, |(flag, _)| flag);
+    if is_plain_flag_name(flag) {
+        CaptureRunError::UnknownFlag {
+            flag: flag.to_string(),
+        }
+    } else {
+        CaptureRunError::NotAFlag
+    }
+}
+
+/// `-x`, `--name` or `--two-words`: one or two dashes, then an ASCII letter
+/// or digit, then ASCII letters, digits and dashes.
+fn is_plain_flag_name(flag: &str) -> bool {
+    let name = flag
+        .strip_prefix("--")
+        .or_else(|| flag.strip_prefix('-'))
+        .unwrap_or(flag);
+    let mut chars = name.chars();
+    name.len() < flag.len()
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The value after `flag`, as UTF-8 text. A missing value is
+/// `CliError::MissingValue`; a value that is not UTF-8 is
+/// [`CaptureRunError::ValueNotUtf8`], refused unread and never echoed, since
+/// it may carry a credential (onlyargs' own string parser would quote it).
+fn screened_value(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+    value
+        .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
+        .into_string()
+        .map_err(|_| CaptureRunError::ValueNotUtf8 {
+            flag: flag.to_string(),
+        })
 }
 
 /// The `--network` value is required on every subcommand, with no default.
@@ -361,7 +507,7 @@ fn require_network(network: Option<String>) -> Result<String, CliError> {
 }
 
 /// Parse the `capture` subcommand.
-fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
+fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
     let mut vector: Option<String> = None;
@@ -369,23 +515,21 @@ fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--esplora-url") => esplora_url = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--vector") => vector = Some(sub_args.next().parse_str(p)?),
+            Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => esplora_url = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--vector") => vector = Some(screened_value(p, sub_args.next())?),
             Some(p @ "--suite-root") => set_once(&mut suite_root, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
             // `chain-capture capture --help` is what an operator reaches for; the
             // global scan above only sees a leading `--help`, so each subcommand
             // answers it too rather than reporting an unknown argument.
             Some("--help") | Some("-h") => Args::help(),
-            _ => return Err(CliError::Unknown(arg)),
+            _ => return Err(unknown_argument(arg)),
         }
     }
     let network = require_network(network)?;
     if suite_root.is_some() && vector.is_none() {
-        return Err(CliError::MissingRequired(String::from(
-            "--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>",
-        )));
+        return Err(CaptureRunError::SuiteRootWithoutVector);
     }
     Ok(Command::Capture {
         network,
@@ -405,23 +549,18 @@ fn set_once(
     slot: &mut Option<PathBuf>,
     flag: &str,
     value: Option<OsString>,
-) -> Result<(), CliError> {
+) -> Result<(), CaptureRunError> {
     let path = value.parse_path(flag)?;
-    store_once(slot, flag, "<dir>", path)
+    store_once(slot, flag, path)
 }
 
-/// Store a flag's value, refusing a second one: `{flag} {placeholder}
-/// exactly once; it was given twice`.
-fn store_once<T>(
-    slot: &mut Option<T>,
-    flag: &str,
-    placeholder: &str,
-    value: T,
-) -> Result<(), CliError> {
+/// Store a flag's value, refusing a second one as
+/// [`CaptureRunError::GivenTwice`].
+fn store_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), CaptureRunError> {
     if slot.is_some() {
-        return Err(CliError::MissingRequired(format!(
-            "{flag} {placeholder} exactly once; it was given twice"
-        )));
+        return Err(CaptureRunError::GivenTwice {
+            flag: flag.to_string(),
+        });
     }
     *slot = Some(value);
     Ok(())
@@ -431,19 +570,21 @@ fn store_once<T>(
 ///
 /// A repeated flag is refused, `--network` included: the last one winning
 /// would capture another network's objects without a word.
-fn parse_cas_import(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
+fn parse_cas_import(
+    mut sub_args: impl Iterator<Item = OsString>,
+) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut blocks: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => {
-                store_once(&mut network, p, "<net>", sub_args.next().parse_str(p)?)?;
+                store_once(&mut network, p, screened_value(p, sub_args.next())?)?;
             }
             Some(p @ "--blocks") => set_once(&mut blocks, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
             Some("--help") | Some("-h") => Args::help(),
-            _ => return Err(CliError::Unknown(arg)),
+            _ => return Err(unknown_argument(arg)),
         }
     }
     let network = require_network(network)?;
@@ -457,36 +598,23 @@ fn parse_cas_import(mut sub_args: impl Iterator<Item = OsString>) -> Result<Comm
 
 /// Refuse a `cas-fetch` value that carries a credential, naming the flag and
 /// the part, never the value.
-fn refuse_credential(flag: &str, placeholder: &str, value: &str) -> Result<(), CliError> {
+fn refuse_credential(flag: &str, value: &str) -> Result<(), CaptureRunError> {
     if let Err(TargetError::CredentialInEndpoint { part }) =
         targets::reject_credential_in_endpoint(value)
     {
-        return Err(CliError::MissingRequired(format!(
-            "{flag} {placeholder} without {part}: the session report prints the value, so a \
-             credential in it would be published"
-        )));
+        return Err(CaptureRunError::CredentialInValue {
+            flag: flag.to_string(),
+            part,
+        });
     }
     Ok(())
 }
 
-/// A `cas-fetch` text value: present, UTF-8 and free of a credential.
-///
-/// A value that is not UTF-8 is refused with a fixed message: `parse_str`
-/// would echo it, and only text can be screened for a credential.
-fn screened_text(
-    flag: &str,
-    placeholder: &str,
-    value: Option<OsString>,
-) -> Result<String, CliError> {
-    let text = value
-        .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
-        .into_string()
-        .map_err(|_| {
-            CliError::MissingRequired(format!(
-                "{flag} {placeholder} in UTF-8; the value given is not, and it is not echoed"
-            ))
-        })?;
-    refuse_credential(flag, placeholder, &text)?;
+/// A `cas-fetch` text value: a [`screened_value`] that is also free of a
+/// credential, since only text can be screened for one.
+fn screened_text(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+    let text = screened_value(flag, value)?;
+    refuse_credential(flag, &text)?;
     Ok(text)
 }
 
@@ -495,19 +623,14 @@ fn screened_text(
 ///
 /// The fetch applies the same rule, but `run` prints the gateway in its
 /// session report first, so a URL the rule refuses would be printed and then
-/// refused. The refusal names the flag and the rule's reason, which never
-/// holds the URL. The credential screen runs first, so a userinfo component
-/// or a query string is refused with its own wording.
-fn screened_gateway(
-    flag: &str,
-    placeholder: &str,
-    value: Option<OsString>,
-) -> Result<String, CliError> {
-    let text = screened_text(flag, placeholder, value)?;
-    ipfs_gateway_base_url(&text).map_err(|reason| {
-        CliError::MissingRequired(format!(
-            "{flag} {placeholder} the IPFS gateway URL rule accepts: {reason}"
-        ))
+/// refused. The refusal names the flag, with the rule's reason as its source,
+/// which never holds the URL. The credential screen runs first, so a userinfo
+/// component or a query string is refused with its own wording.
+fn screened_gateway(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+    let text = screened_text(flag, value)?;
+    ipfs_gateway_base_url(&text).map_err(|source| CaptureRunError::GatewayRefused {
+        flag: flag.to_string(),
+        source,
     })?;
     Ok(text)
 }
@@ -520,55 +643,36 @@ fn screened_gateway(
 /// credential first (an unknown network is also named in its refusal). A
 /// refusal names the flag and the part, never the value. For the same reason
 /// the `--gateway` value must also pass the client's IPFS gateway URL rule
-/// ([`ipfs_gateway_base_url`]) while it is parsed; a refusal names the flag and
-/// the rule's reason, never the value. A `--network` or
+/// ([`ipfs_gateway_base_url`]) while it is parsed; a refusal names the flag,
+/// with the rule's reason as its source, never the value. A `--network` or
 /// `--gateway` value that is not UTF-8 is refused without being echoed, and an
 /// `--out` path is screened as the report prints it. An argument this parser
-/// does not recognize is echoed in its refusal, so one that is not UTF-8, or
-/// looks like a URL carrying a credential (`--gateway=…` included), is refused
-/// without being echoed. A repeated flag is refused, as for `cas-import`.
-fn parse_cas_fetch(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
+/// does not recognize is named by its flag part only ([`unknown_argument`]),
+/// so a joined `--gateway=…` or a stray URL is never echoed. A repeated flag
+/// is refused, as for `cas-import`.
+fn parse_cas_fetch(
+    mut sub_args: impl Iterator<Item = OsString>,
+) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut gateway: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => {
-                store_once(
-                    &mut network,
-                    p,
-                    "<net>",
-                    screened_text(p, "<net>", sub_args.next())?,
-                )?;
+                store_once(&mut network, p, screened_text(p, sub_args.next())?)?;
             }
             Some(p @ "--gateway") => {
-                store_once(
-                    &mut gateway,
-                    p,
-                    "<url>",
-                    screened_gateway(p, "<url>", sub_args.next())?,
-                )?;
+                store_once(&mut gateway, p, screened_gateway(p, sub_args.next())?)?;
             }
             Some(p @ "--out") => {
                 let value = sub_args.next();
                 if let Some(path) = &value {
-                    refuse_credential(p, "<dir>", &path.to_string_lossy())?;
+                    refuse_credential(p, &path.to_string_lossy())?;
                 }
                 set_once(&mut out, p, value)?;
             }
             Some("--help") | Some("-h") => Args::help(),
-            Some(text) if targets::reject_credential_in_endpoint(text).is_err() => {
-                return Err(CliError::MissingRequired(String::from(
-                    "an unrecognized argument carries a userinfo component or a query string; \
-                     it is not echoed. Pass the gateway as --gateway <url>, without a credential",
-                )));
-            }
-            None => {
-                return Err(CliError::MissingRequired(String::from(
-                    "an unrecognized argument is not UTF-8; it is not echoed",
-                )));
-            }
-            _ => return Err(CliError::Unknown(arg)),
+            _ => return Err(unknown_argument(arg)),
         }
     }
     let network = require_network(network)?;
@@ -585,8 +689,23 @@ fn parse_cas_fetch(mut sub_args: impl Iterator<Item = OsString>) -> Result<Comma
 /// absent. Matches the CLI's own default for the small single-input announce tx.
 const DEFAULT_FEE_SATS: u64 = 1_000;
 
+/// The `--fee` value: a whole number of satoshis.
+///
+/// Read through [`screened_value`] and the standard library's integer parser,
+/// not onlyargs' integer parser, whose refusal quotes the value: `--fee` given
+/// without its value takes the next argument as one, which may be a joined
+/// `--bitcoind-auth=user:password`.
+fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError> {
+    screened_value(flag, value)?
+        .parse::<u64>()
+        .map_err(|source| CaptureRunError::InvalidNumber {
+            flag: flag.to_string(),
+            source,
+        })
+}
+
 /// Parse the `mint` subcommand.
-fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CliError> {
+fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut scenario: Option<String> = None;
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
@@ -599,20 +718,22 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
     let mut yes = false;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--scenario") => scenario = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--esplora-url") => esplora_url = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--bitcoind-url") => bitcoind_url = Some(sub_args.next().parse_str(p)?),
-            Some(p @ "--bitcoind-auth") => bitcoind_auth = Some(sub_args.next().parse_str(p)?),
+            Some(p @ "--scenario") => scenario = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => esplora_url = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--bitcoind-url") => bitcoind_url = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--bitcoind-auth") => {
+                bitcoind_auth = Some(screened_value(p, sub_args.next())?);
+            }
             Some(p @ "--bitcoind-auth-file") => {
                 bitcoind_auth_file = Some(sub_args.next().parse_path(p)?);
             }
             Some(p @ "--key-file") => key_file = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--state-file") => state_file = Some(sub_args.next().parse_path(p)?),
-            Some(p @ "--fee") => fee = sub_args.next().parse_int::<u64, _>(p)?,
+            Some(p @ "--fee") => fee = fee_value(p, sub_args.next())?,
             Some("--yes") => yes = true,
             Some("--help") | Some("-h") => Args::help(),
-            _ => return Err(CliError::Unknown(arg)),
+            _ => return Err(unknown_argument(arg)),
         }
     }
     Ok(Command::Mint {
@@ -758,7 +879,7 @@ fn resolve_bitcoind_auth(
 }
 
 fn run() -> Result<(), CaptureRunError> {
-    let args: Args = onlyargs::parse()?;
+    let args = Args::parse(std::env::args_os().skip(1).collect())?;
     // The session's own report goes to stderr, so a shell pipeline reading stdout
     // is unaffected by it. The bitcoind credential is reported as present or
     // absent and never echoed.
@@ -838,14 +959,21 @@ fn run() -> Result<(), CaptureRunError> {
     }
 }
 
+/// An error as `main` prints it: `Error: {error}`, then one `  Caused by:`
+/// line per source.
+fn render(error: &CaptureRunError) -> String {
+    let mut out = format!("Error: {error}\n");
+    for source in error.sources().skip(1) {
+        out.push_str(&format!("  Caused by: {source}\n"));
+    }
+    out
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Error: {error}");
-            for source in error.sources().skip(1) {
-                eprintln!("  Caused by: {source}");
-            }
+            eprint!("{}", render(&error));
             ExitCode::FAILURE
         }
     }
@@ -920,7 +1048,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CaptureRunError", 10),
+            (include_str!("main.rs"), "CaptureRunError", 20),
             (include_str!("capture.rs"), "CaptureError", 14),
             (include_str!("cas.rs"), "CasError", 20),
             (include_str!("chain.rs"), "ChainError", 10),
@@ -954,6 +1082,16 @@ mod tests {
         fn variant_name(e: &CaptureRunError) -> &'static str {
             match e {
                 CaptureRunError::Cli(_) => "Cli",
+                CaptureRunError::UnknownCommand => "UnknownCommand",
+                CaptureRunError::UnknownFlag { .. } => "UnknownFlag",
+                CaptureRunError::NotAFlag => "NotAFlag",
+                CaptureRunError::ArgumentNotUtf8 => "ArgumentNotUtf8",
+                CaptureRunError::ValueNotUtf8 { .. } => "ValueNotUtf8",
+                CaptureRunError::GivenTwice { .. } => "GivenTwice",
+                CaptureRunError::SuiteRootWithoutVector => "SuiteRootWithoutVector",
+                CaptureRunError::CredentialInValue { .. } => "CredentialInValue",
+                CaptureRunError::GatewayRefused { .. } => "GatewayRefused",
+                CaptureRunError::InvalidNumber { .. } => "InvalidNumber",
                 CaptureRunError::Json(_) => "Json",
                 CaptureRunError::Io(_) => "Io",
                 CaptureRunError::Client(_) => "Client",
@@ -970,6 +1108,63 @@ mod tests {
             (
                 CaptureRunError::Cli(CliError::MissingRequired("--network".to_string())),
                 "invalid command-line arguments",
+            ),
+            (
+                CaptureRunError::UnknownCommand,
+                "unknown command; expected `capture`, `mint`, `cas-import` or `cas-fetch`",
+            ),
+            (
+                CaptureRunError::UnknownFlag {
+                    flag: "--bogus".to_string(),
+                },
+                "unknown argument `--bogus`",
+            ),
+            (
+                CaptureRunError::NotAFlag,
+                "an unrecognized argument that is not a flag name; it is not echoed",
+            ),
+            (
+                CaptureRunError::ArgumentNotUtf8,
+                "an unrecognized argument is not UTF-8; it is not echoed",
+            ),
+            (
+                CaptureRunError::ValueNotUtf8 {
+                    flag: "--network".to_string(),
+                },
+                "--network takes a UTF-8 value; the value given is not, and it is not echoed",
+            ),
+            (
+                CaptureRunError::GivenTwice {
+                    flag: "--out".to_string(),
+                },
+                "--out is given twice; pass it once",
+            ),
+            (
+                CaptureRunError::SuiteRootWithoutVector,
+                "--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>",
+            ),
+            (
+                CaptureRunError::CredentialInValue {
+                    flag: "--gateway".to_string(),
+                    part: "a userinfo component",
+                },
+                "--gateway carries a userinfo component: the session report prints the value, \
+                 so a credential in it would be published",
+            ),
+            (
+                CaptureRunError::GatewayRefused {
+                    flag: "--gateway".to_string(),
+                    source: did_btcr2_client::GatewayUrlError::NotHttp,
+                },
+                "--gateway names a URL the IPFS gateway URL rule refuses",
+            ),
+            (
+                CaptureRunError::InvalidNumber {
+                    flag: "--fee".to_string(),
+                    source: "x".parse::<u64>().unwrap_err(),
+                },
+                "--fee takes a whole number of satoshis; the value given is not one, and it is \
+                 not echoed",
             ),
             (
                 CaptureRunError::Json(
@@ -1029,7 +1224,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 10, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 20, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             assert_plain_line(&error.to_string(), expected);
         }
@@ -1039,12 +1234,279 @@ mod tests {
         strings.iter().map(OsString::from).collect()
     }
 
+    /// Parse `args`, expecting a refusal, and return it with the text `main`
+    /// would print for it. The printed text never reads as a missing argument
+    /// (each of these arguments was given) and holds none of `absent`.
+    fn refusal_os(args: Vec<OsString>, absent: &[&str]) -> (CaptureRunError, String) {
+        let shown = format!("{args:?}");
+        let error = Args::parse(args).expect_err("the arguments are refused");
+        let printed = render(&error);
+        assert!(!printed.contains("Missing required"), "{printed}");
+        let debug = format!("{error:?}");
+        for text in absent {
+            assert!(
+                !printed.contains(text) && !debug.contains(text),
+                "{shown} echoed {text}: {printed} {debug}"
+            );
+        }
+        (error, printed)
+    }
+
+    /// [`refusal_os`] for arguments that are all UTF-8.
+    fn refusal(args: &[&str], absent: &[&str]) -> (CaptureRunError, String) {
+        refusal_os(args_from_strings(args), absent)
+    }
+
+    /// The values a joined or stray argument carries in these tests.
+    const ECHOES: [&str; 6] = [
+        "u:p",
+        "user",
+        "secret",
+        "host.example",
+        "gw.example",
+        "bitcoind-auth=u",
+    ];
+
+    /// A flag joined to its value with `=` is not a flag any parser knows,
+    /// before the subcommand or after it. The refusal names the flag part only:
+    /// the joined value may be a credential.
+    #[test]
+    fn a_joined_flag_is_refused_naming_only_its_flag() {
+        for (args, flag) in [
+            (
+                &["--gateway=https://user:secret@gw.example", "cas-fetch"][..],
+                "--gateway",
+            ),
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url=https://u:p@host.example",
+                ][..],
+                "--esplora-url",
+            ),
+            (
+                &[
+                    "cas-import",
+                    "--network",
+                    "regtest",
+                    "--blocks=https://u:p@host.example",
+                ][..],
+                "--blocks",
+            ),
+            (
+                &[
+                    "cas-fetch",
+                    "--network",
+                    "signet",
+                    "--gateway=https://user:secret@gw.example",
+                ][..],
+                "--gateway",
+            ),
+            (&["mint", "--bitcoind-auth=u:p"][..], "--bitcoind-auth"),
+            (&["mint", "-x=u:p"][..], "-x"),
+        ] {
+            let (error, printed) = refusal(args, &ECHOES);
+            assert!(
+                matches!(error, CaptureRunError::UnknownFlag { flag: ref f } if f == flag),
+                "{args:?}: {error:?}"
+            );
+            assert_eq!(printed, format!("Error: unknown argument `{flag}`\n"));
+        }
+    }
+
+    /// A stray token that is not a flag, a token whose flag part is not a
+    /// plain flag name, and a token that is not UTF-8 are refused with a fixed
+    /// message, before the subcommand or after it.
+    #[cfg(unix)]
+    #[test]
+    fn a_stray_token_is_refused_without_echo() {
+        use std::os::unix::ffi::OsStringExt as _;
+        for args in [
+            &[
+                "capture",
+                "--network",
+                "regtest",
+                "https://u:p@host.example",
+            ][..],
+            &["cas-import", "--network", "regtest", "u:p"][..],
+            &["mint", "--https://u:p@host.example"][..],
+            &["cas-fetch", "--network", "signet", "--user:secret=x"][..],
+            &["--https://u:p@host.example", "capture"][..],
+            &["mint", "---secret"][..],
+            &["capture", "-"][..],
+        ] {
+            let (error, printed) = refusal(args, &ECHOES);
+            assert!(
+                matches!(error, CaptureRunError::NotAFlag),
+                "{args:?}: {error:?}"
+            );
+            assert_eq!(
+                printed,
+                "Error: an unrecognized argument that is not a flag name; it is not echoed\n"
+            );
+        }
+
+        let raw = || OsString::from_vec(vec![0xff, b'x']);
+        for args in [
+            vec![raw(), OsString::from("capture")],
+            vec![
+                OsString::from("capture"),
+                OsString::from("--network"),
+                OsString::from("regtest"),
+                raw(),
+            ],
+            vec![OsString::from("mint"), raw()],
+        ] {
+            let (error, printed) = refusal_os(args, &[]);
+            assert!(
+                matches!(error, CaptureRunError::ArgumentNotUtf8),
+                "{error:?}"
+            );
+            assert_eq!(
+                printed,
+                "Error: an unrecognized argument is not UTF-8; it is not echoed\n"
+            );
+        }
+    }
+
+    /// Every value flag refuses a value that is not UTF-8 without echoing it,
+    /// naming the flag.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_value_is_refused_without_echo() {
+        use std::os::unix::ffi::OsStringExt as _;
+        for (command, flag) in [
+            ("capture", "--network"),
+            ("capture", "--esplora-url"),
+            ("capture", "--vector"),
+            ("cas-import", "--network"),
+            ("cas-fetch", "--network"),
+            ("cas-fetch", "--gateway"),
+            ("mint", "--scenario"),
+            ("mint", "--network"),
+            ("mint", "--esplora-url"),
+            ("mint", "--bitcoind-url"),
+            ("mint", "--bitcoind-auth"),
+            ("mint", "--fee"),
+        ] {
+            let args = vec![
+                OsString::from(command),
+                OsString::from(flag),
+                OsString::from_vec(b"u:p@host.example/\xff".to_vec()),
+            ];
+            let (error, printed) = refusal_os(args, &["u:p", "host.example"]);
+            assert!(
+                matches!(error, CaptureRunError::ValueNotUtf8 { flag: ref f } if f == flag),
+                "{command} {flag}: {error:?}"
+            );
+            assert_eq!(
+                printed,
+                format!(
+                    "Error: {flag} takes a UTF-8 value; the value given is not, and it is not echoed\n"
+                )
+            );
+        }
+    }
+
+    /// An unknown command is refused with the four commands, not the token,
+    /// which may be a stray URL. (A first token that is not UTF-8 is an
+    /// unrecognized argument: [`a_stray_token_is_refused_without_echo`].)
+    #[test]
+    fn an_unknown_command_is_refused_without_echo() {
+        for args in [
+            &["frobnicate", "--network", "regtest"][..],
+            &["https://u:p@host.example", "capture"][..],
+        ] {
+            let (error, printed) = refusal(args, &["frobnicate", "u:p", "host.example"]);
+            assert!(
+                matches!(error, CaptureRunError::UnknownCommand),
+                "{error:?}"
+            );
+            assert_eq!(
+                printed,
+                "Error: unknown command; expected `capture`, `mint`, `cas-import` or `cas-fetch`\n"
+            );
+        }
+    }
+
+    /// `--fee` given without its value takes the next argument as one. A value
+    /// that is not a whole number is refused naming the flag only, so a
+    /// swallowed `--bitcoind-auth=u:p` is not echoed; the cause is the standard
+    /// library's reason, which quotes nothing.
+    #[test]
+    fn a_fee_that_is_not_a_number_is_refused_without_echo() {
+        for (args, absent) in [
+            (
+                &["mint", "--fee", "--bitcoind-auth=u:p"][..],
+                &["u:p", "bitcoind-auth=u"][..],
+            ),
+            (&["mint", "--fee", "12x"][..], &["12x"][..]),
+            (&["mint", "--fee", "-5"][..], &["-5"][..]),
+        ] {
+            let (error, printed) = refusal(args, absent);
+            assert!(
+                matches!(error, CaptureRunError::InvalidNumber { ref flag, .. } if flag == "--fee"),
+                "{args:?}: {error:?}"
+            );
+            assert!(
+                printed.starts_with(
+                    "Error: --fee takes a whole number of satoshis; the value given is not one, \
+                     and it is not echoed\n  Caused by: "
+                ),
+                "{printed}"
+            );
+            assert!(!printed.contains("value="), "{printed}");
+        }
+
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "k.hex",
+            "--state-file",
+            "s.json",
+            "--fee",
+            "1500",
+        ]))
+        .expect("a whole number of satoshis parses");
+        assert!(
+            matches!(parsed.command, Command::Mint { fee: 1500, .. }),
+            "{parsed:?}"
+        );
+    }
+
+    /// An argument or command that really is missing still reads as missing.
+    #[test]
+    fn a_missing_argument_still_reads_as_missing() {
+        for (args, named) in [
+            (&["capture"][..], "--network"),
+            (&["cas-fetch", "--network", "signet"][..], "--gateway"),
+            (&[][..], "A command is required"),
+        ] {
+            let error = Args::parse(args_from_strings(args)).expect_err("an argument is missing");
+            assert!(
+                matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains(named)),
+                "{args:?}: {error:?}"
+            );
+            let printed = render(&error);
+            assert!(
+                printed.contains("Missing required argument") && printed.contains(named),
+                "{printed}"
+            );
+        }
+    }
+
     /// `--version` prints the package name and version; the literal name keeps the
     /// test meaningful if the constant stops being derived from the manifest.
     #[test]
     fn version_names_the_package() {
         assert_eq!(
-            <Args as OnlyArgs>::VERSION,
+            Args::VERSION,
             format!("chain-capture v{}\n", env!("CARGO_PKG_VERSION"))
         );
     }
@@ -1118,12 +1580,15 @@ mod tests {
         ]))
         .expect_err("a suite root captures one named set");
         assert!(
-            matches!(
-                error,
-                CliError::MissingRequired(ref m) if m.contains("--suite-root") && m.contains("--vector")
-            ),
-            "the error names both flags: {error}"
+            matches!(error, CaptureRunError::SuiteRootWithoutVector),
+            "{error:?}"
         );
+        let printed = render(&error);
+        assert!(
+            printed.contains("--suite-root") && printed.contains("--vector"),
+            "the error names both flags: {printed}"
+        );
+        assert!(!printed.contains("Missing required"), "{printed}");
     }
 
     #[test]
@@ -1165,8 +1630,12 @@ mod tests {
         ]))
         .expect_err("two suite roots are ambiguous");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--suite-root") && m.contains("twice")),
-            "{error}"
+            matches!(error, CaptureRunError::GivenTwice { ref flag } if flag == "--suite-root"),
+            "{error:?}"
+        );
+        assert_eq!(
+            render(&error),
+            "Error: --suite-root is given twice; pass it once\n"
         );
 
         let error = Args::parse(args_from_strings(&[
@@ -1180,8 +1649,8 @@ mod tests {
         ]))
         .expect_err("two output roots are ambiguous");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--out") && m.contains("twice")),
-            "{error}"
+            matches!(error, CaptureRunError::GivenTwice { ref flag } if flag == "--out"),
+            "{error:?}"
         );
     }
 
@@ -1195,7 +1664,7 @@ mod tests {
         ]))
         .expect_err("the flag needs a directory");
         assert!(
-            matches!(error, CliError::MissingValue(ref flag) if flag == "--suite-root"),
+            matches!(error, CaptureRunError::Cli(CliError::MissingValue(ref flag)) if flag == "--suite-root"),
             "{error}"
         );
         let error = Args::parse(args_from_strings(&[
@@ -1206,7 +1675,7 @@ mod tests {
         ]))
         .expect_err("the flag needs a directory");
         assert!(
-            matches!(error, CliError::MissingValue(ref flag) if flag == "--out"),
+            matches!(error, CaptureRunError::Cli(CliError::MissingValue(ref flag)) if flag == "--out"),
             "{error}"
         );
     }
@@ -1287,21 +1756,22 @@ mod tests {
         ]))
         .expect_err("two block directories are ambiguous");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--blocks") && m.contains("twice")),
-            "{error}"
+            matches!(error, CaptureRunError::GivenTwice { ref flag } if flag == "--blocks"),
+            "{error:?}"
         );
+        assert!(!render(&error).contains("Missing required"), "{error:?}");
 
         let error = Args::parse(args_from_strings(&["cas-import", "--network", "regtest"]))
             .expect_err("the block directory is required");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--blocks <dir>")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("--blocks <dir>")),
             "{error}"
         );
 
         let error = Args::parse(args_from_strings(&["cas-import", "--blocks", "/x"]))
             .expect_err("the network is required");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--network")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("--network")),
             "{error}"
         );
     }
@@ -1333,9 +1803,8 @@ mod tests {
         ] {
             let error = Args::parse(args_from_strings(&args)).expect_err("two networks");
             assert!(
-                matches!(error, CliError::MissingRequired(ref m)
-                    if m == "--network <net> exactly once; it was given twice"),
-                "{}: {error}",
+                matches!(error, CaptureRunError::GivenTwice { ref flag } if flag == "--network"),
+                "{}: {error:?}",
                 args[0]
             );
         }
@@ -1370,7 +1839,7 @@ mod tests {
         let error = Args::parse(args_from_strings(&["cas-fetch", "--network", "signet"]))
             .expect_err("the gateway is required");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--gateway <url>")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("--gateway <url>")),
             "{error}"
         );
 
@@ -1385,8 +1854,8 @@ mod tests {
         ]))
         .expect_err("two gateways are ambiguous");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("twice")),
-            "{error}"
+            matches!(error, CaptureRunError::GivenTwice { ref flag } if flag == "--gateway"),
+            "{error:?}"
         );
     }
 
@@ -1400,35 +1869,39 @@ mod tests {
                 "s3cret",
             ),
         ] {
-            let error = parse_cas_fetch(
-                args_from_strings(&["--network", "signet", "--gateway", url]).into_iter(),
-            )
-            .expect_err("a credential in the gateway is refused");
-            assert!(
-                matches!(error, CliError::MissingRequired(ref m) if m.contains(part)),
-                "{error}"
+            let (error, printed) = refusal(
+                &["cas-fetch", "--network", "signet", "--gateway", url],
+                &[secret, "ipfs.example"],
             );
-            assert!(!error.to_string().contains(secret), "{error}");
+            assert!(
+                matches!(error, CaptureRunError::CredentialInValue { ref flag, part: p }
+                    if flag == "--gateway" && p == part),
+                "{error:?}"
+            );
+            assert!(printed.contains(part), "{printed}");
         }
 
-        // An argument the parser does not know is echoed in its refusal, so
-        // one carrying a credential is refused without being echoed.
-        for stray in [
-            "--gateway=https://u:p@ipfs.example",
-            "https://ipfs.example/?token=s3cret",
+        // An argument the parser does not know is named by its flag part
+        // only, so one carrying a credential is never echoed.
+        for (stray, flag) in [
+            ("--gateway=https://u:p@ipfs.example", Some("--gateway")),
+            ("https://ipfs.example/?token=s3cret", None),
         ] {
-            let error =
-                parse_cas_fetch(args_from_strings(&["--network", "signet", stray]).into_iter())
-                    .expect_err("an unrecognized argument is refused");
-            assert!(matches!(error, CliError::MissingRequired(_)), "{error}");
-            assert!(
-                !error.to_string().contains("u:p") && !error.to_string().contains("s3cret"),
-                "{error}"
+            let (error, _) = refusal(
+                &["cas-fetch", "--network", "signet", stray],
+                &["u:p", "s3cret", "ipfs.example"],
             );
+            match flag {
+                Some(flag) => assert!(
+                    matches!(error, CaptureRunError::UnknownFlag { flag: ref f } if f == flag),
+                    "{error:?}"
+                ),
+                None => assert!(matches!(error, CaptureRunError::NotAFlag), "{error:?}"),
+            }
         }
         assert!(matches!(
             parse_cas_fetch(args_from_strings(&["--bogus"]).into_iter()),
-            Err(CliError::Unknown(_))
+            Err(CaptureRunError::UnknownFlag { ref flag }) if flag == "--bogus"
         ));
     }
 
@@ -1471,18 +1944,20 @@ mod tests {
                 &["gw example"][..],
             ),
         ] {
-            let error = parse_cas_fetch(
-                args_from_strings(&["--network", "signet", "--gateway", url]).into_iter(),
-            )
-            .expect_err("a gateway the rule refuses is refused while parsing");
-            assert!(
-                matches!(error, CliError::MissingRequired(ref m) if m.contains("--gateway <url>") && m.contains(reason)),
-                "{url}: {error}"
+            let (error, printed) = refusal(
+                &["cas-fetch", "--network", "signet", "--gateway", url],
+                echoes,
             );
-            let rendered = format!("{error} {error:?}");
-            for echoed in echoes {
-                assert!(!rendered.contains(echoed), "{url}: {rendered}");
-            }
+            assert!(
+                matches!(error, CaptureRunError::GatewayRefused { ref flag, .. } if flag == "--gateway"),
+                "{url}: {error:?}"
+            );
+            assert!(
+                printed.starts_with(
+                    "Error: --gateway names a URL the IPFS gateway URL rule refuses\n  Caused by: "
+                ) && printed.contains(reason),
+                "{url}: {printed}"
+            );
         }
 
         // A gateway with a path prefix passes the rule and is stored as typed.
@@ -1543,14 +2018,17 @@ mod tests {
             ];
             let at = args.iter().position(|a| *a == flag).expect("the flag") + 1;
             args[at] = value;
-            let error = parse_cas_fetch(args_from_strings(&args).into_iter())
-                .expect_err("a credential in the value is refused");
+            args.insert(0, "cas-fetch");
+            let (error, printed) = refusal(&args, &[secret]);
             assert!(
-                matches!(error, CliError::MissingRequired(ref m) if m.contains(flag) && m.contains(part)),
-                "{flag}: {error}"
+                matches!(error, CaptureRunError::CredentialInValue { flag: ref f, part: p }
+                    if f == flag && p == part),
+                "{flag}: {error:?}"
             );
-            let rendered = format!("{error} {error:?}");
-            assert!(!rendered.contains(secret), "{flag}: {rendered}");
+            assert!(
+                printed.starts_with(&format!("Error: {flag} carries {part}: ")),
+                "{printed}"
+            );
         }
 
         // A plain output root still parses.
@@ -1571,10 +2049,11 @@ mod tests {
         );
     }
 
-    /// onlyargs echoes a value that is not UTF-8 in its refusals (`parse_str`
-    /// and an unknown argument), so `cas-fetch` refuses such a value with a
-    /// message that does not hold it. An output root is a path, not text: one
-    /// that is not UTF-8 is screened as the report prints it.
+    /// onlyargs echoes a value that is not UTF-8 in its refusals (its string
+    /// parser and an unknown argument), so `cas-fetch` refuses such a value,
+    /// and an unrecognized argument that is not UTF-8, with a message that does
+    /// not hold it. An output root is a path, not text: one that is not UTF-8
+    /// is screened as the report prints it.
     #[cfg(unix)]
     #[test]
     fn a_cas_fetch_value_that_is_not_utf8_is_refused_without_echoing_it() {
@@ -1588,10 +2067,10 @@ mod tests {
             args[at] = raw();
             let error = parse_cas_fetch(args.into_iter()).expect_err("not UTF-8 is refused");
             assert!(
-                matches!(error, CliError::MissingRequired(ref m) if m.contains(flag) && m.contains("UTF-8")),
-                "{flag}: {error}"
+                matches!(error, CaptureRunError::ValueNotUtf8 { flag: ref f } if f == flag),
+                "{flag}: {error:?}"
             );
-            let rendered = format!("{error} {error:?}");
+            let rendered = format!("{} {error:?}", render(&error));
             assert!(!rendered.contains("u:p"), "{flag}: {rendered}");
         }
 
@@ -1599,8 +2078,8 @@ mod tests {
         stray.push(raw());
         let error = parse_cas_fetch(stray.into_iter()).expect_err("an unknown argument");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("not UTF-8")),
-            "{error}"
+            matches!(error, CaptureRunError::ArgumentNotUtf8),
+            "{error:?}"
         );
         assert!(!format!("{error} {error:?}").contains("u:p"), "{error:?}");
 
@@ -1608,8 +2087,9 @@ mod tests {
         out.extend([OsString::from("--out"), raw()]);
         let error = parse_cas_fetch(out.into_iter()).expect_err("a credential in the path");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--out") && m.contains("a userinfo component")),
-            "{error}"
+            matches!(error, CaptureRunError::CredentialInValue { ref flag, part: "a userinfo component" }
+                if flag == "--out"),
+            "{error:?}"
         );
         assert!(!format!("{error} {error:?}").contains("u:p"), "{error:?}");
 
@@ -1650,11 +2130,11 @@ mod tests {
         let error = Args::parse(args_from_strings(&["capture"]))
             .expect_err("capture must not default a chain");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--network")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("--network")),
             "the missing-network error must name the flag: {error}"
         );
         assert!(
-            error.to_string().contains("--network"),
+            render(&error).contains("--network"),
             "the displayed error must name the flag: {error}"
         );
     }
@@ -1745,7 +2225,7 @@ mod tests {
         ]))
         .expect_err("mint must not default a chain");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--network")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("--network")),
             "the missing-network error must name the flag: {error}"
         );
     }
@@ -1763,7 +2243,7 @@ mod tests {
         ]))
         .expect_err("mint requires a key file");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("--key-file")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("--key-file")),
             "the missing-key-file error must name the flag: {error}"
         );
     }
@@ -1948,7 +2428,7 @@ mod tests {
     fn test_parse_no_command() {
         assert!(matches!(
             Args::parse(args_from_strings(&[])).expect_err("a command is required"),
-            CliError::MissingRequired(_)
+            CaptureRunError::Cli(CliError::MissingRequired(_))
         ));
     }
 
@@ -1957,18 +2437,20 @@ mod tests {
         let error = Args::parse(args_from_strings(&["replay", "--network", "regtest"]))
             .expect_err("only the four subcommands exist");
         assert!(
-            matches!(
-                error,
-                CliError::MissingRequired(ref m)
-                    if ["'capture'", "'mint'", "'cas-import'", "'cas-fetch'"]
-                        .iter()
-                        .all(|name| m.contains(name))
-            ),
-            "{error}"
+            matches!(error, CaptureRunError::UnknownCommand),
+            "{error:?}"
+        );
+        let printed = render(&error);
+        assert!(
+            ["`capture`", "`mint`", "`cas-import`", "`cas-fetch`"]
+                .iter()
+                .all(|name| printed.contains(name))
+                && !printed.contains("replay"),
+            "{printed}"
         );
         let error = Args::parse(args_from_strings(&[])).expect_err("a command is required");
         assert!(
-            matches!(error, CliError::MissingRequired(ref m) if m.contains("'cas-fetch'")),
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("'cas-fetch'")),
             "{error}"
         );
     }
@@ -1983,7 +2465,7 @@ mod tests {
                 "--bogus"
             ]))
             .expect_err("an unknown flag is rejected"),
-            CliError::Unknown(_)
+            CaptureRunError::UnknownFlag { ref flag } if flag == "--bogus"
         ));
     }
 

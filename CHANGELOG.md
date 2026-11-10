@@ -1022,6 +1022,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `Caused by: the IPFS gateway URL carries a query string; pass the gateway's
   base URL alone`. An `--esplora-url` value that is not UTF-8 is refused
   without being quoted, as an `--ipfs-gateway` one already was.
+- `chain-capture`: argument refusals are typed errors with their own
+  messages; an argument that was given no longer reports as "Missing required
+  argument".
 
 ### Security
 
@@ -1060,3 +1063,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `MAX_ESPLORA_BODY_BYTES` (64 MiB) of decoded bytes from any Esplora answer
   and fails with `TransportError::BodyTooLarge` past it; before, ureq's 10 MiB
   limit counted compressed bytes, so a gzip answer could decode to far more.
+- `chain-capture`: an unrecognized argument is refused naming only its flag
+  part, so a joined `--flag=value` (`--gateway=https://user:secret@…`,
+  `--bitcoind-auth=u:p`) or a stray URL is never echoed to stderr; a `--fee`
+  value that is not a number (`mint --fee --bitcoind-auth=u:p`) is refused
+  naming only the flag; a non-UTF-8 value of any flag is refused without echo.
