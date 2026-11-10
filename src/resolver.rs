@@ -9,7 +9,10 @@ use crate::document::{
 };
 use crate::error::Btcr2Error;
 use crate::identifier::Did;
-use crate::limits::{LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
+use crate::limits::{
+    LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
+    UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
+};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
@@ -1844,7 +1847,10 @@ pub enum ResolverState {
     /// `genesisDocument` (resolve.md:84), always alone in the first round;
     /// not available raises `NOT_FOUND`; genesis bytes over
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
-    /// the same document in the sidecar does; genesis bytes that are not JSON
+    /// the same document in the sidecar does, and so do genesis bytes nested
+    /// past [`crate::limits::MAX_DOCUMENT_DEPTH`], at any depth, checked on
+    /// the text before it is parsed ([`crate::limits::text_depth_breach`]);
+    /// genesis bytes that are not JSON
     /// raise `INVALID_DID`, and parsed ones are judged as a sidecar
     /// `genesisDocument`, except that bytes repeating a member name raise
     /// `INVALID_DID` through the JSON Document Hash comparison where the
@@ -1862,6 +1868,9 @@ pub enum ResolverState {
     /// not the requested hash is not used, the same as not available
     /// (update-data-distribution.md:50); an update over
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`; an
+    /// update whose text nests past the document depth bound plus its own
+    /// envelope ([`crate::limits::UPDATE_TEXT_EXTRA_DEPTH`]), at any depth, is
+    /// `INVALID_DID_UPDATE`, checked before it is parsed; an
     /// update that is not JSON, gives a member name twice, is not I-JSON, has
     /// a JSON Document Hash that is not the requested hash (resolve.md:162)
     /// or is not a BTCR2 Signed Update is `INVALID_DID_UPDATE`. An update that
@@ -1870,7 +1879,8 @@ pub enum ResolverState {
     /// Announcement is checked the same way, against its own bound: not
     /// available is `MISSING_UPDATE_DATA`; over
     /// [`crate::limits::MAX_ANNOUNCEMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`;
-    /// one that is not JSON, gives a member name twice, is not a CAS
+    /// one whose text nests past the document depth bound, at any depth, or
+    /// that is not JSON, gives a member name twice, is not a CAS
     /// Announcement, or whose JSON Document Hash is not the requested hash is
     /// `INVALID_SIGNAL_DATA`; one that passes joins the announcements the
     /// sidecar supplied. A hash no
@@ -1951,8 +1961,9 @@ fn raw_content(hash: Sha256Hash, bytes: &[u8], limit: usize) -> RawContent {
 /// The genesis document the caller supplied for `pending` (resolve.md:84),
 /// judged in the spec's order: bytes whose SHA-256 is not `genesis_bytes` are
 /// not used (update-data-distribution.md:50), the same as not available
-/// (`NOT_FOUND`); then the document size bound; then the parse; then the
-/// checks a sidecar `genesisDocument` gets.
+/// (`NOT_FOUND`); then the document size bound; then the nesting of the text
+/// ([`text_depth_breach`], with no envelope); then the parse; then the checks
+/// a sidecar `genesisDocument` gets.
 fn genesis_from_content(
     pending: &PendingGenesis,
     bytes: Option<Vec<u8>>,
@@ -1983,6 +1994,18 @@ fn genesis_from_content(
         }
         RawContent::Within => {}
     }
+    // Past serde_json's own nesting limit (127) the parse below would fail
+    // as text that is not JSON (INVALID_DID), so the code would change with
+    // depth. The scan decides first and gives the text the code and cause the
+    // document bound gives it at depth 65 to 127.
+    if text_depth_breach(&bytes, 0).is_some() {
+        return Err(Btcr2Error::invalid_did_document(format!(
+            "genesis_bytes={hex}: the genesis document nests past the document depth bound"
+        ))
+        .with_source(LimitBreach::Depth {
+            limit: MAX_DOCUMENT_DEPTH,
+        }));
+    }
     // No repeated-name check: bytes whose raw SHA-256 matched are the exact
     // preimage of `genesis_bytes`, so a repeated member name is reachable
     // only for a DID minted over non-canonical text. Parsing keeps the last
@@ -2001,7 +2024,9 @@ fn genesis_from_content(
 
 /// An update the caller supplied for `hash`, judged in the spec's order
 /// (resolve.md:159-162). `Ok(None)`: the bytes are not the content, so the
-/// update is not available.
+/// update is not available. After the raw hash and the size bound, the
+/// nesting of the text is checked ([`text_depth_breach`] with
+/// [`UPDATE_TEXT_EXTRA_DEPTH`]), before any parse.
 fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>, Btcr2Error> {
     let hex = hex::encode(hash.as_bytes());
     match raw_content(hash, bytes, MAX_DOCUMENT_BYTES) {
@@ -2018,6 +2043,19 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
             }));
         }
         RawContent::Within => {}
+    }
+    // Past serde_json's own nesting limit (127) the walk and parse below
+    // would fail as content that is not JSON, so the detail and cause would
+    // change with depth. The scan decides first, allowing the update's own
+    // envelope around the document its patch builds, and gives the text the
+    // code and cause an applied update that deep gets.
+    if text_depth_breach(bytes, UPDATE_TEXT_EXTRA_DEPTH).is_some() {
+        return Err(Btcr2Error::invalid_did_update(format!(
+            "update_hash={hex}: the supplied content nests past the document depth bound"
+        ))
+        .with_source(LimitBreach::Depth {
+            limit: MAX_DOCUMENT_DEPTH,
+        }));
     }
 
     // The raw SHA-256 matched, so these are the bytes the controller
@@ -2068,9 +2106,10 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
 /// this order (did-btcr2/src/operations/resolve.md:168): bytes whose SHA-256
 /// is not `map_update_hash` are not the content, so `Ok(None)`, not available
 /// (update-data-distribution.md:50); over [`MAX_ANNOUNCEMENT_BYTES`] is
-/// `RESOURCE_LIMIT_EXCEEDED`; text that is not JSON, gives a member name
-/// twice, is not a CAS Announcement, or whose JSON Document Hash is not
-/// `map_update_hash` is `INVALID_SIGNAL_DATA`.
+/// `RESOURCE_LIMIT_EXCEEDED`; text nested past [`MAX_DOCUMENT_DEPTH`]
+/// ([`text_depth_breach`], with no envelope), text that is not JSON, gives a
+/// member name twice, is not a CAS Announcement, or whose JSON Document Hash
+/// is not `map_update_hash` is `INVALID_SIGNAL_DATA`.
 fn announcement_from_content(
     map_update_hash: Sha256Hash,
     bytes: &[u8],
@@ -2090,6 +2129,18 @@ fn announcement_from_content(
             }));
         }
         RawContent::Within => {}
+    }
+    // Past serde_json's own nesting limit (127) the walk and parse below
+    // would fail as content that is not JSON, so the detail and cause would
+    // change with depth. The scan decides first and gives the text one code
+    // and cause at any depth past the document bound.
+    if text_depth_breach(bytes, 0).is_some() {
+        return Err(Btcr2Error::invalid_signal_data(format!(
+            "map_update_hash={hex}: the supplied content nests past the document depth bound"
+        ))
+        .with_source(LimitBreach::Depth {
+            limit: MAX_DOCUMENT_DEPTH,
+        }));
     }
 
     // The specification is silent on content that matches the raw hash but is
@@ -14588,6 +14639,307 @@ mod tests {
                 limit: MAX_ANNOUNCEMENT_BYTES
             }
         );
+    }
+
+    /// The depths each content path is pinned at: just past the document
+    /// bound, the deepest serde_json parses, the first it refuses, and far
+    /// past it.
+    const DEPTHS_PAST_THE_BOUND: [usize; 4] = [65, 127, 128, 10_000];
+
+    /// `levels` nested objects, each holding the next under `"a"`, as text:
+    /// JCS form, so a content store keys it under its own SHA-256.
+    fn nested_object_text(levels: usize) -> String {
+        let inner = levels.saturating_sub(1);
+        format!("{}{{}}{}", r#"{"a":"#.repeat(inner), "}".repeat(inner))
+    }
+
+    /// The JCS bytes of the endpoint-placeholder genesis document with a
+    /// `padding` member nested so that the document is `depth` deep, built as
+    /// text: a value past serde_json's limit cannot be built by parsing.
+    fn genesis_bytes_at_depth(depth: usize) -> Vec<u8> {
+        let mut genesis = crate::document::tests::genesis_with_placeholder_in_an_endpoint();
+        genesis["padding"] = serde_json::json!("deep-padding");
+        let text = String::from_utf8(crate::document::tests::genesis_jcs_bytes(&genesis))
+            .expect("JCS is UTF-8");
+        let bytes = text
+            .replacen(r#""deep-padding""#, &nested_object_text(depth - 1), 1)
+            .into_bytes();
+        if depth < 128 {
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("within serde_json's limit");
+            assert_eq!(crate::limits::depth(&value), depth);
+            assert_eq!(
+                crate::jcs::canonicalize(&value).expect("JCS").as_bytes(),
+                bytes
+            );
+        }
+        bytes
+    }
+
+    /// An error keeping `LimitBreach::Depth { limit: 64 }` as its cause, whose
+    /// rendered detail says so.
+    fn assert_depth_cause(err: &Btcr2Error, label: &str) {
+        let breach = crate::error::assert_keeps_cause::<LimitBreach>(err);
+        assert_eq!(
+            *breach,
+            LimitBreach::Depth {
+                limit: MAX_DOCUMENT_DEPTH
+            },
+            "{label}"
+        );
+        assert!(
+            err.rendered_detail().contains("deeper than 64"),
+            "{label}: {}",
+            err.rendered_detail()
+        );
+    }
+
+    /// A genesis document answered in a content round and nested past the
+    /// document bound is INVALID_DID_DOCUMENT with the depth breach as its
+    /// cause at every depth: past serde_json's own limit (127) it no longer
+    /// fails as text that is not JSON (INVALID_DID).
+    #[test]
+    fn a_content_genesis_past_the_depth_bound_is_invalid_did_document_at_any_depth() {
+        for depth in DEPTHS_PAST_THE_BOUND {
+            let label = format!("genesis at depth {depth}");
+            let bytes = genesis_bytes_at_depth(depth);
+            let genesis_hex = hex::encode(sha256_of(&bytes).as_bytes());
+            let did = crate::document::tests::x1_did_over_bytes(&bytes);
+            let err = crate::document::tests::supplied_genesis_error(&did, bytes);
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidDidDocument,
+                "{label}: {err:?}"
+            );
+            assert_eq!(
+                err.detail(),
+                format!(
+                    "genesis_bytes={genesis_hex}: the genesis document nests past the document depth bound"
+                ),
+                "{label}"
+            );
+            assert_depth_cause(&err, &label);
+        }
+    }
+
+    /// The scan runs after the raw hash: deep bytes that are not the genesis
+    /// document are not used, so the genesis document is not found.
+    #[test]
+    fn a_deep_content_genesis_that_is_not_the_content_is_not_found() {
+        let did = crate::document::tests::x1_did_over_bytes(b"some other genesis document");
+        for depth in DEPTHS_PAST_THE_BOUND {
+            let err =
+                crate::document::tests::supplied_genesis_error(&did, genesis_bytes_at_depth(depth));
+            assert_eq!(err.code(), ErrorCode::NotFound, "depth {depth}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                crate::document::tests::genesis_not_available_detail(&did),
+                "depth {depth}"
+            );
+        }
+    }
+
+    /// Genesis text that is malformed and too deep: the depth breach wins
+    /// when the openers pass the bound first, whatever else is wrong; an
+    /// unterminated string before them hides them, and the text is not JSON.
+    #[test]
+    fn a_malformed_and_deep_content_genesis_is_pinned() {
+        for text in [
+            "[".repeat(200),
+            format!("{}{}", r#"{"a": nul, "b": "#, "[".repeat(200)),
+            format!("]]}}{}x", "{".repeat(65)),
+        ] {
+            let bytes = text.into_bytes();
+            let did = crate::document::tests::x1_did_over_bytes(&bytes);
+            let label = String::from_utf8_lossy(&bytes[..12]).into_owned();
+            let err = crate::document::tests::supplied_genesis_error(&did, bytes);
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidDidDocument,
+                "{label}: {err:?}"
+            );
+            assert_depth_cause(&err, &label);
+        }
+
+        let bytes = format!("\"{}", "[".repeat(200)).into_bytes();
+        let genesis_hex = hex::encode(sha256_of(&bytes).as_bytes());
+        let did = crate::document::tests::x1_did_over_bytes(&bytes);
+        let err = crate::document::tests::supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("genesis_bytes={genesis_hex}: the supplied Genesis Document is not JSON")
+        );
+    }
+
+    /// Text of an update whose one operation replaces the root with a
+    /// document `depth` deep: 3 levels of envelope (the update, its patch,
+    /// the operation) around it.
+    fn update_text_replacing_the_root_at_depth(depth: usize) -> Vec<u8> {
+        format!(
+            r#"{{"patch":[{{"op":"replace","path":"","value":{}}}]}}"#,
+            nested_object_text(depth)
+        )
+        .into_bytes()
+    }
+
+    /// An update answered in a content round whose patched document would be
+    /// past the document bound is INVALID_DID_UPDATE with the depth breach as
+    /// its cause at every depth; deep bytes that are not the content are not
+    /// available.
+    #[test]
+    fn a_content_update_past_the_depth_bound_is_invalid_did_update_at_any_depth() {
+        for depth in DEPTHS_PAST_THE_BOUND {
+            let label = format!("update replacing the root at depth {depth}");
+            let bytes = update_text_replacing_the_root_at_depth(depth);
+            let (hash, err) = judged_content_error(&bytes);
+            assert_invalid_did_update(hash, &err, "nests past the document depth bound");
+            assert_depth_cause(&err, &label);
+
+            let other = Sha256Hash::from([0x5d; 32]);
+            let (result, _rounds) = answer_one_signal(other, bytes);
+            let err = result.expect_err("the bytes are not the content");
+            assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{label}: {err:?}");
+        }
+    }
+
+    /// The update's envelope is allowed for: a signed update replacing the
+    /// root with a document exactly at the depth bound (text depth 67) passes
+    /// the scan and applies.
+    #[test]
+    fn a_content_update_replacing_the_root_with_a_document_at_the_bound_passes_the_scan() {
+        use crate::document::Document;
+
+        let (did, initial) = chain_initial_document();
+        let document = Document::from(initial.clone());
+        let mut replacement: serde_json::Value =
+            serde_json::from_str(&document.to_json_string()).expect("the document is JSON");
+        let mut deep = serde_json::json!([]);
+        for _ in 1..MAX_DOCUMENT_DEPTH - 1 {
+            deep = serde_json::json!([deep]);
+        }
+        replacement["deep"] = deep;
+        assert_eq!(crate::limits::depth(&replacement), MAX_DOCUMENT_DEPTH);
+        let patch: json_patch::Patch = serde_json::from_value(serde_json::json!([
+            {"op": "replace", "path": "", "value": replacement}
+        ]))
+        .expect("a JSON Patch");
+        let vm_id = format!("{}#initialKey", did.encode());
+        let update = document
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the update constructs");
+        let bytes = jcs_bytes(&update);
+        assert_eq!(
+            text_depth_breach(&bytes, UPDATE_TEXT_EXTRA_DEPTH),
+            None,
+            "the update's text is within the envelope"
+        );
+        assert!(
+            text_depth_breach(&bytes, UPDATE_TEXT_EXTRA_DEPTH - 1).is_some(),
+            "the update's text is exactly at the envelope"
+        );
+
+        let (result, rounds) = answer_one_signal(update.json_document_hash(), bytes);
+        assert_eq!(rounds, vec![vec![update.json_document_hash()]]);
+        let result = result.expect("the update applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(
+            crate::limits::depth(
+                &serde_json::from_str(&result.document.to_json_string()).expect("JSON")
+            ),
+            MAX_DOCUMENT_DEPTH
+        );
+    }
+
+    /// An update whose unknown member nests past the envelope is refused
+    /// before it is parsed, though its patch would build a shallow document.
+    #[test]
+    fn a_content_update_with_a_deep_unknown_member_is_invalid_did_update() {
+        let (_initial, v2, _v3) = chained_two_updates();
+        let mut value = v2.json.clone();
+        let mut deep = serde_json::json!([]);
+        for _ in 1..70 {
+            deep = serde_json::json!([deep]);
+        }
+        value["extra"] = deep;
+        let bytes = crate::jcs::canonicalize(&value)
+            .expect("the update is I-JSON")
+            .into_bytes();
+        let (hash, err) = judged_content_error(&bytes);
+        assert_invalid_did_update(hash, &err, "nests past the document depth bound");
+        assert_depth_cause(&err, "deep unknown member");
+    }
+
+    /// A CAS Announcement answered in a content round and nested past the
+    /// document bound is INVALID_SIGNAL_DATA with the depth breach as its
+    /// cause at every depth; deep bytes that are not the content are not
+    /// available.
+    #[test]
+    fn a_content_announcement_past_the_depth_bound_is_invalid_signal_data_at_any_depth() {
+        for depth in DEPTHS_PAST_THE_BOUND {
+            let label = format!("announcement at depth {depth}");
+            let bytes = nested_object_text(depth).into_bytes();
+            let (hash, err) = judged_cas_content_error(&bytes);
+            assert_invalid_cas_signal_data(hash, &err, "nests past the document depth bound");
+            assert_depth_cause(&err, &label);
+
+            let wanted = Sha256Hash::from([0x6e; 32]);
+            let (result, _rounds) = answer_one_cas_signal(wanted, bytes);
+            let err = result.expect_err("the bytes are not the announcement");
+            assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{label}: {err:?}");
+        }
+    }
+
+    /// Brackets and escaped quotes inside strings are not nesting: an update
+    /// and an announcement carrying hundreds of them apply.
+    #[test]
+    fn string_brackets_in_content_do_not_trip_the_depth_scan() {
+        use crate::document::Document;
+
+        let brackets = format!("\\\"{}{}", "[".repeat(200), "{".repeat(200));
+        let (did, initial) = chain_initial_document();
+        let document = Document::from(initial.clone());
+        let patch: json_patch::Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/brackets", "value": brackets}
+        ]))
+        .expect("a JSON Patch");
+        let vm_id = format!("{}#initialKey", did.encode());
+        let update = document
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("the update constructs");
+        let (result, _rounds) = answer_one_signal(update.json_document_hash(), jcs_bytes(&update));
+        let result = result.expect("the update with string brackets applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let announcement = CasAnnouncement::from_json_value(serde_json::json!({
+            chained_did(&initial): h2,
+            brackets.clone(): h2,
+        }))
+        .expect("an announcement");
+        let map_update_hash = announcement.json_document_hash();
+        let sidecar = SidecarData::new(None, vec![v2], None, None);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[0],
+            &[(0, map_update_hash, 100)],
+            &HashMap::from([(map_update_hash, announcement_bytes(&announcement))]),
+        );
+        assert_eq!(rounds, vec![vec![map_update_hash]]);
+        let result = result.expect("the announcement with string brackets applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
     }
 
     /// Announcement content of exactly [`MAX_ANNOUNCEMENT_BYTES`] passes the

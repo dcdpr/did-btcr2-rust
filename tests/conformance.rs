@@ -2356,7 +2356,14 @@ fn render_matrix() -> String {
          DID is minted that resolution rejects). After each JSON Patch operation, when resolving \
          and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at \
          creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |\n\
-         | Nesting depth, in containers with the root at 1 | `{depth}` | As above | As above |\n\
+         | Nesting depth, in containers with the root at 1 | `{depth}` | As above, on the parsed \
+         document. First on the text, before it is parsed, so the code does not change past the \
+         JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
+         hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
+         for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
+         (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or \
+         fetched), `INVALID_SIGNAL_DATA` (a fetched CAS Announcement), `INVALID_OPTIONS` \
+         (anywhere else in a sidecar), at any depth |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
@@ -2377,6 +2384,8 @@ fn render_matrix() -> String {
          bounded | `RESOURCE_LIMIT_EXCEEDED` |\n\n",
         bytes = did_btcr2::limits::MAX_DOCUMENT_BYTES,
         depth = did_btcr2::limits::MAX_DOCUMENT_DEPTH,
+        update_extra = did_btcr2::limits::UPDATE_TEXT_EXTRA_DEPTH,
+        sidecar_extra = did_btcr2::limits::SIDECAR_TEXT_EXTRA_DEPTH,
         ops = did_btcr2::limits::MAX_PATCH_OPERATIONS,
         beacons = did_btcr2::resolver::MAX_BEACONS,
         announcement = did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES,
