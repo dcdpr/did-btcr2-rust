@@ -15,7 +15,10 @@
 //! dependent enables (under `arbitrary_precision` a number arrives as a map
 //! with one member, which repeats nothing). Its depth is bounded by
 //! serde_json's recursion limit, the same limit a later parse of the text
-//! meets.
+//! meets. The crate's callers scan the text first with
+//! [`crate::limits::text_depth_breach`], so that limit is no longer reached
+//! from the resolver's text paths: a content-round genesis document, update
+//! or CAS Announcement, and sidecar text.
 //!
 //! [`check_member_names`] reports the first repeat in the text. A caller whose
 //! error depends on where a repeat sits uses [`first_repeats`], which reports

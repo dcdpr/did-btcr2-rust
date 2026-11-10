@@ -13,9 +13,15 @@
 //! measures it builds no string, allocates nothing per value, and uses an
 //! explicit stack instead of recursion, because the nesting depth of a
 //! document is chosen by whoever wrote it.
+//!
+//! Text the crate parses from a caller is first scanned for nesting with
+//! [`text_depth_breach`], before serde_json reads it: serde_json refuses
+//! nesting past its own limit while parsing, so without the scan the error a
+//! deep text gets would depend on how deep it is.
 #![warn(clippy::unwrap_used)]
 
 use serde_json::{Number, Value};
+use std::ops::Range;
 
 /// Largest JCS (RFC 8785) serialization of a DID document, in UTF-8 bytes (256 KiB).
 pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
@@ -115,8 +121,205 @@ pub fn depth(value: &Value) -> usize {
 /// nested deeper than serde_json's parse limit (128) in memory can still
 /// overflow the stack when that value is dropped, because serde_json's `Drop`
 /// is recursive; a value parsed from JSON text cannot be that deep.
+///
+/// Text the crate parses from a caller is scanned with [`text_depth_breach`]
+/// before it is parsed, so a document from such text that reaches this check
+/// nests no deeper than the scan's bound for that text.
 pub fn check_document(value: &Value) -> Result<(), LimitBreach> {
     walk(value, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH).map(|_| ())
+}
+
+/// Extra container nesting a JSON Patch's text may carry around a document one
+/// of its operations holds: the patch array and one operation object (an
+/// `add`, `replace` or `test` at path `""` holds a whole document).
+pub const PATCH_TEXT_EXTRA_DEPTH: usize = 2;
+
+/// Extra container nesting an update's text may carry around the document its
+/// patch builds: the update object around its `patch`.
+pub const UPDATE_TEXT_EXTRA_DEPTH: usize = PATCH_TEXT_EXTRA_DEPTH + 1;
+
+/// Extra container nesting sidecar text may carry: the sidecar object and its
+/// `updates` array around an update's text.
+pub const SIDECAR_TEXT_EXTRA_DEPTH: usize = UPDATE_TEXT_EXTRA_DEPTH + 2;
+
+/// Where JSON text first nests past a depth bound, found by
+/// [`text_depth_breach`] before the text is parsed.
+///
+/// Non-exhaustive: more facts about the breach may be reported, so a value is
+/// read through its methods, not built outside this crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextDepthBreach {
+    members: Vec<String>,
+}
+
+impl TextDepthBreach {
+    /// The member names, unescaped, of the objects above the breaching
+    /// container, from the root down, ending at the first array on that path
+    /// (or at the breach). Empty when the root is an array.
+    pub fn members(&self) -> &[String] {
+        &self.members
+    }
+
+    /// Whether the breach sits under the member path `path`, e.g.
+    /// `&["genesisDocument"]`: [`TextDepthBreach::members`] starts with it.
+    pub fn is_under(&self, path: &[&str]) -> bool {
+        self.members.len() >= path.len()
+            && self
+                .members
+                .iter()
+                .zip(path)
+                .all(|(member, segment)| member == segment)
+    }
+}
+
+/// One object on the path from the root to the byte being scanned, recorded
+/// while every container above it is an object.
+struct ScannedObject {
+    /// Whether the next string at this object's own depth is a member name.
+    expects_key: bool,
+    /// The byte range of the member name being read, quotes included.
+    key: Option<Range<usize>>,
+}
+
+/// Where JSON `text` first nests containers deeper than
+/// [`MAX_DOCUMENT_DEPTH`]` + extra`, or `None` when it never does.
+///
+/// Depth counts as on [`MAX_DOCUMENT_DEPTH`]: the root object or array is
+/// depth 1, each nested object or array adds one, scalars add nothing. The
+/// scan counts `{` and `[` against `}` and `]` outside JSON strings (a string
+/// opens and closes at an unescaped `"`; a backslash escapes the byte after
+/// it), stops at the first container past the bound, and keeps no more state
+/// than the bound allows: it never recurses, whatever the depth. A member name
+/// an object repeats can only make the text deeper than the value serde_json
+/// parses from it (the value keeps the last occurrence), so at the same bound
+/// the scan never accepts text whose parsed value [`check_document`] refuses
+/// for its depth.
+///
+/// Only strings and brackets are checked: malformed text is not detected here
+/// and is left to the parse. Closers past the root are ignored; an
+/// unterminated string hides every bracket after it.
+///
+/// serde_json refuses nesting past 127 containers while parsing, so without
+/// this scan text nested past that limit would fail as text that is not JSON,
+/// and the code a deep text gets would change with its depth. The crate runs
+/// the scan on a genesis document, an update or a CAS Announcement answered in
+/// a content round, and on sidecar text
+/// ([`SidecarData::from_json_str`](crate::document::SidecarData::from_json_str)),
+/// before their parse. Callers report a breach as
+/// [`LimitBreach::Depth`]` { limit: MAX_DOCUMENT_DEPTH }`, whatever `extra`.
+///
+/// `extra` is the nesting a text may carry around the document it holds:
+/// `0` for a document's own text, [`PATCH_TEXT_EXTRA_DEPTH`] for a JSON
+/// Patch, [`UPDATE_TEXT_EXTRA_DEPTH`] for an update,
+/// [`SIDECAR_TEXT_EXTRA_DEPTH`] for sidecar text.
+///
+/// Outside the scan: the `from_json_string` constructors of
+/// [`Document`](crate::document::Document),
+/// [`InitialDocument`](crate::document::InitialDocument) and
+/// [`IntermediateDocument`](crate::document::IntermediateDocument) apply no
+/// document bound when parsing (the bound is applied where the document is
+/// used: x1 creation, resolution, update application), and text past
+/// serde_json's limit fails them as `INVALID_DID_DOCUMENT`, the code every
+/// parse failure of theirs gets. [`Update::from_json_string`](crate::update::Update::from_json_string)
+/// applies no depth check, so it accepts an update nested 65 to 127 deep (the
+/// bound applies when its patch is applied); text past serde_json's limit
+/// fails it as `INVALID_DID_UPDATE`, refused by the repeated member name check
+/// that walks the text before the parse, with serde_json's recursion limit
+/// error as the cause.
+pub fn text_depth_breach(text: &[u8], extra: usize) -> Option<TextDepthBreach> {
+    let bound = MAX_DOCUMENT_DEPTH.saturating_add(extra);
+    // 0 outside the root container.
+    let mut depth: usize = 0;
+    // `recorded[i]` is the object at depth `i + 1`, present only while every
+    // container from the root down to it is an object.
+    let mut recorded: Vec<ScannedObject> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut key_start: Option<usize> = None;
+
+    for (offset, &byte) in text.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+                if let (Some(start), Some(object)) = (key_start.take(), recorded.last_mut()) {
+                    object.key = Some(start..offset + 1);
+                }
+            }
+            continue;
+        }
+        // Gating rule: a member name, `:` and `,` count only directly inside
+        // the innermost recorded object (`depth == recorded.len()`). Inside an
+        // array, or any container below it that is not recorded, they belong
+        // to something else and are ignored.
+        let in_recorded_object = depth == recorded.len();
+        match byte {
+            b'"' => {
+                in_string = true;
+                if in_recorded_object && recorded.last().is_some_and(|o| o.expects_key) {
+                    key_start = Some(offset);
+                }
+            }
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                if depth > bound {
+                    return Some(TextDepthBreach {
+                        members: member_path(text, &recorded),
+                    });
+                }
+                // An object directly inside the innermost recorded object (or
+                // the root object) is recorded; an array, or anything opened
+                // below one, is not, so recording stops at the first array.
+                if byte == b'{' && depth == recorded.len() + 1 {
+                    recorded.push(ScannedObject {
+                        expects_key: true,
+                        key: None,
+                    });
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                // The closed levels go, so a closed sibling object never
+                // leaves a stale member name on the path.
+                recorded.truncate(depth);
+            }
+            b':' if in_recorded_object => {
+                if let Some(object) = recorded.last_mut() {
+                    object.expects_key = false;
+                }
+            }
+            b',' if in_recorded_object => {
+                if let Some(object) = recorded.last_mut() {
+                    object.expects_key = true;
+                    object.key = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The unescaped member names of `recorded`, from the root down, stopping at
+/// the first object with no member name or one that does not unescape.
+fn member_path(text: &[u8], recorded: &[ScannedObject]) -> Vec<String> {
+    let mut members = Vec::with_capacity(recorded.len());
+    for object in recorded {
+        let Some(name) = object
+            .key
+            .clone()
+            .and_then(|range| text.get(range))
+            .and_then(|literal| serde_json::from_slice::<String>(literal).ok())
+        else {
+            break;
+        };
+        members.push(name);
+    }
+    members
 }
 
 /// Add `len` to the running byte total, or the size breach once the total
@@ -512,5 +715,229 @@ mod tests {
         assert_eq!(result, size);
         assert_eq!(high_water, 21_845);
         assert_eq!(check_document(&wide), size.map(|_| ()));
+    }
+
+    /// `levels` nested arrays, as text.
+    fn array_text(levels: usize) -> String {
+        format!("{}{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    /// `levels` nested objects, each holding the next under `"a"`, as text.
+    fn object_text(levels: usize) -> String {
+        let inner = levels.saturating_sub(1);
+        format!("{}{{}}{}", r#"{"a":"#.repeat(inner), "}".repeat(inner))
+    }
+
+    /// Nested values of every depth from 0 to 70, arrays, objects and the two
+    /// alternating, some beside shallow siblings and string-borne brackets.
+    fn values_of_every_depth() -> Vec<Value> {
+        let mut values = Vec::new();
+        for levels in 0..=70usize {
+            let mut array = json!(1);
+            let mut object = json!("s");
+            let mut mixed = json!(null);
+            for level in 0..levels {
+                array = json!([array]);
+                object = json!({ "a": object, "b": "[[{" });
+                mixed = if level % 2 == 0 {
+                    json!([0, mixed, "]]"])
+                } else {
+                    json!({ "k": mixed, "x": [] })
+                };
+            }
+            values.push(array);
+            values.push(object);
+            values.push(mixed);
+        }
+        values
+    }
+
+    /// The scan with no envelope agrees with [`depth`] on whether a value is
+    /// past [`MAX_DOCUMENT_DEPTH`], at every depth around the bound, and
+    /// draws the line exactly between 64 and 65.
+    #[test]
+    fn text_depth_breach_agrees_with_depth_at_the_bound() {
+        for value in values_of_every_depth() {
+            let text = serde_json::to_vec(&value).unwrap();
+            assert_eq!(
+                text_depth_breach(&text, 0).is_some(),
+                depth(&value) > MAX_DOCUMENT_DEPTH,
+                "depth {} of {}",
+                depth(&value),
+                String::from_utf8_lossy(&text)
+            );
+        }
+        for text in [array_text, object_text] {
+            assert_eq!(text_depth_breach(text(64).as_bytes(), 0), None);
+            assert!(text_depth_breach(text(65).as_bytes(), 0).is_some());
+        }
+        assert_eq!(text_depth_breach(b"", 0), None);
+        assert_eq!(text_depth_breach(b"7", 0), None);
+    }
+
+    /// `extra` widens the bound by the envelope a text may carry around a
+    /// document: a JSON Patch 2 levels, an update 3, sidecar text 5.
+    #[test]
+    fn text_depth_breach_honours_the_envelope() {
+        assert_eq!(PATCH_TEXT_EXTRA_DEPTH, 2);
+        assert_eq!(UPDATE_TEXT_EXTRA_DEPTH, 3);
+        assert_eq!(SIDECAR_TEXT_EXTRA_DEPTH, 5);
+        for (extra, deepest) in [
+            (0, MAX_DOCUMENT_DEPTH),
+            (PATCH_TEXT_EXTRA_DEPTH, 66),
+            (UPDATE_TEXT_EXTRA_DEPTH, 67),
+            (SIDECAR_TEXT_EXTRA_DEPTH, 69),
+        ] {
+            assert_eq!(
+                text_depth_breach(array_text(deepest).as_bytes(), extra),
+                None,
+                "{deepest} levels with {extra} extra"
+            );
+            assert!(
+                text_depth_breach(array_text(deepest + 1).as_bytes(), extra).is_some(),
+                "{} levels with {extra} extra",
+                deepest + 1
+            );
+        }
+        // A huge envelope saturates rather than overflowing.
+        assert_eq!(
+            text_depth_breach(array_text(1000).as_bytes(), usize::MAX),
+            None
+        );
+    }
+
+    /// Brackets and quotes inside a string are not nesting; a run of
+    /// backslashes pairs off, so an even run before a quote closes the
+    /// string and an odd run escapes it.
+    #[test]
+    fn brackets_and_escaped_quotes_inside_strings_do_not_nest() {
+        let openers = "[".repeat(100);
+        let in_a_string = format!(r#"["{openers}"]"#);
+        assert_eq!(text_depth_breach(in_a_string.as_bytes(), 0), None);
+        let after_an_escaped_quote = format!(r#"["\"{openers}"]"#);
+        assert_eq!(
+            text_depth_breach(after_an_escaped_quote.as_bytes(), 0),
+            None
+        );
+        let braces_in_a_key = format!(r#"{{"{{{{{openers}": 1}}"#);
+        assert_eq!(text_depth_breach(braces_in_a_key.as_bytes(), 0), None);
+
+        // `"a\\"` is a whole string (one escaped backslash), so the openers
+        // after it nest: 1 + 65 levels.
+        let even_run = format!(r#"["a\\",{}"#, "[".repeat(65));
+        assert!(text_depth_breach(even_run.as_bytes(), 0).is_some());
+        // `"a\"` leaves the string open, so the openers are inside it.
+        let odd_run = format!(r#"["a\",{}"#, "[".repeat(200));
+        assert_eq!(text_depth_breach(odd_run.as_bytes(), 0), None);
+        // Three backslashes: one escaped backslash, then an escaped quote.
+        let triple_run = format!(r#"["a\\\",{}"#, "[".repeat(200));
+        assert_eq!(text_depth_breach(triple_run.as_bytes(), 0), None);
+    }
+
+    /// Closers before any opener do not lend the text extra depth: depth
+    /// never drops below the root.
+    #[test]
+    fn closers_past_the_root_saturate() {
+        let leading_closers = |openers: usize| format!("]]]]}}{}", "[".repeat(openers));
+        assert_eq!(text_depth_breach(leading_closers(64).as_bytes(), 0), None);
+        assert!(text_depth_breach(leading_closers(65).as_bytes(), 0).is_some());
+    }
+
+    /// An unterminated string swallows every bracket after it.
+    #[test]
+    fn an_unterminated_string_hides_the_rest() {
+        let text = format!("\"{}", "[".repeat(200));
+        assert_eq!(text_depth_breach(text.as_bytes(), 0), None);
+        let after_a_member = format!(r#"{{"a": "{}"#, "{".repeat(200));
+        assert_eq!(text_depth_breach(after_a_member.as_bytes(), 0), None);
+    }
+
+    /// 100 000 openers with no closers stop the scan at the first container
+    /// past the bound, in a plain loop: no recursion, and the recorded path
+    /// stops growing at the bound.
+    #[test]
+    fn a_very_deep_text_is_scanned_without_recursion() {
+        let arrays = "[".repeat(100_000);
+        let breach = text_depth_breach(arrays.as_bytes(), 0).expect("past the bound");
+        assert!(breach.members().is_empty());
+
+        let objects = r#"{"a":"#.repeat(100_000);
+        let breach = text_depth_breach(objects.as_bytes(), 0).expect("past the bound");
+        assert_eq!(breach.members().len(), MAX_DOCUMENT_DEPTH);
+        assert!(breach.members().iter().all(|member| member == "a"));
+    }
+
+    /// The breach reports the member names above it, unescaped, from the root
+    /// down to the first array; a member name counts only directly inside the
+    /// innermost recorded object, and closed objects leave no name behind.
+    #[test]
+    fn a_breach_reports_its_unescaped_member_path() {
+        let deep = array_text(70);
+        let breach = |text: &str| {
+            text_depth_breach(text.as_bytes(), 0)
+                .unwrap_or_else(|| panic!("past the bound: {text}"))
+        };
+
+        // A genesis document of 65 objects nested under "a": the root, then
+        // 63 more recorded objects above the 65th, which breaches.
+        let genesis = format!(r#"{{"genesisDocument":{}}}"#, object_text(65));
+        let found = breach(&genesis);
+        assert_eq!(found.members()[0], "genesisDocument");
+        assert_eq!(found.members().len(), MAX_DOCUMENT_DEPTH);
+        assert!(found.members()[1..].iter().all(|member| member == "a"));
+        assert!(found.is_under(&["genesisDocument"]));
+        assert!(found.is_under(&["genesisDocument", "a"]));
+        assert!(!found.is_under(&["updates"]));
+        assert!(found.is_under(&[]));
+
+        // (text before the deep value, text after it, the member path)
+        for (before, after, expected) in [
+            // Recording stops at the first array.
+            (r#"{"updates":"#, "}", vec!["updates"]),
+            // A `,` and a string inside the array are not member names of
+            // the root object.
+            (r#"{"updates":[1,"x","#, "]}", vec!["updates"]),
+            (r#"{"updates":[1,"genesisDocument","#, "]}", vec!["updates"]),
+            // The closed `a` and `b` objects were dropped from the path.
+            (
+                r#"{"a":{"b":{}},"genesisDocument":"#,
+                "}",
+                vec!["genesisDocument"],
+            ),
+            // A value equal to a member name is not a member name.
+            (
+                r#"{"x":"genesisDocument","updates":["#,
+                "]}",
+                vec!["updates"],
+            ),
+            // An escaped member name is reported unescaped.
+            (r#"{"genesisDocument":"#, "}", vec!["genesisDocument"]),
+            // A member name holding an escaped quote and a brace.
+            (r#"{"q\"{":"#, "}", vec!["q\"{"]),
+            // Two levels of objects above the first array.
+            (
+                r#"{"sidecar":{"casUpdates":[],"genesisDocument":"#,
+                "}}",
+                vec!["sidecar", "genesisDocument"],
+            ),
+            // Malformed text. After a `,` the previous member name no
+            // longer names what follows.
+            (r#"{"a":1,"#, "}", vec![]),
+            // An object inside an array is not recorded, so a string beside
+            // it is not taken for its member name.
+            (r#"{"updates":[{} "s" "#, "]}", vec!["updates"]),
+        ] {
+            let text = [before, deep.as_str(), after].concat();
+            assert_eq!(breach(&text).members(), expected.as_slice(), "{text}");
+        }
+
+        let root_array = breach(&deep);
+        assert!(root_array.members().is_empty());
+        assert!(!root_array.is_under(&["x"]));
+
+        let nested = breach(&format!(r#"{{"sidecar":{{"genesisDocument":{deep}}}}}"#));
+        assert!(nested.is_under(&["sidecar", "genesisDocument"]));
+        assert!(!nested.is_under(&["sidecar", "updates"]));
+        assert!(!nested.is_under(&["genesisDocument"]));
     }
 }
