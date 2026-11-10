@@ -509,9 +509,18 @@ where
         // envelope) but excluded from the typed beacon vec, so a single
         // non-beacon service can no longer fail the whole document. This
         // leniency covers unknown-but-PRESENT types only: a service missing
-        // `type` entirely is malformed and still errors (the `?` below
-        // propagates the missing-key error), as does a real beacon with a
-        // malformed `serviceEndpoint`.
+        // `type` entirely is malformed and still errors (the missing-key
+        // error below), as does a real beacon with a malformed
+        // `serviceEndpoint`.
+        //
+        // CID 1.0 §2.1.4 allows a service `type` to be a string or a set of
+        // strings; beacons.md Table 1 lists beacon types only as strings.
+        // did:btcr2 implementers decided on 2026-11-02 that a service `type`
+        // set naming a beacon type is refused; the specification text is
+        // pending. So a set of strings naming no beacon type is a non-beacon
+        // service, kept like an unknown string type; a set naming one is
+        // refused, because a JSON-LD reader would see a beacon this resolver
+        // ignores; any other JSON type is refused.
         let service_array = &value["service"];
         let mut beacons: Vec<Beacon> = Vec::new();
         if !service_array.is_null() {
@@ -519,13 +528,44 @@ where
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array)
             })?;
             for service in services {
-                let ty = match string_from_object(service, "type")?.parse::<BeaconType>() {
-                    Ok(ty) => ty,
-                    // Non-beacon service: retained in json_data, skipped here.
-                    Err(crate::beacon::Error::InvalidBeaconType) => continue,
-                    // `BeaconType::from_str` only yields `InvalidBeaconType`;
-                    // any other beacon error is a real parse fault — propagate.
-                    Err(e) => return Err(JsonError::from(e).into()),
+                let ty = match &service["type"] {
+                    Value::String(name) => match name.parse::<BeaconType>() {
+                        Ok(ty) => ty,
+                        // Non-beacon service: retained in json_data, skipped here.
+                        Err(crate::beacon::Error::InvalidBeaconType) => continue,
+                        // `BeaconType::from_str` only yields `InvalidBeaconType`;
+                        // any other beacon error is a real parse fault — propagate.
+                        Err(e) => return Err(JsonError::from(e).into()),
+                    },
+                    Value::Array(names) => {
+                        let names = names
+                            .iter()
+                            .map(|name| {
+                                name.as_str().ok_or_else(|| {
+                                    JsonError::UnexpectedJsonType(
+                                        "type".into(),
+                                        ExpectedType::StringOrArray,
+                                    )
+                                })
+                            })
+                            .collect::<Result<Vec<&str>, JsonError>>()?;
+                        if let Some(name) =
+                            names.iter().find(|name| name.parse::<BeaconType>().is_ok())
+                        {
+                            return Err(JsonError::BeaconTypeInSet((*name).to_owned()).into());
+                        }
+                        // Non-beacon service: retained in json_data, skipped here.
+                        continue;
+                    }
+                    // Absent (or null): the missing-key error.
+                    Value::Null => return Err(JsonError::JsonMissingKey("type".into()).into()),
+                    _ => {
+                        return Err(JsonError::UnexpectedJsonType(
+                            "type".into(),
+                            ExpectedType::StringOrArray,
+                        )
+                        .into());
+                    }
                 };
                 let declared = string_from_object(service, "id")?.to_string();
                 let descriptor =
@@ -2765,6 +2805,189 @@ pub(crate) mod tests {
         service.as_object_mut().unwrap().remove("type");
 
         assert!(Document::from_json_value(did_document).is_err());
+    }
+
+    /// The regtest k1 qgpakaw4 resolved document (three SingletonBeacon
+    /// services) with one more service whose `type` is `ty`.
+    fn document_with_service_type(ty: Value) -> Value {
+        let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
+        let mut did_document = resolve_output["didDocument"].clone();
+        let did_id = did_document["id"].as_str().unwrap().to_string();
+        did_document["service"].as_array_mut().unwrap().push(json!({
+            "id": format!("{did_id}#site"),
+            "type": ty,
+            "serviceEndpoint": "https://example.com"
+        }));
+        did_document
+    }
+
+    /// CID 1.0 §2.1.4, which DID Core 1.1 uses for services: a service
+    /// `type` is a string or a set of strings. A set of strings that names no
+    /// beacon type (the empty set included) is a non-beacon service: kept in
+    /// the document, so in its hash, and left out of the beacons.
+    #[test]
+    fn a_service_typed_as_a_set_naming_no_beacon_type_is_kept() {
+        for ty in [json!(["LinkedDomains", "Website"]), json!([])] {
+            let input = document_with_service_type(ty.clone());
+            let doc = Document::from_json_value(input.clone())
+                .unwrap_or_else(|e| panic!("{ty}: a set-typed service parses: {e:?}"));
+            assert_eq!(doc.beacons().count(), 3, "{ty}");
+            let services = doc.as_ref()["service"].as_array().unwrap();
+            assert_eq!(services.len(), 4, "{ty}");
+            assert_eq!(services[3]["type"], ty);
+            assert_eq!(
+                doc.hash().unwrap(),
+                RawDocument(input).hash().unwrap(),
+                "{ty}: the hash covers the kept service"
+            );
+        }
+    }
+
+    /// CID 1.0 §2.1.4 allows a service `type` to be a set of strings;
+    /// beacons.md Table 1 lists beacon types only as strings. did:btcr2
+    /// implementers decided on 2026-11-02 that a service `type` set naming a
+    /// beacon type is refused; the specification text is pending. Such a
+    /// document is INVALID_DID_DOCUMENT, naming the beacon type, wherever the
+    /// beacon type sits in the set.
+    #[test]
+    fn a_service_typed_as_a_set_naming_a_beacon_type_is_rejected() {
+        for (ty, named) in [
+            (json!(["SingletonBeacon"]), "SingletonBeacon"),
+            (
+                json!(["SingletonBeacon", "LinkedDomains"]),
+                "SingletonBeacon",
+            ),
+            (json!(["LinkedDomains", "CASBeacon"]), "CASBeacon"),
+            (json!(["SMTBeacon"]), "SMTBeacon"),
+        ] {
+            let err = Document::from_json_value(document_with_service_type(ty.clone()))
+                .expect_err("a set naming a beacon type is refused");
+            assert!(
+                matches!(document_cause(&err), json_tools::JsonError::BeaconTypeInSet(n) if n == named),
+                "{ty}: {err:?}"
+            );
+        }
+    }
+
+    /// A service `type` that is neither a string nor a set of strings is
+    /// INVALID_DID_DOCUMENT naming `type`; a missing `type` keeps its
+    /// missing-key error.
+    #[test]
+    fn a_service_type_of_another_json_type_is_rejected() {
+        for ty in [
+            json!(42),
+            json!({}),
+            json!(true),
+            json!(["LinkedDomains", 1]),
+            json!(["SingletonBeacon", null]),
+        ] {
+            let err = Document::from_json_value(document_with_service_type(ty.clone()))
+                .expect_err("a service type of another JSON type is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::UnexpectedJsonType(f, json_tools::ExpectedType::StringOrArray)
+                        if f == "type"
+                ),
+                "{ty}: {err:?}"
+            );
+        }
+
+        let mut missing = document_with_service_type(json!("LinkedDomains"));
+        missing["service"][3]
+            .as_object_mut()
+            .unwrap()
+            .remove("type");
+        let err = Document::from_json_value(missing).expect_err("a service without type");
+        assert!(
+            matches!(document_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "type"),
+            "{err:?}"
+        );
+    }
+
+    /// An update whose patch adds a set-typed non-beacon service constructs
+    /// and applies: the patched document conforms, keeps the service, and
+    /// its beacons are unchanged.
+    #[test]
+    fn an_update_adding_a_set_typed_service_applies() {
+        let (did, vm_id, initial, document) = source_documents();
+        let service = json!({
+            "id": format!("{}#site", did.encode()),
+            "type": ["LinkedDomains", "Website"],
+            "serviceEndpoint": "https://example.com"
+        });
+        let patch: Patch = serde_json::from_value(json!([
+            { "op": "add", "path": "/service/-", "value": service }
+        ]))
+        .expect("a valid patch");
+        let update = document
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect("the set-typed service patch constructs");
+        let mut target = initial.clone();
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("the set-typed service patch applies on the resolve path");
+        let services = target.as_ref()["service"].as_array().unwrap();
+        assert_eq!(services.last(), Some(&service));
+        let beacons = |doc: Document| doc.beacons().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            beacons(Document::from(target)),
+            beacons(Document::from(initial))
+        );
+    }
+
+    /// An update whose patch adds a service typed `["SMTBeacon"]` leaves a
+    /// document that is refused, so the update is INVALID_DID_UPDATE, on
+    /// construction and on apply, with the document's failure as its source.
+    #[test]
+    fn an_update_adding_a_set_typed_beacon_service_is_invalid_did_update() {
+        let (did, vm_id, initial, document) = source_documents();
+        let patch: Patch = serde_json::from_value(json!([{
+            "op": "add",
+            "path": "/service/-",
+            "value": {
+                "id": format!("{}#smt", did.encode()),
+                "type": ["SMTBeacon"],
+                "serviceEndpoint": initial.as_ref()["service"][0]["serviceEndpoint"]
+            }
+        }]))
+        .expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let constructed = document
+            .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+            .expect_err("construction refuses the patch");
+        let mut target_value = initial.as_ref().clone();
+        json_patch::patch(&mut target_value, &patch).expect("the patch applies");
+        let update = hand_signed_update(
+            &initial,
+            &vm_id,
+            &patch,
+            RawDocument(target_value).hash().unwrap(),
+            version,
+        );
+        let mut target = initial.clone();
+        let applied = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("apply refuses the patch");
+        for (path, err) in [("construct", constructed), ("apply", applied)] {
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{path}: {err:?}");
+            let source = cause_of::<Btcr2Error>(&err).expect("the document's failure");
+            assert_eq!(source.code(), ErrorCode::InvalidDidDocument, "{path}");
+            assert!(
+                matches!(json_cause(&err), json_tools::JsonError::BeaconTypeInSet(n) if n == "SMTBeacon"),
+                "{path}: {err:?}"
+            );
+        }
+        assert_eq!(
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
+            "a rejected update leaves the document unchanged"
+        );
     }
 
     // Drives the EXTERNAL x1 q26jeds9 vector. The vector's

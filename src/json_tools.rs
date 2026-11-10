@@ -59,6 +59,13 @@ pub(crate) enum JsonError {
     /// Bitcoin address on the DID's network).
     #[error("a beacon service is malformed")]
     Beacon(#[from] crate::beacon::Error),
+
+    /// A service `type` is a set of strings, one of which names a beacon
+    /// type. A beacon service's `type` must be a single string.
+    #[error(
+        "service `type` is a set naming beacon type `{0}`; a beacon service's `type` must be a single string"
+    )]
+    BeaconTypeInSet(String),
 }
 
 /// Lets the document parser convert the parse error of a member type whose
@@ -309,7 +316,7 @@ mod tests {
             .parse::<crate::beacon::BeaconType>()
             .expect_err("not a beacon type");
         let decode = URL_SAFE_NO_PAD.decode("!").expect_err("not base64url");
-        let rows: [(JsonError, &str, bool); 9] = [
+        let rows: [(JsonError, &str, bool); 10] = [
             (
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array),
                 "object key `service` was expected to be type `Array`",
@@ -356,6 +363,11 @@ mod tests {
                 JsonError::from(beacon),
                 "a beacon service is malformed",
                 true,
+            ),
+            (
+                JsonError::BeaconTypeInSet("SingletonBeacon".into()),
+                "service `type` is a set naming beacon type `SingletonBeacon`; a beacon service's `type` must be a single string",
+                false,
             ),
         ];
         for (err, message, has_source) in rows {
