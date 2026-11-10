@@ -65,6 +65,20 @@ Omitting it errors with
 `regtest has no default Esplora endpoint; pass --esplora-url`
 rather than falling back to testnet.
 
+The hosted endpoints in the table are third-party services, and the resolver
+takes chain data from whichever endpoint it uses without checking it against
+the chain. The endpoint can omit beacon signals (an earlier version is then
+returned as current, so a rotated-away or deactivated key stays valid), skew
+block heights, times and confirmations, and make a valid DID fail to resolve,
+but it cannot make the resolver accept an update the controller did not sign.
+It also learns which DIDs you resolve, from the beacon addresses queried. Pass
+`--esplora-url` naming an endpoint you trust, ideally your own node. An
+`--ipfs-gateway` (below) can withhold content but not substitute it, since
+every byte is checked against the requested hash; it learns the hashes
+requested, which for an `x1` DID resolved without a sidecar genesis document
+is the DID's own payload. The [core crate documentation](../../src/lib.rs)
+gives the full account.
+
 ## CAS endpoint (`--ipfs-gateway`)
 
 A DID whose genesis document or updates are held only in content-addressed

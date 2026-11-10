@@ -166,7 +166,27 @@ impl std::fmt::Display for DriverError {
 
 impl std::error::Error for DriverError {}
 
-/// State machine for Bitcoin blockchain resolver.
+/// The resolution state machine: [`Document::resolve`](crate::Document::resolve)
+/// builds it, and the caller drives it with [`Resolver::resolve`], fetching
+/// the chain data and content each state asks for.
+///
+/// # Trust
+///
+/// The resolver checks proofs and hashes, not that the chain data is real.
+/// An Esplora endpoint can omit beacon signals (an earlier version is then
+/// returned as current, so a rotated-away or deactivated key stays valid) and
+/// skew block heights and times, but cannot make the resolver accept an
+/// update the controller did not sign. A signal transaction is not checked
+/// against the chain, so an endpoint that knows of an update the controller
+/// signed and never announced can present it as announced. An endpoint can
+/// also make a valid DID fail to resolve: a fabricated signal whose update no
+/// one holds fails with `MISSING_UPDATE_DATA`, and a signal-shaped
+/// transaction reported with an input's prevout left out fails with
+/// `INTERNAL_ERROR` ([`DriverError::MissingPrevout`]). A CAS endpoint can
+/// withhold content but cannot substitute it: every byte is checked against
+/// the requested SHA-256. Both learn which DIDs are resolved, from the beacon
+/// addresses and content hashes requested, an `x1` DID's genesis hash among
+/// them. See [the crate documentation](crate#trust-in-the-chain-data-and-content-sources).
 #[derive(Debug)]
 pub struct Resolver<T = ()> {
     /// The genesis document as the walk's applied updates change it; read
