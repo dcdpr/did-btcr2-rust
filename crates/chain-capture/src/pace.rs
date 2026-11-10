@@ -244,7 +244,7 @@ mod tests {
     use did_btcr2::cid::Cid;
     use did_btcr2::identifier::Sha256Hash;
     use did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES;
-    use did_btcr2_client::{GatewayFetchError, IpfsGateway, UreqTransport};
+    use did_btcr2_client::{GatewayFetchError, IpfsGateway, MAX_ESPLORA_BODY_BYTES, UreqTransport};
     use std::collections::{BTreeMap, VecDeque};
 
     const BASE: &str = "https://indexer.example/api";
@@ -849,16 +849,19 @@ mod tests {
 
     const MIB: usize = 1024 * 1024;
 
-    /// A small gzip body that decodes to 50 MiB of zeros.
+    /// A small gzip body that decodes to 65 MiB of zeros: past the bound of
+    /// `UreqTransport::execute` too, so a wrapper that fell back to the
+    /// default bounded read would report that bound, not the bounded read's.
     fn gzip_bomb() -> Vec<u8> {
         use std::io::Write as _;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         let zeros = vec![0; MIB];
-        for _ in 0..50 {
+        for _ in 0..65 {
             encoder.write_all(&zeros).expect("compress");
         }
         let gzip = encoder.finish().expect("compress");
         assert!(gzip.len() < MAX_ANNOUNCEMENT_BYTES, "{}", gzip.len());
+        const { assert!(65 * MIB > MAX_ESPLORA_BODY_BYTES) };
         gzip
     }
 
@@ -900,12 +903,13 @@ mod tests {
         );
     }
 
-    /// The whole-body read stops at ureq's 10 MiB with a transport error, so
-    /// this answer is `BodyTooLarge` only when both wrappers read through the
-    /// inner transport's bounded read.
+    /// `UreqTransport::execute` refuses this body at its own bound,
+    /// `MAX_ESPLORA_BODY_BYTES`, so the refusal names the bounded read's
+    /// bound only when both wrappers read through the inner transport's
+    /// bounded read.
     #[test]
-    fn a_wrapped_ureq_transport_stops_a_body_past_ureqs_read_limit_at_the_bound() {
-        let server = answering(|| Reply::ok(vec![b' '; 11 * MIB]));
+    fn a_wrapped_ureq_transport_stops_a_body_past_executes_bound_at_the_bound() {
+        let server = answering(|| Reply::ok(vec![b' '; MAX_ESPLORA_BODY_BYTES + 1]));
         let error = read_through_the_wrapped_stack(&server);
         assert!(
             matches!(error, TransportError::BodyTooLarge { limit } if limit == MAX_ANNOUNCEMENT_BYTES),

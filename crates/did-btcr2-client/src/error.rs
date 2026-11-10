@@ -3,8 +3,7 @@
 //! Two layers, mirroring the CLI's `CliRunError` shape. The seams have their
 //! own errors: [`TransportError`] for the HTTP seam (a genuine network
 //! failure, an I/O read error, a typed non-2xx status, a well-formed
-//! response whose body has the wrong shape, or a body over the caller's
-//! bound) and [`ContentSourceError`] for the content-source seam;
+//! response whose body has the wrong shape, or a body over a read's bound) and [`ContentSourceError`] for the content-source seam;
 //! [`DirectoryStoreError`] refuses a directory that cannot serve as a content
 //! store; [`GatewayUrlError`] refuses an IPFS gateway URL without echoing it,
 //! as [`EsploraUrlRefusal`] does an Esplora base URL, and
@@ -28,8 +27,11 @@ use onlyerror::Error;
 /// response arrives as a `Response` the facade inspects and maps to
 /// [`TransportError::Status`]. A [`TransportError::Http`] is reserved for a
 /// genuine ureq failure (DNS, connect, timeout, TLS).
-/// [`TransportError::BodyTooLarge`] is raised only by
-/// [`BtcTransport::execute_bounded`](crate::BtcTransport::execute_bounded).
+/// [`TransportError::BodyTooLarge`] is raised by
+/// [`UreqTransport`](crate::UreqTransport)'s `execute` past
+/// [`MAX_ESPLORA_BODY_BYTES`](crate::MAX_ESPLORA_BODY_BYTES) and by
+/// [`BtcTransport::execute_bounded`](crate::BtcTransport::execute_bounded)
+/// past its caller's bound.
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// A genuine ureq transport failure (DNS, connect, timeout, TLS).
@@ -60,7 +62,7 @@ pub enum TransportError {
         body: String,
     },
 
-    /// A 2xx response whose body is longer than the bound the caller set; at
+    /// A response whose body is longer than the bound the read applied; at
     /// most bound + 1 bytes were read.
     #[error("the response body is larger than {limit} bytes")]
     BodyTooLarge {
