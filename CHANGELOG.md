@@ -1025,6 +1025,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `chain-capture`: argument refusals are typed errors with their own
   messages; an argument that was given no longer reports as "Missing required
   argument".
+- A DID document whose service `type` is a set of strings naming no beacon
+  type is accepted, the service kept and ignored like any non-beacon service
+  (CID 1.0 §2.1.4); a set naming a beacon type is `INVALID_DID_DOCUMENT`
+  (`INVALID_DID_UPDATE` through an update): a beacon service's `type` is a
+  single string.
 
 ### Security
 
