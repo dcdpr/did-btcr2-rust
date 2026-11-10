@@ -54,7 +54,18 @@
 //! sidecar does. The detail names the JSON Pointer of the repeat, cut from
 //! the front to 64 characters so the repeated name survives.
 //!
-//! A fault of the request wins over a repeat under `sidecar.genesisDocument`,
+//! A body nested past the document depth bound (plus the levels a sidecar
+//! adds around a document) is refused before anything else, whatever its
+//! other faults and the order of its members, with the code of where the
+//! breach sits: `sidecar.genesisDocument` → `INVALID_DID_DOCUMENT`,
+//! `sidecar.updates` → `INVALID_DID_UPDATE`, anywhere else `INVALID_OPTIONS`,
+//! the same codes the core gives that document or update. Text nested past
+//! serde_json's own limit cannot be parsed to find its other faults, so this
+//! order holds at every depth, and a client error can become a server-side
+//! code: a body with a bad `versionId` and a too-deep
+//! `sidecar.genesisDocument` answers 500 `INVALID_DID_DOCUMENT`, not 400
+//! `INVALID_OPTIONS`. Below that rung, a fault of the request wins over a
+//! repeat under `sidecar.genesisDocument`,
 //! whatever the order of the members (JSON object members are unordered,
 //! RFC 8259 §4). A repeat anywhere else is reported before any member is
 //! interpreted; a repeat under the genesis document only once every member
@@ -68,6 +79,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use did_btcr2::document::{ResolutionOptions, SidecarData};
 use did_btcr2::error::Btcr2Error;
+use did_btcr2::limits;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -75,8 +87,10 @@ use crate::path::percent_decode;
 
 /// Why the query string or body was rejected: the caller turns it into a
 /// problem body. Every variant carries the coded error the response reports;
-/// one the binding builds itself has no source, so its wire detail is
-/// exactly the text written here and never grows by a parser's message.
+/// one the binding builds itself has no source other than the core's fixed
+/// [`LimitBreach`](did_btcr2::limits::LimitBreach) for a body nested too
+/// deep, so its wire detail is the text written here (and that breach's
+/// fixed text) and never grows by a parser's message.
 ///
 /// Non-exhaustive: variants are added as each new class of refused request
 /// is reported, so a match outside this crate needs a wildcard arm.
@@ -89,6 +103,7 @@ use crate::path::percent_decode;
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
 ///         OptionsError::InvalidGenesisDocument(_) => 2,
+///         OptionsError::InvalidUpdate(_) => 3,
 ///     }
 /// }
 /// ```
@@ -101,7 +116,8 @@ use crate::path::percent_decode;
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
 ///         OptionsError::InvalidGenesisDocument(_) => 2,
-///         _ => 3,
+///         OptionsError::InvalidUpdate(_) => 3,
+///         _ => 4,
 ///     }
 /// }
 /// ```
@@ -115,16 +131,22 @@ pub enum OptionsError {
     /// implement.
     Unsupported(Btcr2Error),
     /// `INVALID_DID_DOCUMENT` — the sidecar's genesis document repeats a
-    /// member name (RFC 8785 §3.1): committed document content, not a
-    /// malformed request.
+    /// member name (RFC 8785 §3.1), or nests past the document depth bound:
+    /// committed document content, not a malformed request.
     InvalidGenesisDocument(Btcr2Error),
+    /// `INVALID_DID_UPDATE` — a sidecar update nests past the document depth
+    /// bound: the code an applied update that deep gets.
+    InvalidUpdate(Btcr2Error),
 }
 
 impl OptionsError {
     /// The coded error this failure reports.
     pub fn error(&self) -> &Btcr2Error {
         match self {
-            Self::Invalid(e) | Self::Unsupported(e) | Self::InvalidGenesisDocument(e) => e,
+            Self::Invalid(e)
+            | Self::Unsupported(e)
+            | Self::InvalidGenesisDocument(e)
+            | Self::InvalidUpdate(e) => e,
         }
     }
 }
@@ -369,7 +391,10 @@ pub struct BodyOptions {
 /// spec's example body are string-valued; a client that mirrors either must
 /// not be turned away); `versionTime` is a string, `noCache` a boolean.
 ///
-/// An empty or all-whitespace body is `{}`: every option unset. A member
+/// An empty or all-whitespace body is `{}`: every option unset. A body
+/// nested past the document depth bound (with the levels a sidecar adds) is
+/// refused first, whatever else it carries, with the code of where the breach
+/// sits (see the module doc). A member
 /// given more than once is rejected, as in the query form; the members are
 /// read in document order and checked before any is interpreted, so the
 /// detail names the duplicate whatever else the body carries. A member
@@ -385,6 +410,36 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
         return Ok(BodyOptions {
             opts,
             sidecar_updates,
+        });
+    }
+    // The body sits one level above a sidecar, so its envelope is the
+    // sidecar's plus one. A breach is decided before the body is parsed:
+    // serde_json refuses nesting past 127 levels, and without this scan a
+    // deep genesis document would be answered `INVALID_OPTIONS` "not valid
+    // JSON" instead of the code the core gives it.
+    if let Some(breach) = limits::text_depth_breach(body, limits::SIDECAR_TEXT_EXTRA_DEPTH + 1) {
+        let depth = limits::LimitBreach::Depth {
+            limit: limits::MAX_DOCUMENT_DEPTH,
+        };
+        return Err(if breach.is_under(&["sidecar", "genesisDocument"]) {
+            OptionsError::InvalidGenesisDocument(
+                Btcr2Error::invalid_did_document(
+                    "the sidecar genesis document nests past the document depth bound",
+                )
+                .with_source(depth),
+            )
+        } else if breach.is_under(&["sidecar", "updates"]) {
+            OptionsError::InvalidUpdate(
+                Btcr2Error::invalid_did_update(
+                    "a sidecar update nests past the document depth bound",
+                )
+                .with_source(depth),
+            )
+        } else {
+            OptionsError::Invalid(
+                Btcr2Error::invalid_options("the request body nests past the document depth bound")
+                    .with_source(depth),
+            )
         });
     }
     let members = match serde_json::from_slice::<Body>(body) {
@@ -862,7 +917,8 @@ mod tests {
     /// the detail written here, so a parser's message (which can echo the
     /// client's value) never reaches the body. The two parses whose failure
     /// is dropped on purpose (sidecar data and the repeat walk) are among
-    /// the rows.
+    /// the rows. The depth refusal, whose one cause is the core's fixed
+    /// `LimitBreach`, is pinned by `depth_refusal`.
     #[test]
     fn options_errors_are_coded_and_carry_no_source() {
         let query_rows = [
@@ -1349,6 +1405,165 @@ mod tests {
                 );
                 assert_body_rejected(&body, INVALID_DID_DOCUMENT, "`/sidecar/genesisDocument/id`");
             }
+        }
+    }
+
+    /// A document `depth` levels deep, as text: an object whose one member
+    /// (named by a marker no refusal may echo) opens `depth - 1` arrays, the
+    /// innermost holding the marker again. Built as text, never as a
+    /// `Value`, so depths past serde_json's limit can be written.
+    fn deep_document(depth: usize) -> String {
+        assert!(depth >= 2, "the object and at least one array");
+        format!(
+            r#"{{"secret-marker":{}"secret-marker"{}}}"#,
+            "[".repeat(depth - 1),
+            "]".repeat(depth - 1)
+        )
+    }
+
+    /// The body's refusal, with its code, its depth cause and a detail that
+    /// echoes none of the body.
+    fn depth_refusal(body: &str) -> OptionsError {
+        let err = parse_body_options(body.as_bytes()).expect_err("a body past the bound");
+        let coded = err.error();
+        let cause = std::error::Error::source(coded)
+            .and_then(|s| s.downcast_ref::<did_btcr2::limits::LimitBreach>())
+            .unwrap_or_else(|| panic!("the cause is the depth breach: {err:?}"));
+        assert_eq!(
+            *cause,
+            did_btcr2::limits::LimitBreach::Depth {
+                limit: did_btcr2::limits::MAX_DOCUMENT_DEPTH
+            },
+            "{err:?}"
+        );
+        let wire = coded.problem_details()["detail"]
+            .as_str()
+            .expect("detail is a string")
+            .to_string();
+        assert!(wire.contains("deeper than 64"), "{wire}");
+        assert!(!wire.contains("secret-marker"), "{wire}");
+        err
+    }
+
+    /// Past the bound the body is refused with the code of where the breach
+    /// sits, at every depth: a genesis document (first breaching at document
+    /// depth 69, two levels below the body) is `INVALID_DID_DOCUMENT`, an
+    /// update (first breaching at 65, six levels below) `INVALID_DID_UPDATE`,
+    /// anything else `INVALID_OPTIONS`. Just inside the envelope the scan
+    /// passes and the parse goes on.
+    #[test]
+    fn a_body_past_the_depth_bound_is_refused_where_the_breach_sits() {
+        for depth in [69, 126, 127, 128, 10_000] {
+            let body = format!(
+                r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
+                deep_document(depth)
+            );
+            let err = depth_refusal(&body);
+            assert!(
+                matches!(&err, OptionsError::InvalidGenesisDocument(e)
+                    if e.code() == ErrorCode::InvalidDidDocument),
+                "genesis at {depth}: {err:?}"
+            );
+        }
+        for depth in [65, 127, 128, 10_000] {
+            let body = format!(
+                r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
+                deep_document(depth)
+            );
+            let err = depth_refusal(&body);
+            assert!(
+                matches!(&err, OptionsError::InvalidUpdate(e)
+                    if e.code() == ErrorCode::InvalidDidUpdate),
+                "update at {depth}: {err:?}"
+            );
+        }
+        for (label, body) in [
+            (
+                "versionId",
+                format!(r#"{{"versionId":{}}}"#, deep_document(200)),
+            ),
+            (
+                "casUpdates",
+                format!(r#"{{"sidecar":{{"casUpdates":{}}}}}"#, deep_document(200)),
+            ),
+            (
+                "unknown option",
+                format!(r#"{{"foo":{}}}"#, deep_document(200)),
+            ),
+            ("root array", format!("[{}]", deep_document(200))),
+        ] {
+            let err = depth_refusal(&body);
+            assert!(
+                matches!(&err, OptionsError::Invalid(e) if e.code() == ErrorCode::InvalidOptions),
+                "{label}: {err:?}"
+            );
+        }
+        // Genesis depth 68 sits exactly at the body's bound: the scan passes
+        // it, the body parses, and the core judges the document later.
+        let body = format!(
+            r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
+            deep_document(68)
+        );
+        let parsed = parse_body_options(body.as_bytes()).expect("inside the envelope");
+        assert!(parsed.opts.sidecar_data.is_some());
+    }
+
+    /// An update replacing the root with a document at exactly the bound (64)
+    /// passes the body scan. It fails later, as an update with no proof
+    /// does, never with the depth breach.
+    #[test]
+    fn a_sidecar_update_at_the_document_bound_passes_the_body_scan() {
+        let body = format!(
+            r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
+            deep_document(64)
+        );
+        if let Err(err) = parse_body_options(body.as_bytes()) {
+            assert!(
+                !matches!(err, OptionsError::InvalidUpdate(_)),
+                "not refused for its depth: {err:?}"
+            );
+            let coded = err.error();
+            assert!(
+                std::error::Error::source(coded).is_none(),
+                "no depth cause: {err:?}"
+            );
+            assert!(!coded.detail().contains("depth"), "{err:?}");
+        }
+    }
+
+    /// The depth breach wins over every other fault of the body, in either
+    /// member order: a bad `versionId`, a repeated member, an unknown option.
+    /// Text past serde_json's limit cannot be parsed to find the others, so
+    /// the rule is the same at every depth.
+    #[test]
+    fn a_depth_breach_wins_over_a_request_fault_whatever_the_member_order() {
+        let genesis = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(80));
+        for body in [
+            format!(r#"{{"versionId":"x",{genesis}}}"#),
+            format!(r#"{{{genesis},"versionId":"x"}}"#),
+            format!(r#"{{"versionId":0,{genesis}}}"#),
+            format!(r#"{{{genesis},"sidecar":{{}}}}"#),
+            format!(r#"{{"versionld":2,{genesis}}}"#),
+        ] {
+            let err = depth_refusal(&body);
+            assert!(
+                matches!(&err, OptionsError::InvalidGenesisDocument(e)
+                    if e.code() == ErrorCode::InvalidDidDocument),
+                "{err:?}"
+            );
+        }
+        let update = format!(r#""sidecar":{{"updates":[{}]}}"#, deep_document(100));
+        for body in [
+            format!(r#"{{"foo":1,{update}}}"#),
+            format!(r#"{{{update},"foo":1}}"#),
+            format!(r#"{{"minConf":{{"a":1,"a":2}},{update}}}"#),
+        ] {
+            let err = depth_refusal(&body);
+            assert!(
+                matches!(&err, OptionsError::InvalidUpdate(e)
+                    if e.code() == ErrorCode::InvalidDidUpdate),
+                "{err:?}"
+            );
         }
     }
 

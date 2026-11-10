@@ -155,8 +155,14 @@ Exactly this, and nothing more:
     journal line after it names the limit that was hit.
   - The update and document bounds are fixed and are not operator settings: a document past
     256 KiB (its RFC 8785 serialisation) or 64 levels of nesting, or an update with more than
-    1000 patch operations, is invalid. A sidecar update over the operation limit is refused
-    while the body is parsed (`400 INVALID_OPTIONS`, like any malformed sidecar).
+    1000 patch operations, is invalid. A `POST` body nested past that bound (with the few
+    levels a sidecar adds around a document) is refused before it is parsed:
+    `500 INVALID_DID_DOCUMENT` under `sidecar.genesisDocument`, `500 INVALID_DID_UPDATE` under
+    `sidecar.updates`, `400 INVALID_OPTIONS` anywhere else, whatever the depth. This refusal
+    comes before every other fault of the body, so a request that also has a client-side fault
+    (a bad `versionId`, an unknown option) and a too-deep `sidecar.genesisDocument` gets the
+    500, not a 400. A sidecar update over the operation limit is refused while the body is
+    parsed (`400 INVALID_OPTIONS`, like any malformed sidecar).
   - What the budget does not do: it bounds one resolution, not the service's total upstream
     traffic. One unauthenticated `POST` can still cost up to the budget in upstream calls, and a
     stream of them costs that each time, so a hosted Esplora's rate limit is protected only by

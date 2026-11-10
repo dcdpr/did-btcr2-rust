@@ -1282,6 +1282,229 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
     assert_eq!(resp.status, 200);
 }
 
+const INVALID_DID_UPDATE: &str = "https://btcr2.dev/context/v1#INVALID_DID_UPDATE";
+
+/// A document `depth` levels deep, as text: an object whose one member (named
+/// by a marker no refusal may echo) opens `depth - 1` arrays, the innermost
+/// holding the marker again. Built as text, so depths past serde_json's limit
+/// can be sent.
+fn deep_document(depth: usize) -> String {
+    assert!(depth >= 2, "the object and at least one array");
+    format!(
+        r#"{{"secret-marker":{}"secret-marker"{}}}"#,
+        "[".repeat(depth - 1),
+        "]".repeat(depth - 1)
+    )
+}
+
+/// POST `body` for `did` through the real client and resolver, and assert
+/// the depth refusal: `status`, `type_uri`, a detail that names the bound and
+/// echoes no body text, and no upstream request at all.
+fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_uri: &str) {
+    let transport = CountingTransport::default();
+    let resp = handle(
+        &post_full(&resolve_path(did), body.as_bytes()),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, status, "{label}: {}", error_detail(&resp));
+    assert_error_result(&resp, type_uri);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("nests past the document depth bound"),
+        "{label}: {detail}"
+    );
+    assert!(detail.contains("deeper than 64"), "{label}: {detail}");
+    assert!(!detail.contains("secret-marker"), "{label}: {detail}");
+    let paths = transport.paths();
+    assert!(
+        paths.is_empty(),
+        "{label}: refused before any upstream request: {paths:?}"
+    );
+}
+
+/// The attack: a sidecar genesis document nested past the document depth
+/// bound, past serde_json's own limit at 128. The body is scanned before it
+/// is parsed, so the answer is the core's for a too-deep genesis document,
+/// 500 `INVALID_DID_DOCUMENT`, at every depth, before any request; the DID
+/// need not commit to the document, since the scan runs before the hash
+/// check. Depth 68, two levels below the body, sits at the body's bound: it
+/// passes the scan and is judged by its hash first, as any genesis is.
+#[test]
+fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
+    for depth in [69, 126, 127, 128, 10_000] {
+        let body = format!(
+            r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
+            deep_document(depth)
+        );
+        assert_depth_refusal(
+            &format!("genesis at {depth}"),
+            NON_CONFORMANT_GENESIS_DID,
+            &body,
+            500,
+            INVALID_DID_DOCUMENT,
+        );
+    }
+
+    let transport = CountingTransport::default();
+    let body = format!(
+        r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
+        deep_document(68)
+    );
+    let resp = handle(
+        &post_full(&resolve_path(NON_CONFORMANT_GENESIS_DID), body.as_bytes()),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
+    assert_error_result(&resp, INVALID_DID);
+    assert!(
+        error_detail(&resp).contains("does not match the DID's genesis hash"),
+        "{}",
+        error_detail(&resp)
+    );
+    let paths = transport.paths();
+    assert!(paths.iter().all(|p| !p.contains("/address/")), "{paths:?}");
+}
+
+/// The attack: a sidecar update whose patch replaces the root with a document
+/// nested past the bound, first at document depth 65 (six levels below the
+/// body). It is answered as the core answers an applied update that deep,
+/// 500 `INVALID_DID_UPDATE`, at every depth, before any request. So is an
+/// update no signal names (the scan does not know which entries are used)
+/// and an update whose deep content sits in an unknown member. An update at
+/// exactly the bound passes the scan and fails as the unsigned update it is.
+#[test]
+fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update() {
+    for depth in [65, 127, 128, 10_000] {
+        let body = format!(
+            r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
+            deep_document(depth)
+        );
+        assert_depth_refusal(
+            &format!("update at {depth}"),
+            VALID_DID,
+            &body,
+            500,
+            INVALID_DID_UPDATE,
+        );
+    }
+
+    // The clean scenario's sidecar with one more entry that no signal names.
+    let clean_update =
+        serde_json::to_string(&clean_sidecar()["updates"][0]).expect("an update serialises");
+    let unreferenced = format!(
+        r#"{{"sidecar":{{"updates":[{clean_update},{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
+        deep_document(200)
+    );
+    assert_depth_refusal(
+        "unreferenced entry",
+        VALID_DID,
+        &unreferenced,
+        500,
+        INVALID_DID_UPDATE,
+    );
+    let unknown_member = format!(
+        r#"{{"sidecar":{{"updates":[{{"patch":[],"x":{}}}]}}}}"#,
+        deep_document(200)
+    );
+    assert_depth_refusal(
+        "deep unknown member",
+        VALID_DID,
+        &unknown_member,
+        500,
+        INVALID_DID_UPDATE,
+    );
+
+    let at_bound = format!(
+        r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
+        deep_document(64)
+    );
+    let resp = handle(
+        &post_full(&resolve_path(VALID_DID), at_bound.as_bytes()),
+        &Untouchable,
+    );
+    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
+    assert_error_result(&resp, INVALID_OPTIONS);
+    assert_eq!(
+        error_detail(&resp),
+        "sidecar does not parse as sidecar data"
+    );
+}
+
+/// A body nested past the bound anywhere but under the sidecar's genesis
+/// document or updates is a malformed request: 400 `INVALID_OPTIONS`, with a
+/// fixed detail that echoes no body text, and the resolver is never reached.
+#[test]
+fn post_body_that_nests_past_the_depth_bound_elsewhere_is_400_invalid_options() {
+    for (label, body) in [
+        (
+            "unknown member",
+            format!(r#"{{"foo":{}{}}}"#, "[".repeat(200), "]".repeat(200)),
+        ),
+        (
+            "versionId",
+            format!(r#"{{"versionId":{}}}"#, deep_document(200)),
+        ),
+        (
+            "casUpdates",
+            format!(r#"{{"sidecar":{{"casUpdates":{}}}}}"#, deep_document(200)),
+        ),
+    ] {
+        let resp = handle(
+            &post_full(&resolve_path(VALID_DID), body.as_bytes()),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, 400, "{label}");
+        assert_error_result(&resp, INVALID_OPTIONS);
+        assert_eq!(
+            error_detail(&resp),
+            "the request body nests past the document depth bound: \
+             the document nests containers deeper than 64 levels",
+            "{label}"
+        );
+        assert!(resp.diagnostic.is_none(), "{label}");
+    }
+}
+
+/// Two faults: a malformed `versionId` (a client error, 400 on its own) and
+/// a genesis document nested past the bound. The depth refusal wins in either
+/// member order, so the answer is 500 `INVALID_DID_DOCUMENT`: text past
+/// serde_json's limit cannot be parsed to find the other fault, and one rule
+/// at every depth leaves no cliff. With the genesis document within the
+/// bound, the same `versionId` is the 400 it always was.
+#[test]
+fn post_deep_genesis_with_a_bad_version_id_is_500_invalid_did_document() {
+    let genesis = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(80));
+    for body in [
+        format!(r#"{{"versionId":"x",{genesis}}}"#),
+        format!(r#"{{{genesis},"versionId":"x"}}"#),
+    ] {
+        assert_depth_refusal(
+            &body[..20],
+            NON_CONFORMANT_GENESIS_DID,
+            &body,
+            500,
+            INVALID_DID_DOCUMENT,
+        );
+    }
+
+    let shallow = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(3));
+    for body in [
+        format!(r#"{{"versionId":"x",{shallow}}}"#),
+        format!(r#"{{{shallow},"versionId":"x"}}"#),
+    ] {
+        let resp = handle(
+            &post_full(&resolve_path(NON_CONFORMANT_GENESIS_DID), body.as_bytes()),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, 400, "{body}");
+        assert_error_result(&resp, INVALID_OPTIONS);
+        assert!(
+            error_detail(&resp).contains("versionId must be a positive integer"),
+            "{body}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Missing update data, through the real client
 // ---------------------------------------------------------------------------

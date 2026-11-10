@@ -331,6 +331,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `limits::text_depth_breach`, `TextDepthBreach`, `PATCH_TEXT_EXTRA_DEPTH`,
   `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
   nesting scan run before parsing caller text.
+- `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`.
 
 ### Changed
 
@@ -1049,6 +1050,19 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   An unreferenced sidecar `updates` entry nested past the bound, and an update
   with a deep unknown member, now fail the resolution with
   `INVALID_DID_UPDATE`; before, they were never checked.
+- `did-btcr2-resolver-http`: a `POST` body nested past the document depth
+  bound is answered with the core's code at any depth (`INVALID_DID_DOCUMENT`
+  under `sidecar.genesisDocument`, `INVALID_DID_UPDATE` under
+  `sidecar.updates`, else `INVALID_OPTIONS`); once the body nested past 127
+  levels (a genesis document from depth 126, an update's document from depth
+  122) it used to be `INVALID_OPTIONS` "not valid JSON". For a body with a
+  single fault nested 65-127 levels deep the code is unchanged, except as
+  below. The depth refusal now wins over every
+  other fault of the body: a request with a bad `versionId` and a too-deep
+  `sidecar.genesisDocument` answers 500 `INVALID_DID_DOCUMENT`, no longer 400
+  `INVALID_OPTIONS`. An unreferenced sidecar `updates` entry nested past the
+  bound, and an update with a deep unknown member, now fail the resolution
+  with 500 `INVALID_DID_UPDATE`.
 
 ### Security
 
