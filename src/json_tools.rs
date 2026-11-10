@@ -36,10 +36,6 @@ pub(crate) enum JsonError {
         source: base64::DecodeError,
     },
 
-    /// An array entry that must be a JSON string is not one.
-    #[error("expected a JSON string")]
-    ExpectedJsonStr,
-
     /// A `controller` entry that does not conform to DID syntax (DID Core 1.1
     /// §3.1: `did:` + a method name + `:` + a method-specific id).
     #[error("controller `{0}` does not conform to DID syntax")]
@@ -66,6 +62,21 @@ pub(crate) enum JsonError {
         "service `type` is a set naming beacon type `{0}`; a beacon service's `type` must be a single string"
     )]
     BeaconTypeInSet(String),
+
+    /// A DID document's `@context` does not begin with the DID Core 1.1
+    /// context URL (DID Core 1.1 §JSON-LD).
+    #[error("`@context` must begin with `https://www.w3.org/ns/did/v1.1`")]
+    ContextFirstEntry,
+
+    /// A DID document's `@context` does not include the btcr2 context URL
+    /// (did-btcr2/src/data-structures.md:56-58).
+    #[error("`@context` must include `https://btcr2.dev/context/v1`")]
+    ContextMissingBtcr2,
+
+    /// An entry of a DID document's `@context` after the first, at the given
+    /// index, is neither a string nor an object (DID Core 1.1 §JSON-LD).
+    #[error("`@context` entry {0} is neither a string nor an object")]
+    ContextEntryType(usize),
 }
 
 /// Lets the document parser convert the parse error of a member type whose
@@ -182,11 +193,6 @@ where
             .map(map_fn)
             .collect::<Result<Vec<_>, JsonError>>()
     }
-}
-
-/// Returns a string if the JSON value is a string type.
-pub(crate) fn string_from_value(value: &Value) -> Result<&str, JsonError> {
-    value.as_str().ok_or(JsonError::ExpectedJsonStr)
 }
 
 /// `value["controller"]` per DID Core 1.1 §5.1.2: absent, a string, or a set
@@ -316,7 +322,7 @@ mod tests {
             .parse::<crate::beacon::BeaconType>()
             .expect_err("not a beacon type");
         let decode = URL_SAFE_NO_PAD.decode("!").expect_err("not base64url");
-        let rows: [(JsonError, &str, bool); 10] = [
+        let rows: [(JsonError, &str, bool); 12] = [
             (
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array),
                 "object key `service` was expected to be type `Array`",
@@ -343,7 +349,6 @@ mod tests {
                 "invalid SHA256 hash: sourceHash",
                 true,
             ),
-            (JsonError::ExpectedJsonStr, "expected a JSON string", false),
             (
                 JsonError::InvalidControllerDid("alice".into()),
                 "controller `alice` does not conform to DID syntax",
@@ -367,6 +372,21 @@ mod tests {
             (
                 JsonError::BeaconTypeInSet("SingletonBeacon".into()),
                 "service `type` is a set naming beacon type `SingletonBeacon`; a beacon service's `type` must be a single string",
+                false,
+            ),
+            (
+                JsonError::ContextFirstEntry,
+                "`@context` must begin with `https://www.w3.org/ns/did/v1.1`",
+                false,
+            ),
+            (
+                JsonError::ContextMissingBtcr2,
+                "`@context` must include `https://btcr2.dev/context/v1`",
+                false,
+            ),
+            (
+                JsonError::ContextEntryType(2),
+                "`@context` entry 2 is neither a string nor an object",
                 false,
             ),
         ];

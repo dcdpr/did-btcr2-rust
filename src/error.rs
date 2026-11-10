@@ -1403,7 +1403,6 @@ mod tests {
                     key: "sourceHash".into(),
                     source: base64_error(),
                 },
-                JsonError::ExpectedJsonStr,
                 JsonError::InvalidControllerDid("x".into()),
                 JsonError::Key(crate::key::Error::MultikeyBase58(
                     crate::key::Base58Error::InvalidCharacter {
@@ -1413,11 +1412,15 @@ mod tests {
                 )),
                 JsonError::DidMember(Btcr2Error::invalid_did("x")),
                 JsonError::Beacon(crate::beacon::Error::InvalidBip21),
+                JsonError::BeaconTypeInSet("SingletonBeacon".into()),
+                JsonError::ContextFirstEntry,
+                JsonError::ContextMissingBtcr2,
+                JsonError::ContextEntryType(2),
             ]
         };
         let document = [
             crate::document::Error::JsonParse(json_error()),
-            crate::document::Error::JsonValue(JsonError::ExpectedJsonStr),
+            crate::document::Error::JsonValue(JsonError::ContextFirstEntry),
             crate::document::Error::Spec(Btcr2Error::invalid_did_document("x")),
             crate::document::Error::MissingGenesisKey,
         ];
@@ -1465,7 +1468,7 @@ mod tests {
         ];
         let update = [
             crate::update::Error::Json(json_error()),
-            crate::update::Error::JsonValue(JsonError::ExpectedJsonStr),
+            crate::update::Error::JsonValue(JsonError::JsonMissingKey("patch".into())),
             crate::update::Error::InvalidTargetVersionId(
                 u64::try_from(-1i64).expect_err("negative"),
             ),

@@ -1030,6 +1030,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (CID 1.0 §2.1.4); a set naming a beacon type is `INVALID_DID_DOCUMENT`
   (`INVALID_DID_UPDATE` through an update): a beacon service's `type` is a
   single string.
+- A DID document's `@context` must begin with `https://www.w3.org/ns/did/v1.1`
+  and include `https://btcr2.dev/context/v1` (DID Core 1.1 §JSON-LD,
+  data-structures.md:56-58); an embedded context map is accepted. A document
+  that breaks this is `INVALID_DID_DOCUMENT` (`INVALID_DID_UPDATE` through an
+  update).
 
 ### Security
 
