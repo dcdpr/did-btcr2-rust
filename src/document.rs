@@ -403,9 +403,6 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     /// DID identifier
     pub(crate) id: T,
 
-    /// Document context
-    pub(crate) context: Vec<String>,
-
     /// Document controller (DID Core 1.1 §5.1.2): a string or a set of
     /// strings, each a DID of any method — not only `did:btcr2` — kept as
     /// text because nothing in resolution reads it. Parsed by
@@ -435,6 +432,37 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     /// equivalent). The same `bool` in both the `T = Did` and the
     /// `T = String` modes.
     pub(crate) deactivated: bool,
+}
+
+/// Checks a DID document's `@context`, which the caller has found present and
+/// not null.
+///
+/// DID Core 1.1 §JSON-LD: the value is a JSON array whose first item is the
+/// string `https://www.w3.org/ns/did/v1.1` and whose later items are strings
+/// or ordered maps (an embedded context). did-btcr2/src/data-structures.md:56-58:
+/// the array contains `https://www.w3.org/ns/did/v1.1` and
+/// `https://btcr2.dev/context/v1`, so the btcr2 context is one of the later
+/// items. A bare string, which DID Core also allows, cannot hold both and is
+/// refused.
+fn check_context(context: &Value) -> Result<(), json_tools::JsonError> {
+    use json_tools::{ExpectedType, JsonError};
+
+    let entries = context
+        .as_array()
+        .ok_or_else(|| JsonError::UnexpectedJsonType("@context".into(), ExpectedType::Array))?;
+    if entries.first().and_then(Value::as_str) != Some(DID_CORE_V1_1_CONTEXT) {
+        return Err(JsonError::ContextFirstEntry);
+    }
+    for (index, entry) in entries.iter().enumerate().skip(1) {
+        if !(entry.is_string() || entry.is_object()) {
+            return Err(JsonError::ContextEntryType(index));
+        }
+    }
+    let names_btcr2 = |entry: &Value| entry.as_str() == Some(BTCR2_V1_CONTEXT);
+    if !entries.iter().skip(1).any(names_btcr2) {
+        return Err(JsonError::ContextMissingBtcr2);
+    }
+    Ok(())
 }
 
 // TODO: Can we replace this with serde?
@@ -467,9 +495,7 @@ where
         if value["@context"].is_null() {
             return Err(JsonError::JsonMissingKey("@context".into()).into());
         }
-        let context = vec_from_object(value, "@context", |id| {
-            string_from_value(id).map(ToString::to_string)
-        })?;
+        check_context(&value["@context"])?;
 
         let controller = controllers_from_object(value)?;
         let verification_method =
@@ -595,7 +621,6 @@ where
 
         Ok(DocumentFields {
             id,
-            context,
             controller,
             verification_method,
             authentication,
@@ -4765,6 +4790,157 @@ pub(crate) mod tests {
             err.code() == ErrorCode::InvalidDidDocument
                 && matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "@context"),
             "got {err:?}"
+        );
+    }
+
+    /// The source document with its `@context` set to `context`, parsed.
+    fn parse_with_context(context: Value) -> Result<Document, Btcr2Error> {
+        let (_did, _vm_id, _initial, document) = source_documents();
+        let mut json = document.as_ref().clone();
+        json["@context"] = context;
+        Document::from_json_value(json)
+    }
+
+    /// DID Core 1.1 §JSON-LD and did-btcr2/src/data-structures.md:56-58: the
+    /// DID Core context first and the btcr2 context after it parse, with any
+    /// other string or an embedded context map among the later entries. The
+    /// `@context` is kept as given, so the hash covers it.
+    #[test]
+    fn a_context_with_the_two_urls_and_an_embedded_map_is_accepted() {
+        for context in [
+            json!([DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT]),
+            json!([
+                DID_CORE_V1_1_CONTEXT,
+                BTCR2_V1_CONTEXT,
+                { "website": "https://schema.org/url" }
+            ]),
+            json!([
+                DID_CORE_V1_1_CONTEXT,
+                "https://example.com/ctx",
+                BTCR2_V1_CONTEXT
+            ]),
+            json!([
+                DID_CORE_V1_1_CONTEXT,
+                { "website": "https://schema.org/url" },
+                BTCR2_V1_CONTEXT
+            ]),
+        ] {
+            let doc = parse_with_context(context.clone())
+                .unwrap_or_else(|e| panic!("{context}: the @context is accepted: {e:?}"));
+            assert_eq!(doc.as_ref()["@context"], context);
+            assert_eq!(
+                doc.hash().unwrap(),
+                RawDocument(doc.as_ref().clone()).hash().unwrap()
+            );
+        }
+    }
+
+    /// DID Core 1.1 §JSON-LD: the first `@context` entry is the string
+    /// `https://www.w3.org/ns/did/v1.1`. A document whose first entry is
+    /// anything else, or whose `@context` is empty, is INVALID_DID_DOCUMENT.
+    #[test]
+    fn a_context_whose_first_entry_is_not_did_core_is_rejected() {
+        for context in [
+            json!([BTCR2_V1_CONTEXT, DID_CORE_V1_1_CONTEXT]),
+            json!([]),
+            json!(["https://www.w3.org/ns/did/v1", BTCR2_V1_CONTEXT]),
+            json!([{ "@vocab": DID_CORE_V1_1_CONTEXT }, BTCR2_V1_CONTEXT]),
+        ] {
+            let err = parse_with_context(context.clone()).expect_err("the @context is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::ContextFirstEntry
+                ),
+                "{context}: {err:?}"
+            );
+        }
+    }
+
+    /// did-btcr2/src/data-structures.md:56-58: `@context` contains
+    /// `https://btcr2.dev/context/v1`. A document without it as a string
+    /// entry after the DID Core context is INVALID_DID_DOCUMENT.
+    #[test]
+    fn a_context_without_the_btcr2_url_is_rejected() {
+        for context in [
+            json!([DID_CORE_V1_1_CONTEXT]),
+            json!([DID_CORE_V1_1_CONTEXT, "https://example.com/ctx"]),
+            json!([DID_CORE_V1_1_CONTEXT, { "btcr2": BTCR2_V1_CONTEXT }]),
+        ] {
+            let err = parse_with_context(context.clone()).expect_err("the @context is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::ContextMissingBtcr2
+                ),
+                "{context}: {err:?}"
+            );
+        }
+    }
+
+    /// DID Core 1.1 §JSON-LD: an `@context` entry after the first is a
+    /// string or an ordered map. Any other JSON type is INVALID_DID_DOCUMENT
+    /// naming the entry's index.
+    #[test]
+    fn a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected() {
+        for (context, index) in [
+            (json!([DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT, 1]), 2),
+            (json!([DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT, null]), 2),
+            (json!([DID_CORE_V1_1_CONTEXT, [BTCR2_V1_CONTEXT]]), 1),
+        ] {
+            let err = parse_with_context(context.clone()).expect_err("the @context is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::ContextEntryType(i) if *i == index
+                ),
+                "{context}: {err:?}"
+            );
+        }
+    }
+
+    /// An update whose patch removes `https://btcr2.dev/context/v1` leaves a
+    /// document that breaks did-btcr2/src/data-structures.md:56-58, which the
+    /// patched document must meet (data-structures.md:152-155), so it is
+    /// INVALID_DID_UPDATE on construction and on apply, with the document's
+    /// failure as its source.
+    #[test]
+    fn an_update_removing_the_btcr2_context_is_invalid_did_update() {
+        let (_did, vm_id, initial, document) = source_documents();
+        assert_eq!(initial.as_ref()["@context"][1], BTCR2_V1_CONTEXT);
+        let patch: Patch =
+            serde_json::from_value(json!([{ "op": "remove", "path": "/@context/1" }]))
+                .expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let constructed = document
+            .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+            .expect_err("construction refuses the patch");
+        let mut target_value = initial.as_ref().clone();
+        json_patch::patch(&mut target_value, &patch).expect("the patch applies");
+        let update = hand_signed_update(
+            &initial,
+            &vm_id,
+            &patch,
+            RawDocument(target_value).hash().unwrap(),
+            version,
+        );
+        let mut target = initial.clone();
+        let applied = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("apply refuses the patch");
+        for (path, err) in [("construct", constructed), ("apply", applied)] {
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{path}: {err:?}");
+            let source = cause_of::<Btcr2Error>(&err).expect("the document's failure");
+            assert_eq!(source.code(), ErrorCode::InvalidDidDocument, "{path}");
+            assert!(
+                matches!(json_cause(&err), json_tools::JsonError::ContextMissingBtcr2),
+                "{path}: {err:?}"
+            );
+        }
+        assert_eq!(
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
+            "a rejected update leaves the document unchanged"
         );
     }
 
