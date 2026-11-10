@@ -287,8 +287,8 @@ enum CliRunError {
         min_conf: u32,
     },
 
-    /// `--beacon` names no beacon of the resolved document: no Singleton
-    /// beacon with that address type, or no service with that id.
+    /// `--beacon` names no beacon of the resolved document: no beacon of any
+    /// type with that address type, or no service with that id.
     #[error("no beacon in the resolved document matches --beacon {requested}")]
     NoMatchingBeacon {
         /// The `--beacon` value, or the default when the flag is omitted.
@@ -446,9 +446,11 @@ impl Args {
         "    --feerate <sat/vB>          Fee rate (single-input only).\n",
         "    --change <addr>             Change address (defaults to the beacon address).\n",
         "    --beacon <type|id>          Beacon to announce on: P2PKH, P2WPKH or P2TR\n",
-        "                                (any case) names the one Singleton beacon with\n",
-        "                                that address type; a service id (#initialP2WPKH\n",
-        "                                or the full DID URL) names that service.\n",
+        "                                (any case) names the Singleton beacon with that\n",
+        "                                address type; a CAS or SMT beacon of that type\n",
+        "                                is refused by its type. A service id\n",
+        "                                (#initialP2WPKH or the full DID URL) names that\n",
+        "                                service.\n",
         "                                Default: P2WPKH.\n",
         "    --dry-run                   Build and print the tx without broadcasting.\n",
         "    --yes                       Skip the broadcast confirm prompt.\n",
@@ -832,16 +834,24 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
 /// The beacon `--beacon` names in the resolved document `doc`.
 ///
 /// `P2PKH`, `P2WPKH` or `P2TR` (any case) is an address type: it names the
-/// one Singleton beacon whose address has that type. Any other value is a
-/// service id, such as `#initialP2WPKH` or the full DID URL, compared with
+/// one Singleton beacon whose address has that type. When the document has
+/// no Singleton beacon of that type, a CAS or SMT beacon whose address has
+/// that type is selected, the first in document order if there are several,
+/// so the client refuses it by its beacon type and names the service. Every
+/// such beacon is refused the same way, so listing them as `AmbiguousBeacon`
+/// would ask for an id that is refused anyway. No beacon of any type with
+/// that address type is `NoMatchingBeacon`.
+///
+/// Any other value is a service id, such as `#initialP2WPKH` or the full DID
+/// URL, compared with
 /// [`Document::beacons_with_id`](did_btcr2::Document::beacons_with_id); it is
 /// not limited to Singleton beacons, so the client's beacon-type refusal
 /// reports a CAS or SMT service by name. A service whose relative id is
 /// spelled like an address type is named by its full DID URL. Without the
 /// flag the type is `P2WPKH`, and a document with no such beacon is refused as
-/// for the explicit flag. A value matching several beacons is refused as
-/// `AmbiguousBeacon`, including a service id the document declares more than
-/// once.
+/// for the explicit flag. A value matching several Singleton beacons, or a
+/// service id the document declares more than once, is refused as
+/// `AmbiguousBeacon`.
 fn select_beacon<'d>(
     doc: &'d did_btcr2::Document,
     flag: Option<&str>,
@@ -858,12 +868,20 @@ fn select_beacon<'d>(
         _ => None,
     };
     let matches: Vec<&did_btcr2::beacon::Beacon> = match address_type {
-        Some(ty) => doc
-            .beacons()
-            .filter(|b| {
-                b.beacon_type() == BeaconType::Singleton && b.address().address_type() == Some(ty)
-            })
-            .collect(),
+        Some(ty) => {
+            let (singleton, other): (Vec<_>, Vec<_>) = doc
+                .beacons()
+                .filter(|b| b.address().address_type() == Some(ty))
+                .partition(|b| b.beacon_type() == BeaconType::Singleton);
+            if singleton.is_empty() {
+                // The client refuses a CAS or SMT beacon before any request
+                // (`Client::build_update_tx`), naming it and its type.
+                if let Some(first) = other.first() {
+                    return Ok(first);
+                }
+            }
+            singleton
+        }
         None => doc.beacons_with_id(requested.value()).collect(),
     };
     match matches.as_slice() {
@@ -2889,9 +2907,9 @@ mod tests {
         );
     }
 
-    /// A document with no P2WPKH Singleton beacon refuses the omitted flag as
-    /// it refuses `--beacon P2WPKH`, with no fallback to another beacon; only
-    /// the message says the value was the default.
+    /// A document with no P2WPKH beacon of any type refuses the omitted flag
+    /// as it refuses `--beacon P2WPKH`, with no fallback to a beacon of
+    /// another address type; only the message says the value was the default.
     #[test]
     fn select_beacon_without_a_p2wpkh_beacon_fails_like_an_explicit_p2wpkh() {
         let (_, doc) = created_document_with(|services| {
@@ -3542,9 +3560,8 @@ mod tests {
     /// A service id that names a CAS or SMT beacon passes selection, and the
     /// client refuses it: the refusal comes before any funding request or
     /// broadcast, names the service id and the beacon type, and prints no
-    /// `Code:` line. An address type counts Singleton beacons only, so
-    /// `--beacon P2TR` on a document whose P2TR service is not a Singleton
-    /// beacon matches nothing.
+    /// `Code:` line. An address type whose only beacon is a CAS or SMT beacon
+    /// selects it, and the client refuses it the same way.
     ///
     /// The test composes `select_beacon`, `Client::build_update_tx`, the
     /// conversion into `CliRunError` and `render_error`, because
@@ -3644,11 +3661,42 @@ mod tests {
 
         for beacon_type in ["CASBeacon", "SMTBeacon"] {
             let edited = retyped(2, beacon_type);
-            match select_beacon(&edited, Some("P2TR")) {
-                Err(CliRunError::NoMatchingBeacon { requested }) => {
-                    assert_eq!(requested, BeaconRequest::Given("P2TR".to_string()));
+            let beacon = select_beacon(&edited, Some("P2TR")).unwrap_or_else(|e| {
+                panic!("--beacon P2TR selects the {beacon_type} P2TR service: {e:?}")
+            });
+            let listed = edited
+                .beacons()
+                .nth(2)
+                .expect("the document has three beacons");
+            assert_eq!(beacon.id(), listed.id(), "--beacon P2TR, {beacon_type}");
+            let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
+                "op": "add",
+                "path": "/alsoKnownAs",
+                "value": ["https://example.com/alias"]
+            }]))
+            .expect("a JSON Patch");
+            let signed = edited
+                .construct_signed_update(
+                    patch,
+                    NonZeroU64::new(2).expect("2 is non-zero"),
+                    &vm_id,
+                    test_update_sk(),
+                )
+                .expect("the update is signed");
+
+            let err = client
+                .build_update_tx(&edited, signed, beacon.id(), Fee::Absolute(1_000), None, sk)
+                .map_err(CliRunError::from)
+                .expect_err("a P2TR beacon that is not a Singleton beacon is refused");
+            match &err {
+                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                    id: refused_id,
+                    beacon_type: refused_type,
+                }) => {
+                    assert_eq!(refused_id, &listed.id().to_string());
+                    assert_eq!(refused_type.to_string(), beacon_type);
                 }
-                other => panic!("a {beacon_type} P2TR service is no P2TR beacon: {other:?}"),
+                other => panic!("expected UnsupportedBeacon for P2TR {beacon_type}, got {other:?}"),
             }
         }
 
@@ -3989,6 +4037,222 @@ mod tests {
             assert!(printed.contains(&id), "{label}: {printed}");
             assert!(printed.contains("CASBeacon"), "{label}: {printed}");
             assert!(!printed.contains("Code:"), "{label}: {printed}");
+        }
+        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
+    }
+
+    /// A regtest P2WPKH address of a key other than [`test_secret_key`].
+    fn other_regtest_p2wpkh() -> esploda::bitcoin::Address {
+        let sk = secp256k1::SecretKey::from_slice(&[0x09; 32]).expect("[9u8; 32] is valid");
+        let pk = sk.public_key(&secp256k1::Secp256k1::new());
+        let key = esploda::bitcoin::PublicKey::from_slice(&pk.serialize())
+            .expect("a compressed secp256k1 key");
+        esploda::bitcoin::Address::p2wpkh(&key, esploda::bitcoin::Network::Regtest)
+            .expect("a compressed key has a P2WPKH address")
+    }
+
+    /// The document `execute_write` selects the beacon from: the DID resolved
+    /// with its `--sidecar` file.
+    fn x1_resolved_document<T: BtcTransport>(
+        client: &Client<T>,
+        did: &did_btcr2::identifier::Did,
+        sidecar: &Path,
+    ) -> did_btcr2::Document {
+        let bytes = std::fs::read(sidecar).expect("read the sidecar file");
+        let mut opts = ResolutionOptions::default();
+        opts.sidecar_data = Some(parse_sidecar(&bytes).expect("the sidecar parses"));
+        let resolved = client.resolve(did, opts).expect("the DID resolves");
+        did_btcr2::Document::from_json_value(resolved.document.as_ref().clone())
+            .expect("the resolved document parses")
+    }
+
+    /// `--beacon P2WPKH`, and the omitted flag, on a DID whose only P2WPKH
+    /// beacon is a CAS beacon select it, and the client refuses it through
+    /// `execute_write` for an update dry run and for a deactivation: the
+    /// error names the service id and `CASBeacon`, and comes before any
+    /// funding request or broadcast. The DID's P2PKH Singleton beacon is not
+    /// chosen in its place.
+    #[test]
+    fn cli_beacon_by_address_type_onto_a_cas_beacon_is_refused_through_execute_write() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[("SingletonBeacon", &p2pkh), ("CASBeacon", &p2wpkh)],
+            "cas-by-type",
+        );
+
+        let mut results = Vec::new();
+        for beacon in [None, Some("P2WPKH")] {
+            let update = execute_write(
+                &client,
+                x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), beacon, true),
+                || unreachable!("the refusal comes before the confirm"),
+            );
+            results.push((beacon, "update --dry-run", update));
+            let deactivate = execute_write(
+                &client,
+                x1_write_params(&did, &sidecar_path, None, beacon, false),
+                || unreachable!("the refusal comes before the confirm"),
+            );
+            results.push((beacon, "deactivate", deactivate));
+        }
+        let counters = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        let id = format!("{}#service-1", did.encode());
+        assert_eq!(results.len(), 4);
+        for (beacon, label, result) in results {
+            let err = result.expect_err("a CAS beacon cannot carry the announcement");
+            match &err {
+                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                    id: refused_id,
+                    beacon_type,
+                }) => {
+                    assert_eq!(refused_id, &id, "{beacon:?} {label}");
+                    assert_eq!(beacon_type.to_string(), "CASBeacon", "{beacon:?} {label}");
+                }
+                other => panic!("{beacon:?} {label}: expected UnsupportedBeacon, got {other:?}"),
+            }
+            let printed = render_error(&err);
+            assert!(
+                printed.starts_with("Error: "),
+                "{beacon:?} {label}: {printed}"
+            );
+            assert!(printed.contains(&id), "{beacon:?} {label}: {printed}");
+            assert!(
+                printed.contains("only SingletonBeacon announcements are supported"),
+                "{beacon:?} {label}: {printed}"
+            );
+            assert!(!printed.contains("Code:"), "{beacon:?} {label}: {printed}");
+        }
+        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
+    }
+
+    /// A Singleton beacon of the requested address type wins over a CAS
+    /// beacon of the same type at another address, for the omitted flag and
+    /// for `--beacon P2WPKH`: the dry run funds the Singleton beacon's
+    /// address once and broadcasts nothing.
+    #[test]
+    fn cli_beacon_by_address_type_prefers_a_singleton_over_a_cas_beacon() {
+        let (_, p2wpkh) = test_key_regtest_addresses();
+        let other = other_regtest_p2wpkh();
+        assert_ne!(p2wpkh, other, "two distinct P2WPKH addresses");
+
+        for beacon in [None, Some("P2WPKH")] {
+            let post_count = Rc::new(Cell::new(0usize));
+            let utxo_count = Rc::new(Cell::new(0usize));
+            let utxo_paths = Rc::new(RefCell::new(Vec::new()));
+            let transport = FakeTransport::with_utxo_paths(
+                Rc::clone(&post_count),
+                Rc::clone(&utxo_count),
+                Rc::clone(&utxo_paths),
+            );
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+                &client,
+                &[("CASBeacon", &other), ("SingletonBeacon", &p2wpkh)],
+                "singleton-over-cas",
+            );
+
+            let doc = x1_resolved_document(&client, &did, &sidecar_path);
+            let selected = select_beacon(&doc, beacon)
+                .unwrap_or_else(|e| panic!("{beacon:?} selects a beacon: {e:?}"));
+            assert_eq!(
+                selected.id().to_string(),
+                format!("{}#service-1", did.encode()),
+                "{beacon:?}"
+            );
+            assert_eq!(
+                selected.beacon_type(),
+                did_btcr2::beacon::BeaconType::Singleton,
+                "{beacon:?}"
+            );
+
+            let result = execute_write(
+                &client,
+                x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), beacon, true),
+                || unreachable!("--dry-run never confirms"),
+            );
+            let counters = (utxo_count.get(), post_count.get());
+
+            let _ = std::fs::remove_file(&sidecar_path);
+            let _ = std::fs::remove_file(&patch_path);
+            drop(client);
+
+            result.unwrap_or_else(|e| panic!("{beacon:?}: the dry run builds: {e:?}"));
+            assert_eq!(
+                counters,
+                (1, 0),
+                "{beacon:?}: funds once, broadcasts nothing"
+            );
+            let paths = utxo_paths.borrow();
+            assert!(
+                paths[0].contains(&p2wpkh.to_string()) && !paths[0].contains(&other.to_string()),
+                "{beacon:?}: the funding request is for the Singleton beacon {p2wpkh}: {paths:?}"
+            );
+        }
+    }
+
+    /// Two CAS beacons of the requested address type and no Singleton one:
+    /// the first in document order is selected, so its refusal by beacon
+    /// type is the one reported, not a list of ids that are all refused.
+    #[test]
+    fn cli_beacon_by_address_type_selects_the_first_of_several_cas_beacons() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        let other = other_regtest_p2wpkh();
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[
+                ("SingletonBeacon", &p2pkh),
+                ("CASBeacon", &other),
+                ("CASBeacon", &p2wpkh),
+            ],
+            "two-cas",
+        );
+        let first = format!("{}#service-1", did.encode());
+
+        let doc = x1_resolved_document(&client, &did, &sidecar_path);
+        for beacon in [None, Some("P2WPKH"), Some("p2wpkh")] {
+            let selected = select_beacon(&doc, beacon)
+                .unwrap_or_else(|e| panic!("{beacon:?} selects a CAS beacon: {e:?}"));
+            assert_eq!(selected.id().to_string(), first, "{beacon:?}");
+        }
+
+        let result = execute_write(
+            &client,
+            x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), None, true),
+            || unreachable!("the refusal comes before the confirm"),
+        );
+        let counters = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        match result {
+            Err(CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                id,
+                beacon_type,
+            })) => {
+                assert_eq!(id, first);
+                assert_eq!(beacon_type.to_string(), "CASBeacon");
+            }
+            other => panic!("expected UnsupportedBeacon for the first CAS beacon, got {other:?}"),
         }
         assert_eq!(counters, (0, 0), "no funding request and no broadcast");
     }
