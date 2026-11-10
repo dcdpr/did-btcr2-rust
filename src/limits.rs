@@ -206,8 +206,12 @@ struct ScannedObject {
 /// the scan on a genesis document, an update or a CAS Announcement answered in
 /// a content round, and on sidecar text
 /// ([`SidecarData::from_json_str`](crate::document::SidecarData::from_json_str)),
-/// before their parse. Callers report a breach as
-/// [`LimitBreach::Depth`]` { limit: MAX_DOCUMENT_DEPTH }`, whatever `extra`.
+/// before their parse. In this workspace the HTTP binding also runs it on a
+/// `POST` body (envelope [`SIDECAR_TEXT_EXTRA_DEPTH`]` + 1`, the body object
+/// around a sidecar), and the CLI on an `--intermediate-document` file
+/// (envelope `0`) and a `--patch` file ([`PATCH_TEXT_EXTRA_DEPTH`]). Callers
+/// report a breach as [`LimitBreach::Depth`]` { limit: MAX_DOCUMENT_DEPTH }`,
+/// whatever `extra`.
 ///
 /// `extra` is the nesting a text may carry around the document it holds:
 /// `0` for a document's own text, [`PATCH_TEXT_EXTRA_DEPTH`] for a JSON
