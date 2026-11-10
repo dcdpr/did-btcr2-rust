@@ -221,6 +221,69 @@
   ]
  },
  {
+  "row": "data-structures.md:did-doc-required-properties",
+  "label": "d",
+  "desc": "`src/document.rs` `check_context`: the first-entry check removed",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if entries.first().and_then(Value::as_str) != Some(DID_CORE_V1_1_CONTEXT) {",
+    "new": "    if false && entries.first().and_then(Value::as_str) != Some(DID_CORE_V1_1_CONTEXT) {"
+   }
+  ],
+  "tests": [
+   "document::tests::missing_or_null_context_is_rejected",
+   "document::tests::missing_top_level_id_is_rejected",
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+   "document::tests::a_context_without_the_btcr2_url_is_rejected",
+   "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+   "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:did-doc-required-properties",
+  "label": "e",
+  "desc": "`src/document.rs` `check_context`: the btcr2-membership check removed",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if !entries.iter().skip(1).any(names_btcr2) {",
+    "new": "    if false && !entries.iter().skip(1).any(names_btcr2) {"
+   }
+  ],
+  "tests": [
+   "document::tests::missing_or_null_context_is_rejected",
+   "document::tests::missing_top_level_id_is_rejected",
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+   "document::tests::a_context_without_the_btcr2_url_is_rejected",
+   "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+   "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update"
+  ]
+ },
+ {
+  "row": "data-structures.md:did-doc-required-properties",
+  "label": "f",
+  "desc": "`src/document.rs` `check_context`: the entry-type check removed",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        if !(entry.is_string() || entry.is_object()) {",
+    "new": "        if false && !(entry.is_string() || entry.is_object()) {"
+   }
+  ],
+  "tests": [
+   "document::tests::missing_or_null_context_is_rejected",
+   "document::tests::missing_top_level_id_is_rejected",
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+   "document::tests::a_context_without_the_btcr2_url_is_rejected",
+   "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+   "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update"
+  ]
+ },
+ {
   "row": "data-structures.md:relative-did-url-resolved-against-id",
   "label": "a",
   "desc": "`src/document.rs` `absolutize_did_url`: a relative DID URL is returned as written, never resolved against the document `id`",

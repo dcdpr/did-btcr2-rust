@@ -1046,23 +1046,50 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "the following properties must be included:",
-        status: Status::Partial {
+        // `@context` follows DID Core 1.1 §JSON-LD as well: the DID Core
+        // context first, later entries strings or embedded context maps.
+        status: Status::Covered {
             tests: &[
                 "document::tests::missing_or_null_context_is_rejected",
                 "document::tests::missing_top_level_id_is_rejected",
                 "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+                "document::tests::a_context_without_the_btcr2_url_is_rejected",
+                "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+                "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update",
             ],
-            missing: "`@context` membership: the parse requires `@context` but does not check that it \
-                 holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet \
-                 implemented, tracked for a later release",
             rejection: Rejection::Rejects {
-                errors: &[(
-                    "JsonMissingKey",
-                    &[
-                        "document::tests::missing_or_null_context_is_rejected",
-                        "document::tests::missing_top_level_id_is_rejected",
-                    ],
-                )],
+                errors: &[
+                    (
+                        "JsonMissingKey",
+                        &[
+                            "document::tests::missing_or_null_context_is_rejected",
+                            "document::tests::missing_top_level_id_is_rejected",
+                        ],
+                    ),
+                    (
+                        "ContextFirstEntry",
+                        &[
+                            "document::tests::a_context_whose_first_entry_is_not_did_core_is_rejected",
+                        ],
+                    ),
+                    (
+                        "ContextMissingBtcr2",
+                        &["document::tests::a_context_without_the_btcr2_url_is_rejected"],
+                    ),
+                    (
+                        "ContextEntryType",
+                        &[
+                            "document::tests::a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected",
+                        ],
+                    ),
+                    (
+                        "ErrorCode::InvalidDidUpdate",
+                        &[
+                            "document::tests::an_update_removing_the_btcr2_context_is_invalid_did_update",
+                        ],
+                    ),
+                ],
             },
         },
     },
