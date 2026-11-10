@@ -332,6 +332,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
   nesting scan run before parsing caller text.
 - `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`.
+- Documentation of the trust the resolver places in its Esplora and CAS
+  endpoints: what an endpoint can do to a resolution (omit signals, skew
+  heights and times, present a signed but unannounced update, make a valid
+  DID fail with `MISSING_UPDATE_DATA` or `INTERNAL_ERROR`, withhold content),
+  what it cannot (make the resolver accept an update the controller did not
+  sign, substitute content), and what it learns (the DIDs resolved); the
+  client's hosted defaults are third parties.
 
 ### Changed
 

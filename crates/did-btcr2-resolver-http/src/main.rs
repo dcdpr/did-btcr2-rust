@@ -1,15 +1,29 @@
 //! `did-btcr2-resolver-http` — serve the W3C DID Resolution GET and POST bindings for
 //! `did:btcr2` over plain HTTP. One process serves every network: the Esplora
 //! endpoint is derived from each DID's own network, with `--esplora-url`
-//! overrides for networks that have no hosted default (regtest, custom), and
-//! each network's CAS endpoint is the IPFS gateway `--ipfs-gateway` names for
-//! it (none by default). Successful results are cached in memory for 60 s per DID and
-//! option set, and every request is logged as one JSON object on stderr; TLS
-//! belongs to a fronting proxy. `/health` (GET or HEAD) is a liveness route
-//! for the supervisor, the proxy and uptime pollers: it answers without
-//! touching Esplora. The process aborts on a panic outside a request handler
-//! and exits nonzero if its workers stop, so a supervisor restarts it instead
-//! of leaving a listener that answers nothing.
+//! overrides per network (required for regtest and custom, which have no
+//! hosted default), and each network's CAS endpoint is the IPFS gateway
+//! `--ipfs-gateway` names for it (none by default). Successful results are
+//! cached in memory for 60 s per DID and option set, and every request is
+//! logged as one JSON object on stderr; TLS belongs to a fronting proxy.
+//! `/health` (GET or HEAD) is a liveness route for the supervisor, the proxy
+//! and uptime pollers: it answers without touching Esplora. The process aborts
+//! on a panic outside a request handler and exits nonzero if its workers stop,
+//! so a supervisor restarts it instead of leaving a listener that answers
+//! nothing.
+//!
+//! The binding forwards every caller's resolution to the Esplora endpoint and
+//! the IPFS gateway of the DID's network, configured or default, so those
+//! endpoints learn which DIDs the binding's callers resolve: the beacon
+//! addresses queried and the content hashes requested. The hosted Esplora
+//! defaults are third parties (blockstream.info, mempool.space,
+//! mutinynet.com). Run the binding against endpoints the operator trusts. An
+//! Esplora endpoint can omit beacon signals (an earlier version is then
+//! returned as current), skew block heights, times and confirmations, and
+//! make a valid DID fail to resolve, but it cannot make the resolver accept an
+//! update the controller did not sign. A gateway can withhold content but
+//! cannot substitute it, because every byte is checked against the requested
+//! hash. The `did-btcr2` crate documentation gives the full account.
 
 #![forbid(unsafe_code)]
 

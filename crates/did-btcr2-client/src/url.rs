@@ -47,6 +47,17 @@ pub fn network_name(network: Network) -> &'static str {
 /// All five URLs were live-checked (each `/blocks/tip/height` returned a bare
 /// integer over https; the mempool.space signet and testnet4 endpoints on
 /// 2026-09-24). `regtest` and `custom` have no hosted endpoint.
+///
+/// These defaults are third-party services (blockstream.info, mempool.space
+/// and mutinynet.com). A resolution through one trusts it for chain data as
+/// the [core crate's documentation](did_btcr2#trust-in-the-chain-data-and-content-sources)
+/// describes: it can omit beacon signals and skew block heights and times,
+/// though it cannot make the resolver accept an update the controller did not
+/// sign. It also tells the service which DIDs are resolved, through the
+/// beacon addresses queried. Through the HTTP binding
+/// (`did-btcr2-resolver-http`), every remote caller's DIDs reach the default
+/// endpoint of their network. Where that matters, use an endpoint you trust,
+/// ideally your own node.
 pub fn network_base_url(network: &str) -> Option<&'static str> {
     match network {
         "testnet" => Some("https://blockstream.info/testnet/api"),
