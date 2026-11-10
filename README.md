@@ -118,10 +118,12 @@ transaction spent from one of the document's Singleton beacons.
 - `--change <addr>` — change address; default: the beacon's address. It must
   be on the DID's network.
 - `--beacon <type|id>` — the beacon to announce on. `P2PKH`, `P2WPKH` or
-  `P2TR`, in any case, names the one Singleton beacon whose address has that
-  type; a service id such as `#initialP2WPKH`, or the full DID URL, names that
-  service. A request that matches two beacons or none is refused. Default
-  `P2WPKH`.
+  `P2TR`, in any case, names the Singleton beacon whose address has that type;
+  if the document has none, a CAS or SMT beacon with that address type is
+  selected and refused by its beacon type, naming the service. A service id
+  such as `#initialP2WPKH`, or the full DID URL, names that service. An
+  address type with two Singleton beacons, a service id declared twice, or a
+  request that matches no beacon is refused. Default `P2WPKH`.
 - `--dry-run` — build and print the transaction without broadcasting it; it
   still queries the beacon's UTXOs.
 - `--yes` — broadcast without the confirmation prompt.
