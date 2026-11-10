@@ -93,9 +93,9 @@ fn a_gzip_body_that_decodes_past_the_bound_is_refused() {
     );
 }
 
-/// A body past the 10 MiB at which `execute`'s whole-body read gives up is
-/// still refused as too large: the bounded read stops at the bound, before
-/// that limit is reached.
+/// A body past the 10 MiB at which ureq's own whole-body reads give up is
+/// refused as too large, not as a failed read: the bounded read applies no
+/// ureq limit and stops at the bound.
 #[test]
 fn a_body_past_ureqs_read_limit_is_refused_at_the_bound() {
     let server = answering(|| Reply::ok(vec![1; 11 * MIB]));

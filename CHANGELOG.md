@@ -326,6 +326,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   root) and `GatewayConfigError::network`.
 - Tests feed a DID with a Bech32 (constant 1) checksum to the CLI and the HTTP
   binding: both refuse it as `INVALID_DID` before any request.
+- `did-btcr2-client`: `MAX_ESPLORA_BODY_BYTES` (64 MiB of decoded bytes,
+  every Esplora endpoint).
 
 ### Changed
 
@@ -854,6 +856,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   it was `NoMatchingBeacon`. A Singleton beacon of the type is still
   preferred; of several CAS or SMT beacons of the type, the first in document
   order is the one named.
+- `did-btcr2-resolver-http`: an Esplora answer over the client's bound answers
+  500 `INTERNAL_ERROR` "the Bitcoin backend returned a response larger than
+  this resolver reads" (was "the resolver failed internally").
 
 ### Deprecated
 
@@ -1051,3 +1056,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `Client::create_external` mints no DID for it). A genesis document naming
   another DID still hashes to an x1 DID of its own, which resolved to a
   document claiming to be the other DID.
+- `did-btcr2-client`: `UreqTransport::execute` reads at most
+  `MAX_ESPLORA_BODY_BYTES` (64 MiB) of decoded bytes from any Esplora answer
+  and fails with `TransportError::BodyTooLarge` past it; before, ureq's 10 MiB
+  limit counted compressed bytes, so a gzip answer could decode to far more.

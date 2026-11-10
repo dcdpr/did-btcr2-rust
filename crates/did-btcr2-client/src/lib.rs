@@ -65,7 +65,7 @@ pub use funding::{
 };
 pub use gateway::{IpfsGateway, ipfs_gateway_base_url};
 pub use signing::sign_beacon_tx;
-pub use transport::{BtcTransport, UreqTransport};
+pub use transport::{BtcTransport, MAX_ESPLORA_BODY_BYTES, UreqTransport};
 pub use url::{
     esplora_base_url_without_echo, network_base_url, network_from_name, network_name,
     resolve_base_url,
