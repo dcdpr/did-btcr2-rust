@@ -1104,6 +1104,21 @@ fn run_create(
         // text is checked first: a whole DID document that repeats one is not
         // I-JSON (RFC 8785 §3.1), `INVALID_DID_DOCUMENT`.
         let bytes = std::fs::read(path)?;
+        // Past serde_json's own nesting limit (127) the file would fail as
+        // JSON with no code, while at 65-127 levels x1 creation refuses it
+        // as `INVALID_DID_DOCUMENT` (the document bound); the scan gives that
+        // code at any depth. The file is the document, so no envelope.
+        if did_btcr2::limits::text_depth_breach(&bytes, 0).is_some() {
+            return Err(did_btcr2_client::Error::Btcr2(
+                did_btcr2::error::Btcr2Error::invalid_did_document(
+                    "--intermediate-document nests past the document depth bound",
+                )
+                .with_source(did_btcr2::limits::LimitBreach::Depth {
+                    limit: did_btcr2::limits::MAX_DOCUMENT_DEPTH,
+                }),
+            )
+            .into());
+        }
         if let Some(pointer) = repeated_member(&bytes) {
             return Err(did_btcr2_client::Error::Btcr2(
                 did_btcr2::error::Btcr2Error::invalid_did_document(format!(
@@ -1387,6 +1402,30 @@ fn execute_write<T: BtcTransport, C: ContentSource>(
     let patch = match &p.patch {
         Some(path) => {
             let patch_json = std::fs::read_to_string(path)?;
+            // The patch array and one operation object sit around an
+            // operation's value, and a value is never shallower than the
+            // patched document it lands in, so no patch the document bound
+            // accepts is refused here. Past serde_json's own nesting limit
+            // (127) the file would fail as JSON with no code, while at 65-127
+            // levels the patched-document bound refuses it as
+            // `INVALID_DID_UPDATE`; the scan gives that code at any depth, and
+            // before any other check of the text.
+            if did_btcr2::limits::text_depth_breach(
+                patch_json.as_bytes(),
+                did_btcr2::limits::PATCH_TEXT_EXTRA_DEPTH,
+            )
+            .is_some()
+            {
+                return Err(did_btcr2_client::Error::Btcr2(
+                    did_btcr2::error::Btcr2Error::invalid_did_update(
+                        "--patch nests past the document depth bound",
+                    )
+                    .with_source(did_btcr2::limits::LimitBreach::Depth {
+                        limit: did_btcr2::limits::MAX_DOCUMENT_DEPTH,
+                    }),
+                )
+                .into());
+            }
             // The typed parse keeps only the last of repeated member names, and
             // the update is signed over what it parsed, so the text is checked
             // first.
@@ -1873,7 +1912,10 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
 /// whichever subcommand parsed it, while argument (an unparseable
 /// `--min-conf` included), I/O, key, JSON (a `--patch` or
-/// `--intermediate-document` file that is not JSON) and transport failures
+/// `--intermediate-document` file that is not JSON, unless it nests past the
+/// document depth bound: a `--patch` then prints `INVALID_DID_UPDATE` and an
+/// `--intermediate-document` `INVALID_DID_DOCUMENT`, at any depth, the scan
+/// coming before every other check of the file) and transport failures
 /// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports an
 /// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
@@ -6667,6 +6709,241 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = result.expect_err("a truncated patch is refused");
         assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+    }
+
+    // ── input files nested past the document depth bound ──────────────────
+
+    /// An object `depth` levels deep, as text: a member named by a marker no
+    /// refusal may echo, opening `depth - 1` nested objects, the innermost
+    /// holding the marker again. Built as text, never as a `Value`, so depths
+    /// past serde_json's limit can be written.
+    fn deep_object_text(depth: usize) -> String {
+        assert!(depth >= 2, "the object and at least one more");
+        format!(
+            r#"{{"secret-marker":{}"secret-marker"{}"#,
+            r#"{"a":"#.repeat(depth - 1),
+            "}".repeat(depth)
+        )
+    }
+
+    /// The printed refusal of a file nested past the bound: the depth cause,
+    /// the `Code:` line last, and none of the file's text.
+    fn assert_depth_printed(label: &str, err: &CliRunError, code: &str) {
+        assert!(
+            !matches!(err, CliRunError::Json(_)),
+            "{label}: not a JSON error: {err:?}"
+        );
+        let printed = render_error(err);
+        assert!(printed.contains("deeper than 64"), "{label}: {printed}");
+        assert_eq!(
+            printed.lines().last(),
+            Some(format!("  Code: {code}").as_str()),
+            "{label}: {printed}"
+        );
+        assert!(!printed.contains("secret-marker"), "{label}: {printed}");
+    }
+
+    /// An `--intermediate-document` nested past the document bound is
+    /// `INVALID_DID_DOCUMENT` at every depth, the code x1 creation gives it at
+    /// 65; past serde_json's limit (128 and deeper) it used to be a JSON error
+    /// with no code.
+    #[test]
+    fn intermediate_document_past_the_depth_bound_prints_invalid_did_document_at_any_depth() {
+        for depth in [65, 127, 128, 10_000] {
+            let label = format!("intermediate document at {depth}");
+            let path = temp_file("intermediate-deep", deep_object_text(depth).as_bytes());
+            let result = run_create(
+                Some("regtest"),
+                None,
+                false,
+                false,
+                Some(path.clone()),
+                None,
+            );
+            let _ = std::fs::remove_file(&path);
+            let err = result.expect_err(&label);
+            assert!(
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
+                "{label}: got {err:?}"
+            );
+            assert_depth_printed(&label, &err, "INVALID_DID_DOCUMENT");
+            assert!(
+                render_error(&err).contains("--intermediate-document nests past"),
+                "{label}: refused by the scan"
+            );
+        }
+    }
+
+    /// A valid intermediate document with one member nested so the document
+    /// is exactly 64 deep passes the scan and the document bound, and mints.
+    #[test]
+    fn intermediate_document_at_the_depth_bound_mints_a_did() {
+        let valid = serde_json::to_string(&x1_intermediate_json()).expect("serialises");
+        let deep = format!(
+            r#"{},"x":{}{}}}"#,
+            &valid[..valid.len() - 1],
+            "[".repeat(63),
+            "]".repeat(63)
+        );
+        assert_eq!(
+            did_btcr2::limits::depth(&serde_json::from_str(&deep).expect("JSON")),
+            64
+        );
+        let path = temp_file("intermediate-at-bound", deep.as_bytes());
+        let minted = run_create(
+            Some("regtest"),
+            None,
+            false,
+            false,
+            Some(path.clone()),
+            None,
+        );
+        let _ = std::fs::remove_file(&path);
+        minted.expect("a document at the bound mints");
+    }
+
+    /// A `--patch` file of one `add` at `/x` whose value is `value_depth`
+    /// deep.
+    fn deep_patch_text(value_depth: usize) -> String {
+        format!(
+            r#"[{{"op":"add","path":"/x","value":{}}}]"#,
+            deep_object_text(value_depth)
+        )
+    }
+
+    /// A `--patch` whose operation value nests past the document bound is
+    /// `INVALID_DID_UPDATE` at every depth, the code the patched-document
+    /// bound gives at 65, before any funding request, dry run or not; past
+    /// serde_json's limit it used to be a JSON error with no code.
+    #[test]
+    fn patch_past_the_depth_bound_prints_invalid_did_update_at_any_depth() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for depth in [65, 127, 128, 10_000] {
+                let label = format!("patch value at {depth}, dry run {dry_run}");
+                let path = temp_file("patch-deep", deep_patch_text(depth).as_bytes());
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, path.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&path);
+                let err = result.expect_err(&label);
+                assert!(
+                    is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+                    "{label}: got {err:?}"
+                );
+                assert_depth_printed(&label, &err, "INVALID_DID_UPDATE");
+                assert!(
+                    render_error(&err).contains("--patch nests past"),
+                    "{label}: refused by the scan"
+                );
+                assert_eq!(state.utxo_seq.get(), 0, "{label}: no funding request");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "{label}: nothing is broadcast"
+                );
+            }
+        }
+    }
+
+    /// The scan's boundary agrees with the patched-document bound: a value
+    /// 64 deep under `/x` passes the scan and makes the document 65 deep, so
+    /// the bound refuses it with the same code and cause; a value 63 deep
+    /// dry-runs.
+    #[test]
+    fn patch_value_at_the_depth_bound_agrees_with_the_patched_document_bound() {
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let text = deep_patch_text(64);
+        assert!(
+            did_btcr2::limits::text_depth_breach(
+                text.as_bytes(),
+                did_btcr2::limits::PATCH_TEXT_EXTRA_DEPTH
+            )
+            .is_none(),
+            "a value at the bound passes the scan"
+        );
+        let path = temp_file("patch-at-bound", text.as_bytes());
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, path.clone(), None, true),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&path);
+        let err = result.expect_err("the patched document is 65 deep");
+        assert!(
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+            "got {err:?}"
+        );
+        let printed = render_error(&err);
+        assert!(
+            !printed.contains("--patch nests past"),
+            "refused by the document bound, not the scan: {printed}"
+        );
+        assert_depth_printed("value at 64", &err, "INVALID_DID_UPDATE");
+        assert_eq!(state.post_tx_calls.get(), 0);
+
+        let path = temp_file("patch-below-bound", deep_patch_text(63).as_bytes());
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, path.clone(), None, true),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&path);
+        result.expect("a value 63 deep dry-runs");
+        assert_eq!(state.post_tx_calls.get(), 0, "a dry run broadcasts nothing");
+    }
+
+    /// Text that is both deep and otherwise faulty: the depth scan is the
+    /// first rung, so a deep patch that also repeats a member name is
+    /// `INVALID_DID_UPDATE`, not the repeat's codeless refusal. An
+    /// unterminated string hides every bracket after it from the scan, so a
+    /// patch whose string never closes before 200 openers keeps its JSON
+    /// error with no code.
+    #[test]
+    fn a_malformed_and_deep_patch_is_pinned() {
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let repeated = format!(
+            r#"[{{"op":"add","op":"add","path":"/x","value":{}}}]"#,
+            deep_object_text(200)
+        );
+        let unterminated = format!(
+            r#"[{{"op":"add","path":"/x","value":"secret-marker{}"#,
+            "[".repeat(200)
+        );
+        for (label, text, coded) in [
+            ("deep and repeated", repeated, true),
+            ("unterminated string", unterminated, false),
+        ] {
+            let path = temp_file("patch-malformed-deep", text.as_bytes());
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, path.clone(), None, true),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&path);
+            let err = result.expect_err(label);
+            if coded {
+                assert!(
+                    is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+                    "{label}: got {err:?}"
+                );
+                assert_depth_printed(label, &err, "INVALID_DID_UPDATE");
+            } else {
+                assert!(matches!(err, CliRunError::Json(_)), "{label}: got {err:?}");
+                let printed = render_error(&err);
+                assert!(!printed.contains("Code:"), "{label}: {printed}");
+                assert!(!printed.contains("secret-marker"), "{label}: {printed}");
+            }
+        }
+        assert_eq!(state.post_tx_calls.get(), 0);
     }
 
     /// A `--change` address is checked against the DID's Bitcoin network. A

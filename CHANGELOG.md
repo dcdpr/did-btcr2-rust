@@ -1063,6 +1063,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `INVALID_OPTIONS`. An unreferenced sidecar `updates` entry nested past the
   bound, and an update with a deep unknown member, now fail the resolution
   with 500 `INVALID_DID_UPDATE`.
+- `did-btcr2-cli`: a `--patch` or `--intermediate-document` file nested past
+  the document depth bound prints `Code: INVALID_DID_UPDATE` or
+  `Code: INVALID_DID_DOCUMENT` at any depth; past 127 levels it used to be a
+  JSON error with no code. The depth refusal comes first, so a `--patch` both
+  that deep and otherwise malformed (a repeated member name, an operation
+  written as an array) prints `INVALID_DID_UPDATE`, not that fault's
+  codeless refusal.
 
 ### Security
 
