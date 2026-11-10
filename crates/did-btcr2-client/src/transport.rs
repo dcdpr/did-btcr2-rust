@@ -11,6 +11,21 @@ use std::time::Duration;
 
 use crate::error::TransportError;
 
+/// Largest Esplora answer the client reads, in decoded bytes: 64 MiB.
+///
+/// The bound counts bytes after gzip or brotli is undone, for every
+/// endpoint the client calls. ureq's own limit (10 MiB) counts bytes on the
+/// wire, and compressed JSON decodes to several times that, so this bound
+/// refuses no honest answer that read before. It still refuses a
+/// compression bomb, whose ratio is near 1000 to 1, and one read holds at
+/// most this many bytes in memory.
+///
+/// The cost that remains: a page of `/address/{address}/txs` holds up to
+/// 25 confirmed transactions, so enough large transactions paying to a
+/// beacon address make that DID unresolvable through this client, and the
+/// fees for that rise with this bound. Resolver policy, not a validity rule.
+pub const MAX_ESPLORA_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 /// Abstracts the facade's one HTTP operation: execute a request, get a response.
 ///
 /// The request and response carry `Vec<u8>` bodies. `esploda::Req` is
@@ -22,6 +37,10 @@ pub trait BtcTransport {
     /// A non-2xx status is returned as a normal [`http::Response`] (not an
     /// error) so the caller can type it deterministically; a genuine network
     /// failure (DNS, connect, timeout) is a [`TransportError`].
+    ///
+    /// The production transport, [`UreqTransport`], reads at most
+    /// [`MAX_ESPLORA_BODY_BYTES`] decoded bytes of any response, whatever its
+    /// status, and returns [`TransportError::BodyTooLarge`] past it.
     fn execute(
         &self,
         req: http::Request<Vec<u8>>,
@@ -33,13 +52,15 @@ pub trait BtcTransport {
     /// with an empty body, unread: its status is all a caller of this method
     /// acts on, so an oversized error page can never become a size failure.
     ///
-    /// The default reads the whole body through `execute` and then checks it,
-    /// which bounds what is kept but not what is read; [`UreqTransport`]
-    /// overrides it to stop reading at `max_body + 1` decoded bytes. A
-    /// wrapping transport (a pacing or recording one in a developer tool) must
-    /// override it too and forward to its inner transport's
-    /// `execute_bounded`; one that only delegates `execute` inherits this
-    /// default and reads the whole body.
+    /// The default reads the body through `execute` and then checks it, so it
+    /// reads as much as `execute` does: at most [`MAX_ESPLORA_BODY_BYTES`]
+    /// when `execute` is [`UreqTransport`]'s, whatever `max_body` is.
+    /// [`UreqTransport`] overrides it to stop reading at `max_body + 1`
+    /// decoded bytes. A wrapping transport (a pacing or recording one in a
+    /// developer tool) must override it too and forward to its inner
+    /// transport's `execute_bounded`; one that only delegates `execute`
+    /// inherits this default and reads up to its inner `execute`'s bound
+    /// before checking `max_body`.
     fn execute_bounded(
         &self,
         req: http::Request<Vec<u8>>,
@@ -110,7 +131,9 @@ impl BtcTransport for UreqTransport {
         // genuine network failure becomes `TransportError::Http`.
         let mut resp = self.agent.run(req)?;
         let status = resp.status();
-        let body = resp.body_mut().read_to_vec()?;
+        // Every status: a caller types an error answer by its body, so that
+        // body is read too, under the same bound.
+        let body = read_decoded(&mut resp, MAX_ESPLORA_BODY_BYTES)?;
 
         // The facade only inspects status + body; response headers are not
         // forwarded. A `Response::builder().status(<valid status>).body(_)` is
@@ -128,28 +151,41 @@ impl BtcTransport for UreqTransport {
     ) -> Result<http::Response<Vec<u8>>, TransportError> {
         let mut resp = self.agent.run(req)?;
         let status = resp.status();
-        let mut body = Vec::new();
-        if status.is_success() {
-            // `take` bounds the decoded stream: ureq's own body limit counts
-            // the bytes on the wire, before gzip or brotli is undone, so it
-            // does not bound memory.
-            let cap = u64::try_from(max_body)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            // `ureq::Error::from` unwraps a ureq error carried inside the I/O
-            // error, such as a timeout while reading the body.
-            resp.body_mut()
-                .as_reader()
-                .take(cap)
-                .read_to_end(&mut body)
-                .map_err(|e| TransportError::Http(ureq::Error::from(e)))?;
-            if body.len() > max_body {
-                return Err(TransportError::BodyTooLarge { limit: max_body });
-            }
-        }
+        let body = if status.is_success() {
+            read_decoded(&mut resp, max_body)?
+        } else {
+            Vec::new()
+        };
         http::Response::builder()
             .status(status)
             .body(body)
             .map_err(|e| TransportError::Io(std::io::Error::other(e.to_string())))
     }
+}
+
+/// Read `resp`'s body, decoded, keeping at most `max_body` bytes: past that
+/// it is [`TransportError::BodyTooLarge`] after reading `max_body + 1`.
+///
+/// `take` bounds the decoded stream. ureq's own body limit counts the bytes
+/// on the wire, before gzip or brotli is undone, so it does not bound memory;
+/// `as_reader` applies no limit of its own.
+fn read_decoded(
+    resp: &mut http::Response<ureq::Body>,
+    max_body: usize,
+) -> Result<Vec<u8>, TransportError> {
+    let cap = u64::try_from(max_body)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut body = Vec::new();
+    // `ureq::Error::from` unwraps a ureq error carried inside the I/O error,
+    // such as a timeout while reading the body.
+    resp.body_mut()
+        .as_reader()
+        .take(cap)
+        .read_to_end(&mut body)
+        .map_err(|e| TransportError::Http(ureq::Error::from(e)))?;
+    if body.len() > max_body {
+        return Err(TransportError::BodyTooLarge { limit: max_body });
+    }
+    Ok(body)
 }

@@ -114,6 +114,12 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Btcr2Error, Option<Str
         Error::Transport(TransportError::Malformed(_)) | Error::Json(_) => {
             internal("the Bitcoin backend returned a malformed response")
         }
+        // An answer past the client's read bound is a backend fault, like a
+        // malformed answer: the bound and what it names stay in the
+        // diagnostic.
+        Error::Transport(TransportError::BodyTooLarge { .. }) => {
+            internal("the Bitcoin backend returned a response larger than this resolver reads")
+        }
         // A resolver that could not reach a service it uses must not raise
         // NOT_FOUND or MISSING_UPDATE_DATA for the data it could not look for
         // (errors.md:14). A store that lacks the content is not this arm: the
@@ -300,6 +306,12 @@ mod tests {
             (
                 Error::Json(serde_json::from_str::<Value>("secret-host").expect_err("not JSON")),
                 "the Bitcoin backend returned a malformed response",
+            ),
+            (
+                Error::Transport(TransportError::BodyTooLarge {
+                    limit: did_btcr2_client::MAX_ESPLORA_BODY_BYTES,
+                }),
+                "the Bitcoin backend returned a response larger than this resolver reads",
             ),
             (
                 Error::UnknownNetwork("secret-host".to_string()),

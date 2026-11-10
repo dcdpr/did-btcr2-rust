@@ -339,6 +339,41 @@ fn key_based_regtest_did() -> Did {
         .expect("the encoded DID parses back")
 }
 
+/// An Esplora answer past the client's read bound is a backend fault: 500
+/// with the fixed backend category, the bound in the operator diagnostic
+/// only, and nothing of the endpoint on the wire.
+#[test]
+fn an_oversized_esplora_answer_is_internal_error_with_a_fixed_detail() {
+    let esplora = Upstream::serve(|path, _| {
+        if path == "/blocks/tip/height" {
+            Reply::ok("100")
+        } else if path.starts_with("/address/") && path.ends_with("/txs") {
+            Reply::ok(vec![b' '; did_btcr2_client::MAX_ESPLORA_BODY_BYTES + 1])
+        } else {
+            Reply::status(404)
+        }
+    });
+    let resolver = resolver(&[("regtest", &esplora)], &[]);
+    let did = key_based_regtest_did();
+
+    let resp = handle(&full(did.encode()), &resolver);
+
+    assert_eq!(resp.status, 500, "{}", body_text(&resp));
+    assert_eq!(error_type(&resp), ErrorCode::InternalError.type_uri());
+    assert_eq!(
+        error_detail(&resp),
+        "the Bitcoin backend returned a response larger than this resolver reads"
+    );
+    let text = body_text(&resp);
+    assert!(!text.contains("127.0.0.1"), "{text}");
+    assert!(!text.contains("67108864"), "{text}");
+    let diagnostic = resp
+        .diagnostic
+        .as_deref()
+        .expect("a 500 keeps a diagnostic");
+    assert!(diagnostic.contains("67108864"), "{diagnostic}");
+}
+
 /// A resolver whose only gateway is another network's still resolves a DID
 /// that needs no CAS content, and asks no gateway.
 #[test]
