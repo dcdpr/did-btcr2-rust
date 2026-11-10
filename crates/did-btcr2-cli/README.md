@@ -17,7 +17,10 @@ This crate is `publish = false` — it is a workspace-local tool, run with
 Pre-1.0, tracking the in-progress
 [did:btcr2 method specification](https://github.com/dcdpr/did-btcr2).
 `update` and `deactivate` announce on **Singleton** beacons only (single-party,
-single beacon). `resolve` follows Singleton and CAS beacons, and fetches
+single beacon). `--beacon P2PKH|P2WPKH|P2TR` selects the Singleton beacon with
+that address type; if the document's only beacon of that type is a CAS or SMT
+beacon, the command is refused naming that beacon and its type, before any
+funding request. `resolve` follows Singleton and CAS beacons, and fetches
 content held only in CAS through `--ipfs-gateway` (below); Sparse Merkle Tree
 beacons are not resolved. See the
 [workspace CONFORMANCE.md](../../CONFORMANCE.md) for the full matrix.

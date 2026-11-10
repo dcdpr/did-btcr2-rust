@@ -846,6 +846,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: `--request-budget` counts IPFS gateway fetches as
   well as Esplora requests, and its help says so. `--bind`'s help notes that
   its default, `127.0.0.1:8080`, is also a local Kubo gateway's port.
+- `did-btcr2-cli`: `--beacon P2PKH|P2WPKH|P2TR` (and the `P2WPKH` default) on
+  a document whose only beacon of that address type is a CAS or SMT beacon is
+  refused naming that beacon and its beacon type, before any funding request;
+  it was `NoMatchingBeacon`. A Singleton beacon of the type is still
+  preferred; of several CAS or SMT beacons of the type, the first in document
+  order is the one named.
 
 ### Deprecated
 
