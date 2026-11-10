@@ -4985,6 +4985,40 @@ mod tests {
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
+    /// The key-based spec example re-checksummed with the Bech32 (BIP 173,
+    /// constant 1) checksum. The core refuses it at `Did::from_str`
+    /// (`src/identifier.rs`, `Error::NotBech32m`); this pins that the CLI adds
+    /// no pre-parse that would let it through.
+    const BECH32_PROBE: &str =
+        "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqz8x9qc";
+
+    /// A DID whose method-specific-id carries a Bech32 checksum, not Bech32m,
+    /// is `INVALID_DID` on `resolve`: refused at the parse, before a client is
+    /// built, so no request is made.
+    #[test]
+    fn render_error_names_invalid_did_for_a_bech32_checksum_did() {
+        let err = run_resolve(BECH32_PROBE, None, None, None, None, None)
+            .expect_err("a Bech32-checksummed DID is refused");
+        match &err {
+            CliRunError::DidParse(e) => assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}"),
+            other => panic!("expected DidParse, got {other:?}"),
+        }
+        let printed = render_error(&err);
+        assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("did:btcr2 requires Bech32m (BIP350)"),
+            "the cause names the checksum: {printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID"),
+            "{printed}"
+        );
+    }
+
     /// A DID of another method is refused before any request, and the
     /// printed cause says in a sentence which method is not supported.
     #[test]
