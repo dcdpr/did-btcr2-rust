@@ -36,17 +36,16 @@ const METHOD_ERROR_NAMESPACE: &str = "https://btcr2.dev/context/v1";
 ///         ErrorCode::FeatureNotSupported => 6,
 ///         ErrorCode::RepresentationNotSupported => 7,
 ///         ErrorCode::InternalError => 8,
-///         ErrorCode::InvalidSidecarData => 9,
-///         ErrorCode::LatePublishing => 10,
-///         ErrorCode::MissingUpdateData => 11,
-///         ErrorCode::InvalidUpdateProof => 12,
-///         ErrorCode::InvalidDidUpdate => 13,
-///         ErrorCode::ProofVerificationError => 14,
-///         ErrorCode::ProofTransformationError => 15,
-///         ErrorCode::ProofGenerationError => 16,
-///         ErrorCode::UnsupportedBeacon => 17,
-///         ErrorCode::ResourceLimitExceeded => 18,
-///         ErrorCode::InvalidSignalData => 19,
+///         ErrorCode::LatePublishing => 9,
+///         ErrorCode::MissingUpdateData => 10,
+///         ErrorCode::InvalidUpdateProof => 11,
+///         ErrorCode::InvalidDidUpdate => 12,
+///         ErrorCode::ProofVerificationError => 13,
+///         ErrorCode::ProofTransformationError => 14,
+///         ErrorCode::ProofGenerationError => 15,
+///         ErrorCode::UnsupportedBeacon => 16,
+///         ErrorCode::ResourceLimitExceeded => 17,
+///         ErrorCode::InvalidSignalData => 18,
 ///     }
 /// }
 /// ```
@@ -65,18 +64,17 @@ const METHOD_ERROR_NAMESPACE: &str = "https://btcr2.dev/context/v1";
 ///         ErrorCode::FeatureNotSupported => 6,
 ///         ErrorCode::RepresentationNotSupported => 7,
 ///         ErrorCode::InternalError => 8,
-///         ErrorCode::InvalidSidecarData => 9,
-///         ErrorCode::LatePublishing => 10,
-///         ErrorCode::MissingUpdateData => 11,
-///         ErrorCode::InvalidUpdateProof => 12,
-///         ErrorCode::InvalidDidUpdate => 13,
-///         ErrorCode::ProofVerificationError => 14,
-///         ErrorCode::ProofTransformationError => 15,
-///         ErrorCode::ProofGenerationError => 16,
-///         ErrorCode::UnsupportedBeacon => 17,
-///         ErrorCode::ResourceLimitExceeded => 18,
-///         ErrorCode::InvalidSignalData => 19,
-///         _ => 20,
+///         ErrorCode::LatePublishing => 9,
+///         ErrorCode::MissingUpdateData => 10,
+///         ErrorCode::InvalidUpdateProof => 11,
+///         ErrorCode::InvalidDidUpdate => 12,
+///         ErrorCode::ProofVerificationError => 13,
+///         ErrorCode::ProofTransformationError => 14,
+///         ErrorCode::ProofGenerationError => 15,
+///         ErrorCode::UnsupportedBeacon => 16,
+///         ErrorCode::ResourceLimitExceeded => 17,
+///         ErrorCode::InvalidSignalData => 18,
+///         _ => 19,
 ///     }
 /// }
 /// ```
@@ -106,8 +104,6 @@ pub enum ErrorCode {
     /// DID Resolution `INTERNAL_ERROR`: the resolver failed for a reason
     /// that is not the input's fault.
     InternalError,
-    /// `INVALID_SIDECAR_DATA`: the supplied sidecar data is invalid.
-    InvalidSidecarData,
     /// `LATE_PUBLISHING`: the DID's update history, as announced by its
     /// beacon signals, is not one unbroken sequence of versions.
     LatePublishing,
@@ -151,7 +147,6 @@ impl ErrorCode {
         Self::FeatureNotSupported,
         Self::RepresentationNotSupported,
         Self::InternalError,
-        Self::InvalidSidecarData,
         Self::LatePublishing,
         Self::MissingUpdateData,
         Self::InvalidUpdateProof,
@@ -177,7 +172,6 @@ impl ErrorCode {
             Self::FeatureNotSupported => "FEATURE_NOT_SUPPORTED",
             Self::RepresentationNotSupported => "REPRESENTATION_NOT_SUPPORTED",
             Self::InternalError => "INTERNAL_ERROR",
-            Self::InvalidSidecarData => "INVALID_SIDECAR_DATA",
             Self::LatePublishing => "LATE_PUBLISHING",
             Self::MissingUpdateData => "MISSING_UPDATE_DATA",
             Self::InvalidUpdateProof => "INVALID_UPDATE_PROOF",
@@ -211,8 +205,7 @@ impl ErrorCode {
             | Self::FeatureNotSupported
             | Self::RepresentationNotSupported
             | Self::InternalError => DID_RESOLUTION_NAMESPACE,
-            Self::InvalidSidecarData
-            | Self::LatePublishing
+            Self::LatePublishing
             | Self::MissingUpdateData
             | Self::InvalidUpdateProof
             | Self::InvalidDidUpdate
@@ -241,7 +234,6 @@ impl ErrorCode {
                 "The requested DID document representation is not supported"
             }
             Self::InternalError => "An internal error occurred during DID Resolution",
-            Self::InvalidSidecarData => "Sidecar data was invalid",
             Self::LatePublishing => "Update payload was published late",
             Self::MissingUpdateData => {
                 "Update payload could not be located in the sidecar data or CAS"
@@ -278,7 +270,6 @@ impl ErrorCode {
             | Self::FeatureNotSupported
             | Self::RepresentationNotSupported
             | Self::InternalError
-            | Self::InvalidSidecarData
             | Self::InvalidUpdateProof
             | Self::ProofVerificationError
             | Self::ProofTransformationError
@@ -441,11 +432,6 @@ impl Btcr2Error {
     /// An `INTERNAL_ERROR` error with the given detail.
     pub fn internal_error(detail: impl Into<String>) -> Self {
         Self::new(ErrorCode::InternalError, detail)
-    }
-
-    /// An `INVALID_SIDECAR_DATA` error with the given detail.
-    pub fn invalid_sidecar_data(detail: impl Into<String>) -> Self {
-        Self::new(ErrorCode::InvalidSidecarData, detail)
     }
 
     /// A `LATE_PUBLISHING` error with the given detail.
@@ -616,7 +602,7 @@ mod tests {
     /// literals. `MISSING_UPDATE_DATA` takes a hash and `METHOD_NOT_SUPPORTED`
     /// the method name; both are checked on their own.
     type Constructor = fn(String) -> Btcr2Error;
-    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 18] = [
+    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 17] = [
         (
             Btcr2Error::invalid_did,
             ErrorCode::InvalidDid,
@@ -664,12 +650,6 @@ mod tests {
             ErrorCode::InternalError,
             "https://www.w3.org/ns/did#INTERNAL_ERROR",
             "An internal error occurred during DID Resolution",
-        ),
-        (
-            Btcr2Error::invalid_sidecar_data,
-            ErrorCode::InvalidSidecarData,
-            "https://btcr2.dev/context/v1#INVALID_SIDECAR_DATA",
-            "Sidecar data was invalid",
         ),
         (
             Btcr2Error::late_publishing,
@@ -1127,7 +1107,7 @@ mod tests {
     fn error_code_wire_strings_are_pinned() {
         const W3C: &str = "https://www.w3.org/ns/did#";
         const METHOD: &str = "https://btcr2.dev/context/v1#";
-        let table: [(ErrorCode, &str, &str, &str); 20] = [
+        let table: [(ErrorCode, &str, &str, &str); 19] = [
             (
                 ErrorCode::InvalidDid,
                 W3C,
@@ -1181,12 +1161,6 @@ mod tests {
                 W3C,
                 "INTERNAL_ERROR",
                 "An internal error occurred during DID Resolution",
-            ),
-            (
-                ErrorCode::InvalidSidecarData,
-                METHOD,
-                "INVALID_SIDECAR_DATA",
-                "Sidecar data was invalid",
             ),
             (
                 ErrorCode::LatePublishing,
@@ -1297,7 +1271,7 @@ mod tests {
             .copied()
             .filter(|c| !refined.iter().any(|(r, _)| r == c))
             .collect();
-        assert_eq!(unrefined.len(), 16);
+        assert_eq!(unrefined.len(), 15);
         for code in unrefined {
             assert_eq!(code.refines(), None, "{code:?}");
         }
@@ -1319,28 +1293,27 @@ mod tests {
                 ErrorCode::FeatureNotSupported => 6,
                 ErrorCode::RepresentationNotSupported => 7,
                 ErrorCode::InternalError => 8,
-                ErrorCode::InvalidSidecarData => 9,
-                ErrorCode::LatePublishing => 10,
-                ErrorCode::MissingUpdateData => 11,
-                ErrorCode::InvalidUpdateProof => 12,
-                ErrorCode::InvalidDidUpdate => 13,
-                ErrorCode::ProofVerificationError => 14,
-                ErrorCode::ProofTransformationError => 15,
-                ErrorCode::ProofGenerationError => 16,
-                ErrorCode::UnsupportedBeacon => 17,
-                ErrorCode::ResourceLimitExceeded => 18,
-                ErrorCode::InvalidSignalData => 19,
+                ErrorCode::LatePublishing => 9,
+                ErrorCode::MissingUpdateData => 10,
+                ErrorCode::InvalidUpdateProof => 11,
+                ErrorCode::InvalidDidUpdate => 12,
+                ErrorCode::ProofVerificationError => 13,
+                ErrorCode::ProofTransformationError => 14,
+                ErrorCode::ProofGenerationError => 15,
+                ErrorCode::UnsupportedBeacon => 16,
+                ErrorCode::ResourceLimitExceeded => 17,
+                ErrorCode::InvalidSignalData => 18,
             }
         }
-        assert_eq!(ErrorCode::ALL.len(), 20);
+        assert_eq!(ErrorCode::ALL.len(), 19);
         for (i, code) in ErrorCode::ALL.iter().enumerate() {
             assert_eq!(index(*code), i, "{code:?} is out of place in ALL");
         }
         let names: std::collections::HashSet<&str> =
             ErrorCode::ALL.iter().map(|c| c.name()).collect();
-        assert_eq!(names.len(), 20, "wire names are pairwise distinct");
+        assert_eq!(names.len(), 19, "wire names are pairwise distinct");
         let codes: std::collections::HashSet<ErrorCode> = ErrorCode::ALL.iter().copied().collect();
-        assert_eq!(codes.len(), 20, "codes are pairwise distinct");
+        assert_eq!(codes.len(), 19, "codes are pairwise distinct");
     }
 
     /// The Rust convention for an error message: it does not start with a

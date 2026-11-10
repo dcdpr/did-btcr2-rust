@@ -870,6 +870,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   their variants carried. They are internal; a `Btcr2Error` reaches them as
   `source()`.
 - `did-btcr2`: the `ProblemDetails` trait (use `Btcr2Error::problem_details`).
+- `did-btcr2`: `ErrorCode::InvalidSidecarData` (`INVALID_SIDECAR_DATA`) and
+  `Btcr2Error::invalid_sidecar_data`: the did:btcr2 specification no longer
+  defines the code and nothing raised it; malformed sidecar data is
+  `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:76).
 - `did-btcr2`: `from_file` and `to_file` on `Document`, `InitialDocument`,
   `IntermediateDocument` and `Update`. The core does no file I/O: read the
   file and parse the text.

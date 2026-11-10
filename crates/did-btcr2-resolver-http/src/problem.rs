@@ -148,7 +148,6 @@ mod tests {
             (ErrorCode::FeatureNotSupported, 501),
             (ErrorCode::RepresentationNotSupported, 406),
             (ErrorCode::InternalError, 500),
-            (ErrorCode::InvalidSidecarData, 500),
             (ErrorCode::LatePublishing, 500),
             (ErrorCode::MissingUpdateData, 400),
             (ErrorCode::InvalidUpdateProof, 500),
