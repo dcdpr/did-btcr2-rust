@@ -894,6 +894,10 @@ mod tests {
         assert!(!found.is_under(&["updates"]));
         assert!(found.is_under(&[]));
 
+        // A backslash followed by `u00`: a member name spelled with a JSON
+        // unicode escape.
+        let unicode_escape = format!("{}u00", char::from(92));
+        let mut escaped_names = 0;
         // (text before the deep value, text after it, the member path)
         for (before, after, expected) in [
             // Recording stops at the first array.
@@ -915,7 +919,8 @@ mod tests {
                 vec!["updates"],
             ),
             // An escaped member name is reported unescaped.
-            (r#"{"genesisDocument":"#, "}", vec!["genesisDocument"]),
+            (r#"{"\u0067enesisDocument":"#, "}", vec!["genesisDocument"]),
+            (r#"{"\u0075pdates":"#, "}", vec!["updates"]),
             // A member name holding an escaped quote and a brace.
             (r#"{"q\"{":"#, "}", vec!["q\"{"]),
             // Two levels of objects above the first array.
@@ -931,9 +936,16 @@ mod tests {
             // it is not taken for its member name.
             (r#"{"updates":[{} "s" "#, "]}", vec!["updates"]),
         ] {
+            if before.contains(&unicode_escape) {
+                escaped_names += 1;
+            }
             let text = [before, deep.as_str(), after].concat();
             assert_eq!(breach(&text).members(), expected.as_slice(), "{text}");
         }
+        assert_eq!(
+            escaped_names, 2,
+            "two member names are spelled with a unicode escape"
+        );
 
         let root_array = breach(&deep);
         assert!(root_array.members().is_empty());
