@@ -5888,18 +5888,31 @@ pub(crate) mod tests {
     }
 
     /// The breach is classified by the member name unescaped (RFC 7493
-    /// §2.3), as serde reads it.
+    /// §2.3), as serde reads it. The keys are spelled with a JSON unicode
+    /// escape (code points U+0067 and U+0075), which serde reads as
+    /// `genesisDocument` and `updates`, so a classifier comparing the raw key
+    /// bytes would report INVALID_OPTIONS.
     #[test]
     fn sidecar_depth_breach_reads_an_escaped_member_name() {
         let deep = nested_arrays_text(70);
+        let escaped_genesis = format!(r#"{{"\u0067enesisDocument":{deep}}}"#);
+        assert!(
+            escaped_genesis.contains(char::from(92)),
+            "the member name is spelled with an escape"
+        );
         assert_sidecar_depth_refusal(
-            &format!(r#"{{"genesisDocument":{deep}}}"#),
+            &escaped_genesis,
             ErrorCode::InvalidDidDocument,
             SIDECAR_GENESIS_TOO_DEEP,
             "escaped genesisDocument",
         );
+        let escaped_updates = format!(r#"{{"\u0075pdates":[{deep}]}}"#);
+        assert!(
+            escaped_updates.contains(char::from(92)),
+            "the member name is spelled with an escape"
+        );
         assert_sidecar_depth_refusal(
-            &format!(r#"{{"updates":[{deep}]}}"#),
+            &escaped_updates,
             ErrorCode::InvalidDidUpdate,
             SIDECAR_UPDATE_TOO_DEEP,
             "escaped updates",

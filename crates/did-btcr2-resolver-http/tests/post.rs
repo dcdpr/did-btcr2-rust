@@ -1328,7 +1328,9 @@ fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_ur
 /// 500 `INVALID_DID_DOCUMENT`, at every depth, before any request; the DID
 /// need not commit to the document, since the scan runs before the hash
 /// check. Depth 68, two levels below the body, sits at the body's bound: it
-/// passes the scan and is judged by its hash first, as any genesis is.
+/// passes the scan and is judged by its hash first, as any genesis is. A
+/// `genesisDocument` member name spelled with a JSON unicode escape is the
+/// same member (RFC 8259 §7) and is answered alike.
 #[test]
 fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
     for depth in [69, 126, 127, 128, 10_000] {
@@ -1344,6 +1346,22 @@ fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
             INVALID_DID_DOCUMENT,
         );
     }
+
+    let escaped = format!(
+        r#"{{"sidecar":{{"\u0067enesisDocument":{}}}}}"#,
+        deep_document(200)
+    );
+    assert!(
+        escaped.contains(char::from(92)),
+        "the member name is spelled with an escape"
+    );
+    assert_depth_refusal(
+        "escaped genesisDocument",
+        NON_CONFORMANT_GENESIS_DID,
+        &escaped,
+        500,
+        INVALID_DID_DOCUMENT,
+    );
 
     let transport = CountingTransport::default();
     let body = format!(
