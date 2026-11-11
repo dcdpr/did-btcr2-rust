@@ -173,7 +173,8 @@ enum CaptureRunError {
     },
 
     /// An unrecognized argument that is not a flag, or whose flag part is not
-    /// a plain flag name. Not echoed: it may be a URL carrying a credential.
+    /// a plain flag name. Not echoed: it may be a URL carrying a credential,
+    /// or a single-dash token such as `-p<password>`.
     #[error("an unrecognized argument that is not a flag name; it is not echoed")]
     NotAFlag,
 
@@ -185,6 +186,19 @@ enum CaptureRunError {
     /// since it may carry a credential.
     #[error("{flag} takes a UTF-8 value; the value given is not, and it is not echoed")]
     ValueNotUtf8 {
+        /// The flag whose value was refused.
+        flag: String,
+    },
+
+    /// A flag's value starts with `-`. No value of this tool does, so the flag
+    /// was most likely given without its value and the next argument, which
+    /// may be a joined `--flag=<credential>`, stands in its place. It is
+    /// refused unread and never echoed. Path flags refuse such a value too: a
+    /// file whose name starts with `-` is given as `./-name`.
+    #[error(
+        "{flag} takes a value; the argument after it starts with `-`, so it is not taken as one and is not echoed"
+    )]
+    ValueLooksLikeAFlag {
         /// The flag whose value was refused.
         flag: String,
     },
@@ -202,9 +216,10 @@ enum CaptureRunError {
     #[error("--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>")]
     SuiteRootWithoutVector,
 
-    /// A `cas-fetch` value carries a userinfo component or a query string. The
-    /// session report prints the value, so it is refused while parsing; the
-    /// value is not echoed.
+    /// A value the session report prints carries a userinfo component or a
+    /// query string (a `cas-fetch` value, or an endpoint URL of `capture` or
+    /// `mint`). It is refused while parsing, before the report would print it;
+    /// the value is not echoed.
     #[error(
         "{flag} carries {part}: the session report prints the value, so a credential in it would be published"
     )]
@@ -227,9 +242,9 @@ enum CaptureRunError {
         source: did_btcr2_client::GatewayUrlError,
     },
 
-    /// A numeric flag's value is not a whole number. The value is not echoed:
-    /// a flag given without its value takes the next argument as one, which
-    /// may be a joined `--flag=<credential>`.
+    /// A numeric flag's value is not a whole number. The value is not echoed.
+    /// (A flag given without its value, followed by another argument, is
+    /// refused before the number parse as [`CaptureRunError::ValueLooksLikeAFlag`].)
     #[error(
         "{flag} takes a whole number of satoshis; the value given is not one, and it is not echoed"
     )]
@@ -305,6 +320,8 @@ const HELP_TEXT: &str = concat!(
     "Capture chain fixtures for did:btcr2 replay tests, and mint the\n",
     "scenarios those fixtures record.\n\n",
     "Usage:\n  chain-capture [flags] <command> [command args]\n",
+    "\nNo flag takes a value that starts with `-`: give a file\n",
+    "whose name starts with `-` as ./-name.\n",
     "\nFlags:\n",
     "  -h --help     Show this help message.\n",
     "  -V --version  Show the application version.\n",
@@ -317,6 +334,7 @@ const HELP_TEXT: &str = concat!(
     "                                times, so the chain is never implied.\n",
     "    --esplora-url <url>         Esplora base URL (no trailing slash). Required\n",
     "                                for a chain with no public endpoint (regtest).\n",
+    "                                A URL with userinfo or a query is refused.\n",
     "    --vector <id>               Capture one vector (e.g. regtest/k1/qgph7nre)\n",
     "                                instead of every drivable one.\n",
     "    --suite-root <dir>          Read the set named by --vector (required with\n",
@@ -329,9 +347,12 @@ const HELP_TEXT: &str = concat!(
     "                               chain data to capture.\n",
     "    --scenario <name>           REQUIRED. clean | poisoned.\n",
     "    --network <net>             REQUIRED. Same values as capture; no default.\n",
-    "    --esplora-url <url>         Esplora base URL (no trailing slash).\n",
+    "    --esplora-url <url>         Esplora base URL (no trailing slash). A URL\n",
+    "                                with userinfo or a query is refused.\n",
     "    --bitcoind-url <url>        bitcoind JSON-RPC endpoint. Required on a chain\n",
-    "                                the tool must mine on (regtest).\n",
+    "                                the tool must mine on (regtest). A URL with\n",
+    "                                userinfo or a query is refused: the credential\n",
+    "                                goes in --bitcoind-auth-file.\n",
     "    --bitcoind-auth-file <file> File holding `user:password` for that endpoint.\n",
     "                                PREFERRED over --bitcoind-auth.\n",
     "    --bitcoind-auth <user:pass> HTTP basic auth for that endpoint, inline. The\n",
@@ -410,7 +431,11 @@ impl Args {
             match arg.to_str() {
                 Some("--help") | Some("-h") => Self::help(),
                 Some("--version") | Some("-V") => Self::version(),
-                Some("--") => break,
+                // The subcommand and its arguments follow `--`.
+                Some("--") => {
+                    positional_args.extend(args);
+                    break;
+                }
                 Some(s) if !s.starts_with('-') => {
                     positional_args.push(arg);
                     positional_args.extend(args);
@@ -445,10 +470,13 @@ impl Args {
 /// A flag is named by its flag part only, the text before the first `=`, so a
 /// joined `--flag=<value>` never prints the value, which may be a credential
 /// (`--bitcoind-auth=user:password`, `--gateway=https://user:secret@…`). The
-/// flag part is named only when it is a plain flag name (one or two dashes,
-/// then ASCII letters, digits and dashes, starting with a letter or digit);
-/// any other token, a stray URL included, is [`CaptureRunError::NotAFlag`],
-/// and one that is not UTF-8 is [`CaptureRunError::ArgumentNotUtf8`].
+/// flag part is named only when it is a plain flag name ([`is_plain_flag_name`]:
+/// `-x`, or two dashes then ASCII letters, digits and dashes, starting with a
+/// letter or digit); any other token, a stray URL included, is
+/// [`CaptureRunError::NotAFlag`], and one that is not UTF-8 is
+/// [`CaptureRunError::ArgumentNotUtf8`]. A single-dash token longer than `-x`
+/// may be a habitually typed credential such as `-pS3cret`, so it is not named;
+/// this tool's only single-dash flags are `-h` and `-V`.
 fn unknown_argument(arg: OsString) -> CaptureRunError {
     let Some(text) = arg.to_str() else {
         return CaptureRunError::ArgumentNotUtf8;
@@ -466,30 +494,66 @@ fn unknown_argument(arg: OsString) -> CaptureRunError {
     }
 }
 
-/// `-x`, `--name` or `--two-words`: one or two dashes, then an ASCII letter
-/// or digit, then ASCII letters, digits and dashes.
+/// `-x`, `--name` or `--two-words`: one dash and exactly one ASCII letter or
+/// digit, or two dashes, then an ASCII letter or digit, then ASCII letters,
+/// digits and dashes. A single-dash token longer than that (`-pS3cret`) is not
+/// a plain flag name.
 fn is_plain_flag_name(flag: &str) -> bool {
-    let name = flag
-        .strip_prefix("--")
-        .or_else(|| flag.strip_prefix('-'))
-        .unwrap_or(flag);
-    let mut chars = name.chars();
-    name.len() < flag.len()
-        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
+    if let Some(name) = flag.strip_prefix("--") {
+        let mut chars = name.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
+    } else if let Some(name) = flag.strip_prefix('-') {
+        let mut chars = name.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) && chars.next().is_none()
+    } else {
+        false
+    }
 }
 
-/// The value after `flag`, as UTF-8 text. A missing value is
-/// `CliError::MissingValue`; a value that is not UTF-8 is
-/// [`CaptureRunError::ValueNotUtf8`], refused unread and never echoed, since
-/// it may carry a credential (onlyargs' own string parser would quote it).
+/// The value after `flag`, as UTF-8 text, checked in this order:
+///
+/// - a missing value is `CliError::MissingValue`;
+/// - a value that is not UTF-8 is [`CaptureRunError::ValueNotUtf8`], refused
+///   unread and never echoed, since it may carry a credential (onlyargs' own
+///   string parser would quote it);
+/// - a value that starts with `-` is [`CaptureRunError::ValueLooksLikeAFlag`]
+///   ([`refuse_dash_led`]): the flag was most likely given without its value,
+///   and the next argument, which may be a joined `--flag=<credential>`, would
+///   otherwise be taken as the value and printed by [`describe`], which names
+///   most values.
 fn screened_value(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
-    value
+    let text = value
         .ok_or_else(|| CliError::MissingValue(flag.to_string()))?
         .into_string()
         .map_err(|_| CaptureRunError::ValueNotUtf8 {
             flag: flag.to_string(),
-        })
+        })?;
+    refuse_dash_led(flag, text.as_ref())?;
+    Ok(text)
+}
+
+/// Refuse a flag's value that starts with `-`, as
+/// [`CaptureRunError::ValueLooksLikeAFlag`], naming only the flag. Read on the
+/// raw bytes, so a value that is not UTF-8 is covered too.
+fn refuse_dash_led(flag: &str, value: &std::ffi::OsStr) -> Result<(), CaptureRunError> {
+    if value.as_encoded_bytes().first() == Some(&b'-') {
+        return Err(CaptureRunError::ValueLooksLikeAFlag {
+            flag: flag.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// A path flag's value. A missing value is `CliError::MissingValue`; a value
+/// that starts with `-` is refused by [`refuse_dash_led`], since the flag was
+/// most likely given without its value and [`describe`] prints every path. A
+/// file whose name starts with `-` is given as `./-name`.
+fn screened_path(flag: &str, value: Option<OsString>) -> Result<PathBuf, CaptureRunError> {
+    if let Some(text) = &value {
+        refuse_dash_led(flag, text)?;
+    }
+    Ok(value.parse_path(flag)?)
 }
 
 /// The `--network` value is required on every subcommand, with no default.
@@ -507,6 +571,11 @@ fn require_network(network: Option<String>) -> Result<String, CliError> {
 }
 
 /// Parse the `capture` subcommand.
+///
+/// `run` prints [`describe`] right after parsing, and that line names the
+/// Esplora endpoint, so an `--esplora-url` carrying a userinfo component or a
+/// query string is refused while parsing ([`screened_text`]), naming the flag
+/// and the part, never the value.
 fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
@@ -516,7 +585,7 @@ fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--esplora-url") => esplora_url = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => esplora_url = Some(screened_text(p, sub_args.next())?),
             Some(p @ "--vector") => vector = Some(screened_value(p, sub_args.next())?),
             Some(p @ "--suite-root") => set_once(&mut suite_root, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
@@ -540,7 +609,8 @@ fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     })
 }
 
-/// Set a path flag that may be given only once.
+/// Set a path flag that may be given only once, its value read through
+/// [`screened_path`].
 ///
 /// A second `--suite-root` or `--out` is refused rather than letting the last
 /// one win: the two name where a capture reads and writes, and an operator who
@@ -550,7 +620,7 @@ fn set_once(
     flag: &str,
     value: Option<OsString>,
 ) -> Result<(), CaptureRunError> {
-    let path = value.parse_path(flag)?;
+    let path = screened_path(flag, value)?;
     store_once(slot, flag, path)
 }
 
@@ -596,8 +666,9 @@ fn parse_cas_import(
     })
 }
 
-/// Refuse a `cas-fetch` value that carries a credential, naming the flag and
-/// the part, never the value.
+/// Refuse a value the session report prints that carries a credential (a
+/// userinfo component or a query string), naming the flag and the part, never
+/// the value.
 fn refuse_credential(flag: &str, value: &str) -> Result<(), CaptureRunError> {
     if let Err(TargetError::CredentialInEndpoint { part }) =
         targets::reject_credential_in_endpoint(value)
@@ -610,8 +681,8 @@ fn refuse_credential(flag: &str, value: &str) -> Result<(), CaptureRunError> {
     Ok(())
 }
 
-/// A `cas-fetch` text value: a [`screened_value`] that is also free of a
-/// credential, since only text can be screened for one.
+/// A text value the session report prints: a [`screened_value`] that is also
+/// free of a credential, since only text can be screened for one.
 fn screened_text(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
     let text = screened_value(flag, value)?;
     refuse_credential(flag, &text)?;
@@ -667,6 +738,7 @@ fn parse_cas_fetch(
             Some(p @ "--out") => {
                 let value = sub_args.next();
                 if let Some(path) = &value {
+                    refuse_dash_led(p, path)?;
                     refuse_credential(p, &path.to_string_lossy())?;
                 }
                 set_once(&mut out, p, value)?;
@@ -692,9 +764,10 @@ const DEFAULT_FEE_SATS: u64 = 1_000;
 /// The `--fee` value: a whole number of satoshis.
 ///
 /// Read through [`screened_value`] and the standard library's integer parser,
-/// not onlyargs' integer parser, whose refusal quotes the value: `--fee` given
-/// without its value takes the next argument as one, which may be a joined
-/// `--bitcoind-auth=user:password`.
+/// not onlyargs' integer parser, whose refusal quotes the value. `--fee` given
+/// without its value, followed by another argument such as a joined
+/// `--bitcoind-auth=user:password`, is refused by [`screened_value`] before
+/// the number parse; a value that is not a number is not echoed either.
 fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError> {
     screened_value(flag, value)?
         .parse::<u64>()
@@ -705,6 +778,13 @@ fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError
 }
 
 /// Parse the `mint` subcommand.
+///
+/// `run` prints [`describe`] right after parsing, and that line names both
+/// endpoints, so an `--esplora-url` or `--bitcoind-url` carrying a userinfo
+/// component or a query string is refused while parsing ([`screened_text`]),
+/// naming the flag and the part, never the value. `--bitcoind-url` needs no
+/// userinfo: the node credential comes from `--bitcoind-auth-file` or
+/// `--bitcoind-auth`.
 fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut scenario: Option<String> = None;
     let mut network: Option<String> = None;
@@ -720,16 +800,16 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
         match arg.to_str() {
             Some(p @ "--scenario") => scenario = Some(screened_value(p, sub_args.next())?),
             Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--esplora-url") => esplora_url = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--bitcoind-url") => bitcoind_url = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => esplora_url = Some(screened_text(p, sub_args.next())?),
+            Some(p @ "--bitcoind-url") => bitcoind_url = Some(screened_text(p, sub_args.next())?),
             Some(p @ "--bitcoind-auth") => {
                 bitcoind_auth = Some(screened_value(p, sub_args.next())?);
             }
             Some(p @ "--bitcoind-auth-file") => {
-                bitcoind_auth_file = Some(sub_args.next().parse_path(p)?);
+                bitcoind_auth_file = Some(screened_path(p, sub_args.next())?);
             }
-            Some(p @ "--key-file") => key_file = Some(sub_args.next().parse_path(p)?),
-            Some(p @ "--state-file") => state_file = Some(sub_args.next().parse_path(p)?),
+            Some(p @ "--key-file") => key_file = Some(screened_path(p, sub_args.next())?),
+            Some(p @ "--state-file") => state_file = Some(screened_path(p, sub_args.next())?),
             Some(p @ "--fee") => fee = fee_value(p, sub_args.next())?,
             Some("--yes") => yes = true,
             Some("--help") | Some("-h") => Args::help(),
@@ -1048,7 +1128,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CaptureRunError", 20),
+            (include_str!("main.rs"), "CaptureRunError", 21),
             (include_str!("capture.rs"), "CaptureError", 14),
             (include_str!("cas.rs"), "CasError", 20),
             (include_str!("chain.rs"), "ChainError", 10),
@@ -1087,6 +1167,7 @@ mod tests {
                 CaptureRunError::NotAFlag => "NotAFlag",
                 CaptureRunError::ArgumentNotUtf8 => "ArgumentNotUtf8",
                 CaptureRunError::ValueNotUtf8 { .. } => "ValueNotUtf8",
+                CaptureRunError::ValueLooksLikeAFlag { .. } => "ValueLooksLikeAFlag",
                 CaptureRunError::GivenTwice { .. } => "GivenTwice",
                 CaptureRunError::SuiteRootWithoutVector => "SuiteRootWithoutVector",
                 CaptureRunError::CredentialInValue { .. } => "CredentialInValue",
@@ -1132,6 +1213,13 @@ mod tests {
                     flag: "--network".to_string(),
                 },
                 "--network takes a UTF-8 value; the value given is not, and it is not echoed",
+            ),
+            (
+                CaptureRunError::ValueLooksLikeAFlag {
+                    flag: "--network".to_string(),
+                },
+                "--network takes a value; the argument after it starts with `-`, so it is not \
+                 taken as one and is not echoed",
             ),
             (
                 CaptureRunError::GivenTwice {
@@ -1224,7 +1312,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 20, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 21, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             assert_plain_line(&error.to_string(), expected);
         }
@@ -1258,13 +1346,14 @@ mod tests {
     }
 
     /// The values a joined or stray argument carries in these tests.
-    const ECHOES: [&str; 6] = [
+    const ECHOES: [&str; 7] = [
         "u:p",
         "user",
         "secret",
         "host.example",
         "gw.example",
         "bitcoind-auth=u",
+        "S3cret",
     ];
 
     /// A flag joined to its value with `=` is not a flag any parser knows,
@@ -1317,8 +1406,9 @@ mod tests {
     }
 
     /// A stray token that is not a flag, a token whose flag part is not a
-    /// plain flag name, and a token that is not UTF-8 are refused with a fixed
-    /// message, before the subcommand or after it.
+    /// plain flag name (a single-dash token longer than `-x` included, which
+    /// may be a habitually typed `-p<password>`), and a token that is not UTF-8
+    /// are refused with a fixed message, before the subcommand or after it.
     #[cfg(unix)]
     #[test]
     fn a_stray_token_is_refused_without_echo() {
@@ -1336,6 +1426,9 @@ mod tests {
             &["--https://u:p@host.example", "capture"][..],
             &["mint", "---secret"][..],
             &["capture", "-"][..],
+            &["capture", "--network", "regtest", "-pS3cret"][..],
+            &["-pS3cret", "capture"][..],
+            &["mint", "-pS3cret=x"][..],
         ] {
             let (error, printed) = refusal(args, &ECHOES);
             assert!(
@@ -1431,19 +1524,19 @@ mod tests {
         }
     }
 
-    /// `--fee` given without its value takes the next argument as one. A value
-    /// that is not a whole number is refused naming the flag only, so a
-    /// swallowed `--bitcoind-auth=u:p` is not echoed; the cause is the standard
-    /// library's reason, which quotes nothing.
+    /// A `--fee` value that is not a whole number of satoshis, or one too
+    /// large for one, is refused naming the flag only; the cause is the
+    /// standard library's reason, which quotes nothing. (A value that starts
+    /// with `-` is refused before the number parse:
+    /// [`a_value_that_starts_with_a_dash_is_refused_naming_only_the_flag`].)
     #[test]
     fn a_fee_that_is_not_a_number_is_refused_without_echo() {
         for (args, absent) in [
-            (
-                &["mint", "--fee", "--bitcoind-auth=u:p"][..],
-                &["u:p", "bitcoind-auth=u"][..],
-            ),
             (&["mint", "--fee", "12x"][..], &["12x"][..]),
-            (&["mint", "--fee", "-5"][..], &["-5"][..]),
+            (
+                &["mint", "--fee", "18446744073709551616"][..],
+                &["18446744073709551616"][..],
+            ),
         ] {
             let (error, printed) = refusal(args, absent);
             assert!(
@@ -1499,6 +1592,310 @@ mod tests {
                 "{printed}"
             );
         }
+    }
+
+    /// The printed refusal of a flag whose value starts with `-`.
+    fn dash_led_refusal(flag: &str) -> String {
+        format!(
+            "Error: {flag} takes a value; the argument after it starts with `-`, so it is not \
+             taken as one and is not echoed\n"
+        )
+    }
+
+    /// A value flag given without its value would take the next argument as
+    /// one, and the session line prints most values. A value that starts with
+    /// `-` is refused naming only the flag, so a joined `--bitcoind-auth=u:p`
+    /// after it is neither stored nor printed.
+    #[test]
+    fn a_value_that_starts_with_a_dash_is_refused_naming_only_the_flag() {
+        for (command, flag) in [
+            ("capture", "--network"),
+            ("capture", "--esplora-url"),
+            ("capture", "--vector"),
+            ("cas-import", "--network"),
+            ("cas-fetch", "--network"),
+            ("cas-fetch", "--gateway"),
+            ("mint", "--scenario"),
+            ("mint", "--network"),
+            ("mint", "--esplora-url"),
+            ("mint", "--bitcoind-url"),
+            ("mint", "--bitcoind-auth"),
+            ("mint", "--fee"),
+        ] {
+            let args = [command, flag, "--bitcoind-auth=u:p"];
+            let (error, printed) = refusal(&args, &ECHOES);
+            assert!(
+                matches!(error, CaptureRunError::ValueLooksLikeAFlag { flag: ref f } if f == flag),
+                "{args:?}: {error:?}"
+            );
+            assert_eq!(printed, dash_led_refusal(flag));
+        }
+
+        let (error, printed) = refusal(&["mint", "--fee", "-5"], &["-5"]);
+        assert!(
+            matches!(error, CaptureRunError::ValueLooksLikeAFlag { ref flag } if flag == "--fee"),
+            "{error:?}"
+        );
+        assert_eq!(printed, dash_led_refusal("--fee"));
+    }
+
+    /// A path flag given without its value would take the next argument as
+    /// its path, and the session line prints every path. A value that starts
+    /// with `-` is refused naming only the flag, read on the raw bytes, so a
+    /// value that is not UTF-8 is refused the same way.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_flag_value_that_starts_with_a_dash_is_refused_naming_only_the_flag() {
+        use std::os::unix::ffi::OsStringExt as _;
+        for (args, flag) in [
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--suite-root",
+                    "--vector=x",
+                ][..],
+                "--suite-root",
+            ),
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--out",
+                    "--esplora-url=https://u:p@host.example",
+                ][..],
+                "--out",
+            ),
+            (
+                &[
+                    "cas-import",
+                    "--network",
+                    "regtest",
+                    "--blocks",
+                    "--bitcoind-auth=u:p",
+                ][..],
+                "--blocks",
+            ),
+            (
+                &[
+                    "cas-import",
+                    "--network",
+                    "regtest",
+                    "--out",
+                    "--bitcoind-auth=u:p",
+                ][..],
+                "--out",
+            ),
+            (
+                &[
+                    "cas-fetch",
+                    "--network",
+                    "signet",
+                    "--out",
+                    "--gateway=https://user:secret@gw.example",
+                ][..],
+                "--out",
+            ),
+            (
+                &["mint", "--key-file", "--bitcoind-auth=u:p"][..],
+                "--key-file",
+            ),
+            (
+                &["mint", "--state-file", "--bitcoind-auth=u:p"][..],
+                "--state-file",
+            ),
+            (
+                &["mint", "--bitcoind-auth-file", "--bitcoind-auth=u:p"][..],
+                "--bitcoind-auth-file",
+            ),
+        ] {
+            let (error, printed) = refusal(args, &ECHOES);
+            assert!(
+                matches!(error, CaptureRunError::ValueLooksLikeAFlag { flag: ref f } if f == flag),
+                "{args:?}: {error:?}"
+            );
+            assert_eq!(printed, dash_led_refusal(flag));
+        }
+
+        let args = vec![
+            OsString::from("mint"),
+            OsString::from("--key-file"),
+            OsString::from_vec(vec![b'-', 0xff]),
+        ];
+        let (error, printed) = refusal_os(args, &[]);
+        assert!(
+            matches!(error, CaptureRunError::ValueLooksLikeAFlag { ref flag } if flag == "--key-file"),
+            "{error:?}"
+        );
+        assert_eq!(printed, dash_led_refusal("--key-file"));
+    }
+
+    /// A file whose name starts with `-` is given as `./-name`, which is
+    /// taken as the path.
+    #[test]
+    fn a_path_that_starts_with_dot_slash_dash_is_accepted() {
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "./-k.hex",
+            "--state-file",
+            "./-s.json",
+            "--bitcoind-auth-file",
+            "./-auth",
+        ]))
+        .expect("a ./-name path parses");
+        let Command::Mint {
+            key_file,
+            state_file,
+            bitcoind_auth_file,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected Mint");
+        };
+        assert_eq!(key_file, PathBuf::from("./-k.hex"));
+        assert_eq!(state_file, PathBuf::from("./-s.json"));
+        assert_eq!(bitcoind_auth_file, Some(PathBuf::from("./-auth")));
+
+        let parsed = Args::parse(args_from_strings(&[
+            "capture",
+            "--network",
+            "regtest",
+            "--out",
+            "./-out",
+        ]))
+        .expect("a ./-name output root parses");
+        let Command::Capture { out, .. } = parsed.command else {
+            panic!("expected Capture");
+        };
+        assert_eq!(out, Some(PathBuf::from("./-out")));
+    }
+
+    /// `run` prints the session line right after parsing, and it names the
+    /// endpoints. `capture` and `mint` refuse an endpoint URL with a userinfo
+    /// component or a query string while parsing, naming the flag and the
+    /// part, never the value.
+    #[test]
+    fn capture_and_mint_refuse_a_credential_in_an_endpoint_url() {
+        const USERINFO: &str = "a userinfo component";
+        const QUERY: &str = "a query string";
+        for (args, flag, part) in [
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url",
+                    "https://u:p@host.example/api",
+                ][..],
+                "--esplora-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url",
+                    "https://host.example/api?key=secret",
+                ][..],
+                "--esplora-url",
+                QUERY,
+            ),
+            (
+                &["mint", "--esplora-url", "https://u:p@host.example/api"][..],
+                "--esplora-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "mint",
+                    "--esplora-url",
+                    "https://host.example/api?key=secret",
+                ][..],
+                "--esplora-url",
+                QUERY,
+            ),
+            (
+                &["mint", "--bitcoind-url", "http://u:p@host.example:18443"][..],
+                "--bitcoind-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "mint",
+                    "--bitcoind-url",
+                    "http://host.example:18443/?auth=secret",
+                ][..],
+                "--bitcoind-url",
+                QUERY,
+            ),
+        ] {
+            let (error, printed) = refusal(args, &["u:p", "secret", "host.example"]);
+            assert!(
+                matches!(
+                    error,
+                    CaptureRunError::CredentialInValue { flag: ref f, part: p }
+                        if f == flag && p == part
+                ),
+                "{args:?}: {error:?}"
+            );
+            assert_eq!(
+                printed,
+                format!(
+                    "Error: {flag} carries {part}: the session report prints the value, so a \
+                     credential in it would be published\n"
+                )
+            );
+        }
+    }
+
+    /// The subcommand and its arguments may follow a leading `--`; a `--`
+    /// with nothing after it still reads as a missing command.
+    #[test]
+    fn a_leading_double_dash_keeps_the_arguments_after_it() {
+        let parsed = Args::parse(args_from_strings(&[
+            "--",
+            "capture",
+            "--network",
+            "regtest",
+        ]))
+        .expect("the command after `--` parses");
+        assert!(
+            matches!(parsed.command, Command::Capture { ref network, .. } if network == "regtest"),
+            "{parsed:?}"
+        );
+
+        let error = Args::parse(args_from_strings(&["--"])).expect_err("no command is given");
+        assert!(
+            matches!(error, CaptureRunError::Cli(CliError::MissingRequired(ref m)) if m.contains("A command is required")),
+            "{error:?}"
+        );
+    }
+
+    /// The help states which endpoint URLs are refused, where the node
+    /// credential goes instead, and how to name a file that starts with `-`.
+    #[test]
+    fn the_help_text_states_which_endpoint_urls_are_refused() {
+        let joined = HELP_TEXT.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            joined
+                .matches("with userinfo or a query is refused")
+                .count(),
+            3,
+            "{HELP_TEXT}"
+        );
+        assert!(
+            joined.contains("the credential goes in --bitcoind-auth-file"),
+            "{HELP_TEXT}"
+        );
+        assert!(joined.contains("as ./-name"), "{HELP_TEXT}");
     }
 
     /// `--version` prints the package name and version; the literal name keeps the
