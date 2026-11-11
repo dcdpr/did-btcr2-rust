@@ -18,6 +18,18 @@
 //! [`text_depth_breach`], before serde_json reads it: serde_json refuses
 //! nesting past its own limit while parsing, so without the scan the error a
 //! deep text gets would depend on how deep it is.
+//!
+//! The scan bounds a text as a whole, not only the document it carries:
+//! whatever member holds the nesting, an update's text may nest at most
+//! [`MAX_DOCUMENT_DEPTH`] + [`UPDATE_TEXT_EXTRA_DEPTH`] (67) levels and
+//! sidecar text [`MAX_DOCUMENT_DEPTH`] + [`SIDECAR_TEXT_EXTRA_DEPTH`] (69),
+//! and a caller that wraps sidecar text in one more object (the HTTP
+//! binding's `POST` body) scans at one level more. So a signed update whose
+//! proof, or a member this crate does not read, nests past 67 levels is
+//! invalid (`INVALID_DID_UPDATE`) even when the document its patch builds is
+//! within the bound. The did:btcr2 specification sets no depth limit on
+//! documents or updates; this bound is the crate's, and an implementation
+//! that bounds only the patched document would accept such an update.
 #![warn(clippy::unwrap_used)]
 
 use serde_json::{Number, Value};
@@ -28,6 +40,11 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
 
 /// Deepest container nesting of a DID document. The root object or array is
 /// depth 1, each nested object or array adds one, scalars add nothing.
+///
+/// The same bound, plus a fixed allowance per kind of text, limits the text
+/// the crate parses around a document ([`text_depth_breach`]): an update's
+/// text as a whole may nest at most `MAX_DOCUMENT_DEPTH +
+/// UPDATE_TEXT_EXTRA_DEPTH` levels, whatever member holds the nesting.
 pub const MAX_DOCUMENT_DEPTH: usize = 64;
 
 /// Most JSON Patch operations one update may carry.
@@ -136,10 +153,21 @@ pub const PATCH_TEXT_EXTRA_DEPTH: usize = 2;
 
 /// Extra container nesting an update's text may carry around the document its
 /// patch builds: the update object around its `patch`.
+///
+/// The allowance bounds the update's text as a whole, whatever member holds
+/// the nesting: an update nested past [`MAX_DOCUMENT_DEPTH`] +
+/// `UPDATE_TEXT_EXTRA_DEPTH` (67) levels anywhere, its proof or a member the
+/// crate does not read included, is refused as `INVALID_DID_UPDATE`, though
+/// the document its patch builds may be within the bound.
 pub const UPDATE_TEXT_EXTRA_DEPTH: usize = PATCH_TEXT_EXTRA_DEPTH + 1;
 
 /// Extra container nesting sidecar text may carry: the sidecar object and its
 /// `updates` array around an update's text.
+///
+/// Likewise the allowance bounds sidecar text as a whole (69 levels,
+/// whatever member holds the nesting); a breach is reported with the code of
+/// the member it sits under
+/// ([`SidecarData::from_json_str`](crate::document::SidecarData::from_json_str)).
 pub const SIDECAR_TEXT_EXTRA_DEPTH: usize = UPDATE_TEXT_EXTRA_DEPTH + 2;
 
 /// Where JSON text first nests past a depth bound, found by
