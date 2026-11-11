@@ -1274,7 +1274,8 @@ impl SidecarData {
     ///
     /// `value` is already parsed, so a member name its text repeated has been
     /// reduced to its last occurrence and cannot be refused here. Read sidecar
-    /// text with [`SidecarData::from_json_str`].
+    /// text with [`SidecarData::from_json_str`], or its bytes with
+    /// [`SidecarData::from_json_slice`].
     pub fn from_json_value(value: Value) -> Result<Self, Btcr2Error> {
         serde_json::from_value(value).map_err(|e| {
             Btcr2Error::invalid_options("the sidecar does not parse as sidecar data").with_source(e)
@@ -1321,10 +1322,25 @@ impl SidecarData {
     /// The detail can quote serde_json's message about the text. A server that
     /// must not echo client text in an error should classify the text itself,
     /// as `did-btcr2-resolver-http` does for a POST body.
+    ///
+    /// Bytes not yet checked as UTF-8, such as a file's contents, are read
+    /// with [`SidecarData::from_json_slice`], which runs the same steps.
     pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
-        if let Some(breach) =
-            limits::text_depth_breach(text.as_bytes(), limits::SIDECAR_TEXT_EXTRA_DEPTH)
-        {
+        Self::from_json_slice(text.as_bytes())
+    }
+
+    /// Read sidecar data from JSON text given as bytes, such as a file's
+    /// contents.
+    ///
+    /// The steps of [`SidecarData::from_json_str`], with the nesting scan run
+    /// on the bytes before they are checked as UTF-8: text nested past the
+    /// document bound gets the depth refusal, with the code of the member it
+    /// sits under, whether or not it is UTF-8. Bytes that are not UTF-8 and
+    /// not nested past the bound are not JSON text (RFC 8259 §8.1):
+    /// [`ErrorCode::InvalidOptions`], with the UTF-8 decoder's error as the
+    /// source.
+    pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Btcr2Error> {
+        if let Some(breach) = limits::text_depth_breach(bytes, limits::SIDECAR_TEXT_EXTRA_DEPTH) {
             let error = if breach.is_under(&["genesisDocument"]) {
                 Btcr2Error::invalid_did_document(
                     "the sidecar genesis document nests past the document depth bound",
@@ -1340,6 +1356,10 @@ impl SidecarData {
                 limit: limits::MAX_DOCUMENT_DEPTH,
             }));
         }
+        let text = std::str::from_utf8(bytes).map_err(|e| {
+            Btcr2Error::invalid_options("the sidecar is not JSON: it is not UTF-8 text")
+                .with_source(e)
+        })?;
         let repeats = crate::json::first_repeats(text.as_bytes(), &["genesisDocument"])
             .map_err(|e| Btcr2Error::invalid_options("the sidecar is not JSON").with_source(e))?;
         if let Some(pointer) = repeats.outside {
@@ -5884,6 +5904,111 @@ pub(crate) mod tests {
             deep.clone(),
         ] {
             assert_sidecar_depth_refusal(&text, ErrorCode::InvalidOptions, SIDECAR_TOO_DEEP, &text);
+        }
+    }
+
+    /// `prefix`, `levels` opening brackets, `middle`, `levels` closing
+    /// brackets and `suffix`, as bytes, so `middle` can hold a byte that is
+    /// not UTF-8.
+    fn nested_bytes(prefix: &[u8], levels: usize, middle: &[u8], suffix: &[u8]) -> Vec<u8> {
+        let mut bytes = prefix.to_vec();
+        bytes.extend(std::iter::repeat_n(b'[', levels));
+        bytes.extend_from_slice(middle);
+        bytes.extend(std::iter::repeat_n(b']', levels));
+        bytes.extend_from_slice(suffix);
+        bytes
+    }
+
+    /// The depth refusal of `from_json_slice` for `bytes`: its code, its
+    /// detail and `LimitBreach::Depth { limit: 64 }` as its cause.
+    fn assert_slice_depth_refusal(bytes: &[u8], code: ErrorCode, detail: &str, label: &str) {
+        let err = SidecarData::from_json_slice(bytes).expect_err(label);
+        assert_eq!(err.code(), code, "{label}: {err:?}");
+        assert_eq!(err.detail(), detail, "{label}");
+        let breach = crate::error::assert_keeps_cause::<limits::LimitBreach>(&err);
+        assert_eq!(
+            *breach,
+            limits::LimitBreach::Depth {
+                limit: limits::MAX_DOCUMENT_DEPTH
+            },
+            "{label}"
+        );
+    }
+
+    /// Sidecar bytes are scanned for nesting before they are checked as
+    /// UTF-8: text nested past the bound that is also not UTF-8 gets the depth
+    /// refusal with the code of the member it sits under, wherever the
+    /// invalid byte sits, and text at the bound reads the same through bytes
+    /// as through `&str`.
+    #[test]
+    fn sidecar_bytes_are_scanned_for_depth_before_utf8() {
+        let invalid = [0xff_u8];
+        let deep_genesis = nested_bytes(br#"{"genesisDocument":"#, 200, &invalid, b"}");
+        assert!(std::str::from_utf8(&deep_genesis).is_err());
+        assert_slice_depth_refusal(
+            &deep_genesis,
+            ErrorCode::InvalidDidDocument,
+            SIDECAR_GENESIS_TOO_DEEP,
+            "deep genesis with an invalid byte inside",
+        );
+        let mut led_by_invalid = invalid.to_vec();
+        led_by_invalid.extend_from_slice(&deep_genesis);
+        assert_slice_depth_refusal(
+            &led_by_invalid,
+            ErrorCode::InvalidDidDocument,
+            SIDECAR_GENESIS_TOO_DEEP,
+            "deep genesis led by an invalid byte",
+        );
+        let deep_update = nested_bytes(br#"{"updates":["#, 200, &invalid, b"]}");
+        assert_slice_depth_refusal(
+            &deep_update,
+            ErrorCode::InvalidDidUpdate,
+            SIDECAR_UPDATE_TOO_DEEP,
+            "deep update with an invalid byte inside",
+        );
+        let deep_elsewhere = nested_bytes(br#"{"other":"#, 200, &invalid, b"}");
+        assert_slice_depth_refusal(
+            &deep_elsewhere,
+            ErrorCode::InvalidOptions,
+            SIDECAR_TOO_DEEP,
+            "deep elsewhere with an invalid byte inside",
+        );
+
+        let at_the_bound = sidecar_with_update_at_depth(64);
+        let from_bytes = SidecarData::from_json_slice(at_the_bound.as_bytes())
+            .expect("an update at the depth bound parses from bytes");
+        let from_text = SidecarData::from_json_str(&at_the_bound)
+            .expect("an update at the depth bound parses from text");
+        assert_eq!(from_bytes.updates.len(), 1);
+        assert_eq!(from_text.updates.len(), 1);
+        assert_eq!(
+            from_bytes.updates[0].json_document_hash(),
+            from_text.updates[0].json_document_hash()
+        );
+    }
+
+    /// Sidecar bytes that are not UTF-8 and not nested past the bound are not
+    /// JSON text: INVALID_OPTIONS with the UTF-8 decoder's error as the cause,
+    /// before any other check of the text.
+    #[test]
+    fn sidecar_bytes_that_are_not_utf8_are_invalid_options() {
+        let shallow = [b'{', 0xff_u8, b'}'];
+        let deep_but_within = nested_bytes(br#"{"genesisDocument":"#, 60, &[0xff_u8], b"}");
+        let mut repeated_and_invalid = br#"{"updates":[],"updates":[],"x":""#.to_vec();
+        repeated_and_invalid.extend_from_slice(&[0xff_u8, b'"', b'}']);
+        for (label, bytes) in [
+            ("shallow", shallow.to_vec()),
+            ("genesis within the bound", deep_but_within),
+            ("a repeated member", repeated_and_invalid),
+        ] {
+            let err = SidecarData::from_json_slice(&bytes).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                "the sidecar is not JSON: it is not UTF-8 text",
+                "{label}"
+            );
+            crate::error::assert_keeps_cause::<std::str::Utf8Error>(&err);
         }
     }
 

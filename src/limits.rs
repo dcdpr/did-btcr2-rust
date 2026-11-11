@@ -233,11 +233,15 @@ struct ScannedObject {
 /// and the code a deep text gets would change with its depth. The crate runs
 /// the scan on a genesis document, an update or a CAS Announcement answered in
 /// a content round, and on sidecar text
-/// ([`SidecarData::from_json_str`](crate::document::SidecarData::from_json_str)),
-/// before their parse. In this workspace the HTTP binding also runs it on a
-/// `POST` body (envelope [`SIDECAR_TEXT_EXTRA_DEPTH`]` + 1`, the body object
-/// around a sidecar), and the CLI on an `--intermediate-document` file
-/// (envelope `0`) and a `--patch` file ([`PATCH_TEXT_EXTRA_DEPTH`]). Callers
+/// ([`SidecarData::from_json_str`](crate::document::SidecarData::from_json_str),
+/// and [`SidecarData::from_json_slice`](crate::document::SidecarData::from_json_slice),
+/// which scans the bytes before checking them as UTF-8), before their parse.
+/// In this workspace the HTTP binding also runs it on a `POST` body (envelope
+/// [`SIDECAR_TEXT_EXTRA_DEPTH`]` + 1`, the body object around a sidecar), and
+/// the CLI on an `--intermediate-document` file (envelope `0`) and a
+/// `--patch` file ([`PATCH_TEXT_EXTRA_DEPTH`]), whose bytes it scans before
+/// its UTF-8 check; it reads a `--sidecar` file through
+/// `SidecarData::from_json_slice`. Callers
 /// report a breach as [`LimitBreach::Depth`]` { limit: MAX_DOCUMENT_DEPTH }`,
 /// whatever `extra`.
 ///
