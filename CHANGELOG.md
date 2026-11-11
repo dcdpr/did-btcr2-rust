@@ -331,6 +331,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `limits::text_depth_breach`, `TextDepthBreach`, `PATCH_TEXT_EXTRA_DEPTH`,
   `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
   nesting scan run before parsing caller text.
+- `SidecarData::from_json_slice`: read sidecar data from bytes; the nesting
+  scan runs before the UTF-8 check, so text nested past the document bound
+  gets the depth code even when it is not UTF-8.
 - `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`.
 - Documentation of the trust the resolver places in its Esplora and CAS
   endpoints: what an endpoint can do to a resolution (omit signals, skew
@@ -1077,6 +1080,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   that deep and otherwise malformed (a repeated member name, an operation
   written as an array) prints `INVALID_DID_UPDATE`, not that fault's
   codeless refusal.
+- `did-btcr2-cli`: a `--sidecar` or `--patch` file nested past the document
+  depth bound prints its depth code (`INVALID_DID_DOCUMENT` under
+  `genesisDocument`, `INVALID_DID_UPDATE` under `updates` or in a patch) even
+  when it is not UTF-8; the UTF-8 check came first and printed
+  `INVALID_OPTIONS` for a sidecar and an I/O error with no code for a patch.
+  A `--patch` file that is not UTF-8 is now refused as not JSON
+  (`--patch is not JSON: it is not UTF-8 text`), no longer as an I/O error.
 - `chain-capture`: the arguments after a leading `--` are kept;
   `chain-capture -- capture …` failed as if no command were given.
 
