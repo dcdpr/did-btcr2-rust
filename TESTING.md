@@ -62,10 +62,10 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 901 lib + 35 conformance + 36 doctests |
+| `did-btcr2` | 903 lib + 35 conformance + 36 doctests |
 | `did-btcr2-client` | 187 + 2 cas-resolve + 1 e2e + 7 esplora-http + 10 gateway-http |
-| `did-btcr2-cli` | 119 + 2 broken-pipe + 4 cas-resolve + 2 version-and-help |
-| `chain-capture` | 372 + 7 gateway-credentials |
+| `did-btcr2-cli` | 122 + 2 broken-pipe + 4 cas-resolve + 2 version-and-help |
+| `chain-capture` | 378 + 13 gateway-credentials |
 | `did-btcr2-resolver-http` | 88 lib + 19 bin + 9 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
