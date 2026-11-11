@@ -1077,6 +1077,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   that deep and otherwise malformed (a repeated member name, an operation
   written as an array) prints `INVALID_DID_UPDATE`, not that fault's
   codeless refusal.
+- `chain-capture`: the arguments after a leading `--` are kept;
+  `chain-capture -- capture …` failed as if no command were given.
 
 ### Security
 
@@ -1120,3 +1122,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `--bitcoind-auth=u:p`) or a stray URL is never echoed to stderr; a `--fee`
   value that is not a number (`mint --fee --bitcoind-auth=u:p`) is refused
   naming only the flag; a non-UTF-8 value of any flag is refused without echo.
+- `chain-capture`: `capture` and `mint` refuse an `--esplora-url` or
+  `--bitcoind-url` that carries a userinfo component or a query string while
+  parsing, before the session line would print it (the node credential goes in
+  `--bitcoind-auth-file`); a value that starts with `-` is refused naming only
+  its flag, so a flag given without its value no longer takes the next argument
+  (`--network --bitcoind-auth=u:p`, `--key-file --bitcoind-auth=u:p`) and
+  prints it, for value and path flags alike (a file whose name starts with `-`
+  is given as `./-name`); an unknown single-dash argument longer than `-x`
+  (`-pS3cret`) is refused without being named.
