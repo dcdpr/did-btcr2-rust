@@ -8,8 +8,14 @@
 //!
 //! An argument the binary does not recognize is named by its flag part only, so
 //! a flag joined to its value with `=` (`--gateway=https://user:secret@…`,
-//! `--bitcoind-auth=user:password`) never reaches stderr, and neither does a
-//! value `--fee` takes in place of its own when that value is not a number.
+//! `--bitcoind-auth=user:password`) never reaches stderr; an unknown
+//! single-dash argument longer than `-x` (`-pS3cret`) is not named at all.
+//!
+//! The session lines of `capture` and `mint` name their endpoint URLs
+//! (`--esplora-url`, `--bitcoind-url`), so those are screened for a credential
+//! while parsing too. A value that starts with `-` is refused naming only its
+//! flag, for path flags as for value flags, so a flag given without its value
+//! never prints the argument it would have taken in its place.
 
 use std::process::{Command, Output};
 
@@ -57,6 +63,32 @@ fn assert_refused_naming_only(args: &[&str], flag: &str) {
     assert!(output.stdout.is_empty(), "{args:?}: nothing on stdout");
 }
 
+/// Check that `stderr` of a refused run holds none of the session lines,
+/// which are printed only after every argument has been parsed.
+fn assert_no_session_line(args: &[&str], stderr: &str) {
+    for line in [
+        "capture (network=",
+        "mint (scenario=",
+        "cas-fetch (network=",
+    ] {
+        assert!(
+            !stderr.contains(line),
+            "{args:?}: the session line is not printed: {stderr}"
+        );
+    }
+}
+
+/// Run `chain-capture` with `args`, expecting a refusal, and return its
+/// stderr after checking that no session line was printed.
+fn refused_stderr(args: &[&str]) -> String {
+    let output = chain_capture(args);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "{args:?}: {stderr}");
+    assert!(output.stdout.is_empty(), "{args:?}: nothing on stdout");
+    assert_no_session_line(args, &stderr);
+    stderr
+}
+
 #[test]
 fn a_leading_joined_gateway_flag_is_refused_without_printing_it() {
     assert_refused_naming_only(
@@ -83,8 +115,9 @@ fn a_joined_bitcoind_auth_is_refused_without_printing_it() {
     assert_refused_naming_only(&["mint", "--bitcoind-auth=u:p"], "--bitcoind-auth");
 }
 
-/// `--fee` takes the next argument as its value, so a `--fee` with its value
-/// left out swallows `--bitcoind-auth=u:p`. The refusal names `--fee` only.
+/// A `--fee` with its value left out is followed by `--bitcoind-auth=u:p`,
+/// which is refused as its value because it starts with `-`. The refusal
+/// names `--fee` only.
 #[test]
 fn a_fee_that_swallows_a_joined_flag_is_refused_without_printing_it() {
     assert_refused_naming_only(&["mint", "--fee", "--bitcoind-auth=u:p"], "--fee");
@@ -123,4 +156,149 @@ fn a_gateway_with_a_fragment_is_refused_before_the_session_line() {
         "the session line is not printed: {stderr}"
     );
     assert!(output.stdout.is_empty(), "nothing on stdout");
+}
+
+#[test]
+fn an_esplora_url_with_userinfo_is_refused_before_the_session_line() {
+    for args in [
+        &[
+            "capture",
+            "--network",
+            "regtest",
+            "--esplora-url",
+            "https://u:p@host.example/api",
+        ][..],
+        &[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--esplora-url",
+            "https://u:p@host.example/api",
+        ][..],
+    ] {
+        assert_refused_naming_only(args, "--esplora-url");
+        let stderr = refused_stderr(args);
+        assert!(
+            stderr.contains("a userinfo component"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_esplora_url_with_a_query_is_refused_before_the_session_line() {
+    let args = [
+        "capture",
+        "--network",
+        "regtest",
+        "--esplora-url",
+        "https://host.example/api?token=s3cret",
+    ];
+    let stderr = refused_stderr(&args);
+    assert!(stderr.contains("--esplora-url"), "{stderr}");
+    assert!(stderr.contains("a query string"), "{stderr}");
+    assert!(!stderr.contains("s3cret"), "{stderr}");
+    assert!(!stderr.contains("host.example"), "{stderr}");
+}
+
+#[test]
+fn a_bitcoind_url_with_userinfo_is_refused_before_the_session_line() {
+    let args = [
+        "mint",
+        "--scenario",
+        "clean",
+        "--network",
+        "regtest",
+        "--bitcoind-url",
+        "http://u:p@host.example:18443",
+    ];
+    assert_refused_naming_only(&args, "--bitcoind-url");
+    let stderr = refused_stderr(&args);
+    assert!(stderr.contains("a userinfo component"), "{stderr}");
+}
+
+/// A value flag given without its value is followed by a joined flag, which
+/// would otherwise be taken as the value and printed in the session line.
+#[test]
+fn a_flag_missing_its_value_does_not_print_the_next_argument() {
+    for (args, flag) in [
+        (
+            &["mint", "--network", "--bitcoind-auth=u:p"][..],
+            "--network",
+        ),
+        (
+            &["mint", "--scenario", "--bitcoind-auth=u:p"][..],
+            "--scenario",
+        ),
+        (
+            &[
+                "capture",
+                "--vector",
+                "--esplora-url=https://u:p@host.example",
+            ][..],
+            "--vector",
+        ),
+        (
+            &[
+                "cas-fetch",
+                "--network",
+                "--gateway=https://user:secret@gw.example",
+            ][..],
+            "--network",
+        ),
+    ] {
+        assert_refused_naming_only(args, flag);
+        let stderr = refused_stderr(args);
+        assert!(stderr.contains("starts with `-`"), "{args:?}: {stderr}");
+    }
+}
+
+/// A path flag given without its value is followed by a joined flag, which
+/// would otherwise be taken as the path and printed in the session line.
+#[test]
+fn a_path_flag_missing_its_value_does_not_print_the_next_argument() {
+    for (args, flag) in [
+        (
+            &[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--key-file",
+                "--bitcoind-auth=u:p",
+            ][..],
+            "--key-file",
+        ),
+        (
+            &[
+                "capture",
+                "--network",
+                "regtest",
+                "--out",
+                "--esplora-url=https://u:p@host.example",
+            ][..],
+            "--out",
+        ),
+    ] {
+        assert_refused_naming_only(args, flag);
+        let stderr = refused_stderr(args);
+        assert!(stderr.contains("starts with `-`"), "{args:?}: {stderr}");
+    }
+}
+
+/// A single-dash argument longer than `-x` may be a habitually typed
+/// `-p<password>`, so it is refused without being named.
+#[test]
+fn an_unknown_single_dash_token_is_not_named() {
+    for args in [
+        &["capture", "--network", "regtest", "-pS3cret"][..],
+        &["-pS3cret", "capture"][..],
+    ] {
+        let stderr = refused_stderr(args);
+        assert!(stderr.contains("not a flag name"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("S3cret"), "{args:?}: {stderr}");
+    }
 }
