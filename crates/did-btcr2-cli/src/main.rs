@@ -257,6 +257,12 @@ enum CliRunError {
     #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
     PatchRefused(did_btcr2::PatchShapeError),
 
+    /// The `--patch` file is not UTF-8, so it is not JSON text (RFC 8259
+    /// §8.1). An input-file failure, so it carries no specification code; the
+    /// UTF-8 decoder's error is the source and quotes none of the file.
+    #[error("--patch is not JSON: it is not UTF-8 text")]
+    PatchNotUtf8(#[source] std::str::Utf8Error),
+
     /// `--change` was given for a DID whose network has no Bitcoin network (a
     /// custom network), so the change address cannot be checked against it.
     /// An input refusal: it carries no specification code.
@@ -914,23 +920,19 @@ fn load_sidecar(
     Ok(options)
 }
 
-/// Read a `--sidecar` file through the core's checked text entry point,
-/// [`SidecarData::from_json_str`]: a repeated member name, text that is not
-/// JSON and JSON that is not sidecar data are refused with the core's code,
-/// `INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument` when nothing
-/// else is wrong with the file and `INVALID_OPTIONS` otherwise, whatever the
-/// order of its members. Bytes that are not UTF-8 are not JSON text
-/// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
+/// Read a `--sidecar` file's bytes through the core's checked entry point,
+/// [`SidecarData::from_json_slice`], which scans them for nesting before it
+/// checks them as UTF-8: a file nested past the document depth bound is
+/// refused first, with the code of the member the nesting sits under
+/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE`
+/// under `updates`, `INVALID_OPTIONS` elsewhere), even when it is not UTF-8.
+/// Otherwise bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text
+/// that is not JSON, JSON that is not sidecar data and a repeated member name
+/// outside `genesisDocument` are `INVALID_OPTIONS`, and a repeat inside
+/// `genesisDocument` when nothing else is wrong with the file is
+/// `INVALID_DID_DOCUMENT`, whatever the order of its members.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
-    let text = std::str::from_utf8(bytes).map_err(|e| {
-        did_btcr2_client::Error::Btcr2(
-            did_btcr2::error::Btcr2Error::invalid_options(
-                "the sidecar is not JSON: it is not UTF-8 text",
-            )
-            .with_source(e),
-        )
-    })?;
-    Ok(SidecarData::from_json_str(text).map_err(did_btcr2_client::Error::Btcr2)?)
+    Ok(SidecarData::from_json_slice(bytes).map_err(did_btcr2_client::Error::Btcr2)?)
 }
 
 /// The RFC 6901 pointer of the first member name `bytes` repeats inside an
@@ -1401,17 +1403,19 @@ fn execute_write<T: BtcTransport, C: ContentSource>(
     // Read the patch once (update only); deactivate has an implicit patch.
     let patch = match &p.patch {
         Some(path) => {
-            let patch_json = std::fs::read_to_string(path)?;
+            let patch_bytes = std::fs::read(path)?;
             // The patch array and one operation object sit around an
-            // operation's value, and a value is never shallower than the
+            // operation's value, and a value is never deeper than the
             // patched document it lands in, so no patch the document bound
             // accepts is refused here. Past serde_json's own nesting limit
             // (127) the file would fail as JSON with no code, while at 65-127
             // levels the patched-document bound refuses it as
             // `INVALID_DID_UPDATE`; the scan gives that code at any depth, and
-            // before any other check of the text.
+            // before any other check of the text. It reads the raw bytes,
+            // before the UTF-8 check, so a deep file that is also not UTF-8
+            // gets the depth code too.
             if did_btcr2::limits::text_depth_breach(
-                patch_json.as_bytes(),
+                &patch_bytes,
                 did_btcr2::limits::PATCH_TEXT_EXTRA_DEPTH,
             )
             .is_some()
@@ -1426,6 +1430,8 @@ fn execute_write<T: BtcTransport, C: ContentSource>(
                 )
                 .into());
             }
+            let patch_json = String::from_utf8(patch_bytes)
+                .map_err(|e| CliRunError::PatchNotUtf8(e.utf8_error()))?;
             // The typed parse keeps only the last of repeated member names, and
             // the update is signed over what it parsed, so the text is checked
             // first.
@@ -1919,13 +1925,19 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports an
 /// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
-/// `SidecarData::from_json_str`, so one that is not UTF-8, not JSON or not
-/// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
-/// code the HTTP binding answers for a malformed sidecar; a repeat inside its
-/// `genesisDocument`, or in an `--intermediate-document` file, prints
-/// `INVALID_DID_DOCUMENT`, as does an `--intermediate-document` that is not a
-/// conformant DID document. A repeat in a `--patch` file, or an operation in
-/// it that is not a JSON object, prints no `Code:` line. Neither does the
+/// `SidecarData::from_json_slice`, so one nested past the document depth bound
+/// prints the code of the member the nesting sits under
+/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE` under
+/// `updates`) even when it is not UTF-8, and a `--patch` file nested past the
+/// bound prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a
+/// sidecar that is not UTF-8, not JSON or not sidecar data, or that repeats a
+/// member name, prints `INVALID_OPTIONS`, the code the HTTP binding answers
+/// for a malformed sidecar; a repeat inside its `genesisDocument`, or in an
+/// `--intermediate-document` file, prints `INVALID_DID_DOCUMENT`, as does an
+/// `--intermediate-document` that is not a conformant DID document. A
+/// `--patch` file that is not UTF-8, a repeat in a `--patch` file, or an
+/// operation in it that is not a JSON object, prints no `Code:` line. Neither
+/// does the
 /// refusal to announce while the `--sidecar` input holds an unprocessed
 /// update: that is a rule for the DID controller, not a resolution outcome.
 /// A driver precondition (the resolver was not given what it asked for)
@@ -5153,6 +5165,7 @@ mod tests {
             },
             CliRunError::UrlArgument,
             CliRunError::UnknownCommand,
+            CliRunError::PatchNotUtf8(utf8_error()),
             unreachable,
         ];
         for err in cases {
@@ -5240,7 +5253,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 20),
+            (include_str!("main.rs"), "CliRunError", 21),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -5280,6 +5293,7 @@ mod tests {
                 CliRunError::StdinConflict => "StdinConflict",
                 CliRunError::CreateKeySourceConflict => "CreateKeySourceConflict",
                 CliRunError::PatchRefused(_) => "PatchRefused",
+                CliRunError::PatchNotUtf8(_) => "PatchNotUtf8",
                 CliRunError::ChangeWithoutBitcoinNetwork(_) => "ChangeWithoutBitcoinNetwork",
                 CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
                 CliRunError::NoMatchingBeacon { .. } => "NoMatchingBeacon",
@@ -5358,6 +5372,10 @@ mod tests {
                  index 0 is not a JSON object",
             ),
             (
+                CliRunError::PatchNotUtf8(utf8_error()),
+                "--patch is not JSON: it is not UTF-8 text",
+            ),
+            (
                 CliRunError::ChangeWithoutBitcoinNetwork(did_btcr2::identifier::Network::Custom(
                     12,
                 )),
@@ -5412,7 +5430,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 20, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 21, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
@@ -6944,6 +6962,184 @@ mod tests {
             }
         }
         assert_eq!(state.post_tx_calls.get(), 0);
+    }
+
+    /// The UTF-8 decoder's refusal of a byte that never starts a character.
+    fn utf8_error() -> std::str::Utf8Error {
+        let bytes = vec![0xff_u8];
+        std::str::from_utf8(&bytes).expect_err("0xff is not UTF-8")
+    }
+
+    /// `prefix`, `levels` opening brackets, `middle`, `levels` closing
+    /// brackets and `suffix`, as bytes, so the file can hold a byte that is
+    /// not UTF-8.
+    fn nested_file_bytes(prefix: &[u8], levels: usize, middle: &[u8], suffix: &[u8]) -> Vec<u8> {
+        let mut bytes = prefix.to_vec();
+        bytes.extend(std::iter::repeat_n(b'[', levels));
+        bytes.extend_from_slice(middle);
+        bytes.extend(std::iter::repeat_n(b']', levels));
+        bytes.extend_from_slice(suffix);
+        bytes
+    }
+
+    /// A `--sidecar` file nested past the document bound that is also not
+    /// UTF-8 prints the depth code of the member the nesting sits under, as
+    /// the HTTP binding answers, wherever the invalid byte sits: the bytes are
+    /// scanned before they are checked as UTF-8.
+    #[test]
+    fn a_deep_sidecar_file_that_is_not_utf8_prints_the_depth_code() {
+        let invalid = [0xff_u8];
+        let genesis = nested_file_bytes(br#"{"genesisDocument":"#, 200, &invalid, b"}");
+        let mut genesis_led_by_invalid = invalid.to_vec();
+        genesis_led_by_invalid.extend_from_slice(&genesis);
+        let updates = nested_file_bytes(br#"{"updates":["#, 200, &invalid, b"]}");
+        let mut updates_led_by_invalid = br#"{"x":""#.to_vec();
+        updates_led_by_invalid.extend_from_slice(&invalid);
+        updates_led_by_invalid.extend_from_slice(&nested_file_bytes(
+            br#"","updates":["#,
+            200,
+            b"",
+            b"]}",
+        ));
+        for (label, bytes, code, error_code) in [
+            (
+                "genesis",
+                genesis,
+                "INVALID_DID_DOCUMENT",
+                ErrorCode::InvalidDidDocument,
+            ),
+            (
+                "genesis led by the invalid byte",
+                genesis_led_by_invalid,
+                "INVALID_DID_DOCUMENT",
+                ErrorCode::InvalidDidDocument,
+            ),
+            (
+                "updates",
+                updates,
+                "INVALID_DID_UPDATE",
+                ErrorCode::InvalidDidUpdate,
+            ),
+            (
+                "updates led by the invalid byte",
+                updates_led_by_invalid,
+                "INVALID_DID_UPDATE",
+                ErrorCode::InvalidDidUpdate,
+            ),
+        ] {
+            assert!(std::str::from_utf8(&bytes).is_err(), "{label}: not UTF-8");
+            let path = temp_file("sidecar-deep-not-utf8", &bytes);
+            let loaded = load_sidecar(Some(path.clone()), None);
+            let _ = std::fs::remove_file(&path);
+            let err = loaded.expect_err(label);
+            let CliRunError::Client(did_btcr2_client::Error::Btcr2(core)) = &err else {
+                panic!("{label}: expected a core error, got {err:?}");
+            };
+            assert_eq!(core.code(), error_code, "{label}");
+            assert_depth_printed(label, &err, code);
+            assert!(
+                !render_error(&err).contains("UTF-8"),
+                "{label}: the depth breach wins over the UTF-8 fault"
+            );
+        }
+    }
+
+    /// A `--patch` file nested past the document bound that is also not
+    /// UTF-8 prints `INVALID_DID_UPDATE` with the depth cause before any
+    /// funding request, dry run or not, wherever the invalid byte sits.
+    #[test]
+    fn a_deep_patch_file_that_is_not_utf8_prints_invalid_did_update() {
+        let invalid_string = [b'"', 0xff_u8, b'"'];
+        let inside = nested_file_bytes(
+            br#"[{"op":"add","path":"/x","value":"#,
+            200,
+            &invalid_string,
+            b"}]",
+        );
+        let mut led_by_invalid = br#"[{"op":"add","path":"/x"#.to_vec();
+        led_by_invalid.push(0xff);
+        led_by_invalid.extend_from_slice(&nested_file_bytes(br#"","value":"#, 200, b"1", b"}]"));
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for (name, bytes) in [("inside", &inside), ("led by", &led_by_invalid)] {
+                let label = format!("invalid byte {name} the nesting, dry run {dry_run}");
+                assert!(std::str::from_utf8(bytes).is_err(), "{label}: not UTF-8");
+                let path = temp_file("patch-deep-not-utf8", bytes);
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, path.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&path);
+                let err = result.expect_err(&label);
+                assert!(
+                    is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+                    "{label}: got {err:?}"
+                );
+                assert_depth_printed(&label, &err, "INVALID_DID_UPDATE");
+                assert!(
+                    render_error(&err).contains("--patch nests past"),
+                    "{label}: refused by the scan"
+                );
+                assert_eq!(state.utxo_seq.get(), 0, "{label}: no funding request");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "{label}: nothing is broadcast"
+                );
+            }
+        }
+    }
+
+    /// A `--patch` file that is not UTF-8 and not nested past the bound is
+    /// not JSON text: refused as such, with the UTF-8 decoder's error printed
+    /// once as the cause and no `Code:` line, before any funding request.
+    #[test]
+    fn a_shallow_patch_file_that_is_not_utf8_is_refused_as_not_utf8() {
+        let mut bytes = br#"[{"op":"add","path":"/x","value":""#.to_vec();
+        bytes.push(0xff);
+        bytes.extend_from_slice(br#""}]"#);
+        assert!(std::str::from_utf8(&bytes).is_err());
+        for dry_run in [false, true] {
+            let label = format!("dry run {dry_run}");
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            let path = temp_file("patch-not-utf8", &bytes);
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, path.clone(), None, dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&path);
+            let err = result.expect_err(&label);
+            let CliRunError::PatchNotUtf8(cause) = &err else {
+                panic!("{label}: expected PatchNotUtf8, got {err:?}");
+            };
+            let printed = render_error(&err);
+            assert!(
+                printed.starts_with("Error: --patch is not JSON: it is not UTF-8 text\n"),
+                "{label}: {printed}"
+            );
+            assert_eq!(
+                printed.matches(&cause.to_string()).count(),
+                1,
+                "{label}: the cause is printed once: {printed}"
+            );
+            assert!(
+                printed.contains(&format!("  Caused by: {cause}\n")),
+                "{label}: {printed}"
+            );
+            assert!(!printed.contains("Code:"), "{label}: {printed}");
+            assert_eq!(state.utxo_seq.get(), 0, "{label}: no funding request");
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "{label}: nothing is broadcast"
+            );
+        }
     }
 
     /// A `--change` address is checked against the DID's Bitcoin network. A
