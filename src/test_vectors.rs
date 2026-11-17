@@ -1276,10 +1276,10 @@ pub(crate) enum CasStoreError {
 /// refuses: its caller decides whether to open one at all. A rule changed in
 /// one belongs in the other. Two tests keep the readers in step: both run the
 /// shared table of good and bad stores in `src/cas_store_cases.rs` and must
-/// load or refuse each alike, with the same kind and message (the missing
-/// directory is the one row whose outcome differs), and a client test checks
-/// that the client loads, for each network, exactly the objects
-/// [`ALL_CAS_OBJECTS`] lists.
+/// load or refuse each alike (the same objects by CID with the same bytes, or
+/// the same refusal kind and message; the missing directory is the one row
+/// whose outcome differs), and a client test checks that the client loads,
+/// for each network, exactly the objects [`ALL_CAS_OBJECTS`] lists.
 pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
     let unreadable = |path: &Path| {
         let path = path.display().to_string();
@@ -5800,7 +5800,13 @@ fn the_shared_store_cases_load_or_refuse_as_the_table_says() {
         std::fs::create_dir_all(&root.0).expect("the scratch root is creatable");
         let store = (case.build)(&root.0);
         let got = read_cas_store_in(&store)
-            .map(|store| store.len())
+            .map(|store| {
+                store
+                    .objects
+                    .into_iter()
+                    .map(|(hash, bytes)| (Cid::from(hash).to_string(), bytes))
+                    .collect()
+            })
             .map_err(|e| {
                 // No wildcard arm: a new variant does not compile until the
                 // shared table has a kind for it.

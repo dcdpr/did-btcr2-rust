@@ -103,10 +103,11 @@ impl DirectoryContentSource {
     /// differs (an empty store there). A rule changed in one belongs in the
     /// other. Two tests keep them in step: both readers run the shared table
     /// of good and bad stores (`src/cas_store_cases.rs` in the core) and must
-    /// load or refuse each alike, with the same kind and message (the missing
-    /// directory is the one row whose outcome differs), and a test of this
-    /// crate checks that this reader loads, for each network, exactly the
-    /// objects the core lists in `ALL_CAS_OBJECTS`.
+    /// load or refuse each alike (the same objects by CID with the same bytes,
+    /// or the same refusal kind and message; the missing directory is the one
+    /// row whose outcome differs), and a test of this crate checks that this
+    /// reader loads, for each network, exactly the objects the core lists in
+    /// `ALL_CAS_OBJECTS`.
     pub fn open(dir: &Path) -> Result<Self, DirectoryStoreError> {
         let unreadable = |path: &Path| {
             let path = path.display().to_string();
@@ -453,7 +454,13 @@ mod tests {
             let root = scratch_dir(&format!("shared-case-{i}"));
             let store = (case.build)(&root);
             let got = DirectoryContentSource::open(&store)
-                .map(|source| source.len())
+                .map(|source| {
+                    source
+                        .objects
+                        .into_iter()
+                        .map(|(cid, bytes)| (cid.to_string(), bytes))
+                        .collect()
+                })
                 .map_err(|e| {
                     // No wildcard arm: a new variant does not compile until
                     // the shared table has a kind for it.

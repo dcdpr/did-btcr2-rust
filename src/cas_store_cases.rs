@@ -57,10 +57,11 @@ pub(crate) enum Refusal {
 /// What a reader does with a store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The store loads with this many objects.
+    /// The store loads exactly these objects, each holding the bytes
+    /// [`content_of`] gives for its CID.
     Loads {
-        /// The number of objects loaded.
-        objects: usize,
+        /// The CIDs loaded, in canonical text.
+        objects: &'static [&'static str],
     },
     /// The store is refused.
     Refused {
@@ -132,8 +133,12 @@ pub(crate) fn cases() -> Vec<Case> {
             put(&store, OTHER_CID, OTHER);
             store
         },
-        core: Outcome::Loads { objects: 2 },
-        client: Outcome::Loads { objects: 2 },
+        core: Outcome::Loads {
+            objects: &[OBJECT_CID, OTHER_CID],
+        },
+        client: Outcome::Loads {
+            objects: &[OBJECT_CID, OTHER_CID],
+        },
     });
     cases.push(Case {
         name: "bytes that do not hash to the name's digest",
@@ -195,8 +200,12 @@ pub(crate) fn cases() -> Vec<Case> {
             put(&store, AT_BOUND_CID, &vec![b' '; BOUND as usize]);
             store
         },
-        core: Outcome::Loads { objects: 1 },
-        client: Outcome::Loads { objects: 1 },
+        core: Outcome::Loads {
+            objects: &[AT_BOUND_CID],
+        },
+        client: Outcome::Loads {
+            objects: &[AT_BOUND_CID],
+        },
     });
     cases.push(Case {
         name: "a subdirectory",
@@ -248,8 +257,12 @@ pub(crate) fn cases() -> Vec<Case> {
             put(&store, ".DS_Store", b"junk");
             store
         },
-        core: Outcome::Loads { objects: 1 },
-        client: Outcome::Loads { objects: 1 },
+        core: Outcome::Loads {
+            objects: &[OBJECT_CID],
+        },
+        client: Outcome::Loads {
+            objects: &[OBJECT_CID],
+        },
     });
     cases.push(Case {
         name: "the first bad file in name order is refused",
@@ -276,35 +289,72 @@ pub(crate) fn cases() -> Vec<Case> {
     cases.push(Case {
         name: MISSING_DIRECTORY,
         build: |root| root.join("absent"),
-        core: Outcome::Loads { objects: 0 },
+        core: Outcome::Loads { objects: &[] },
         client: refused(Refusal::Unreadable, None, UNREADABLE),
     });
     cases
 }
 
+/// The bytes the table's stores hold under `cid`.
+pub(crate) fn content_of(cid: &str) -> Vec<u8> {
+    match cid {
+        OBJECT_CID => OBJECT.to_vec(),
+        OTHER_CID => OTHER.to_vec(),
+        AT_BOUND_CID => vec![b' '; BOUND as usize],
+        _ => panic!("no store in the table holds {cid}"),
+    }
+}
+
+/// What a reader loaded from a store, or why it refused it. A load is each
+/// object's CID, in canonical text, with its bytes.
+pub(crate) type Got = Result<Vec<(String, Vec<u8>)>, (Refusal, String)>;
+
 /// Assert that a reader's result on `case`'s store, opened at `store`, is
-/// `expected`: the number of objects loaded, or the refusal kind and its
-/// rendered message.
-pub(crate) fn check(
-    case: &Case,
-    expected: Outcome,
-    store: &Path,
-    got: Result<usize, (Refusal, String)>,
-) {
-    match expected {
-        Outcome::Loads { objects } => assert_eq!(
-            got,
-            Ok(objects),
-            "{}: expected a store of {objects} objects, got {got:?}",
-            case.name
+/// `expected`: exactly the objects loaded, by CID, each with its bytes, or
+/// the refusal kind and its rendered message.
+pub(crate) fn check(case: &Case, expected: Outcome, store: &Path, got: Got) {
+    // A load is shown by its CIDs and sizes: the at-bound object is 4 MiB.
+    let shown = |got: &Got| match got {
+        Ok(loaded) => format!(
+            "Ok({:?})",
+            loaded
+                .iter()
+                .map(|(cid, bytes)| (cid.as_str(), bytes.len()))
+                .collect::<Vec<_>>()
         ),
+        Err(refusal) => format!("Err({refusal:?})"),
+    };
+    match expected {
+        Outcome::Loads { objects } => {
+            let Ok(loaded) = &got else {
+                panic!("{}: expected {objects:?}, got {}", case.name, shown(&got));
+            };
+            let mut want = objects.to_vec();
+            want.sort_unstable();
+            let mut cids: Vec<&str> = loaded.iter().map(|(cid, _)| cid.as_str()).collect();
+            cids.sort_unstable();
+            assert_eq!(cids, want, "{}: got {}", case.name, shown(&got));
+            for (cid, bytes) in loaded {
+                assert!(
+                    *bytes == content_of(cid),
+                    "{}: {cid} holds {} bytes that are not its file's",
+                    case.name,
+                    bytes.len()
+                );
+            }
+        }
         Outcome::Refused { kind, at, message } => {
             let path = at
                 .map_or_else(|| store.to_path_buf(), |name| store.join(name))
                 .display()
                 .to_string();
-            let want = Err((kind, message.replace("{path}", &path)));
-            assert_eq!(got, want, "{}: expected {want:?}, got {got:?}", case.name);
+            let want = (kind, message.replace("{path}", &path));
+            match &got {
+                Err(refusal) => {
+                    assert_eq!(refusal, &want, "{}: expected Err({want:?})", case.name)
+                }
+                Ok(_) => panic!("{}: expected Err({want:?}), got {}", case.name, shown(&got)),
+            }
         }
     }
 }
@@ -342,4 +392,61 @@ fn the_upper_cased_names_are_the_object_cid_upper_cased() {
         OBJECT_CID_BODY_UPPER,
         format!("b{}", OBJECT_CID[1..].to_uppercase())
     );
+}
+
+/// Every load row fails a load that differs from it: one more object, an
+/// object under another CID (the count unchanged), an object with other
+/// bytes, or a refusal. So a reader that loads the right number of objects
+/// under the wrong names, or keeps the wrong file's bytes, fails the row.
+#[test]
+fn every_load_row_fails_a_load_that_differs_from_it() {
+    let store = Path::new("store");
+    let fails = |case: &Case, expected: Outcome, got: Got| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check(case, expected, store, got)
+        }))
+        .is_err()
+    };
+    let mut rows = 0;
+    for case in cases() {
+        for expected in [case.core, case.client] {
+            let Outcome::Loads { objects } = expected else {
+                continue;
+            };
+            rows += 1;
+            let spare = [OBJECT_CID, OTHER_CID, AT_BOUND_CID]
+                .into_iter()
+                .find(|cid| !objects.contains(cid))
+                .expect("no row loads every known object");
+            let exact: Vec<(String, Vec<u8>)> = objects
+                .iter()
+                .map(|cid| (cid.to_string(), content_of(cid)))
+                .collect();
+            check(&case, expected, store, Ok(exact.clone()));
+            let mut extra = exact.clone();
+            extra.push((spare.to_string(), content_of(spare)));
+            assert!(fails(&case, expected, Ok(extra)), "{}: extra", case.name);
+            for i in 0..exact.len() {
+                let mut renamed = exact.clone();
+                renamed[i].0 = spare.to_string();
+                assert!(
+                    fails(&case, expected, Ok(renamed)),
+                    "{}: renamed",
+                    case.name
+                );
+                let mut altered = exact.clone();
+                altered[i].1.pop();
+                assert!(
+                    fails(&case, expected, Ok(altered)),
+                    "{}: altered",
+                    case.name
+                );
+            }
+            let refused = Err((Refusal::Unreadable, String::new()));
+            assert!(fails(&case, expected, refused), "{}: refused", case.name);
+        }
+    }
+    // Two readers over the three stores that load, plus the core's missing
+    // directory.
+    assert_eq!(rows, 7);
 }
