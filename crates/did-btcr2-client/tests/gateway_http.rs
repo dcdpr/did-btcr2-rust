@@ -2,7 +2,9 @@
 //! servers: the bound holds while the body is read (gzip-encoded bodies
 //! included), the body of an answer that is not a success is never read, and
 //! every request asks for a raw block. Also checks that the shared loopback
-//! fakes serve their fixtures.
+//! fakes serve their fixtures. The transport is built `without_proxy`, the
+//! production configuration except that a proxy named in the environment
+//! cannot take the requests.
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -30,7 +32,7 @@ fn answering(reply: impl Fn() -> Reply + Send + 'static) -> Upstream {
 }
 
 fn gateway_at(server: &Upstream) -> IpfsGateway<UreqTransport> {
-    IpfsGateway::new(&server.base_url(), UreqTransport::new()).expect("a loopback URL")
+    IpfsGateway::new(&server.base_url(), UreqTransport::without_proxy()).expect("a loopback URL")
 }
 
 fn assert_too_large(error: &GatewayFetchError) {
@@ -84,7 +86,7 @@ fn a_gzip_body_that_decodes_past_the_bound_is_refused() {
     let request = http::Request::get(format!("{}/ipfs/x", server.base_url()))
         .body(Vec::new())
         .expect("a valid request");
-    let error = UreqTransport::new()
+    let error = UreqTransport::without_proxy()
         .execute_bounded(request, MAX_ANNOUNCEMENT_BYTES)
         .expect_err("decodes past the bound");
     assert!(
@@ -133,8 +135,8 @@ fn an_oversized_502_is_a_failed_source_and_unread() {
 /// Nothing listens on port 1 (privileged), so the connection is refused.
 #[test]
 fn a_gateway_with_no_listener_is_a_failed_source() {
-    let gateway =
-        IpfsGateway::new("http://127.0.0.1:1", UreqTransport::new()).expect("a loopback URL");
+    let gateway = IpfsGateway::new("http://127.0.0.1:1", UreqTransport::without_proxy())
+        .expect("a loopback URL");
     let error = gateway.fetch_raw(&some_cid()).expect_err("no listener");
     assert!(
         matches!(error, GatewayFetchError::Transport { cid, .. } if cid == some_cid()),
@@ -188,7 +190,7 @@ fn the_fixture_esplora_serves_a_chain_fixture() {
     let fixture = chain_fixture("regtest", "x1", "qtg5vcwk");
     assert!(fixture_did(&fixture).starts_with("did:btcr2:"));
     let server = fake_esplora(&fixture);
-    let transport = UreqTransport::new();
+    let transport = UreqTransport::without_proxy();
     let get = |path: &str| {
         let request = http::Request::get(format!("{}{path}", server.base_url()))
             .body(Vec::new())

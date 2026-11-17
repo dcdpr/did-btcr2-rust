@@ -41,12 +41,17 @@ fn a_cas_delivered_did_resolves_through_a_gateway_with_no_sidecar() {
     let did = did_of(&fixture);
     let esplora = fake_esplora(&fixture);
     let gateway = fake_gateway("regtest");
-    let client = Client::for_did(&did, None, Some(esplora.base_url()), UreqTransport::new())
-        .expect("a loopback Esplora URL")
-        .with_content_source(
-            IpfsGateway::new(&gateway.base_url(), UreqTransport::new())
-                .expect("a loopback gateway URL"),
-        );
+    let client = Client::for_did(
+        &did,
+        None,
+        Some(esplora.base_url()),
+        UreqTransport::without_proxy(),
+    )
+    .expect("a loopback Esplora URL")
+    .with_content_source(
+        IpfsGateway::new(&gateway.base_url(), UreqTransport::without_proxy())
+            .expect("a loopback gateway URL"),
+    );
 
     let result = client
         .resolve(&did, ResolutionOptions::default())
@@ -85,9 +90,14 @@ fn without_a_gateway_the_same_did_names_the_missing_cas_endpoint() {
     let fixture = cas_delivered_fixture();
     let did = did_of(&fixture);
     let esplora = fake_esplora(&fixture);
-    let client = Client::for_did(&did, None, Some(esplora.base_url()), UreqTransport::new())
-        .expect("a loopback Esplora URL")
-        .with_optional_content_source::<IpfsGateway<UreqTransport>>(None);
+    let client = Client::for_did(
+        &did,
+        None,
+        Some(esplora.base_url()),
+        UreqTransport::without_proxy(),
+    )
+    .expect("a loopback Esplora URL")
+    .with_optional_content_source::<IpfsGateway<UreqTransport>>(None);
 
     let err = client
         .resolve(&did, ResolutionOptions::default())
@@ -117,12 +127,17 @@ fn client_over(
     esplora: &upstream::Upstream,
     gateway: &upstream::Upstream,
 ) -> Client<UreqTransport, IpfsGateway<UreqTransport>> {
-    Client::for_did(did, None, Some(esplora.base_url()), UreqTransport::new())
-        .expect("a loopback Esplora URL")
-        .with_content_source(
-            IpfsGateway::new(&gateway.base_url(), UreqTransport::new())
-                .expect("a loopback gateway URL"),
-        )
+    Client::for_did(
+        did,
+        None,
+        Some(esplora.base_url()),
+        UreqTransport::without_proxy(),
+    )
+    .expect("a loopback Esplora URL")
+    .with_content_source(
+        IpfsGateway::new(&gateway.base_url(), UreqTransport::without_proxy())
+            .expect("a loopback gateway URL"),
+    )
 }
 
 #[test]

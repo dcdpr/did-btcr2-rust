@@ -4,7 +4,9 @@
 //! the request/response adaptation, the status and header plumbing, the
 //! request-body plumbing (a JSON body of options, the media-type and route
 //! gates decided before the body is read, the honest body limit, a body on a
-//! GET), and the `unblock` shutdown path.
+//! GET), and the `unblock` shutdown path. Each agent is built with
+//! `proxy(None)`, so a proxy named in the environment cannot take its requests
+//! off the loopback port.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -139,6 +141,7 @@ fn a_panicking_request_is_answered_500_and_the_worker_keeps_serving() {
     );
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .proxy(None)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
@@ -199,6 +202,7 @@ fn socket_round_trip_through_the_tiny_http_shell() {
     assert_eq!(workers.len(), threads.get());
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .proxy(None)
         .build()
         .into();
 
@@ -388,6 +392,7 @@ fn sidecar_body_reaches_the_resolver_through_the_socket() {
     );
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .proxy(None)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
@@ -435,6 +440,7 @@ fn oversize_non_json_post_is_415_before_the_body_is_read() {
     let workers = serve(Arc::clone(&server), NonZeroUsize::MIN, OkMock);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .proxy(None)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
@@ -491,6 +497,7 @@ fn oversize_post_off_the_resolver_path_is_405_or_404_before_the_body_is_read() {
     let workers = serve(Arc::clone(&server), NonZeroUsize::MIN, OkMock);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .proxy(None)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
@@ -599,6 +606,7 @@ fn malformed_chunked_post_body_is_a_bodiless_400_and_the_worker_keeps_serving() 
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .proxy(None)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
