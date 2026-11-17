@@ -85,6 +85,9 @@ mod update;
 mod zcap;
 
 #[cfg(test)]
+mod cas_store_cases;
+
+#[cfg(test)]
 mod test_signing;
 
 #[cfg(test)]
