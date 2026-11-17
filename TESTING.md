@@ -88,7 +88,10 @@ The CLI's `cas_write` tests drive `update` and `deactivate` through the
 built binary against the same fakes: the fake Esplora also answers the funding
 (`/address/<a>/utxo`) and broadcast (`POST /tx`) routes the test supplies, and
 the binary runs without the proxy variables, so the one broadcast is answered
-on loopback.
+on loopback. All four take the vector's genesis key (`other.json`) and its
+P2WPKH beacon address (`resolve/output.json`) from
+`test-suite/regtest/x1/qfmlfxut/` at run time, so they too skip without the
+submodule, failing instead under `BTCR2_REQUIRE_TEST_SUITE`.
 The production transport's bound on Esplora answers is tested against the
 same loopback fakes (`crates/did-btcr2-client/tests/esplora_http.rs`).
 ureq sends a request through a proxy named by `ALL_PROXY`, `HTTPS_PROXY` or
