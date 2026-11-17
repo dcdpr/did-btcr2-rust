@@ -15,10 +15,15 @@ use did_btcr2::identifier::Did;
 use did_btcr2_client::{
     Client, Error, IpfsGateway, NoCasEndpoint, ResolutionOptions, UreqTransport,
 };
-use upstream::{chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did};
+use upstream::{
+    CAS_BEACON_IDS, REQUIRE_TEST_SUITE_VAR, announcement_cid, asked_cids,
+    assert_matches_resolve_output, cas_cids_by_role, chain_fixture, cids_in, fake_esplora,
+    fake_gateway, fake_gateway_without, fixture_did, test_suite_gate, test_suite_json_or_skip,
+};
 
-/// The regtest chain fixture of a DID whose genesis document is in CAS and
-/// whose deactivation is announced through a CAS beacon.
+/// The regtest chain fixture of a DID whose genesis document and two updates
+/// are delivered only through CAS, announced by Singleton beacon signals; the
+/// last update deactivates it.
 fn cas_delivered_fixture() -> serde_json::Value {
     chain_fixture("regtest", "x1", "qtg5vcwk")
 }
@@ -104,4 +109,80 @@ fn without_a_gateway_the_same_did_names_the_missing_cas_endpoint() {
         detail.ends_with(": no CAS endpoint (IPFS gateway) is configured for network `regtest`"),
         "{detail}"
     );
+}
+
+/// A client over `gateway`, reaching the chain through `esplora`.
+fn client_over(
+    did: &Did,
+    esplora: &upstream::Upstream,
+    gateway: &upstream::Upstream,
+) -> Client<UreqTransport, IpfsGateway<UreqTransport>> {
+    Client::for_did(did, None, Some(esplora.base_url()), UreqTransport::new())
+        .expect("a loopback Esplora URL")
+        .with_content_source(
+            IpfsGateway::new(&gateway.base_url(), UreqTransport::new())
+                .expect("a loopback gateway URL"),
+        )
+}
+
+#[test]
+fn the_test_suite_gate_fails_only_when_required_and_absent() {
+    use std::ffi::OsStr;
+    assert_eq!(test_suite_gate(None, false), Ok(()));
+    assert_eq!(test_suite_gate(Some(OsStr::new("")), false), Ok(()));
+    assert_eq!(test_suite_gate(Some(OsStr::new("1")), true), Ok(()));
+    let err = test_suite_gate(Some(OsStr::new("1")), false).expect_err("required and absent");
+    assert!(err.contains(REQUIRE_TEST_SUITE_VAR), "{err}");
+    assert!(err.starts_with("BTCR2_REQUIRE_TEST_SUITE is set"), "{err}");
+}
+
+/// Each DID's genesis document, CAS Announcement and update are held only by
+/// the gateway, and the client asks it for exactly those three. The result
+/// is checked against the vector's `resolve/output.json`, read from the
+/// test-suite submodule; `updated` is left out because the resolver does not
+/// emit it yet, and `confirmations` because it counts from the fake's tip.
+#[test]
+fn a_cas_beacon_did_resolves_through_a_gateway_with_no_sidecar() {
+    for id in CAS_BEACON_IDS {
+        let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+        else {
+            return;
+        };
+        let fixture = chain_fixture("regtest", "x1", id);
+        let did = did_of(&fixture);
+        let esplora = fake_esplora(&fixture);
+        let gateway = fake_gateway("regtest");
+
+        let result = client_over(&did, &esplora, &gateway)
+            .resolve(&did, ResolutionOptions::default())
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+
+        let metadata =
+            serde_json::to_value(&result.document_metadata).expect("the metadata serializes");
+        assert_matches_resolve_output(id, result.document.as_ref(), &metadata, &output);
+        assert_eq!(
+            asked_cids(&gateway),
+            cas_cids_by_role(&fixture, "regtest"),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_cas_beacon_did_whose_announcement_the_gateway_lacks_is_missing_update_data() {
+    let fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let did = did_of(&fixture);
+    let announcement = announcement_cid(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway_without("regtest", BTreeSet::from([announcement.clone()]));
+
+    let err = client_over(&did, &esplora, &gateway)
+        .resolve(&did, ResolutionOptions::default())
+        .expect_err("the announcement is not available");
+
+    let Error::Btcr2(e) = &err else {
+        panic!("expected Error::Btcr2(_), got {err:?}");
+    };
+    assert_eq!(e.code(), ErrorCode::MissingUpdateData, "{err:?}");
+    assert!(asked_cids(&gateway).contains(&announcement));
 }
