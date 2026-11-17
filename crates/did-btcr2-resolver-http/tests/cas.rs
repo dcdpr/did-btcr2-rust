@@ -18,7 +18,9 @@ use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
 use did_btcr2_client::UreqTransport;
 use did_btcr2_resolver_http::{ClientResolver, Request, Response, handle};
 use serde_json::Value;
-use upstream::{Reply, Upstream, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did};
+use upstream::{
+    Reply, Upstream, asked_cids, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did,
+};
 
 const FULL: &str = "application/did-resolution";
 
@@ -96,28 +98,6 @@ fn resolver(esplora: &[(&str, &Upstream)], gateways: &[(&str, &Upstream)]) -> Cl
         .expect("loopback gateway URLs pass the rule")
 }
 
-/// The CIDs a fake gateway was asked for, each request checked to be a raw
-/// block request (`?format=raw` with the raw-block `Accept`).
-fn cids_asked(gateway: &Upstream) -> BTreeSet<String> {
-    gateway
-        .seen()
-        .iter()
-        .map(|request| {
-            assert_eq!(request.query.as_deref(), Some("format=raw"), "{request:?}");
-            assert_eq!(
-                request.accept.as_deref(),
-                Some("application/vnd.ipld.raw"),
-                "{request:?}"
-            );
-            request
-                .path
-                .strip_prefix("/ipfs/")
-                .unwrap_or_else(|| panic!("a CID path: {request:?}"))
-                .to_string()
-        })
-        .collect()
-}
-
 /// The regtest DID whose one update is delivered only through CAS (not
 /// deactivated).
 fn regtest_update_from_cas() -> Value {
@@ -153,7 +133,7 @@ fn a_get_with_no_sidecar_resolves_a_cas_delivered_did() {
         deactivated.is_null() || deactivated == &Value::Bool(false),
         "{deactivated}"
     );
-    let asked = cids_asked(&gateway);
+    let asked = asked_cids(&gateway);
     assert!(!asked.is_empty(), "the gateway was asked for the update");
     let held = cids_in("regtest");
     assert!(asked.is_subset(&held), "{asked:?}");
@@ -174,7 +154,7 @@ fn a_cas_delivered_deactivated_did_answers_410() {
         body(&resp)["didDocumentMetadata"]["deactivated"],
         Value::Bool(true)
     );
-    assert!(!cids_asked(&gateway).is_empty(), "the gateway was asked");
+    assert!(!asked_cids(&gateway).is_empty(), "the gateway was asked");
 }
 
 /// One resolver with a gateway per network: each DID's content is fetched
@@ -197,8 +177,8 @@ fn each_network_fetches_only_from_its_own_gateway() {
         assert_eq!(resp.status, 410, "{}", body_text(&resp));
     }
 
-    let asked_a = cids_asked(&gateway_a);
-    let asked_b = cids_asked(&gateway_b);
+    let asked_a = asked_cids(&gateway_a);
+    let asked_b = asked_cids(&gateway_b);
     assert!(!asked_a.is_empty(), "the regtest gateway was asked");
     assert!(!asked_b.is_empty(), "the signet gateway was asked");
     let held_a = cids_in("regtest");
@@ -440,7 +420,7 @@ fn a_get_with_no_sidecar_resolves_a_cas_beacon_did_through_its_network_gateway()
             &output,
         );
         assert_eq!(
-            upstream::asked_cids(&gateway),
+            asked_cids(&gateway),
             upstream::cas_cids_by_role(&fixture, "regtest"),
             "{id}"
         );
@@ -466,5 +446,5 @@ fn a_cas_beacon_did_whose_announcement_the_gateway_lacks_answers_missing_update_
         body_text(&resp)
     );
     assert_eq!(error_type(&resp), ErrorCode::MissingUpdateData.type_uri());
-    assert!(upstream::asked_cids(&gateway).contains(&announcement));
+    assert!(asked_cids(&gateway).contains(&announcement));
 }
