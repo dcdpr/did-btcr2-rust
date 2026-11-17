@@ -1,8 +1,10 @@
 #![allow(dead_code)] // each test crate that includes this module uses part of it
 
 //! Loopback HTTP upstreams for tests: a fake Esplora serving a chain fixture
-//! and a fake IPFS gateway serving the CAS fixture objects, each bound to an
-//! ephemeral port on `127.0.0.1`. Nothing leaves the host.
+//! (plus any extra routes a test supplies) and a fake IPFS gateway serving the
+//! CAS fixture objects, each bound to an ephemeral port on `127.0.0.1`.
+//! Nothing leaves the host. Every request is recorded with its method, path,
+//! query, `Accept` header and body.
 //!
 //! Included by this crate's tests and, through `#[path]`, by the CLI's and the
 //! HTTP binding's.
@@ -61,12 +63,16 @@ impl Reply {
 /// A request a fake upstream received.
 #[derive(Clone, Debug)]
 pub struct Seen {
+    /// The request method, such as `GET` or `POST`.
+    pub method: String,
     /// The path, without the query.
     pub path: String,
     /// The query, without the `?`, if the request carried one.
     pub query: Option<String>,
     /// The `Accept` header, if the request carried one.
     pub accept: Option<String>,
+    /// The request body, as received.
+    pub body: Vec<u8>,
 }
 
 /// A loopback HTTP server answering each request in turn from a callback,
@@ -83,6 +89,13 @@ impl Upstream {
     /// Serve on an ephemeral loopback port, answering each request with
     /// `answer(path, query)`.
     pub fn serve(answer: impl Fn(&str, Option<&str>) -> Reply + Send + 'static) -> Self {
+        Self::serve_requests(move |seen| answer(&seen.path, seen.query.as_deref()))
+    }
+
+    /// Serve on an ephemeral loopback port, answering each request with
+    /// `answer(request)`, given the request as it is recorded: method, path,
+    /// query, `Accept` header and body.
+    pub fn serve_requests(answer: impl Fn(&Seen) -> Reply + Send + 'static) -> Self {
         let server =
             Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("bind an ephemeral port"));
         let addr = server.server_addr().to_ip().expect("a TCP listener");
@@ -94,7 +107,7 @@ impl Upstream {
                 loop {
                     // After `unblock`, `recv` fails; leaving the loop then is
                     // what lets `Drop` join this thread.
-                    let request = match server.recv() {
+                    let mut request = match server.recv() {
                         Ok(request) => request,
                         Err(_) => break,
                     };
@@ -108,12 +121,24 @@ impl Upstream {
                         .iter()
                         .find(|h| h.field.equiv("Accept"))
                         .map(|h| h.value.as_str().to_string());
-                    seen.lock().expect("the record is not poisoned").push(Seen {
-                        path: path.clone(),
-                        query: query.clone(),
+                    let method = request.method().as_str().to_string();
+                    // Read before `respond`, which consumes the request.
+                    let mut body = Vec::new();
+                    request
+                        .as_reader()
+                        .read_to_end(&mut body)
+                        .expect("a loopback request body is readable");
+                    let record = Seen {
+                        method,
+                        path,
+                        query,
                         accept,
-                    });
-                    let reply = answer(&path, query.as_deref());
+                        body,
+                    };
+                    seen.lock()
+                        .expect("the record is not poisoned")
+                        .push(record.clone());
+                    let reply = answer(&record);
                     let mut response =
                         tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
                     for (name, value) in &reply.headers {
@@ -189,12 +214,30 @@ pub fn fixture_did(fixture: &serde_json::Value) -> String {
 /// A fake Esplora serving a chain fixture: the tip height, each recorded
 /// address history and each recorded block. Anything else is 404.
 pub fn fake_esplora(fixture: &serde_json::Value) -> Upstream {
+    fake_esplora_with(fixture, |_| None)
+}
+
+/// A fake Esplora serving a chain fixture as [`fake_esplora`] does, asking
+/// `extra` first: a route it answers (`Some`) overrides the fixture's. A test
+/// that needs routes this module cannot build (a broadcast answer needs a
+/// transaction parser) supplies them.
+pub fn fake_esplora_with(
+    fixture: &serde_json::Value,
+    extra: impl Fn(&Seen) -> Option<Reply> + Send + 'static,
+) -> Upstream {
     let tip = fixture["tip_height"]
         .as_u64()
         .expect("a chain fixture pins the tip height");
     let addresses = fixture["addresses"].clone();
     let blocks = fixture["blocks"].clone();
-    Upstream::serve(move |path, _query| {
+    Upstream::serve_requests(move |seen| {
+        if let Some(reply) = extra(seen) {
+            return reply;
+        }
+        if seen.method != "GET" {
+            return Reply::status(404);
+        }
+        let path = seen.path.as_str();
         if path == "/blocks/tip/height" {
             return Reply::ok(tip.to_string());
         }
