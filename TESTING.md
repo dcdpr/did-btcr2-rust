@@ -648,7 +648,7 @@ Both readers also run one table of good and bad stores, `src/cas_store_cases.rs`
 `src/test_vectors.rs` and in the client's `src/content.rs`): bytes that do not
 hash to the name, names that are not canonical CIDs (not a CID, upper-cased,
 an upper-cased body, not UTF-8 on Linux), a file over the size bound and one
-at it, a subdirectory, a symbolic link, a skipped dot entry, the first bad file
+at it, a subdirectory, a symbolic link (unix), a skipped dot entry, the first bad file
 in name order, and a store path that is a file, not a directory. Each must be
 refused with the same kind and message by both, or loaded alike: the same
 objects by CID, each holding its file's bytes
