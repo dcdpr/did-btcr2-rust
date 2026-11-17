@@ -873,7 +873,7 @@ mod tests {
     /// `UreqTransport` paced as `cas-fetch` paces it, with no waits.
     fn paced_ureq() -> PacedTransport<UreqTransport, SystemClock> {
         PacedTransport::sharing(
-            UreqTransport::new(),
+            UreqTransport::without_proxy(),
             SystemClock,
             PacePolicy::unpaced(),
             Rc::new(RefCell::new(PaceState::default())),

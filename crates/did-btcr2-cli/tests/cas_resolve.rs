@@ -2,20 +2,21 @@
 //! updates are delivered through content-addressed storage, with no
 //! `--sidecar`: `--ipfs-gateway` names where to fetch them. Every upstream is a
 //! loopback server on `127.0.0.1` (a fake Esplora serving the chain fixture, a
-//! fake IPFS gateway serving the CAS fixture objects); no test contacts a real
-//! gateway or Esplora.
+//! fake IPFS gateway serving the CAS fixture objects), and the binary runs with
+//! the proxy variables removed from its environment, so no request goes to a
+//! real gateway or Esplora, or to a proxy.
 
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
 
 use std::collections::BTreeSet;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use did_btcr2::error::ErrorCode;
 use upstream::{
-    CAS_BEACON_IDS, Reply, Upstream, announcement_cid, asked_cids, assert_matches_resolve_output,
-    cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway, fake_gateway_without, fixture_did,
-    test_suite_json_or_skip,
+    CAS_BEACON_IDS, PROXY_VARS, Reply, Upstream, announcement_cid, asked_cids,
+    assert_matches_resolve_output, cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway,
+    fake_gateway_without, fixture_did, loopback_command, test_suite_json_or_skip,
 };
 
 /// The regtest chain fixture of a DID whose genesis document and two updates
@@ -25,9 +26,10 @@ fn cas_delivered_fixture() -> serde_json::Value {
     chain_fixture("regtest", "x1", "qtg5vcwk")
 }
 
-/// Run the built binary with `args`.
+/// Run the built binary with `args`, with no proxy variable in its
+/// environment.
 fn did_btcr2(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_did-btcr2"))
+    loopback_command(env!("CARGO_BIN_EXE_did-btcr2"))
         .args(args)
         .output()
         .unwrap_or_else(|e| panic!("run did-btcr2 {args:?}: {e}"))
@@ -77,6 +79,55 @@ fn resolve_fetches_a_cas_delivered_did_through_the_gateway_without_a_sidecar() {
             "{request:?}"
         );
     }
+}
+
+#[test]
+fn loopback_command_removes_every_proxy_variable() {
+    let command = loopback_command(env!("CARGO_BIN_EXE_did-btcr2"));
+    let removed: BTreeSet<&str> = command
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name.to_str().expect("a UTF-8 name"))
+        .collect();
+    assert_eq!(removed, BTreeSet::from(PROXY_VARS));
+}
+
+/// Why the binary runs through `loopback_command`: it honors a proxy named in
+/// its environment, loopback included, so its requests go to the proxy and
+/// never reach the fakes.
+#[test]
+fn a_proxy_in_the_environment_takes_the_binarys_requests_from_the_fakes() {
+    let fixture = cas_delivered_fixture();
+    let did = fixture_did(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let proxy = Upstream::serve(|_, _| Reply::status(502));
+    let (esplora_url, gateway_url) = (esplora.base_url(), gateway.base_url());
+
+    let out = loopback_command(env!("CARGO_BIN_EXE_did-btcr2"))
+        .env("HTTPS_PROXY", proxy.base_url())
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .args([
+            "resolve",
+            &did,
+            "--esplora-url",
+            &esplora_url,
+            "--ipfs-gateway",
+            &gateway_url,
+        ])
+        .output()
+        .expect("run did-btcr2");
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "stdout: {stdout}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        !proxy.seen().is_empty(),
+        "the proxy was asked; stderr: {stderr}"
+    );
+    assert!(esplora.seen().is_empty(), "{:?}", esplora.seen());
+    assert!(gateway.seen().is_empty(), "{:?}", gateway.seen());
 }
 
 #[test]

@@ -84,17 +84,33 @@ pub trait BtcTransport {
 /// `http_status_as_error(false)` makes a non-2xx response surface as a
 /// [`http::Response`] (status + body preserved) rather than a `ureq::Error`,
 /// so the facade can type non-2xx deterministically.
-fn build_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+///
+/// With [`ProxyChoice::FromEnvironment`] the agent keeps ureq's default: a proxy
+/// named by `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` (or their lowercase
+/// forms) carries every request to a host `NO_PROXY` does not list, loopback
+/// included. With [`ProxyChoice::Direct`] it connects directly.
+fn build_agent(proxy: ProxyChoice) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent(concat!(
             env!("CARGO_PKG_NAME"),
             "/",
             env!("CARGO_PKG_VERSION")
         ))
-        .http_status_as_error(false)
-        .build()
-        .into()
+        .http_status_as_error(false);
+    match proxy {
+        ProxyChoice::FromEnvironment => config.build().into(),
+        ProxyChoice::Direct => config.proxy(None).build().into(),
+    }
+}
+
+/// Whether an agent takes its proxy from the environment.
+#[derive(Clone, Copy)]
+enum ProxyChoice {
+    /// ureq's default: the proxy the environment names, if any.
+    FromEnvironment,
+    /// No proxy, whatever the environment names.
+    Direct,
 }
 
 /// The production transport: a `ureq::Agent` configured per `build_agent`.
@@ -107,10 +123,23 @@ pub struct UreqTransport {
 }
 
 impl UreqTransport {
-    /// Create a production transport with the configured agent.
+    /// Create a production transport with the configured agent. A proxy named
+    /// in the environment (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, or their
+    /// lowercase forms) carries every request to a host `NO_PROXY` does not
+    /// list.
     pub fn new() -> Self {
         Self {
-            agent: build_agent(),
+            agent: build_agent(ProxyChoice::FromEnvironment),
+        }
+    }
+
+    /// As [`UreqTransport::new`], except that every request goes directly to
+    /// its host: the proxy environment variables are ignored. For a server on
+    /// this host, such as a test's loopback fake, which a proxy from the
+    /// environment would otherwise intercept.
+    pub fn without_proxy() -> Self {
+        Self {
+            agent: build_agent(ProxyChoice::Direct),
         }
     }
 }
@@ -188,4 +217,45 @@ fn read_decoded(
         return Err(TransportError::BodyTooLarge { limit: max_body });
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each test reads the environment as the process got it, so each holds
+    /// whether or not a proxy variable is set.
+    #[test]
+    fn new_takes_its_proxy_from_the_environment() {
+        let transport = UreqTransport::new();
+        assert_eq!(
+            transport.agent.config().proxy(),
+            ureq::Proxy::try_from_env().as_ref()
+        );
+    }
+
+    #[test]
+    fn without_proxy_ignores_the_proxy_environment() {
+        let transport = UreqTransport::without_proxy();
+        assert_eq!(transport.agent.config().proxy(), None);
+    }
+
+    #[test]
+    fn without_proxy_keeps_the_rest_of_the_configuration() {
+        let (with, without) = (UreqTransport::new(), UreqTransport::without_proxy());
+        let (with, without) = (with.agent.config(), without.agent.config());
+        assert_eq!(with.timeouts().global, Some(Duration::from_secs(30)));
+        assert_eq!(without.timeouts().global, with.timeouts().global);
+        assert!(!with.http_status_as_error());
+        assert!(!without.http_status_as_error());
+        assert_eq!(
+            format!("{:?}", without.user_agent()),
+            format!("{:?}", with.user_agent())
+        );
+        assert!(
+            format!("{:?}", with.user_agent()).contains(env!("CARGO_PKG_NAME")),
+            "{:?}",
+            with.user_agent()
+        );
+    }
 }
