@@ -8,12 +8,19 @@
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
 
+use std::collections::BTreeSet;
 use std::process::{Command, Output};
 
-use upstream::{Reply, Upstream, chain_fixture, fake_esplora, fake_gateway, fixture_did};
+use did_btcr2::error::ErrorCode;
+use upstream::{
+    CAS_BEACON_IDS, Reply, Upstream, announcement_cid, asked_cids, assert_matches_resolve_output,
+    cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway, fake_gateway_without, fixture_did,
+    test_suite_json_or_skip,
+};
 
-/// The regtest chain fixture of a DID whose genesis document is in CAS and
-/// whose deactivation is announced through a CAS beacon.
+/// The regtest chain fixture of a DID whose genesis document and two updates
+/// are delivered only through CAS, announced by Singleton beacon signals; the
+/// last update deactivates it.
 fn cas_delivered_fixture() -> serde_json::Value {
     chain_fixture("regtest", "x1", "qtg5vcwk")
 }
@@ -111,6 +118,69 @@ fn a_failing_gateway_is_not_reported_as_missing_data() {
     );
     assert!(!stderr.contains("Code:"), "{stderr}");
     assert!(!gateway.seen().is_empty(), "the gateway was asked");
+}
+
+/// Each DID's genesis document, CAS Announcement and update are held only by
+/// the gateway, and the binary asks it for exactly those three. The printed
+/// result is checked against the vector's `resolve/output.json`, read from
+/// the test-suite submodule; `updated` is left out because the resolver does
+/// not emit it yet, and `confirmations` because it counts from the fake's tip.
+#[test]
+fn resolve_fetches_a_cas_beacon_did_through_the_gateway_without_a_sidecar() {
+    for id in CAS_BEACON_IDS {
+        let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+        else {
+            return;
+        };
+        let fixture = chain_fixture("regtest", "x1", id);
+        let did = fixture_did(&fixture);
+        let esplora = fake_esplora(&fixture);
+        let gateway = fake_gateway("regtest");
+
+        let out = resolve(&did, &esplora, &["--ipfs-gateway", &gateway.base_url()]);
+
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{id}: exit {:?}; stderr: {stderr}",
+            out.status.code()
+        );
+        let printed: serde_json::Value = serde_json::from_str(&stdout).expect("stdout is JSON");
+        assert_matches_resolve_output(
+            id,
+            &printed["didDocument"],
+            &printed["didDocumentMetadata"],
+            &output,
+        );
+        assert_eq!(
+            asked_cids(&gateway),
+            cas_cids_by_role(&fixture, "regtest"),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn resolve_of_a_cas_beacon_did_whose_announcement_the_gateway_lacks_prints_missing_update_data() {
+    let fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let did = fixture_did(&fixture);
+    let announcement = announcement_cid(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway_without("regtest", BTreeSet::from([announcement.clone()]));
+
+    let out = resolve(&did, &esplora, &["--ipfs-gateway", &gateway.base_url()]);
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "stdout: {stdout}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.ends_with(&format!(
+            "  Code: {}\n",
+            ErrorCode::MissingUpdateData.name()
+        )),
+        "{stderr}"
+    );
+    assert!(asked_cids(&gateway).contains(&announcement));
 }
 
 /// A gateway URL carrying a credential is refused while the arguments are

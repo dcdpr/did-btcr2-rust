@@ -407,3 +407,62 @@ fn a_did_on_a_network_without_a_gateway_resolves_when_it_needs_no_cas() {
         "the resolver fetched the tip from the regtest Esplora"
     );
 }
+
+/// Each DID's genesis document, CAS Announcement and update are held only by
+/// its network's gateway, and the binding asks it for exactly those three.
+/// The answer is checked against the vector's `resolve/output.json`, read
+/// from the test-suite submodule; `updated` is left out because the resolver
+/// does not emit it yet, and `confirmations` because it counts from the
+/// fake's tip.
+#[test]
+fn a_get_with_no_sidecar_resolves_a_cas_beacon_did_through_its_network_gateway() {
+    for id in upstream::CAS_BEACON_IDS {
+        let Some(output) =
+            upstream::test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+        else {
+            return;
+        };
+        let fixture = chain_fixture("regtest", "x1", id);
+        let esplora = fake_esplora(&fixture);
+        let gateway = fake_gateway("regtest");
+        let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+        let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+        assert_eq!(resp.status, 200, "{id}: {}", body_text(&resp));
+        let b = body(&resp);
+        upstream::assert_matches_resolve_output(
+            id,
+            &b["didDocument"],
+            &b["didDocumentMetadata"],
+            &output,
+        );
+        assert_eq!(
+            upstream::asked_cids(&gateway),
+            upstream::cas_cids_by_role(&fixture, "regtest"),
+            "{id}"
+        );
+    }
+}
+
+/// A gateway that lacks the CAS Announcement leaves the DID's update
+/// unavailable: the binding answers `MISSING_UPDATE_DATA`.
+#[test]
+fn a_cas_beacon_did_whose_announcement_the_gateway_lacks_answers_missing_update_data() {
+    let fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let announcement = upstream::announcement_cid(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = upstream::fake_gateway_without("regtest", BTreeSet::from([announcement.clone()]));
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(
+        resp.status,
+        did_btcr2_resolver_http::status_for(ErrorCode::MissingUpdateData),
+        "{}",
+        body_text(&resp)
+    );
+    assert_eq!(error_type(&resp), ErrorCode::MissingUpdateData.type_uri());
+    assert!(upstream::asked_cids(&gateway).contains(&announcement));
+}
