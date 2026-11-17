@@ -350,10 +350,22 @@ impl ClientResolver {
     /// [`with_gateways`](Self::with_gateways) gives it some. The request
     /// budget starts at [`DEFAULT_REQUEST_BUDGET`].
     pub fn new(overrides: HashMap<String, String>) -> Self {
+        Self::new_with_transport(overrides, UreqTransport::new())
+    }
+
+    /// As [`ClientResolver::new`], over `transport` instead of
+    /// [`UreqTransport::new`]: Esplora requests, and the gateways
+    /// [`with_gateways`](Self::with_gateways) builds, all go through it. A
+    /// test reaching loopback fakes passes [`UreqTransport::without_proxy`],
+    /// so a proxy named in the environment cannot divert its requests.
+    pub fn new_with_transport(
+        overrides: HashMap<String, String>,
+        transport: UreqTransport,
+    ) -> Self {
         Self {
             overrides,
             gateways: HashMap::new(),
-            transport: UreqTransport::new(),
+            transport,
             request_budget: DEFAULT_REQUEST_BUDGET,
         }
     }
@@ -621,6 +633,20 @@ mod tests {
         assert_eq!(resolver.request_budget(), budget);
         // A clone (one per worker) keeps the configured budget.
         assert_eq!(resolver.clone().request_budget(), budget);
+    }
+
+    /// A resolver over a given transport starts as `new`'s does: the same
+    /// overrides, no gateway and the default budget.
+    #[test]
+    fn a_resolver_over_a_given_transport_starts_as_new_does() {
+        let urls = overrides(&[("regtest", "http://127.0.0.1:1")]);
+        let resolver =
+            ClientResolver::new_with_transport(urls.clone(), UreqTransport::without_proxy());
+        let did = did_on(Network::Regtest);
+        assert_eq!(resolver.override_for(&did), Some("http://127.0.0.1:1"));
+        assert!(resolver.gateway_for(&did).is_none());
+        assert_eq!(resolver.request_budget(), DEFAULT_REQUEST_BUDGET);
+        assert_eq!(resolver.overrides, ClientResolver::new(urls).overrides);
     }
 
     #[test]

@@ -3,15 +3,17 @@
 //! resolve before the write fetches the genesis document, the CAS Announcement
 //! and the update from the gateway. Every upstream is a loopback server on
 //! `127.0.0.1` (a fake Esplora serving the chain fixture plus the funding and
-//! broadcast routes, a fake IPFS gateway); the one broadcast is answered by the
-//! fake. What `--sidecar-out` holds afterwards is pinned: only the new update,
-//! so a later resolve needs the same gateway.
+//! broadcast routes, a fake IPFS gateway), and the binary runs with the proxy
+//! variables removed from its environment, so the one broadcast is answered by
+//! the fake rather than carried to a proxy. What `--sidecar-out` holds
+//! afterwards is pinned: only the new update, so a later resolve needs the
+//! same gateway.
 
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
 
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use did_btcr2::Update;
 use did_btcr2::error::ErrorCode;
@@ -19,7 +21,7 @@ use esploda::bitcoin::blockdata::opcodes::all::{OP_PUSHBYTES_32, OP_RETURN};
 use serde_json::Value;
 use upstream::{
     Reply, Seen, asked_cids, cas_cids_by_role, chain_fixture, fake_esplora, fake_esplora_with,
-    fake_gateway, fixture_did, test_suite_json_or_skip,
+    fake_gateway, fixture_did, loopback_command, test_suite_json_or_skip,
 };
 
 /// The cause the binary prints when a resolve needs content from CAS and no
@@ -52,10 +54,10 @@ impl Drop for Scratch {
     }
 }
 
-/// Run the built binary with `args`, with no key in its environment and no
-/// stdin.
+/// Run the built binary with `args`, with no key and no proxy variable in its
+/// environment and no stdin.
 fn did_btcr2(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_did-btcr2"))
+    loopback_command(env!("CARGO_BIN_EXE_did-btcr2"))
         .args(args)
         .env_remove("DIDBTCR2_KEY")
         .env_remove("DIDBTCR2_BEACON_KEY")

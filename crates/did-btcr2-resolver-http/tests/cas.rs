@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
+use did_btcr2_client::UreqTransport;
 use did_btcr2_resolver_http::{ClientResolver, Request, Response, handle};
 use serde_json::Value;
 use upstream::{Reply, Upstream, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did};
@@ -81,7 +82,8 @@ fn error_detail(resp: &Response) -> String {
 }
 
 /// A production resolver whose Esplora for each listed network is the given
-/// fake, and whose IPFS gateway for each listed network is the given fake.
+/// fake, and whose IPFS gateway for each listed network is the given fake. Its
+/// transport ignores the proxy environment, so the requests reach the fakes.
 fn resolver(esplora: &[(&str, &Upstream)], gateways: &[(&str, &Upstream)]) -> ClientResolver {
     let urls = |pairs: &[(&str, &Upstream)]| -> HashMap<String, String> {
         pairs
@@ -89,7 +91,7 @@ fn resolver(esplora: &[(&str, &Upstream)], gateways: &[(&str, &Upstream)]) -> Cl
             .map(|(network, upstream)| (network.to_string(), upstream.base_url()))
             .collect()
     };
-    ClientResolver::new(urls(esplora))
+    ClientResolver::new_with_transport(urls(esplora), UreqTransport::without_proxy())
         .with_gateways(urls(gateways))
         .expect("loopback gateway URLs pass the rule")
 }

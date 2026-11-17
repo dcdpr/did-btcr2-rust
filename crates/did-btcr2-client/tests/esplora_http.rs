@@ -2,7 +2,9 @@
 //! servers: `UreqTransport::execute` reads at most `MAX_ESPLORA_BODY_BYTES`
 //! decoded bytes of any answer (gzip-encoded bodies included, error answers
 //! included), keeps an error answer's body within the bound for its caller,
-//! and a resolve whose address history is over the bound fails on it.
+//! and a resolve whose address history is over the bound fails on it. The
+//! transport is built `without_proxy`, the production configuration except
+//! that a proxy named in the environment cannot take the requests.
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -23,12 +25,12 @@ fn answering(reply: impl Fn() -> Reply + Send + 'static) -> Upstream {
     Upstream::serve(move |_path, _query| reply())
 }
 
-/// `GET <server>/x` through a fresh production transport.
+/// `GET <server>/x` through a fresh transport, proxy ignored.
 fn get(server: &Upstream) -> Result<http::Response<Vec<u8>>, TransportError> {
     let request = http::Request::get(format!("{}/x", server.base_url()))
         .body(Vec::new())
         .expect("a valid request");
-    UreqTransport::new().execute(request)
+    UreqTransport::without_proxy().execute(request)
 }
 
 fn assert_too_large(result: Result<http::Response<Vec<u8>>, TransportError>) {
@@ -111,8 +113,13 @@ fn resolve_fails_on_an_address_history_page_over_the_bound() {
         DidComponents::new(DidVersion::One, Network::Regtest, IdType::from(public_key))
             .expect("the components are valid");
     let did = Did::try_from(components).expect("the DID encodes");
-    let client = Client::for_did(&did, None, Some(esplora.base_url()), UreqTransport::new())
-        .expect("a loopback Esplora");
+    let client = Client::for_did(
+        &did,
+        None,
+        Some(esplora.base_url()),
+        UreqTransport::without_proxy(),
+    )
+    .expect("a loopback Esplora");
 
     let error = client
         .resolve(&did, ResolutionOptions::default())

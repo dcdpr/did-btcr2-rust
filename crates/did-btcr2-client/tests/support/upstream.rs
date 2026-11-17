@@ -2,15 +2,26 @@
 
 //! Loopback HTTP upstreams for tests: a fake Esplora serving a chain fixture
 //! (plus any extra routes a test supplies) and a fake IPFS gateway serving the
-//! CAS fixture objects, each bound to an ephemeral port on `127.0.0.1`.
-//! Nothing leaves the host. Every request is recorded with its method, path,
-//! query, `Accept` header and body.
+//! CAS fixture objects, each bound to an ephemeral port on `127.0.0.1`. Every
+//! request is recorded with its method, path, query, `Accept` header and body.
 //!
-//! Included by this crate's tests and, through `#[path]`, by the CLI's and the
-//! HTTP binding's.
+//! The servers only listen on loopback; whether a client's requests reach them
+//! is up to the client. ureq sends every request through a proxy named by
+//! `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` (or their lowercase forms) unless
+//! `NO_PROXY` lists the host, and loopback has no exemption, so with such a
+//! variable set a request meant for a fake would go to the proxy, and through
+//! a real one off the host. A test in this process therefore builds its
+//! transport with `UreqTransport::without_proxy()`, and a test that runs a
+//! built binary starts it with [`loopback_command`], which leaves those
+//! variables out of the child's environment.
+//!
+//! Included by this crate's tests and, through `#[path]`, by the CLI's, the
+//! HTTP binding's and chain-capture's.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -182,6 +193,28 @@ impl Drop for Upstream {
             let _ = thread.join();
         }
     }
+}
+
+/// The variables ureq takes a proxy from, in the order it reads them.
+pub const PROXY_VARS: [&str; 6] = [
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+];
+
+/// A command running `program` with every variable of [`PROXY_VARS`] removed
+/// from its environment, so a client in the child connects to the loopback
+/// fakes directly instead of through a proxy named in this process's
+/// environment.
+pub fn loopback_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for var in PROXY_VARS {
+        command.env_remove(var);
+    }
+    command
 }
 
 /// The workspace's `fixtures/` directory. Every crate that includes this
