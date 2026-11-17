@@ -64,7 +64,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 |---|---|
 | `did-btcr2` | 905 lib + 35 conformance + 36 doctests |
 | `did-btcr2-client` | 189 + 5 cas-resolve + 1 e2e + 7 esplora-http + 10 gateway-http |
-| `did-btcr2-cli` | 122 + 2 broken-pipe + 6 cas-resolve + 2 version-and-help |
+| `did-btcr2-cli` | 122 + 2 broken-pipe + 6 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 378 + 13 gateway-credentials |
 | `did-btcr2-resolver-http` | 88 lib + 19 bin + 11 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
 
@@ -84,6 +84,10 @@ The vector-oracle rows (`a_cas_beacon_did_resolves_through_a_gateway_with_no_sid
 and its CLI and binding counterparts) read
 `test-suite/regtest/x1/<id>/resolve/output.json` at run time and skip without
 the submodule, failing instead under `BTCR2_REQUIRE_TEST_SUITE`.
+The CLI's `cas_write` tests drive `update` and `deactivate` through the
+built binary against the same fakes: the fake Esplora also answers the funding
+(`/address/<a>/utxo`) and broadcast (`POST /tx`) routes the test supplies, so
+the one broadcast is answered on loopback.
 The production transport's bound on Esplora answers is tested against the
 same loopback fakes (`crates/did-btcr2-client/tests/esplora_http.rs`).
 
