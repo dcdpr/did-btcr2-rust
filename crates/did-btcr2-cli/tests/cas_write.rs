@@ -179,8 +179,7 @@ fn key_file(scratch: &Scratch, v: &Vector) -> PathBuf {
 /// Write the update's patch to `scratch`: remove `capabilityDelegation`.
 /// Removing the optional property depends on no array index and repeats no
 /// entry of a verification relationship, which DID Core makes a set
-/// (appending `#initialKey` to one would repeat it). No service is added
-/// because its URL would trip this file's no-URL check.
+/// (appending `#initialKey` to one would repeat it).
 fn patch_file(scratch: &Scratch) -> PathBuf {
     let path = scratch.0.join("patch.json");
     let patch = serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]);
