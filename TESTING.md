@@ -62,8 +62,8 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 903 lib + 35 conformance + 36 doctests |
-| `did-btcr2-client` | 187 + 2 cas-resolve + 1 e2e + 7 esplora-http + 10 gateway-http |
+| `did-btcr2` | 905 lib + 35 conformance + 36 doctests |
+| `did-btcr2-client` | 189 + 2 cas-resolve + 1 e2e + 7 esplora-http + 10 gateway-http |
 | `did-btcr2-cli` | 122 + 2 broken-pipe + 4 cas-resolve + 2 version-and-help |
 | `chain-capture` | 378 + 13 gateway-credentials |
 | `did-btcr2-resolver-http` | 88 lib + 19 bin + 9 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
@@ -619,6 +619,17 @@ naming the file (`a_misnamed_cas_object_fails_the_load` and
 `a_corrupted_cas_object_fails_the_load`, both on a temporary copy of the
 regtest store). A store that does not load panics with the command that
 re-creates it; it is never a skipped row.
+
+Both readers also run one table of good and bad stores, `src/cas_store_cases.rs`
+(`the_shared_store_cases_load_or_refuse_as_the_table_says` in
+`src/test_vectors.rs` and in the client's `src/content.rs`): bytes that do not
+hash to the name, names that are not canonical CIDs (not a CID, upper-cased,
+an upper-cased body, not UTF-8 on Linux), a file over the size bound and one
+at it, a subdirectory, a symbolic link, a skipped dot entry, the first bad file
+in name order, and a store path that is a file, not a directory. Each must be
+refused with the same kind and message by both, or loaded alike. A missing
+directory is the one row whose outcome differs: an empty store for the core,
+`Unreadable` for the client.
 
 Three tests pin the store's contents:
 

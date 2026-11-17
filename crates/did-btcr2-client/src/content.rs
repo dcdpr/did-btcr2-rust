@@ -101,8 +101,12 @@ impl DirectoryContentSource {
     /// `src/test_vectors.rs`), because the core cannot depend on this crate.
     /// The two share these rules and messages; only a missing directory
     /// differs (an empty store there). A rule changed in one belongs in the
-    /// other, and a test of this crate checks that this reader loads, for each
-    /// network, exactly the objects the core lists in `ALL_CAS_OBJECTS`.
+    /// other. Two tests keep them in step: both readers run the shared table
+    /// of good and bad stores (`src/cas_store_cases.rs` in the core) and must
+    /// load or refuse each alike, with the same kind and message (the missing
+    /// directory is the one row whose outcome differs), and a test of this
+    /// crate checks that this reader loads, for each network, exactly the
+    /// objects the core lists in `ALL_CAS_OBJECTS`.
     pub fn open(dir: &Path) -> Result<Self, DirectoryStoreError> {
         let unreadable = |path: &Path| {
             let path = path.display().to_string();
@@ -170,6 +174,13 @@ impl ContentSource for DirectoryContentSource {
         Ok(self.objects.get(cid).cloned())
     }
 }
+
+/// The table of good and bad content stores both readers of a CID-named
+/// directory run: this crate's `DirectoryContentSource::open` and the core's
+/// test harness reader.
+#[cfg(test)]
+#[path = "../../../src/cas_store_cases.rs"]
+mod cas_store_cases;
 
 #[cfg(test)]
 mod tests {
@@ -421,6 +432,43 @@ mod tests {
             "{err:?}"
         );
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// Every store in the shared table loads or is refused by this reader as
+    /// the table says; the core runs the same table through its twin reader.
+    #[test]
+    fn the_shared_store_cases_load_or_refuse_as_the_table_says() {
+        use super::cas_store_cases::{self, Refusal};
+        let cid = |bytes: &[u8]| cid_of(bytes).to_string();
+        assert_eq!(cas_store_cases::BOUND, MAX_ANNOUNCEMENT_BYTES as u64);
+        assert_eq!(cid(cas_store_cases::OBJECT), cas_store_cases::OBJECT_CID);
+        assert_eq!(cid(cas_store_cases::OTHER), cas_store_cases::OTHER_CID);
+        assert_eq!(
+            cid(&vec![b' '; MAX_ANNOUNCEMENT_BYTES]),
+            cas_store_cases::AT_BOUND_CID
+        );
+        let cases = cas_store_cases::cases();
+        cas_store_cases::assert_only_the_missing_directory_differs(&cases);
+        for (i, case) in cases.iter().enumerate() {
+            let root = scratch_dir(&format!("shared-case-{i}"));
+            let store = (case.build)(&root);
+            let got = DirectoryContentSource::open(&store)
+                .map(|source| source.len())
+                .map_err(|e| {
+                    // No wildcard arm: a new variant does not compile until
+                    // the shared table has a kind for it.
+                    let kind = match &e {
+                        DirectoryStoreError::FileName { .. } => Refusal::FileName,
+                        DirectoryStoreError::HashMismatch { .. } => Refusal::HashMismatch,
+                        DirectoryStoreError::NotAFile { .. } => Refusal::NotAFile,
+                        DirectoryStoreError::TooLarge { .. } => Refusal::TooLarge,
+                        DirectoryStoreError::Unreadable { .. } => Refusal::Unreadable,
+                    };
+                    (kind, e.to_string())
+                });
+            cas_store_cases::check(case, case.client, &store, got);
+            std::fs::remove_dir_all(&root).expect("scratch directory is removable");
+        }
     }
 
     /// The committed CAS objects, read by this reader, are exactly the ones
