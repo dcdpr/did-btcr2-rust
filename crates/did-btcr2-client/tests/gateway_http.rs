@@ -161,6 +161,24 @@ fn the_gateway_request_carries_the_raw_block_accept_header() {
     }
 }
 
+/// A fake whose callback panics answers 500, which reads as a failed source,
+/// so a test expecting one would pass on a broken fake; dropping the fake
+/// re-raises the callback's panic instead.
+#[test]
+fn a_fake_whose_callback_panics_fails_when_dropped() {
+    let server = answering(|| panic!("the callback panicked"));
+    let error = gateway_at(&server)
+        .fetch_raw(&some_cid())
+        .expect_err("a failed source");
+    assert!(
+        matches!(error, GatewayFetchError::Status { status: 500, .. }),
+        "{error:?}"
+    );
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(server)))
+        .expect_err("dropping the fake re-raises the callback's panic");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"the callback panicked"));
+}
+
 /// The fixture gateway serves a CAS object by its CID, bytes that hash to
 /// it, and answers a CID it does not hold not available.
 #[test]

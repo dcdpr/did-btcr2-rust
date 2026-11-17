@@ -87,8 +87,8 @@ pub struct Seen {
 }
 
 /// A loopback HTTP server answering each request in turn from a callback,
-/// recording every request it receives. Dropping it stops the server and
-/// joins its thread.
+/// recording every request it receives. Dropping it stops the server, joins
+/// its thread and re-raises a panic of the callback.
 pub struct Upstream {
     server: Arc<tiny_http::Server>,
     thread: Option<JoinHandle<()>>,
@@ -189,8 +189,15 @@ impl Upstream {
 impl Drop for Upstream {
     fn drop(&mut self) {
         self.server.unblock();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        // A callback that panicked left its request to tiny_http, which answers
+        // it 500, an answer a test of a failing upstream accepts; re-raising the
+        // panic here fails that test instead. Not while the test is already
+        // panicking, where a second panic would abort.
+        if let Some(thread) = self.thread.take()
+            && let Err(panic) = thread.join()
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(panic);
         }
     }
 }
