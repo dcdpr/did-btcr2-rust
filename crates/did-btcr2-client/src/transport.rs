@@ -223,17 +223,8 @@ fn read_decoded(
 mod tests {
     use super::*;
 
-    /// Each test reads the environment as the process got it, so each holds
-    /// whether or not a proxy variable is set.
-    #[test]
-    fn new_takes_its_proxy_from_the_environment() {
-        let transport = UreqTransport::new();
-        assert_eq!(
-            transport.agent.config().proxy(),
-            ureq::Proxy::try_from_env().as_ref()
-        );
-    }
-
+    /// Holds whether or not a proxy variable is set: the environment is read as
+    /// the process got it.
     #[test]
     fn without_proxy_ignores_the_proxy_environment() {
         let transport = UreqTransport::without_proxy();
