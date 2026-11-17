@@ -1274,8 +1274,12 @@ pub(crate) enum CasStoreError {
 /// rules and their refusal messages ([`CasStoreError`] mirrors the client's
 /// `DirectoryStoreError`), except a missing directory, which the client
 /// refuses: its caller decides whether to open one at all. A rule changed in
-/// one belongs in the other. A client test checks that the client loads, for
-/// each network, exactly the objects [`ALL_CAS_OBJECTS`] lists.
+/// one belongs in the other. Two tests keep the readers in step: both run the
+/// shared table of good and bad stores in `src/cas_store_cases.rs` and must
+/// load or refuse each alike, with the same kind and message (the missing
+/// directory is the one row whose outcome differs), and a client test checks
+/// that the client loads, for each network, exactly the objects
+/// [`ALL_CAS_OBJECTS`] lists.
 pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
     let unreadable = |path: &Path| {
         let path = path.display().to_string();
@@ -5771,6 +5775,45 @@ fn a_cas_object_over_the_content_bound_fails_the_load() {
             assert_eq!(limit, MAX_ANNOUNCEMENT_BYTES);
         }
         other => panic!("expected TooLarge, got {other:?}"),
+    }
+}
+
+/// Every store in the shared table loads or is refused by this reader as the
+/// table says; the client runs the same table through its reader.
+#[test]
+fn the_shared_store_cases_load_or_refuse_as_the_table_says() {
+    use crate::cas_store_cases::{self, Refusal};
+    let cid = |bytes: &[u8]| {
+        Cid::from(Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(bytes)))).to_string()
+    };
+    assert_eq!(cas_store_cases::BOUND, MAX_ANNOUNCEMENT_BYTES as u64);
+    assert_eq!(cid(cas_store_cases::OBJECT), cas_store_cases::OBJECT_CID);
+    assert_eq!(cid(cas_store_cases::OTHER), cas_store_cases::OTHER_CID);
+    assert_eq!(
+        cid(&vec![b' '; MAX_ANNOUNCEMENT_BYTES]),
+        cas_store_cases::AT_BOUND_CID
+    );
+    let cases = cas_store_cases::cases();
+    cas_store_cases::assert_only_the_missing_directory_differs(&cases);
+    for (i, case) in cases.iter().enumerate() {
+        let root = TempRoot::new(&format!("shared-store-case-{i}"));
+        std::fs::create_dir_all(&root.0).expect("the scratch root is creatable");
+        let store = (case.build)(&root.0);
+        let got = read_cas_store_in(&store)
+            .map(|store| store.len())
+            .map_err(|e| {
+                // No wildcard arm: a new variant does not compile until the
+                // shared table has a kind for it.
+                let kind = match &e {
+                    CasStoreError::FileName { .. } => Refusal::FileName,
+                    CasStoreError::HashMismatch { .. } => Refusal::HashMismatch,
+                    CasStoreError::NotAFile { .. } => Refusal::NotAFile,
+                    CasStoreError::TooLarge { .. } => Refusal::TooLarge,
+                    CasStoreError::Unreadable { .. } => Refusal::Unreadable,
+                };
+                (kind, e.to_string())
+            });
+        cas_store_cases::check(case, case.core, &store, got);
     }
 }
 
