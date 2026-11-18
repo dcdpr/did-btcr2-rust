@@ -12,6 +12,9 @@
 //! for tests do not apply to it: it uses `expect`, never `unwrap`.
 #![warn(clippy::unwrap_used)]
 
+/// The SMT test tree and proof builder.
+pub mod smt;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

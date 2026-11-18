@@ -20,5 +20,6 @@
   tree of the second example proof, so the tests that rebuild the example trees read it from here.
 - Licence: Mozilla Public License 2.0, per the did-btcr2 repository's LICENSE.
 - Read by: `smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes`,
-  `smt::tests::the_spec_example_cas_announcement_carries_the_example_did` and the verification
-  tests beside them. Do not edit the copies here.
+  `smt::tests::the_spec_example_cas_announcement_carries_the_example_did`,
+  `smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids` (all three files) and the
+  verification tests beside them. Do not edit the copies here.
