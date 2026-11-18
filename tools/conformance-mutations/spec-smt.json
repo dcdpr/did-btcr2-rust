@@ -1,0 +1,265 @@
+[
+ {
+  "row": "note:smt-verify",
+  "label": "smt-a",
+  "desc": "`SmtProof::verify` accepts an `updateId` that is not 32 bytes (did-btcr2/src/algorithms.md:177): `update_id.len() != SHA256_HASH_LEN` becomes `false`",
+  "tests": [
+   "smt::tests::an_update_id_that_is_not_32_bytes_fails_verification",
+   "smt::tests::an_update_id_only_leaf_whose_update_id_is_not_32_bytes_fails_verification"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "update_id.len() != SHA256_HASH_LEN",
+    "new": "false"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-b",
+  "desc": "`SmtProof::verify` accepts a `collapsed` that is not 32 bytes (did-btcr2/src/algorithms.md:178): `self.collapsed.len() != SHA256_HASH_LEN` becomes `false`",
+  "tests": [
+   "smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "self.collapsed.len() != SHA256_HASH_LEN",
+    "new": "false"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-c",
+  "desc": "`SmtProof::verify` accepts a `hashes` entry that is not 32 bytes (did-btcr2/src/algorithms.md:179): `entry.len() != SHA256_HASH_LEN` becomes `false`",
+  "tests": [
+   "smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "entry.len() != SHA256_HASH_LEN",
+    "new": "false"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-d",
+  "desc": "`SmtProof::verify` drops the count of `hashes` entries plus `1` bits of `collapsed` (did-btcr2/src/algorithms.md:180): `self.hashes.len() + collapsed_ones != LEVELS` becomes `false`; too many entries then verify, while too few still fail as `Count` through the walk's fallback, which restates the count check",
+  "tests": [
+   "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "self.hashes.len() + collapsed_ones != LEVELS",
+    "new": "false"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-e",
+  "desc": "`SmtProof::verify` accepts a `0` bit of `collapsed` selecting the level's cached zero (did-btcr2/src/algorithms.md:181): `entry.as_slice() == cached_zero(level).as_slice()` becomes `false`",
+  "tests": [
+   "smt::tests::an_uncollapsed_cached_zero_fails_verification"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "entry.as_slice() == cached_zero(level).as_slice()",
+    "new": "false"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-f",
+  "desc": "`SmtProof::verify` never compares the computed root with `id` (did-btcr2/src/algorithms.md:240): `root.as_slice() != self.id.as_slice()` becomes `false`",
+  "tests": [
+   "smt::tests::a_computed_root_that_is_not_the_id_fails_verification",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "root.as_slice() != self.id.as_slice()",
+    "new": "false"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-g",
+  "desc": "`CACHED_ZERO` seeds the empty-leaf value with 32 zero bytes instead of `hash(0 + 0)` (did-btcr2/src/algorithms.md:149): `let mut zero = ZERO;`",
+  "tests": [
+   "smt::tests::the_cached_zero_of_level_0_is_the_hash_of_64_zero_bytes",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "let mut zero = concat_hash(&ZERO, &ZERO);",
+    "new": "let mut zero = ZERO;"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-h",
+  "desc": "`bit_at` reads the bits of a byte from the least significant end (did-btcr2/src/algorithms.md:147): `(byte >> (i % 8)) & 1 == 1`",
+  "tests": [
+   "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "(byte >> (7 - i % 8)) & 1 == 1",
+    "new": "(byte >> (i % 8)) & 1 == 1"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-i",
+  "desc": "`walk` starts at the root end, `bitAt(0)`, instead of the leaf end, `bitAt(255)` (did-btcr2/src/algorithms.md:190): `let i = n;`",
+  "tests": [
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "let i = LEVELS - 1 - n;",
+    "new": "let i = n;"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-j",
+  "desc": "`SmtProof::from_json_value` keeps the text of `id` instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `decode_base64url(id_text).map(|_| id_text.as_bytes().to_vec())`",
+  "tests": [
+   "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "decode_base64url(id_text)",
+    "new": "decode_base64url(id_text).map(|_| id_text.as_bytes().to_vec())"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-k",
+  "desc": "`SmtProof::from_json_value` keeps the text of `nonce` instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `Some(decode_member(\"nonce\", text).map(|_| text.as_bytes().to_vec())?)`",
+  "tests": [
+   "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "Some(decode_member(\"nonce\", text)?)",
+    "new": "Some(decode_member(\"nonce\", text).map(|_| text.as_bytes().to_vec())?)"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-l",
+  "desc": "`SmtProof::from_json_value` keeps the text of `updateId` instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `Some(decode_member(\"updateId\", text).map(|_| text.as_bytes().to_vec())?)`",
+  "tests": [
+   "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "Some(decode_member(\"updateId\", text)?)",
+    "new": "Some(decode_member(\"updateId\", text).map(|_| text.as_bytes().to_vec())?)"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-m",
+  "desc": "`SmtProof::from_json_value` keeps the text of `collapsed` instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `decode_member(\"collapsed\", collapsed_text).map(|_| collapsed_text.as_bytes().to_vec())?`",
+  "tests": [
+   "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "decode_member(\"collapsed\", collapsed_text)?",
+    "new": "decode_member(\"collapsed\", collapsed_text).map(|_| collapsed_text.as_bytes().to_vec())?"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-n",
+  "desc": "`SmtProof::from_json_value` keeps the text of each `hashes` entry instead of its decoded bytes (did-btcr2/src/algorithms.md:147): `decode_base64url(text).map(|_| text.as_bytes().to_vec())`",
+  "tests": [
+   "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "decode_base64url(text).map_err(|_| SmtProofError::HashNotBase64url { index })",
+    "new": "decode_base64url(text).map(|_| text.as_bytes().to_vec()).map_err(|_| SmtProofError::HashNotBase64url { index })"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-o",
+  "desc": "`leaf_value` hashes a nonce-only leaf's `nonce` once instead of twice (did-btcr2/src/algorithms.md:186): `(Some(nonce), None) => hash(nonce).to_vec(),`",
+  "tests": [
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "(Some(nonce), None) => hash(&hash(nonce)).to_vec(),",
+    "new": "(Some(nonce), None) => hash(nonce).to_vec(),"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-p",
+  "desc": "`leaf_value` hashes an `updateId`-only leaf's `updateId` instead of taking it as the leaf (did-btcr2/src/algorithms.md:187): `(None, Some(update_id)) => hash(update_id).to_vec(),`",
+  "tests": [
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "(None, Some(update_id)) => update_id.to_vec(),",
+    "new": "(None, Some(update_id)) => hash(update_id).to_vec(),"
+   }
+  ]
+ }
+]
