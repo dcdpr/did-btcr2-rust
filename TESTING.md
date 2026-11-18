@@ -62,7 +62,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 919 lib + 35 conformance + 38 doctests |
+| `did-btcr2` | 940 lib + 35 conformance + 40 doctests |
 | `did-btcr2-client` | 192 + 5 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
 | `did-btcr2-cli` | 122 + 2 broken-pipe + 8 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 377 + 13 gateway-credentials |
@@ -641,8 +641,8 @@ the `test-suite` submodule.
 
 | Fixture | Shape | What it pins |
 |---|---|---|
-| `sidecar-smt-proof.json` | a bare SMT Proof with `nonce` and `updateId` | An update in nonce mode for `did:btcr2:x1qhm2yjspwgyeq7k8980n2twxmezmd0pzyd4qpwm7h7c23wgr6u3rj3gm8cg`; it parses to 32-byte members and a `collapsed` with the two root-most levels uncollapsed. |
-| `sidecar-smt-proof-empty.json` | a bare SMT Proof with neither | No update for the same DID, in another tree; same shape otherwise. |
+| `sidecar-smt-proof.json` | a bare SMT Proof with `nonce` and `updateId` | An update in nonce mode for `did:btcr2:x1qhm2yjspwgyeq7k8980n2twxmezmd0pzyd4qpwm7h7c23wgr6u3rj3gm8cg`; it parses to 32-byte members and a `collapsed` with the two root-most levels uncollapsed, verifies, and is the proof the generator's tree, rebuilt with the SMT test tree, gives that DID. |
+| `sidecar-smt-proof-empty.json` | a bare SMT Proof with neither | No update for the same DID, in another tree; same shape otherwise, and likewise rebuilt. |
 | `cas-announcement.json` | a CAS Announcement | The update hashes of that DID and of the example's two cohort members, one of which is the `updateId` of a leaf in the second proof's tree. |
 
 ### Unit fixtures

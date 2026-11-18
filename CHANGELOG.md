@@ -352,6 +352,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   bits, which a resolver ignores rather than refuses). It carries no
   specification code. The base64url decoder is now one function shared by
   every hash reader and the proof.
+- `did-btcr2`: `SmtProof::verify(&Did)`, SMT Proof Verification as the
+  specification defines it (hashed-zero cache computed once, the leaf index
+  `hash(did)`, the walk from the leaf to the root with collapsed levels, the
+  four leaf values), and its error `SmtVerifyError` (re-exported,
+  non-exhaustive): an `updateId`, `collapsed` or `hashes` entry that is not 32
+  bytes, entries plus collapsed levels not 256, an entry equal to that level's
+  empty-subtree hash, or a computed root that is not the proof's `id`.
 - `did-btcr2`: a `test-support` cargo feature, off by default, test-only and
   outside semver: it compiles the hidden `test_support` module (shared test
   trees, builders and fixture helpers) for the workspace members' tests, which

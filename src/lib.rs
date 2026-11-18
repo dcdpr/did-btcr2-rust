@@ -108,5 +108,5 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
-pub use smt::{SmtProof, SmtProofError};
+pub use smt::{SmtProof, SmtProofError, SmtVerifyError};
 pub use update::{PatchShapeError, UPDATE_CONTEXT, Update};
