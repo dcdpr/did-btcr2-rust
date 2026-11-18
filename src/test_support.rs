@@ -423,10 +423,16 @@ mod tests {
                 listed, on_disk,
                 "cargo metadata lists did-btcr2 plus one package per crates/*/Cargo.toml"
             );
+            // A sanity check of the scan, not a rule of the workspace: it
+            // shows the scan read each member's dependency on the core. A
+            // member that depends on the core only as a dev-dependency, or
+            // in two non-dev tables, changes the expected count.
             assert_eq!(
                 report.non_dev_entries,
                 on_disk.len(),
-                "every member depends on did-btcr2 once outside its dev-dependencies"
+                "the leak scan expected one non-dev did-btcr2 entry per member, as a check that \
+                 it read them; this is not a workspace rule, so if a member's dependency on \
+                 did-btcr2 changed shape, update the expected count rather than the manifest"
             );
         } else {
             eprintln!(
