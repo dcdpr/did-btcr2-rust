@@ -75,6 +75,7 @@ pub mod json;
 pub mod key;
 pub mod limits;
 pub mod resolver;
+pub mod smt;
 pub mod verification;
 
 mod canonical_hash;
@@ -103,4 +104,5 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
+pub use smt::{SmtProof, SmtProofError};
 pub use update::{PatchShapeError, UPDATE_CONTEXT, Update};

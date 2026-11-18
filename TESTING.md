@@ -610,6 +610,19 @@ doc comment in `tests/conformance.rs`.
 | `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | `casUpdates` is typed (one CAS Announcement, keyed in `cas_lookup_table`); `smtProofs`, not yet implemented, must parse and be ignored. |
 | `sidecar-empty-service-genesis.json` | `genesisDocument` only | An external genesis with an empty `service` array, which the spec allows: it resolves and creates a DID with no beacon. |
 
+### Specification example proofs
+
+`fixtures/spec-examples/` holds copies of the did-btcr2 specification's
+example data; their provenance is in `fixtures/spec-examples/README.md`. They
+are compile-time inputs read with `include_str!`, so their tests run without
+the `test-suite` submodule.
+
+| Fixture | Shape | What it pins |
+|---|---|---|
+| `sidecar-smt-proof.json` | a bare SMT Proof with `nonce` and `updateId` | An update in nonce mode for `did:btcr2:x1qhm2yjspwgyeq7k8980n2twxmezmd0pzyd4qpwm7h7c23wgr6u3rj3gm8cg`; it parses to 32-byte members and a `collapsed` with the two root-most levels uncollapsed. |
+| `sidecar-smt-proof-empty.json` | a bare SMT Proof with neither | No update for the same DID, in another tree; same shape otherwise. |
+| `cas-announcement.json` | a CAS Announcement | The update hashes of that DID and of the example's two cohort members, one of which is the `updateId` of a leaf in the second proof's tree. |
+
 ### Unit fixtures
 
 Two files sit at `fixtures/` directly.
