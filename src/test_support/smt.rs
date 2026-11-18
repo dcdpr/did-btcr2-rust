@@ -3,12 +3,23 @@
 //! did-btcr2/src/data-structures.md:296-333 define them.
 //!
 //! Roots are computed top down, by splitting the sorted leaves on one bit of
-//! their index per level, independently of the verifier's walk from a leaf up,
-//! so a proof minted here checks the verifier. Every hash, the hashed-zero
-//! cache, the leaf index and value and the bit order come from `crate::smt`,
-//! so each has one definition. `Tree::injected_proof` writes the malformed
-//! proofs the verifier's per-condition tests use, with an `id` that still
-//! matches their members.
+//! their index per level, independently of the verifier's walk from a leaf
+//! up, so a proof minted here checks that walk: the order in which it takes
+//! the levels, the side each sibling goes on, and the cached zero a collapsed
+//! level takes. `Tree::injected_proof` writes the malformed proofs the
+//! verifier's per-condition tests use, with an `id` that still matches their
+//! members; an injection that changes the root (`Injection::LongSibling`,
+//! `Injection::UpdateIdLength`) takes that `id` from the verifier's walk.
+//!
+//! Only the walk is independent. The leaf value, the leaf index, the bit
+//! order, the hashed-zero cache and the node hash come from `crate::smt`, so
+//! each has one definition, and a defect in one of them is minted into every
+//! proof built here: a test built on this tree cannot notice it. Those
+//! primitives are checked instead against values that do not come from them:
+//! the specification's example proofs and trees, the known answer of the
+//! level-0 cached zero, the bit-order unit test, and the test suite's SMT
+//! Proofs (a test that skips when the test-suite submodule is absent, unless
+//! `BTCR2_REQUIRE_TEST_SUITE` is set).
 //!
 //! Test code only: it uses `expect` and `assert!` with messages, never
 //! `unwrap`.
