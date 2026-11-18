@@ -62,7 +62,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 940 lib + 35 conformance + 40 doctests |
+| `did-btcr2` | 941 lib + 35 conformance + 40 doctests |
 | `did-btcr2-client` | 192 + 5 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
 | `did-btcr2-cli` | 122 + 2 broken-pipe + 8 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 377 + 13 gateway-credentials |
@@ -774,7 +774,11 @@ Tests worth grepping for:
 
 The operation-vector drivers **skip** rather than fail, via
 `discovered_vectors_or_skip` (`src/resolver.rs`). The minted-scenario tests still
-run, because their fixtures are in-repo.
+run, because their fixtures are in-repo. The check of the suite's SMT Proofs,
+`test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says`
+(every proof of a positive SMT-beacon set verifies; the altered proofs of n29 and
+n30 fail as a root mismatch), skips as well; the specification example proofs
+(`fixtures/spec-examples/`) still check the verifier offline.
 
 A skip is right for a local non-recursive clone and wrong in CI, where an empty
 submodule would let every vector test pass vacuously. Set
