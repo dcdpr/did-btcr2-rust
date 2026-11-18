@@ -62,7 +62,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 906 lib + 35 conformance + 36 doctests |
+| `did-btcr2` | 919 lib + 35 conformance + 38 doctests |
 | `did-btcr2-client` | 192 + 5 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
 | `did-btcr2-cli` | 122 + 2 broken-pipe + 8 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 377 + 13 gateway-credentials |
@@ -105,6 +105,28 @@ variables. A test in the process builds its transport with
 production transports keep honoring them:
 `a_proxy_in_the_environment_takes_the_binarys_requests_from_the_fakes` (CLI
 `cas_resolve`) pins that the binary sends its requests to such a proxy.
+
+### Shared test support (`test-support`)
+
+The core's hidden `test_support` module holds test code shared across the
+workspace (from now on: the SMT test tree and proof builder). The core's unit
+tests reach it through `cfg(test)`, without the feature. A member reaches it
+with `did-btcr2 = { path = "../..", features = ["test-support"] }` in its
+`[dev-dependencies]` only.
+`test_support::tests::no_workspace_member_turns_on_test_support_outside_its_dev_dependencies`
+runs `cargo metadata` and fails when a normal or build dependency entry
+(renamed or target-specific included), a member feature or a feature of the
+core (the default included) turns it on. It checks manifests, not builds: once
+a member turns the feature on from `[dev-dependencies]`, `cargo test
+--workspace` and `cargo build --workspace --all-targets` compile the core with
+the feature and link it into the member binaries they build (cargo unifies a
+dev-dependency's features whenever a test target is in the build), while
+`cargo build --workspace`, `cargo build --release -p <member>` and `cargo
+install` do not. `clippy --all-features` lints the module as library code, so
+it uses `expect`, never `unwrap`. Older shared test code still lives where it
+was (`src/test_signing.rs`, `src/cas_store_cases.rs`,
+`crates/did-btcr2-client/tests/support/upstream.rs`) until it is folded into
+this module.
 
 ## 3. The operation-vector ledger
 
