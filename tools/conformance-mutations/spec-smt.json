@@ -261,5 +261,78 @@
     "new": "(None, Some(update_id)) => hash(update_id).to_vec(),"
    }
   ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-q",
+  "desc": "`leaf_value` concatenates `updateId` before `hash(nonce)` in a leaf with both (did-btcr2/src/algorithms.md:185): `concat_hash(update_id, &hash(nonce))`",
+  "tests": [
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "concat_hash(&hash(nonce), update_id)",
+    "new": "concat_hash(update_id, &hash(nonce))"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-r",
+  "desc": "`walk` puts the sibling on the right for a `1` bit of the leaf index as for a `0` bit, instead of on the left (did-btcr2/src/algorithms.md:190, :233-237): `concat_hash(current, sibling)` in both branches",
+  "tests": [
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_support::smt::tests::proofs_for_all_four_leaf_arms_verify",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "            concat_hash(sibling, current)\n",
+    "new": "            concat_hash(current, sibling)\n"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-s",
+  "desc": "`walk` takes a collapsed level's cached zero at the bit position `i` instead of the height `n` (did-btcr2/src/algorithms.md:226): `cached_zero(i)`",
+  "tests": [
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_support::smt::tests::proofs_for_all_four_leaf_arms_verify",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "            cached_zero(n)\n",
+    "new": "            cached_zero(i)\n"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-verify",
+  "label": "smt-t",
+  "desc": "`leaf_index` hashes the DID without its `did:btcr2:` prefix instead of the whole DID string (did-btcr2/src/algorithms.md:145, :190): `hash(did.encode().trim_start_matches(\"did:btcr2:\").as_bytes())`",
+  "tests": [
+   "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+   "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+   "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+   "test_vectors::every_smt_set_proof_verifies_or_fails_as_its_scenario_says"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "hash(did.encode().as_bytes())",
+    "new": "hash(did.encode().trim_start_matches(\"did:btcr2:\").as_bytes())"
+   }
+  ]
  }
 ]
