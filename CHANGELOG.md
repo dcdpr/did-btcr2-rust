@@ -352,6 +352,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   bits, which a resolver ignores rather than refuses). It carries no
   specification code. The base64url decoder is now one function shared by
   every hash reader and the proof.
+- `did-btcr2`: a `test-support` cargo feature, off by default, test-only and
+  outside semver: it compiles the hidden `test_support` module (shared test
+  trees, builders and fixture helpers) for the workspace members' tests, which
+  turn it on only from `[dev-dependencies]`; a unit test fails when a normal or
+  build dependency, a member feature or a feature of the crate (the default
+  included) turns it on.
 
 ### Changed
 
@@ -883,6 +889,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: an Esplora answer over the client's bound answers
   500 `INTERNAL_ERROR` "the Bitcoin backend returned a response larger than
   this resolver reads" (was "the resolver failed internally").
+- docs.rs builds the crate with default features (no longer `all-features`),
+  so test-only items never appear in its documentation.
 
 ### Deprecated
 

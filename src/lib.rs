@@ -94,6 +94,10 @@ mod test_signing;
 #[cfg(test)]
 mod test_vectors;
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
+
 // Re-exports of key components
 pub use aggregate::{CasAnnouncement, CasAnnouncementError};
 pub use beacon::{
