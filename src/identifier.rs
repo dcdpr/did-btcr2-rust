@@ -391,15 +391,30 @@ pub(crate) enum HashTextError {
     Length(usize),
 }
 
+/// Decode text written as base64url without padding
+/// (did-btcr2/src/data-structures.md:14-15). The one base64url decoder of
+/// the crate, so every reader applies the same rules: padding, a symbol
+/// outside the URL-safe alphabet and non-zero pad bits (RFC 4648 §3.5) are
+/// refused. The decoded bytes are returned whatever their number.
+pub(crate) fn decode_base64url(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    URL_SAFE_NO_PAD.decode(text)
+}
+
+/// Whether a [`decode_base64url`] refusal means the text is in the URL-safe
+/// alphabet without padding and only its pad bits are non-zero. The decoder
+/// reports that fault only after every other check passed, so a text that is
+/// also padded or holds a symbol outside the alphabet is not counted.
+pub(crate) fn is_only_non_zero_pad_bits(error: &base64::DecodeError) -> bool {
+    matches!(error, base64::DecodeError::InvalidLastSymbol(..))
+}
+
 /// Decode a hash written as base64url without padding
-/// (did-btcr2/src/data-structures.md:14-15). The one decoder for hash text,
-/// so every reader applies the same rules: padding, a symbol outside the
-/// URL-safe alphabet and non-zero trailing bits are refused, and the bytes
-/// must number 32.
+/// (did-btcr2/src/data-structures.md:14-15): [`decode_base64url`], so every
+/// reader applies the same rules (padding, a symbol outside the URL-safe
+/// alphabet and non-zero pad bits are refused), and then the bytes must
+/// number 32.
 pub(crate) fn decode_hash_text(text: &str) -> Result<Sha256Hash, HashTextError> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(text)
-        .map_err(HashTextError::NotBase64url)?;
+    let bytes = decode_base64url(text).map_err(HashTextError::NotBase64url)?;
     let arr: [u8; SHA256_HASH_LEN] = bytes
         .try_into()
         .map_err(|v: Vec<u8>| HashTextError::Length(v.len()))?;
@@ -1779,6 +1794,65 @@ mod sha256_hash_serde_tests {
         let parsed: Sha256Hash = serde_json::from_str(escaped)
             .expect("escaped but valid base64url-no-pad hash must deserialize Ok");
         assert_eq!(parsed, expected);
+    }
+}
+
+#[cfg(test)]
+mod base64url_decoder_tests {
+    use super::*;
+
+    /// The shared decoder checks form only: any decoded length is returned.
+    #[test]
+    fn decode_base64url_returns_any_decoded_length() {
+        assert_eq!(decode_base64url("").unwrap(), Vec::<u8>::new());
+        let text = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        assert_eq!(text.len(), 43);
+        assert_eq!(decode_base64url(&text).unwrap(), vec![7u8; 32]);
+        assert_eq!(decode_base64url("AA").unwrap(), vec![0]);
+    }
+
+    /// Only a text whose sole fault is its pad bits counts as non-zero pad
+    /// bits (RFC 4648 §3.5); padding or a symbol outside the alphabet does
+    /// not.
+    #[test]
+    fn only_a_pad_bit_fault_counts_as_non_zero_pad_bits() {
+        let pad_bits = format!("{}B", "A".repeat(42));
+        assert_eq!(pad_bits.len(), 43);
+        assert!(is_only_non_zero_pad_bits(
+            &decode_base64url(&pad_bits).unwrap_err()
+        ));
+
+        let padded = format!("{}=", URL_SAFE_NO_PAD.encode([0u8; 32]));
+        assert_eq!(padded.len(), 44);
+        assert!(!is_only_non_zero_pad_bits(
+            &decode_base64url(&padded).unwrap_err()
+        ));
+
+        let plus = "+".repeat(43);
+        assert_eq!(plus.len(), 43);
+        assert!(!is_only_non_zero_pad_bits(
+            &decode_base64url(&plus).unwrap_err()
+        ));
+
+        let bang = "!";
+        assert_eq!(bang.len(), 1);
+        assert!(!is_only_non_zero_pad_bits(
+            &decode_base64url(bang).unwrap_err()
+        ));
+
+        // Each of these also has non-zero pad bits. The decoder must report
+        // the alphabet or padding fault, not the pad bits, so a malformed
+        // `id` is never mistaken for one whose only fault is its pad bits.
+        let bad_symbol_and_pad_bits = format!("!{}B", "A".repeat(41));
+        assert_eq!(bad_symbol_and_pad_bits.len(), 43);
+        assert!(!is_only_non_zero_pad_bits(
+            &decode_base64url(&bad_symbol_and_pad_bits).unwrap_err()
+        ));
+        let padding_and_pad_bits = format!("{}B=", "A".repeat(42));
+        assert_eq!(padding_and_pad_bits.len(), 44);
+        assert!(!is_only_non_zero_pad_bits(
+            &decode_base64url(&padding_and_pad_bits).unwrap_err()
+        ));
     }
 }
 

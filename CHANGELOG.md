@@ -342,6 +342,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   what it cannot (make the resolver accept an update the controller did not
   sign, substitute content), and what it learns (the DIDs resolved); the
   client's hosted defaults are third parties.
+- `did-btcr2`: the `smt` module: `SmtProof`, an SMT Proof parsed from its
+  JSON (`from_json_value`), which keeps that JSON and the bytes each base64url
+  member decodes to (`id`, `nonce`, `update_id`, `collapsed`, `hashes`;
+  lengths are left to verification), and its error `SmtProofError`
+  (re-exported from the crate root, non-exhaustive: not an object, a missing
+  or non-string member, `hashes` not an array or holding a non-string, not
+  base64url without padding, and an `id` whose only fault is non-zero pad
+  bits, which a resolver ignores rather than refuses). It carries no
+  specification code. The base64url decoder is now one function shared by
+  every hash reader and the proof.
 
 ### Changed
 
