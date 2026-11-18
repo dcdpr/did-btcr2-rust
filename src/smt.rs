@@ -14,10 +14,13 @@ use sha2::{Digest as _, Sha256};
 use std::sync::LazyLock;
 
 /// Why a JSON value is not an SMT Proof. It carries no specification error
-/// code of its own: a resolver reports a malformed proof as `INVALID_OPTIONS`
-/// for the sidecar, and ignores a proof refused as
-/// [`SmtProofError::IdNonZeroPadBits`]
-/// (did-btcr2/src/operations/resolve.md:82).
+/// code of its own. The specification makes a resolver ignore a proof
+/// refused as [`SmtProofError::IdNonZeroPadBits`]
+/// (did-btcr2/src/operations/resolve.md:82) and is silent on every other
+/// malformed proof. This crate's reading: once its resolver reads
+/// `smtProofs` (it does not yet), it will report such a proof as
+/// `INVALID_OPTIONS` for the whole sidecar, as it reports a malformed
+/// `casUpdates` entry.
 ///
 /// Non-exhaustive: new refusals may be added as the proof's data structure
 /// is specified further, so a match outside this crate needs a wildcard arm.
@@ -89,8 +92,8 @@ pub enum SmtProofError {
     },
 
     /// `id` is otherwise base64url without padding, but its pad bits are not
-    /// zero (RFC 4648 §3.5). A resolver ignores such a proof
-    /// (did-btcr2/src/operations/resolve.md:82).
+    /// zero (RFC 4648 §3.5). The specification makes a resolver ignore such
+    /// a proof (did-btcr2/src/operations/resolve.md:82).
     #[error("the SMT Proof's id has non-zero pad bits")]
     IdNonZeroPadBits,
 
@@ -118,9 +121,10 @@ pub enum SmtProofError {
 /// Why an SMT Proof does not verify for a DID: one variant per condition of
 /// did-btcr2/src/algorithms.md:175-181 that makes the algorithm's result
 /// `false`, and one for a computed root that is not the proof's `id`. It
-/// carries no specification error code of its own: a resolver reports a
-/// proof that does not verify as `INVALID_SIGNAL_DATA`
-/// (did-btcr2/src/operations/resolve.md:177).
+/// carries no specification error code of its own: the specification makes
+/// a resolver raise `INVALID_SIGNAL_DATA` for a proof that does not verify
+/// (did-btcr2/src/operations/resolve.md:177). This crate's resolver will do
+/// so once it processes SMT Beacon Signals; it does not yet.
 ///
 /// Non-exhaustive: new conditions may be added as the algorithm is specified
 /// further, so a match outside this crate needs a wildcard arm.
