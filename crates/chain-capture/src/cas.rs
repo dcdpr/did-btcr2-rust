@@ -34,7 +34,7 @@ use did_btcr2::document::{InitialDocument, IntermediateDocument};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::{Did, IdType, Network, Sha256Hash};
 use did_btcr2::limits::{MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
-use did_btcr2::{CasAnnouncement, CasAnnouncementError, Update};
+use did_btcr2::{CasAnnouncement, CasAnnouncementError, SmtProof, SmtProofError, Update};
 use did_btcr2_client::{
     BtcTransport, GatewayFetchError, GatewayUrlError, IpfsGateway, TransportError,
 };
@@ -387,7 +387,9 @@ fn cid_of(bytes: &[u8]) -> Cid {
 ///   hashes to them. The announcement records, for the set's DID, the update
 ///   hash its entry must hold. A [`BeaconType::SparseMerkleTree`] entry needs no
 ///   announcement: its signal bytes are the tree's root, and its proof travels
-///   in the sidecar.
+///   in the sidecar. The update it names must be the one the sidecar's SMT
+///   Proofs under that root announce for the set's DID, and it names none when
+///   they announce none (a set expecting an error is not held to this).
 ///
 /// A cohort entry's beacon type is the `type` of the genesis service whose `id`
 /// fragment is the entry's `beaconId` fragment, in either genesis copy
@@ -410,7 +412,7 @@ pub fn needed_objects(
             if expects_error(&set_dir, &id)? {
                 continue;
             }
-            for object in set_needs(&set_dir, &id, network)? {
+            for object in set_needs(&set_dir, &id, network, false)? {
                 merge(&mut needed, object, &id, &set_dir)?;
             }
         }
@@ -434,7 +436,9 @@ pub fn objects_for(
     id: &str,
 ) -> Result<Vec<NeededObject>, CasError> {
     let network = suite_network(network_dir)?;
-    set_needs(&suite_root.join(id), id, network)
+    let set_dir = suite_root.join(id);
+    let negative = expects_error(&set_dir, id)?;
+    set_needs(&set_dir, id, network, negative)
 }
 
 /// Whether the set expects its resolve to fail: `resolve/output.json` carries a
@@ -512,8 +516,15 @@ fn merge(
     Ok(())
 }
 
-/// What one set needs, unmerged, whatever its expected outcome.
-fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObject>, CasError> {
+/// What one set needs, unmerged, whatever its expected outcome. `negative`
+/// says the set expects an error; its SMT entries are then not held to their
+/// SMT Proofs, whose faults may be what the set tests.
+fn set_needs(
+    set_dir: &Path,
+    id: &str,
+    network: Network,
+    negative: bool,
+) -> Result<Vec<NeededObject>, CasError> {
     let input_path = set_dir.join("resolve/input.json");
     let input = targets::read_json(id, &input_path)?;
     let sidecar = &input["resolutionOptions"]["sidecar"];
@@ -657,7 +668,17 @@ fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObj
                 // The signal bytes of an SMT Beacon are the tree's root
                 // (did-btcr2/src/operations/resolve.md:173-177), and its proof
                 // travels only in the sidecar: only the update can come from CAS.
+                // The resolver fetches the update the proof's `updateId` names
+                // (resolve.md:177), so a positive set's entry must name that
+                // update, and name none when the proof announces none.
                 Ok(BeaconType::SparseMerkleTree) => {
+                    if !negative {
+                        let announced = smt_announcement(sidecar, signal_bytes, &did)
+                            .map_err(|detail| bad(format!("entry {index} {detail}")))?;
+                        if let Some(detail) = smt_disagreement(update_hash, announced) {
+                            return Err(bad(format!("entry {index} {detail}")).into());
+                        }
+                    }
                     if let Some(update_hash) = cas_update {
                         needs.push(one(Cid::from(update_hash), Role::Update));
                     }
@@ -722,6 +743,82 @@ fn sidecar_hashes(
             })
         })
         .collect()
+}
+
+/// What the sidecar's SMT Proofs under `root` announce for `did`, by the
+/// resolver's rule (did-btcr2/src/operations/resolve.md:175-177): the decoded
+/// `updateId` of the proofs whose decoded `id` is `root` and that verify for
+/// `did`, or `None` when they carry none.
+///
+/// The error is the rest of a sentence that begins with the entry, such as
+/// "has no sidecar SMT Proof …": no proof under the root verifies, verifying
+/// proofs announce different things, or a proof does not parse (which refuses
+/// the whole sidecar in the resolver). A proof whose `id` has non-zero pad bits
+/// is skipped, as the resolver ignores it (resolve.md:82).
+fn smt_announcement(
+    sidecar: &Value,
+    root: Sha256Hash,
+    did: &Did,
+) -> Result<Option<Sha256Hash>, String> {
+    let proofs = match &sidecar["smtProofs"] {
+        Value::Null => &[][..],
+        Value::Array(items) => items.as_slice(),
+        other => {
+            return Err(format!(
+                "reads a sidecar `smtProofs` that is `{other}`, not an array"
+            ));
+        }
+    };
+    let mut announced: Option<Option<Sha256Hash>> = None;
+    for (n, item) in proofs.iter().enumerate() {
+        let proof = match SmtProof::from_json_value(item.clone()) {
+            Ok(proof) => proof,
+            Err(SmtProofError::IdNonZeroPadBits) => continue,
+            Err(e) => {
+                return Err(format!(
+                    "reads sidecar SMT Proof {n}, which does not parse: {e}"
+                ));
+            }
+        };
+        if proof.id() != root.as_bytes().as_slice() {
+            continue;
+        }
+        let Ok(this) = proof.verify(did) else {
+            continue;
+        };
+        match announced {
+            None => announced = Some(this),
+            Some(earlier) if earlier != this => {
+                return Err(
+                    "has sidecar SMT Proofs under its root that verify for the set's DID and announce different updates"
+                        .to_string(),
+                );
+            }
+            Some(_) => {}
+        }
+    }
+    announced.ok_or_else(|| {
+        "has no sidecar SMT Proof under its root that verifies for the set's DID".to_string()
+    })
+}
+
+/// How an SMT entry's update (`named`, the JSON Document Hash of the update
+/// file the entry names) disagrees with what its SMT Proof announces, as the
+/// rest of a sentence that begins with the entry; `None` when they agree.
+fn smt_disagreement(named: Option<Sha256Hash>, announced: Option<Sha256Hash>) -> Option<String> {
+    match (named, announced) {
+        (Some(named), Some(announced)) if named != announced => Some(format!(
+            "names an update that hashes to {}, but its SMT Proof announces {}",
+            hex::encode(named.as_bytes()),
+            hex::encode(announced.as_bytes())
+        )),
+        (Some(_), None) => Some("names an update, but its SMT Proof announces none".to_string()),
+        (None, Some(announced)) => Some(format!(
+            "names no update, but its SMT Proof announces {}",
+            hex::encode(announced.as_bytes())
+        )),
+        _ => None,
+    }
 }
 
 /// The JSON Document Hash of the signed update of update step `step`:
@@ -2598,18 +2695,56 @@ mod tests {
         );
     }
 
-    /// Copy a real signed update into the scratch set `root/id` as its update 1
-    /// and return its JSON Document Hash: the update of
-    /// test-suite/regtest/x1/qfwwah7z (an SMT-beacon set).
-    fn copy_suite_update(root: &Path, id: &str) -> Sha256Hash {
-        let source = test_suite_root().join("regtest/x1/qfwwah7z/update/output.json");
+    /// A signed update in the repository, the core's golden update, so a
+    /// scratch set needs no test-suite checkout for one.
+    fn golden_update() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../fixtures/spec-form/golden-signed-update.json"
+        ))
+        .expect("the golden update is JSON")
+    }
+
+    /// Write the golden update into the scratch set `root/id` as its update 1
+    /// and return its JSON Document Hash.
+    fn write_golden_update(root: &Path, id: &str) -> Sha256Hash {
         let target = root.join(id).join("update");
         std::fs::create_dir_all(&target).expect("the update directory is creatable");
-        std::fs::copy(&source, target.join("output.json")).expect("the update file copies");
-        let output = suite_json("regtest/x1/qfwwah7z/update/output.json");
-        Update::from_json_value(output["signedUpdate"].clone())
-            .expect("the suite update parses")
+        let output = serde_json::json!({ "signedUpdate": golden_update() });
+        std::fs::write(
+            target.join("output.json"),
+            serde_json::to_vec(&output).expect("JSON"),
+        )
+        .expect("the update file is writable");
+        Update::from_json_value(golden_update())
+            .expect("the golden update parses")
             .json_document_hash()
+    }
+
+    /// Give the scratch set `root/id` a sidecar SMT Proof of its DID's leaf in
+    /// a one-leaf tree, announcing `update` (a leaf with only a nonce when
+    /// `None`), and make its first `signals.json` entry carry that tree's root.
+    fn prove_smt_entry(root: &Path, id: &str, update: Option<Sha256Hash>) {
+        use did_btcr2::test_support::smt::Tree;
+        let did = Did::from_str(crate::targets::tests::REGTEST_DID).expect("the scratch DID");
+        let mut tree = Tree::new();
+        match update {
+            Some(hash) => tree.insert(&did, None, Some(hash.as_bytes().as_slice())),
+            None => tree.insert(&did, Some([0x6e; 32].as_slice()), None),
+        }
+        let edit = |file: &str, change: &dyn Fn(&mut Value)| {
+            let path = root.join(id).join(file);
+            let mut value: Value =
+                serde_json::from_slice(&std::fs::read(&path).expect("the set file")).expect("JSON");
+            change(&mut value);
+            std::fs::write(&path, serde_json::to_vec(&value).expect("JSON")).expect("write");
+        };
+        edit("resolve/input.json", &|input| {
+            input["resolutionOptions"]["sidecar"]["smtProofs"] =
+                serde_json::json!([tree.proof(&did)]);
+        });
+        edit("signals.json", &|signals| {
+            signals[0]["signalBytes"] = serde_json::json!(hex::encode(tree.root()));
+        });
     }
 
     /// Asserts that `result` is the malformed-set refusal of `id`'s
@@ -2633,9 +2768,6 @@ mod tests {
 
     #[test]
     fn an_smt_cohort_entry_needs_its_update_and_no_announcement() {
-        if !test_suite_present() {
-            return;
-        }
         use crate::targets::tests::scratch_suite;
         let suite = scratch_suite("smt-update");
         let id = "regtest/k1/qsmtupd";
@@ -2647,7 +2779,8 @@ mod tests {
             Some(crate::targets::tests::genesis_with_beacon("SMTBeacon")),
             None,
         );
-        let hash = copy_suite_update(&suite, id);
+        let hash = write_golden_update(&suite, id);
+        prove_smt_entry(&suite, id, Some(hash));
         let update = NeededObject {
             cid: Cid::from(hash),
             role: Role::Update,
@@ -2672,7 +2805,7 @@ mod tests {
             Some(crate::targets::tests::genesis_with_beacon("CASBeacon")),
             None,
         );
-        copy_suite_update(&suite, cas);
+        write_golden_update(&suite, cas);
         let roles: Vec<Role> = objects_for(&suite, "regtest", cas)
             .expect("the set derives")
             .into_iter()
@@ -2684,10 +2817,7 @@ mod tests {
         let input_path = suite.join(id).join("resolve/input.json");
         let mut input: Value =
             serde_json::from_slice(&std::fs::read(&input_path).expect("input")).expect("JSON");
-        input["resolutionOptions"]["sidecar"]["updates"] =
-            serde_json::json!([
-                suite_json("regtest/x1/qfwwah7z/update/output.json")["signedUpdate"]
-            ]);
+        input["resolutionOptions"]["sidecar"]["updates"] = serde_json::json!([golden_update()]);
         std::fs::write(&input_path, serde_json::to_vec(&input).expect("JSON")).expect("write");
         assert_eq!(
             objects_for(&suite, "regtest", id).expect("the set derives"),
@@ -2695,6 +2825,9 @@ mod tests {
         );
         std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
 
+        if !test_suite_present() {
+            return;
+        }
         // test-suite/regtest/x1/qfgm2swr (cohort smt-11) carries neither its
         // genesis document nor its update in the sidecar.
         let real = "regtest/x1/qfgm2swr";
@@ -2731,6 +2864,7 @@ mod tests {
             Some(genesis_with_beacon("SMTBeacon")),
             None,
         );
+        prove_smt_entry(&suite, id, None);
         assert_eq!(
             objects_for(&suite, "regtest", id).expect("the set derives"),
             vec![]
@@ -2750,6 +2884,129 @@ mod tests {
         }
     }
 
+    /// A positive set's SMT entry is held to what its SMT Proof announces: the
+    /// update it names, none when the proof announces none, and a proof under
+    /// its root at all. A set expecting an error is not held to it.
+    #[test]
+    fn an_smt_entry_must_name_the_update_its_proof_announces() {
+        use crate::targets::tests::{error_output, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("smt-announces");
+        let smt_set = |id: &str, update: Option<u64>| {
+            write_cohort_member_set(
+                &suite,
+                id,
+                "b",
+                update,
+                Some(genesis_with_beacon("SMTBeacon")),
+                None,
+            );
+        };
+        let other = Sha256Hash::from([0x0d; 32]);
+
+        // The entry names the golden update; the proof announces another.
+        let wrong = "regtest/k1/qsmtwrong";
+        smt_set(wrong, Some(1));
+        let named = write_golden_update(&suite, wrong);
+        prove_smt_entry(&suite, wrong, Some(other));
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", wrong),
+            &suite,
+            wrong,
+            &format!(
+                "entry 0 names an update that hashes to {}, but its SMT Proof announces {}",
+                hex::encode(named.as_bytes()),
+                hex::encode(other.as_bytes())
+            ),
+        );
+        assert!(
+            needed_objects(&suite, "regtest").is_err(),
+            "the exact set refuses it too"
+        );
+        std::fs::remove_dir_all(suite.join(wrong)).expect("the scratch set is removable");
+
+        // The entry names no update; the proof announces one.
+        let unnamed = "regtest/k1/qsmtunnamed";
+        smt_set(unnamed, None);
+        prove_smt_entry(&suite, unnamed, Some(other));
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", unnamed),
+            &suite,
+            unnamed,
+            &format!(
+                "entry 0 names no update, but its SMT Proof announces {}",
+                hex::encode(other.as_bytes())
+            ),
+        );
+        std::fs::remove_dir_all(suite.join(unnamed)).expect("the scratch set is removable");
+
+        // The entry names an update; the proof announces none.
+        let extra = "regtest/k1/qsmtextra";
+        smt_set(extra, Some(1));
+        write_golden_update(&suite, extra);
+        prove_smt_entry(&suite, extra, None);
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", extra),
+            &suite,
+            extra,
+            "entry 0 names an update, but its SMT Proof announces none",
+        );
+        std::fs::remove_dir_all(suite.join(extra)).expect("the scratch set is removable");
+
+        // No proof under the entry's root: the sidecar carries none.
+        let unproven = "regtest/k1/qsmtunproven";
+        smt_set(unproven, None);
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", unproven),
+            &suite,
+            unproven,
+            "entry 0 has no sidecar SMT Proof under its root that verifies for the set's DID",
+        );
+        // A proof under another root does not count.
+        prove_smt_entry(&suite, unproven, None);
+        let signals_path = suite.join(unproven).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]["signalBytes"] = serde_json::json!("5e".repeat(32));
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", unproven),
+            &suite,
+            unproven,
+            "entry 0 has no sidecar SMT Proof under its root that verifies for the set's DID",
+        );
+        std::fs::remove_dir_all(suite.join(unproven)).expect("the scratch set is removable");
+
+        // Expecting an error, the same disagreement derives: the fault may be
+        // what the set tests.
+        let negative = "regtest/k1/qsmtnegative";
+        write_cohort_member_set(
+            &suite,
+            negative,
+            "b",
+            Some(1),
+            Some(genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        let output = suite.join(negative).join("resolve/output.json");
+        std::fs::write(
+            &output,
+            serde_json::to_vec(&error_output("INVALID_SIGNAL_DATA")).expect("JSON"),
+        )
+        .expect("write");
+        let named = write_golden_update(&suite, negative);
+        prove_smt_entry(&suite, negative, Some(other));
+        assert_eq!(
+            objects_for(&suite, "regtest", negative).expect("a negative set is not held to it"),
+            vec![NeededObject {
+                cid: Cid::from(named),
+                role: Role::Update,
+                users: vec![negative.to_string()],
+                update_for: BTreeMap::new(),
+            }]
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
     #[test]
     fn a_beacon_declared_in_both_genesis_copies_has_one_type() {
         use crate::targets::tests::{genesis_with_beacon, scratch_suite};
@@ -2763,6 +3020,7 @@ mod tests {
             Some(genesis_with_beacon("SMTBeacon")),
             Some(genesis_with_beacon("SMTBeacon")),
         );
+        prove_smt_entry(&suite, smt, None);
         assert_eq!(
             objects_for(&suite, "regtest", smt).expect("the copies agree"),
             vec![],

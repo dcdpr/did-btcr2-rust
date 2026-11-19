@@ -30,6 +30,9 @@ esploda = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
+# The core's SMT test tree, which builds the SMT Proofs of the scratch sets the
+# CAS derivation tests write.
+did-btcr2 = { path = "../..", features = ["test-support"] }
 # Applying a scenario's own patch to the document it is built for, so the tests
 # prove the RFC-6902 paths exist rather than only that the patch parses. The
 # tool itself never applies a patch — the core crate does that inside the
