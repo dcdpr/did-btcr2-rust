@@ -694,12 +694,14 @@ fn pretty(value: &Value) -> String {
 /// withholding content on purpose; otherwise it is refused, before any
 /// request, as [`CaptureError::NegativeSetContentMissing`].
 ///
-/// The store is opened only when a target reads CAS, so a `--test-suite-root`
-/// or `--out` capture of a set with no CAS content runs on a network that has
-/// no `fixtures/cas/<network>/`. [`DirectoryContentSource::open`] itself stays
-/// strict: a set that does need content fails here, as
+/// The store is opened only when a target's derivation names CAS objects, so a
+/// `--test-suite-root` or `--out` capture of a set with no CAS content runs on
+/// a network that has no `fixtures/cas/<network>/`. [`DirectoryContentSource::open`]
+/// itself stays strict: a set whose derivation names content fails here, as
 /// [`CaptureError::ContentStore`], when the store cannot be opened, before any
-/// request goes out.
+/// request goes out. That includes a set expecting an error whose resolve
+/// would fail before it reads any content: the derivation does not model
+/// where a failing resolve stops.
 pub fn content_for_session(
     suite_root: &Path,
     cas_root: &Path,
@@ -1317,7 +1319,7 @@ mod tests {
         std::fs::remove_dir_all(&root).expect("the scratch root is removable");
     }
 
-    /// A negative set whose resolve reads CAS before it fails opens the store,
+    /// A negative set whose derivation names CAS objects opens the store,
     /// and the object it reads stays out of the store's exact set.
     #[test]
     fn a_negative_set_that_reads_cas_opens_the_store() {
