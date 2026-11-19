@@ -402,8 +402,10 @@ enum Status {
         missing: &'static str,
         rejection: Rejection,
     },
-    /// Applies only to CAS / SMT / aggregation beacons, deferred to a future
-    /// milestone. Not a gap for the Singleton scope.
+    /// Applies only to the aggregation and producer side: what aggregation
+    /// participants, an aggregation service or a producer of stored content
+    /// must do. This crate resolves; it does not aggregate or produce.
+    /// Deferred to a future milestone.
     DeferredAggregation,
     /// Out of scope for this method implementation, with a reason.
     NotApplicable(&'static str),
@@ -755,22 +757,132 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "`bitat(i)` of a 32-byte value counts from left to right. `bitat(0)` is the most",
-        status: Status::DeferredAggregation,
+        // The SMT Proof parse keeps the decoded bytes of every member (`id`,
+        // `nonce`, `updateId`, `collapsed` and each `hashes` entry), and
+        // verification hashes those, never the base64url text
+        // (algorithms.md:147). The unit tests pin `bitAt`'s bit order, parse
+        // the specification's two example proofs to their decoded bytes and
+        // verify them, and show that a verified proof, and the resolver after
+        // it, announces the decoded `updateId`. A proof whose leaf was built
+        // over the nonce's text bytes fails as a root mismatch: the nonce is
+        // the member whose decoded length is free (algorithms.md:145), while
+        // the text of a 32-byte member would fail its length check first. The
+        // vector driver resolves the SMT test vectors whose proofs verify
+        // (sets 11a, 11b, 12a, 12b, 25a, 25b and 25c), which verify only over
+        // decoded bytes.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
+                "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+                "smt::tests::the_spec_example_proof_with_nonce_and_update_id_verifies",
+                "smt::tests::the_spec_example_proof_without_nonce_or_update_id_verifies",
+                "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
+                "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
+                "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "RootMismatch",
+                    &["smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification"],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:smt-proof-verification-false-conditions",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "the result of the algorithm must be `false` if any of the following conditions a",
-        status: Status::DeferredAggregation,
+        // One unit test per condition of algorithms.md:175-181, each failing
+        // verification with its own error: an `updateId` that does not decode
+        // to 32 bytes, in a leaf with a `nonce` and in an `updateId`-only
+        // leaf; a `collapsed` that does not; a `hashes` entry that does not;
+        // `hashes` entries and `1` bits of `collapsed` not numbering 256; and
+        // a `0` bit of `collapsed` whose `hashes` entry is that level's cached
+        // zero. The resolver raises INVALID_SIGNAL_DATA for a proof that does
+        // not verify (resolve.md:177). The vector driver resolves the positive
+        // SMT test vectors through these checks, and the n29 sets, whose
+        // proof's computed root is not the signal's root, to
+        // INVALID_SIGNAL_DATA.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::an_update_id_that_is_not_32_bytes_fails_verification",
+                "smt::tests::an_update_id_only_leaf_whose_update_id_is_not_32_bytes_fails_verification",
+                "smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification",
+                "smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification",
+                "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
+                "smt::tests::an_uncollapsed_cached_zero_fails_verification",
+                "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "UpdateIdLength",
+                        &[
+                            "smt::tests::an_update_id_that_is_not_32_bytes_fails_verification",
+                            "smt::tests::an_update_id_only_leaf_whose_update_id_is_not_32_bytes_fails_verification",
+                        ],
+                    ),
+                    (
+                        "CollapsedLength",
+                        &["smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification"],
+                    ),
+                    (
+                        "HashLength",
+                        &["smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification"],
+                    ),
+                    (
+                        "Count",
+                        &[
+                            "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
+                        ],
+                    ),
+                    (
+                        "UncollapsedCachedZero",
+                        &["smt::tests::an_uncollapsed_cached_zero_fails_verification"],
+                    ),
+                    (
+                        "ErrorCode::InvalidSignalData",
+                        &[
+                            "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+                        ],
+                    ),
+                ],
+            },
+        },
     },
-    // ---- appendix/optimized-smt.md (SMT, deferred) --------------------------
+    // ---- appendix/optimized-smt.md (SMT) ------------------------------------
     ConformanceRow {
         id: "optimized-smt.md:smt-proof-fields-decoded-before-hashing",
         file: "did-btcr2/src/appendix/optimized-smt.md",
         keyword: "MUST",
         prefix: "throughout this appendix, `hash()` denotes sha-256 over a byte sequence. the byt",
-        status: Status::DeferredAggregation,
+        // The appendix's restatement of algorithms.md:147
+        // (optimized-smt.md:132): the values a proof carries are decoded
+        // before any hashing. The cached zero of level 0 is the hash of 64
+        // zero bytes; the specification's two example trees, rebuilt from their
+        // seeds, have the example proofs' `id`s as roots; the example proofs
+        // parse to their decoded bytes; and a proof whose leaf was built over
+        // the nonce's text bytes fails as a root mismatch. The vector driver
+        // resolves the SMT test vectors whose proofs verify (sets 11a, 11b,
+        // 12a, 12b, 25a, 25b and 25c) only over decoded bytes.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::the_cached_zero_of_level_0_is_the_hash_of_64_zero_bytes",
+                "smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids",
+                "smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes",
+                "smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "RootMismatch",
+                    &["smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification"],
+                )],
+            },
+        },
     },
     // ---- appendix/privacy-considerations.md --------------------------------
     ConformanceRow {
@@ -911,9 +1023,8 @@ const CURATED: &[ConformanceRow] = &[
         // transaction below the `current_block_height` in force when its beacon
         // is scanned is not found, so it is not processed. The same line's
         // "the Beacon Type defines how Beacon Signals MUST be processed" is
-        // exercised by the Singleton path only; the CAS arm, which no test
-        // vector drives yet, and the SMT arm are the missing clause of
-        // `beacons.md:resolvers-support-beacon-types`.
+        // exercised by the Singleton, CAS and SMT paths
+        // (`beacons.md:resolvers-support-beacon-types`).
         //
         // What Find Beacon Signals finds is only a transaction that spends
         // from the Beacon Address (resolve.md:138): the four acceptance tests
@@ -969,28 +1080,32 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/beacons.md",
         keyword: "MUST",
         prefix: "all **did:btcr2** did resolvers must support the [beacon types][beacon type] def",
-        // The Singleton and CAS clauses: the first three tests resolve through
-        // Singleton Beacons end to end and fail when the Singleton arm stops
-        // processing; the next two resolve through a CAS Beacon, its
+        // The Singleton, CAS and SMT clauses. The first three tests resolve
+        // through Singleton Beacons end to end and fail when the Singleton arm
+        // stops processing. The next two resolve through a CAS Beacon, its
         // announcement naming the DID's update or naming none, and fail when
-        // the CAS arm stops processing. The vector driver resolves the CAS
-        // test vectors (sets 09a, 09b, 10a and 10b announce through CAS
-        // Beacons) from the in-repo CAS objects and chain snapshots, and
-        // fails when a CAS signal is read as a Singleton one. SMT Beacons are
-        // requested and processed (`resolver::tests` covers Process SMT
-        // Beacon), but the SMT test vectors are not driven, so the row stays
-        // Partial and cites no SMT test.
-        status: Status::Partial {
+        // the CAS arm stops processing. The next three request an SMT Beacon
+        // as a Singleton Beacon is requested, resolve an SMT signal whose
+        // proof and update are in the sidecar, and scan an SMT Beacon an
+        // update adds and apply its signal; they fail when the resolver
+        // refuses an SMT Beacon. The vector driver resolves the CAS test
+        // vectors (sets 09a, 09b, 10a and 10b announce through CAS Beacons)
+        // and the SMT test vectors (sets 11a, 11b, 12a, 12b, 25a, 25b and 25c,
+        // and the negatives n29, n30 and n31) from the in-repo CAS objects and
+        // chain snapshots, and fails when a CAS signal is read as a Singleton
+        // one or an SMT Beacon is refused.
+        status: Status::Covered {
             tests: &[
                 "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
                 "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
                 "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
                 "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
+                "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
+                "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
-            missing: "SMT Beacons: the resolver requests and processes them, but the SMT test vectors \
-                 are not driven yet and this row cites no SMT test",
             rejection: Rejection::NotARejection,
         },
     },
@@ -1323,35 +1438,199 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `smtproofs`: optional array of [smt proofs][smt proof (data structure)]. it mu",
-        status: Status::DeferredAggregation,
+        // "One for each" Beacon Signal of an SMT Beacon (data-structures.md:276)
+        // is a completeness rule, and the resolver's half of it is the
+        // missing-proof raise: an SMT signal whose root no sidecar proof has
+        // as its `id` is MISSING_UPDATE_DATA (resolve.md:175), with no content
+        // round, since a proof is not content-addressed by its own hash. A
+        // proof whose `id` is not 32 bytes never matches a root. The vector
+        // driver resolves the n31 sets (no `smtProofs`) and the n30 sets (the
+        // proof filed under another root) to MISSING_UPDATE_DATA. Writing the
+        // sidecar is the DID controller's job, which this crate does not do.
+        // Extra proofs under one root are judged by use-what-verifies
+        // (dcdpr/did-btcr2#410), not refused.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
+                "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
+                "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::MissingUpdateData",
+                    &[
+                        "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
+                        "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:smt-proof-hashes-base64url",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "sha-256 hashes (`id`, `updateid`, `hashes`) must be `\"base64url\"` encoded withou",
-        status: Status::DeferredAggregation,
+        // The SMT Proof parse refuses an `id`, `updateId` or `hashes` entry
+        // that is padded or holds a symbol outside the URL-safe alphabet, and
+        // an `updateId` or `hashes` entry with non-zero pad bits, member by
+        // member (an `id` with non-zero pad bits is ignored instead,
+        // `resolve.md:ignore-smt-proof-with-non-zero-pad-bits`). The sidecar
+        // boundary refuses such a proof as INVALID_OPTIONS. The vector driver
+        // resolves the SMT test vectors, whose proofs carry well-formed
+        // members.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "NotBase64url",
+                        &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
+                    ),
+                    (
+                        "HashNotBase64url",
+                        &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
+                    ),
+                    (
+                        "ErrorCode::InvalidOptions",
+                        &[
+                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                        ],
+                    ),
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:smt-proof-nonce-base64url",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `nonce`: optional 256-bit nonce, one for each index in each [beacon signal]. m",
-        status: Status::DeferredAggregation,
+        // The SMT Proof parse refuses a `nonce` that is padded, holds a symbol
+        // outside the URL-safe alphabet or has non-zero pad bits, and the
+        // sidecar boundary refuses such a proof as INVALID_OPTIONS. The vector
+        // driver resolves the SMT test vectors, whose proofs carry
+        // well-formed nonces.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "NotBase64url",
+                        &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
+                    ),
+                    (
+                        "ErrorCode::InvalidOptions",
+                        &[
+                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                        ],
+                    ),
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:smt-proof-collapsed-bitmap",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `collapsed`: 256-bit bitmap with one bit for each level of the path from the l",
-        status: Status::DeferredAggregation,
+        // Verification fails for a `collapsed` that does not decode to 32
+        // bytes, for `hashes` entries and `1` bits not numbering 256, and for
+        // a `0` bit at a level whose sibling is the empty subtree (its
+        // `hashes` entry is that level's cached zero), so the bit is `1` at
+        // each such level. Bit `i` is `bitAt(i)`, counted from the most
+        // significant bit of the first byte. The SMT Proof parse refuses a
+        // `collapsed` that is padded, holds a symbol outside the URL-safe
+        // alphabet or has non-zero pad bits, and the sidecar boundary refuses
+        // such a proof as INVALID_OPTIONS. The vector driver resolves the SMT
+        // test vectors, whose proofs carry well-formed bitmaps.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification",
+                "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
+                "smt::tests::an_uncollapsed_cached_zero_fails_verification",
+                "smt::tests::bit_at_counts_from_the_most_significant_bit_of_the_first_byte",
+                "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "CollapsedLength",
+                        &["smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification"],
+                    ),
+                    (
+                        "Count",
+                        &[
+                            "smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification",
+                        ],
+                    ),
+                    (
+                        "UncollapsedCachedZero",
+                        &["smt::tests::an_uncollapsed_cached_zero_fails_verification"],
+                    ),
+                    (
+                        "NotBase64url",
+                        &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
+                    ),
+                    (
+                        "ErrorCode::InvalidOptions",
+                        &[
+                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                        ],
+                    ),
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:smt-proof-hashes-sibling-nodes",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `hashes`: array of the sha-256 hashes of the non-empty sibling nodes on the pa",
-        status: Status::DeferredAggregation,
+        // The SMT Proof parse refuses a `hashes` entry that is padded, holds a
+        // symbol outside the URL-safe alphabet or has non-zero pad bits,
+        // naming its index, and the sidecar boundary refuses such a proof as
+        // INVALID_OPTIONS. `hashes` carries only non-empty siblings:
+        // verification fails for an entry that is the cached zero of an
+        // uncollapsed level. The vector driver resolves the SMT test vectors,
+        // whose proofs carry well-formed entries.
+        status: Status::Covered {
+            tests: &[
+                "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
+                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "smt::tests::an_uncollapsed_cached_zero_fails_verification",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "HashNotBase64url",
+                        &["smt::tests::every_smt_proof_parse_fault_is_its_own_variant"],
+                    ),
+                    (
+                        "UncollapsedCachedZero",
+                        &["smt::tests::an_uncollapsed_cached_zero_fails_verification"],
+                    ),
+                    (
+                        "ErrorCode::InvalidOptions",
+                        &[
+                            "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                        ],
+                    ),
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:resolver-media-types",
@@ -1625,11 +1904,25 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "whether or not it builds `smt_lookup_table`, the resolver must ignore a proof in",
-        // The sidecar parse ignores such a proof and keeps it
-        // (`document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept`),
-        // but the SMT test vectors are not driven, so the row is not yet
-        // claimed Covered (did-btcr2#390).
-        status: Status::DeferredAggregation,
+        // The sidecar parse ignores a proof whose `id` has non-zero pad bits
+        // (RFC 4648 §3.5): it is left out of the lookup table keyed by decoded
+        // `id`, counted, and kept so the sidecar re-serializes verbatim,
+        // whatever its other members hold (did-btcr2#390). The parse reports
+        // such an `id` as its own fault, distinct from a malformed one. The
+        // resolver counts the ignored proofs in the MISSING_UPDATE_DATA detail
+        // of a root left with no proof. No test-suite set has a proof with a
+        // pad-bit `id`, so the vector driver shows the zero-pad path through
+        // the SMT test vectors and the unit tests show the ignore.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
+                "smt::tests::a_pad_bit_id_is_reported_whatever_the_other_members_hold",
+                "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
+                "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+                "resolver::tests::op_vectors_resolve_matches_output",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "resolve.md:process-genesis-document-placeholder",
@@ -1732,12 +2025,22 @@ const CURATED: &[ConformanceRow] = &[
         // Document Hash is not the signal is INVALID_DID_UPDATE
         // (`update_from_content`), proven by the pretty-printed update whose
         // raw hash matches; the vector driver applies the updates of the CAS
-        // test vectors retrieved from CAS through that comparison.
+        // test vectors retrieved from CAS through that comparison. SMT arm: an
+        // SMT Proof's decoded `updateId` names the update (resolve.md:177). A
+        // sidecar update is found under its JSON Document Hash, and content
+        // is held to it: an SMT-named update whose JSON Document Hash differs
+        // is INVALID_DID_UPDATE. The unit tests resolve an SMT-named update
+        // from the sidecar and from one content round, and refuse one not in
+        // JCS form; the vector driver applies the CAS-fetched updates of sets
+        // 11a and 11b through that comparison.
         status: Status::Covered {
             tests: &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
                 "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
+                "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
+                "resolver::tests::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round",
+                "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1752,6 +2055,7 @@ const CURATED: &[ConformanceRow] = &[
                         "ErrorCode::InvalidDidUpdate",
                         &[
                             "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
+                            "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -2146,8 +2450,9 @@ fn render_matrix() -> String {
          which fail when the requirement is broken.\n\
          - **Partial** — the crate implements some clauses of the MUST and not others; the row cites the\n  \
          tests for the implemented clauses and names the missing clause.\n\
-         - **DeferredAggregation** — applies only to CAS / SMT / aggregation beacons; deferred to a future\n  \
-         milestone (not a Singleton gap).\n\
+         - **DeferredAggregation** — applies only to the aggregation and producer side (aggregation\n  \
+         participants, the aggregation service, a producer of stored content); deferred to a future\n  \
+         milestone.\n\
          - **NotApplicable** — out of scope for this method implementation, with a reason.\n\
          - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is\n  \
          missing.\n\n",
@@ -2235,8 +2540,8 @@ fn render_matrix() -> String {
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
          (resolve.md:80-82, :170, :175, :177). The resolver keys SMT Proofs by the decoded `id` and\n  \
-         ignores a proof with non-zero pad bits, but the SMT test vectors are not driven yet, so the\n  \
-         pad-bit MUST stays DeferredAggregation below. The other lines carry no RFC 2119 keyword.\n\n",
+         ignores a proof with non-zero pad bits; the pad-bit MUST is Covered below. The other lines\n  \
+         carry no RFC 2119 keyword.\n\n",
     );
 
     out.push_str(
@@ -2265,7 +2570,7 @@ fn render_matrix() -> String {
             ),
             Status::DeferredAggregation => (
                 "DeferredAggregation",
-                String::from("CAS/SMT/aggregation — future milestone"),
+                String::from("aggregation or producer side — future milestone"),
             ),
             Status::NotApplicable(r) => ("NotApplicable", r.to_string()),
             Status::Gap(r) => ("Gap", r.to_string()),
@@ -2326,7 +2631,7 @@ fn render_matrix() -> String {
         match row.status {
             Status::DeferredAggregation => {
                 out.push_str(&format!(
-                    "- `{}` ({}) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.\n",
+                    "- `{}` ({}) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.\n",
                     row.id, row.keyword,
                 ));
             }

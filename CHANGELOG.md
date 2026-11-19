@@ -408,8 +408,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   DeferredAggregation), `resolve.md:update-hash-compared-to-signal` and
   `data-structures.md:sidecar-maps-dids-to-update-hashes` are Covered, each
   citing unit tests and the driven CAS vectors;
-  `beacons.md:resolvers-support-beacon-types` is Partial until SMT Beacons
-  resolve.
+  `beacons.md:resolvers-support-beacon-types` is Covered.
+- `CONFORMANCE.md`: the resolver-side SMT rows (SMT Proof Verification, the
+  optimized-SMT decoding rule, the SMT Proof member rows, one SMT Proof per SMT
+  signal, and ignoring a proof whose `id` has non-zero pad bits) are Covered,
+  each citing unit tests, the driven SMT vectors and mutations run on the
+  current tree. `data-structures.md:cas-announcement-hashes-base64url` is
+  renamed `data-structures.md:smt-proof-hashes-base64url` after its section.
+  DeferredAggregation now means the aggregation and producer side.
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written
