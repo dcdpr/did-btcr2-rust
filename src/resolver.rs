@@ -3681,9 +3681,9 @@ mod tests {
     /// `observed` is filled after the drive, and `reconcile_driven` compares it
     /// with the ledger's expectation for `AssertionKind::Resolve`. The rows that
     /// are NOT driven are enumerated by the vector ledger as
-    /// skipped-with-reason (`CasDelivery`, `SmtDelivery`,
-    /// `UnsupportedBeaconType`, `ExpectedError`); its summary table is the place to read the
-    /// coverage story, not a narrative in this comment.
+    /// skipped-with-reason (only a hand-written `SKIP_OVERRIDES` entry skips a
+    /// resolve row); its summary table is the place to read the coverage story,
+    /// not a narrative in this comment.
     ///
     /// Observation-dependent metadata is whitelisted: `deactivated` is asserted
     /// BY VALUE against the vector's stated flag on a driven row; `updated` and
