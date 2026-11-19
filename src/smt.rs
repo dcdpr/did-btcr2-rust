@@ -17,10 +17,11 @@ use std::sync::LazyLock;
 /// code of its own. The specification makes a resolver ignore a proof
 /// refused as [`SmtProofError::IdNonZeroPadBits`]
 /// (did-btcr2/src/operations/resolve.md:82) and is silent on every other
-/// malformed proof. This crate's reading: once its resolver reads
-/// `smtProofs` (it does not yet), it will report such a proof as
-/// `INVALID_OPTIONS` for the whole sidecar, as it reports a malformed
-/// `casUpdates` entry.
+/// malformed proof. This crate's reading is that such a proof makes the
+/// whole sidecar `INVALID_OPTIONS`, as a malformed `casUpdates` entry does;
+/// `SidecarData` leaves a proof refused as
+/// [`SmtProofError::IdNonZeroPadBits`] out of its lookup table and keeps its
+/// JSON.
 ///
 /// Non-exhaustive: new refusals may be added as the proof's data structure
 /// is specified further, so a match outside this crate needs a wildcard arm.

@@ -629,7 +629,7 @@ doc comment in `tests/conformance.rs`.
 | `sidecar-two-updates.json` | 2 updates | The ordinary chained case, used for lookup-table build, apply order, and version walking. Its `@context` arrays were hand-edited to the pinned array; its proofs are not verified by any test (parse / lookup / ordering only) and were not re-signed. |
 | `sidecar-empty.json` | 0 updates | A sidecar carrying no updates at all. |
 | `sidecar-missing-update.json` | 0 updates | A beacon signal whose hash is absent from the lookup table, raising `MISSING_UPDATE_DATA`. |
-| `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | `casUpdates` is typed (one CAS Announcement, keyed in `cas_lookup_table`); `smtProofs`, not yet implemented, must parse and be ignored. |
+| `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | `casUpdates` is typed (one CAS Announcement, keyed in `cas_lookup_table`); `smtProofs` holds the specification's example SMT Proof plus an unknown member, parsed into `smt_lookup_table` under its decoded `id` and re-serialized with the unknown member kept. |
 | `sidecar-empty-service-genesis.json` | `genesisDocument` only | An external genesis with an empty `service` array, which the spec allows: it resolves and creates a DID with no beacon. |
 
 ### Specification example proofs
