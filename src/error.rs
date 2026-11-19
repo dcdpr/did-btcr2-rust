@@ -123,8 +123,10 @@ pub enum ErrorCode {
     ProofTransformationError,
     /// `PROOF_GENERATION_ERROR`: a Data Integrity proof could not be created.
     ProofGenerationError,
-    /// `UNSUPPORTED_BEACON`: a beacon kind or arm this implementation does
-    /// not yet resolve.
+    /// `UNSUPPORTED_BEACON`: a beacon this implementation does not resolve.
+    /// Its only producer is a document declaring
+    /// one Beacon Address under two beacon types, because the specification
+    /// does not say which type reads that address's signals.
     UnsupportedBeacon,
     /// `RESOURCE_LIMIT_EXCEEDED`: a limit of this implementation was reached.
     ResourceLimitExceeded,

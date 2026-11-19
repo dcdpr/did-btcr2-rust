@@ -594,12 +594,9 @@ impl Resolver {
     /// bytes, so the round does not depend on the order the histories arrived
     /// in.
     ///
-    /// Only an SMT beacon is refused at request build now:
-    /// `next_signals_requests` refuses a document declaring one before any
-    /// history is fetched, and signals come only from the addresses that
-    /// round requested. A beacon an applied update adds is refused at the
-    /// next request build, after this pass's content rounds, which the spec
-    /// builds with every other tuple of the pass before any is processed
+    /// A beacon an applied update adds is requested at the next request
+    /// build, after this pass's content rounds, which the spec builds with
+    /// every other tuple of the pass before any is processed
     /// (did-btcr2/src/operations/resolve.md:156-163).
     fn first_content_round(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
         let did = &self.doc().fields.id;
@@ -1854,13 +1851,13 @@ enum Announced {
 #[derive(Debug)]
 pub enum ResolverState {
     /// Requests need to be sent to the blockchain: one
-    /// `GET {esplora_url}/address/{address}/txs` per Singleton or CAS beacon
-    /// address not yet scanned, grouped by beacon type. A round can arrive in the middle of
-    /// a batch: when an applied update adds a beacon, that beacon is scanned
-    /// before the next tuple is processed, and the remaining tuples wait for
-    /// the answer. The driver's contract is the same for every round. A round
-    /// always names at least one request: a document with no beacon resolves
-    /// without one.
+    /// `GET {esplora_url}/address/{address}/txs` per
+    /// Singleton, CAS or SMT beacon address not yet scanned, grouped by
+    /// beacon type. A round can arrive in the middle of a batch: when an
+    /// applied update adds a beacon, that beacon is scanned before the next
+    /// tuple is processed, and the remaining tuples wait for the answer. The
+    /// driver's contract is the same for every round. A round always names at
+    /// least one request: a document with no beacon resolves without one.
     ///
     /// The contract for the answer fed back through
     /// [`Resolver::<WaitingForResponses>::process_responses`]: a map keyed

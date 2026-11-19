@@ -124,8 +124,8 @@ pub enum SmtProofError {
 /// `false`, and one for a computed root that is not the proof's `id`. It
 /// carries no specification error code of its own: the specification makes
 /// a resolver raise `INVALID_SIGNAL_DATA` for a proof that does not verify
-/// (did-btcr2/src/operations/resolve.md:177). This crate's resolver will do
-/// so once it processes SMT Beacon Signals; it does not yet.
+/// (did-btcr2/src/operations/resolve.md:177). This crate's resolver does so,
+/// with this error as the cause.
 ///
 /// Non-exhaustive: new conditions may be added as the algorithm is specified
 /// further, so a match outside this crate needs a wildcard arm.
