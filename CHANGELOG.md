@@ -419,7 +419,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   each citing unit tests, the driven SMT vectors and mutations run on the
   current tree. `data-structures.md:cas-announcement-hashes-base64url` is
   renamed `data-structures.md:smt-proof-hashes-base64url` after its section.
-  DeferredAggregation now means the aggregation and producer side.
+  The DeferredAggregation status is renamed DeferredProducerSide: it holds
+  the producer side, aggregation participants, the aggregation service and a
+  producer of stored content (`update-data-distribution.md:ipfs-chunking`).
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written
