@@ -9874,7 +9874,7 @@ mod tests {
 
     /// A resolver over `initial` whose second beacon is moved onto the first
     /// beacon's address, the first typed `first` and the second `second`.
-    /// Like [`retype_as_cas`], this changes the typed `fields` only, so it
+    /// Like [`retype_beacon`], this changes the typed `fields` only, so it
     /// holds until the first update applies.
     fn resolver_sharing_the_first_address(
         initial: InitialDocument,
@@ -14367,21 +14367,23 @@ mod tests {
     }
 
     /// Retype the beacon at `index` (0 is the first the document declares)
-    /// as a CAS Beacon.
+    /// as a beacon of type `ty`.
     ///
     /// This changes the typed `fields` only. The document's `json_data`
-    /// still declares a Singleton beacon, and applying an update re-parses
-    /// `fields` from `json_data`, so the retype holds only within the first
-    /// Find Beacon Signals pass, before any update applies; a test whose CAS
-    /// signal is found in a later pass would run it as a Singleton signal.
-    /// `json_data` is deliberately not retyped: the document is a k1 DID's,
-    /// whose genesis document the resolver rebuilds from the key, and
-    /// changing `json_data` breaks update 1's `sourceHash` (see
-    /// `chained_two_updates`). Every test using it finds all its CAS signals
-    /// in the first pass.
-    fn retype_as_cas(resolver: &mut Resolver, index: usize) {
+    /// still declares the beacon's original type, and applying an update
+    /// re-parses `fields` from `json_data`, so the retype holds only within
+    /// the first Find Beacon Signals pass, before any update applies; a test
+    /// whose retyped beacon's signal is found in a later pass would run it
+    /// under the original type. `json_data` is deliberately not retyped: the
+    /// document is a k1 DID's, whose genesis document the resolver rebuilds
+    /// from the key, and changing `json_data` breaks update 1's `sourceHash`
+    /// (see `chained_two_updates`). Every test using it finds all its retyped
+    /// beacons' signals in the first pass; a beacon that must keep its type
+    /// past an applied update is added by a patch instead
+    /// (`chain_typed_beacon_addition_patch`).
+    fn retype_beacon(resolver: &mut Resolver, index: usize, ty: BeaconType) {
         let service = &mut resolver.doc_mut().fields.service;
-        service[index].ty = BeaconType::Cas;
+        service[index].ty = ty;
     }
 
     /// A CAS Announcement naming `update_hash` for `did` alone.
@@ -14400,15 +14402,15 @@ mod tests {
         bytes
     }
 
-    /// Resolve `initial` with `sidecar`, the beacons at `cas_beacons` retyped
-    /// as CAS Beacons (see [`retype_as_cas`]), and one confirmed signal per
+    /// Resolve `initial` with `sidecar`, the beacons at `retyped` given those
+    /// types (see [`retype_beacon`]), and one confirmed signal per
     /// `(beacon index, signal bytes, block height)` in the history of that
     /// beacon, answering every content round from `content`. Returns the
     /// result and the content rounds seen.
     fn drive_beacon_signals(
         initial: InitialDocument,
         sidecar: Option<SidecarData>,
-        cas_beacons: &[usize],
+        retyped: &[(usize, BeaconType)],
         signals: &[(usize, Sha256Hash, u32)],
         content: &HashMap<Sha256Hash, Vec<u8>>,
     ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
@@ -14418,8 +14420,8 @@ mod tests {
             ..test_options()
         };
         let mut resolver = Resolver::new(initial, options).expect("the options are valid");
-        for &index in cas_beacons {
-            retype_as_cas(&mut resolver, index);
+        for &(index, ty) in retyped {
+            retype_beacon(&mut resolver, index, ty);
         }
         let mut histories: HashMap<String, Vec<Transaction>> = HashMap::new();
         for (seed, &(index, hash, height)) in (0x40u8..).zip(signals) {
@@ -14456,7 +14458,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::new(),
         );
@@ -14479,7 +14481,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &content,
         );
@@ -14503,7 +14505,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial.clone(),
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, others_hash, 100)],
             &HashMap::new(),
         );
@@ -14517,7 +14519,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, others_hash, 100), (0, ours_hash, 200)],
             &HashMap::new(),
         );
@@ -14537,7 +14539,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             None,
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::new(),
         );
@@ -14564,7 +14566,7 @@ mod tests {
         drive_beacon_signals(
             initial,
             None,
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(map_update_hash, bytes)]),
         )
@@ -14953,7 +14955,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(map_update_hash, announcement_bytes(&announcement))]),
         );
@@ -15001,7 +15003,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(SidecarData::new(None, vec![v2], None, None)),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(map_update_hash, bytes)]),
         );
@@ -15110,7 +15112,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::new(),
         );
@@ -15144,7 +15146,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(raw, pretty)]),
         );
@@ -15175,7 +15177,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(h2, jcs_bytes(&v2))]),
         );
@@ -15198,8 +15200,13 @@ mod tests {
             (h2, jcs_bytes(&v2)),
         ]);
 
-        let (result, rounds) =
-            drive_beacon_signals(initial, None, &[0], &[(0, map_update_hash, 100)], &content);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(0, BeaconType::Cas)],
+            &[(0, map_update_hash, 100)],
+            &content,
+        );
         assert_eq!(rounds, vec![vec![map_update_hash], vec![h2]]);
         let result = result.expect("the answered v2 applies");
         assert_eq!(result.document_metadata.version_id.get(), 2);
@@ -15218,8 +15225,13 @@ mod tests {
         let m = announcement.json_document_hash();
         let content = HashMap::from([(m, announcement_bytes(&announcement)), (h2, jcs_bytes(&v2))]);
 
-        let (result, rounds) =
-            drive_beacon_signals(initial, None, &[1], &[(0, x, 100), (1, m, 110)], &content);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(1, BeaconType::Cas)],
+            &[(0, x, 100), (1, m, 110)],
+            &content,
+        );
         assert_eq!(
             rounds,
             vec![byte_order(vec![x, m])],
@@ -15245,8 +15257,13 @@ mod tests {
         let m = announcement.json_document_hash();
         let content = HashMap::from([(m, announcement_bytes(&announcement)), (h2, jcs_bytes(&v2))]);
 
-        let (result, rounds) =
-            drive_beacon_signals(initial, None, &[0], &[(0, m, 100), (1, x, 110)], &content);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(0, BeaconType::Cas)],
+            &[(0, m, 100), (1, x, 110)],
+            &content,
+        );
         assert_eq!(rounds, vec![byte_order(vec![x, m]), vec![h2]]);
         let err = result.expect_err("the Singleton signal's update is not available");
         assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
@@ -15276,7 +15293,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, m, 100), (1, h2, 110)],
             &content,
         );
@@ -15306,7 +15323,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, m, 100), (1, y, 110)],
             &content,
         );
@@ -15341,7 +15358,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             None,
-            &[0, 1],
+            &[(0, BeaconType::Cas), (1, BeaconType::Cas)],
             &[(0, m1, 100), (1, m2, 110)],
             &content,
         );
@@ -15371,7 +15388,7 @@ mod tests {
         let tx = confirmed_signal_tx(m, 100, 1_700_000_000, 0x71, &head);
 
         let mut resolver = resolver_without_updates(initial);
-        retype_as_cas(&mut resolver, 0);
+        retype_beacon(&mut resolver, 0, BeaconType::Cas);
         let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
             panic!("expected Requests from Init step");
         };
@@ -15444,7 +15461,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0, 2],
+            &[(0, BeaconType::Cas), (2, BeaconType::Cas)],
             &[(0, m1, 100), (1, x, 110), (2, m3, 120)],
             &content_for(&v2),
         );
