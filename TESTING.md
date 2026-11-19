@@ -667,8 +667,8 @@ method with no `id` is rejected with `JsonMissingKey("id")`.
 hash: CAS genesis documents, updates, CAS Announcements and the updates those
 announcements name. Each file holds the object's exact bytes, never
 re-serialized, with no extension, and its name is the CID of those bytes in
-its base32 text (`b…`, the `Cid` `Display` form). There are 14 objects per
-network, 56 in all; `.gitattributes` marks the tree `-text` so no checkout
+its base32 text (`b…`, the `Cid` `Display` form). There are 18 objects per
+network, 72 in all; `.gitattributes` marks the tree `-text` so no checkout
 rewrites a hashed byte, and the package ships it.
 
 Both readers check every file when they load a store: the core's test reader
