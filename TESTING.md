@@ -62,10 +62,10 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 941 lib + 35 conformance + 40 doctests |
+| `did-btcr2` | 975 lib + 35 conformance + 40 doctests |
 | `did-btcr2-client` | 192 + 5 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
 | `did-btcr2-cli` | 122 + 2 broken-pipe + 8 cas-resolve + 4 cas-write + 2 version-and-help |
-| `chain-capture` | 377 + 13 gateway-credentials |
+| `chain-capture` | 395 + 13 gateway-credentials |
 | `did-btcr2-resolver-http` | 89 lib + 19 bin + 13 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
@@ -759,7 +759,7 @@ Tests worth grepping for:
 | `an_smt_beacon_is_requested_like_a_singleton_beacon` (`src/resolver.rs`) | an SMT beacon address is requested like a Singleton one, not refused as `UNSUPPORTED_BEACON` |
 | `an_smt_proof_*`, `an_smt_signal_*` (`src/resolver.rs`) | Process SMT Beacon: proof lookup, verification and what a proof announces, alone and end to end |
 
-`src/resolver.rs` holds 259 `#[test]` functions; `src/test_vectors.rs` holds 190.
+`src/resolver.rs` holds 260 `#[test]` functions; `src/test_vectors.rs` holds 184.
 
 ## 9. When `test-suite/` is absent
 
