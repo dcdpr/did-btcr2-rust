@@ -1195,6 +1195,64 @@ mod tests {
         }
     }
 
+    /// An SMT-beacon set whose genesis document and update come from CAS is
+    /// refused without its store before any request, like a CAS-beacon set; the
+    /// committed store serves both objects.
+    #[test]
+    fn an_smt_set_reading_cas_without_its_store_is_refused_before_any_request() {
+        use did_btcr2_client::ContentSource as _;
+        if !targets::test_suite_present() {
+            return;
+        }
+        let suite = targets::test_suite_root();
+        // test-suite/regtest/x1/qfgm2swr (cohort smt-11): the sidecar carries
+        // its SMT proof, but neither its genesis document nor its update.
+        let id = "regtest/x1/qfgm2swr";
+        let target = targets::load(id).expect("an SMT cohort set loads");
+        let cas_root = scratch_root("missing-cas-smt");
+
+        let error =
+            content_for_session(&suite, &cas_root, "regtest", std::slice::from_ref(&target))
+                .expect_err("an SMT set reading CAS without its store is refused");
+        let CaptureError::ContentStore { dir, source } = &error else {
+            panic!("expected CaptureError::ContentStore, got {error:?}");
+        };
+        assert_eq!(*dir, cas_root.join("regtest").display().to_string());
+        assert!(
+            matches!(source, DirectoryStoreError::Unreadable { .. }),
+            "{source:?}"
+        );
+        assert!(
+            !cas_root.join("regtest").exists(),
+            "the refusal creates no store"
+        );
+        std::fs::remove_dir_all(&cas_root).expect("the scratch CAS root is removable");
+
+        let store = content_for_session(&suite, &cas::cas_root(), "regtest", &[target])
+            .expect("the committed store opens")
+            .expect("an SMT set reading CAS needs the store");
+        let wanted = cas::objects_for(&suite, "regtest", id).expect("the set derives");
+        let roles: Vec<&cas::Role> = wanted.iter().map(|object| &object.role).collect();
+        assert!(
+            matches!(
+                roles.as_slice(),
+                [cas::Role::Genesis { .. }, cas::Role::Update]
+            ),
+            "{id}: {roles:?}"
+        );
+        for object in &wanted {
+            assert!(
+                store
+                    .fetch(&object.cid)
+                    .expect("an open store never fails")
+                    .is_some(),
+                "{id}: the store holds {} ({})",
+                object.cid,
+                object.role
+            );
+        }
+    }
+
     /// A network the needed-object derivation refuses is reported as that,
     /// with the derivation's refusal as the source.
     #[test]

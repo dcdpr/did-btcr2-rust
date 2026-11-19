@@ -109,12 +109,14 @@ it. Wait a few minutes and re-run the same command; the capture is idempotent.
 Fills `fixtures/cas/<network>/<cid>` with the objects the test-suite sets fetch
 by hash: the genesis documents of sets whose DID is an `x1` with no sidecar
 document, the updates no sidecar carries, and the CAS Announcements no sidecar
-carries. Each file holds the object's exact bytes, with no extension, under its
-CIDv1 (raw codec, sha2-256) in multibase base32. The bytes are never
-re-serialized, so `.gitattributes` marks the store `-text`.
+carries. The SMT-beacon sets 11a and 11b read their genesis document and update
+from CAS and need no CAS Announcement: an SMT signal's bytes are the tree's root,
+and its proof travels in the sidecar. Each file holds the object's exact bytes,
+with no extension, under its CIDv1 (raw codec, sha2-256) in multibase base32.
+The bytes are never re-serialized, so `.gitattributes` marks the store `-text`.
 
 Which objects are needed is derived from the vector files alone, the same way
-for both commands: **14 per network, 56 in all**. A block or a gateway answer
+for both commands: **18 per network, 72 in all**. A block or a gateway answer
 nobody needs is not copied, a needed object that cannot be found fails the
 run, and a test keeps the committed store equal to the needed set.
 
@@ -137,9 +139,8 @@ rm -rf /tmp/btcr2-cas-blocks
 
 `cas-import` hashes every regular file and never trusts its name. It prints one
 line per needed object and then the files it skipped, all `not needed`: the
-blocks of the SMT sets, which no test reads yet; the 4-byte empty directory
-node; and the flatfs bookkeeping files `SHARDING`, `_README` and
-`diskUsage.cache`. Expected: **14 written**, 8 files skipped.
+4-byte empty directory node and the flatfs bookkeeping files `SHARDING`,
+`_README` and `diskUsage.cache`. Expected: **18 written**, 4 files skipped.
 
 ### 2. mutinynet, signet and testnet4, from the gateway
 
@@ -162,7 +163,7 @@ cargo run -q -p chain-capture -- cas-fetch --network signet --gateway https://ip
 cargo run -q -p chain-capture -- cas-fetch --network testnet4 --gateway https://ipfs.jintek.co
 ```
 
-Expected: **14 written** per network. A gateway URL that is not an absolute
+Expected: **18 written** per network. A gateway URL that is not an absolute
 `http` or `https` URL, that carries a userinfo component, a query string or a
 fragment, or whose path ends in `/ipfs`, is refused while the arguments are
 parsed, before the session line and any request: an argument error naming
@@ -185,7 +186,7 @@ failure is reported against its CID:
 
 The write is atomic (`<cid>.tmp`, then a rename) and idempotent. Every refusal
 writes nothing for that object; the run goes on with the others and then fails
-with `N of 14 needed CAS objects were not captured`.
+with `N of 18 needed CAS objects were not captured`.
 
 | Refusal | What it means |
 |---|---|
@@ -204,7 +205,7 @@ with `N of 14 needed CAS objects were not captured`.
 ### 4. Check what landed
 
 ```sh
-find fixtures/cas -type f | wc -l   # 56
+find fixtures/cas -type f | wc -l   # 72
 git status --short fixtures/cas/
 ```
 

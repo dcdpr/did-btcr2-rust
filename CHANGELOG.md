@@ -50,10 +50,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   test-suite sets need into `fixtures/cas/<network>/<cid>`, from a directory of
   raw blocks or from a gateway the operator names, each object checked against
   its CID and its JCS form before it is written.
-- `fixtures/cas/`: the 14 CAS objects of each network's test-suite sets
-  (regtest from the Polar export's blockstore, mutinynet, signet and testnet4
-  from the test suite's gateway), shipped in the package and marked `-text` so
-  no checkout rewrites the hashed bytes. A chain-capture test keeps the store
+- `fixtures/cas/`: the 18 CAS objects of each network's test-suite sets, the
+  SMT-beacon sets 11a and 11b among their users (regtest from the Polar
+  export's blockstore, mutinynet, signet and testnet4 from the test suite's
+  gateway), shipped in the package and marked `-text` so no checkout rewrites
+  the hashed bytes. A chain-capture test keeps the store
   equal to the objects the sets need, and a core test equal to the objects the
   driven vectors request.
 - The test suite's CAS-delivered and CAS-beacon vectors (scenarios 05, 06, 08,
