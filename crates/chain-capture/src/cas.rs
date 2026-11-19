@@ -51,8 +51,8 @@ use std::str::FromStr as _;
 /// The `type` of a service that defines an SMT Beacon
 /// (did-btcr2/src/beacons.md:66).
 ///
-/// A set whose genesis document declares one is skipped: the resolver cannot
-/// query an SMT beacon yet, so no test reads what such a set would need.
+/// A set whose genesis document declares one is skipped: SMT sets are not
+/// captured, so no test reads their objects yet.
 const SMT_BEACON_TYPE: &str = "SMTBeacon";
 
 /// The repository's CAS fixture store, `did-btcr2-rust/fixtures/cas`.

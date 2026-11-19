@@ -211,8 +211,8 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
 ];
 
 /// The ten SMT sets per network: they ship `signals.json` but declare an SMT
-/// genesis beacon, which the resolver cannot query yet. Named so asking for
-/// one says why instead of reporting it as unknown. Same order as
+/// genesis beacon, and this tool does not capture SMT sets yet. Named so
+/// asking for one says why instead of reporting it as unknown. Same order as
 /// [`DRIVABLE_VECTORS`].
 pub const UNSUPPORTED_BEACON_VECTORS: &[&str] = &[
     "regtest/x1/q2tyuy6t",
@@ -257,9 +257,9 @@ pub const UNSUPPORTED_BEACON_VECTORS: &[&str] = &[
     "testnet4/x1/qsvhmpzp",
 ];
 
-/// Genesis beacon service types a set is not captured for: an SMT beacon,
-/// which the resolver cannot query yet. Every member of an SMT cohort declares
-/// one, so this check refuses the SMT cohort sets too.
+/// Genesis beacon service types a set is not captured for: an SMT beacon, since
+/// this tool does not capture SMT sets yet. Every member of an SMT cohort
+/// declares one, so this check refuses the SMT cohort sets too.
 ///
 /// Read at runtime by [`load_in`], so a set reached through an explicit suite
 /// root is refused the same way the allow-list refuses one by name; the test
@@ -273,9 +273,7 @@ const UNSUPPORTED_BEACON_TYPES: &[&str] = &["SMTBeacon"];
 #[derive(Debug, Error)]
 pub enum TargetError {
     /// The vector declares an SMT beacon in its genesis document.
-    #[error(
-        "{0}: declares an SMT beacon — the resolver cannot query an SMT beacon yet, so capturing its transactions would put bytes in the tree no test reads"
-    )]
+    #[error("{0}: declares an SMT beacon, and this tool does not capture SMT sets yet")]
     UnsupportedBeacon(String),
 
     /// The id is not one this tool captures. Checked before any path is built,
@@ -3098,8 +3096,7 @@ mod tests {
         let samples: Vec<(TargetError, &str)> = vec![
             (
                 TargetError::UnsupportedBeacon(vector()),
-                "regtest/k1/x: declares an SMT beacon — the resolver cannot query an SMT beacon \
-                 yet, so capturing its transactions would put bytes in the tree no test reads",
+                "regtest/k1/x: declares an SMT beacon, and this tool does not capture SMT sets yet",
             ),
             (
                 TargetError::NotDrivable {

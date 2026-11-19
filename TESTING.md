@@ -172,7 +172,7 @@ whose captured history carries the transaction). An unknown child under
 `resolve/` (neither the main pair nor a numbered case) fails discovery loudly.
 
 A `resolve-option` row inherits its set's `resolve` skip reasons: a case of an
-SMT-beacon set is as unqueryable as the main pair.
+SMT-beacon set is skipped like the main pair.
 
 Content the resolver asks for by hash (a genesis document the sidecar lacks, an
 update, a CAS Announcement) is answered from the vector's network store under
@@ -194,10 +194,10 @@ operation-vector coverage: 236 vectors, 1161 rows
   end-state          108       92
   resolve-option      53        0
   skipped rows by reason (a row may carry several):
-    CAS delivery of a set whose SMT beacon cannot be queried                      8
-    SMT-aggregated delivery not implemented                                      40
-    resolver cannot query this beacon type (SMT beacon requests unimplemented)   40
-    the set's expected result is an error; there is no end state to reproduce    92
+    CAS delivery of an SMT beacon set, which has no chain snapshot               8
+    SMT Proofs delivered by the sidecar: no chain snapshot of the set           40
+    SMT beacon signals: no chain snapshot of the set                            40
+    the set's expected result is an error; there is no end state to reproduce   92
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
   minted/clean-rotating-beacons (minted on mutinynet)
@@ -227,19 +227,22 @@ own files in `Vector::row_skip_reasons` — the delivery and beacon rules by
 **additive**: a skipped row carries every applicable reason, not the first
 match, which is why the counts above sum to more than the skipped rows.
 
-- **`SmtDelivery`** — the genesis document declares an `SMTBeacon` service.
-  SMT aggregation is unimplemented.
+- **`SmtDelivery`** — the genesis document declares an `SMTBeacon` service, so
+  its updates are delivered by SMT Proofs in the sidecar. The resolver requests
+  SMT beacon addresses and processes SMT signals, but chain-capture does not
+  capture SMT sets yet, so the set has no chain snapshot to replay.
 - **`CasDelivery`** — CAS delivery of a set that also needs an SMT proof: the
   delivery derived from the set's files is CAS (see "Delivery is derived from
   the files" below) and its genesis document declares an `SMTBeacon`. Its CAS
-  content would be answered from the store, but its SMT beacon cannot be
-  queried. Never recorded alone: CAS delivery or a `CASBeacon` without an SMT
-  beacon is driven from the CAS store.
-- **`UnsupportedBeaconType`** — the genesis document declares an SMT beacon, so
-  building the next round of requests returns `UNSUPPORTED_BEACON` before any
-  transaction is read. A CAS beacon is requested like a Singleton one and
-  carries no reason. Distinct from the delivery reasons: different problem,
-  different code. All are recorded when they apply.
+  content would be answered from the store, but the set has no chain snapshot.
+  Never recorded alone: CAS delivery or a `CASBeacon` without an SMT beacon is
+  driven from the CAS store.
+- **`UnsupportedBeaconType`** — the genesis document declares an SMT beacon,
+  whose signals would be replayed from a chain snapshot that does not exist,
+  because chain-capture does not capture SMT sets yet. A CAS beacon is requested
+  like a Singleton one and carries no reason. Distinct from the delivery
+  reasons, which are about how content is delivered. All are recorded when they
+  apply.
 - **`ExpectedError`** — the set's main `resolve/output.json` carries
   `didResolutionMetadata.error`. **`end-state` only**: the set is built to fail
   resolution, so there is no end state to reproduce. Its `resolve` row asserts
@@ -766,9 +769,10 @@ Tests worth grepping for:
 | `ledger_summary_never_mentions_a_minted_scenario` | minted scenarios stay out of the upstream ledger |
 | `capture_pump_*` (`src/resolver.rs`) | replay routing and its fail-loud behaviour |
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
-| `*_returns_unsupported` (`src/resolver.rs`) | SMT beacons return `UNSUPPORTED_BEACON` |
+| `an_smt_beacon_is_requested_like_a_singleton_beacon` (`src/resolver.rs`) | an SMT beacon address is requested like a Singleton one, not refused as `UNSUPPORTED_BEACON` |
+| `an_smt_proof_*`, `an_smt_signal_*` (`src/resolver.rs`) | Process SMT Beacon: proof lookup, verification and what a proof announces, alone and end to end |
 
-`src/resolver.rs` holds 227 `#[test]` functions; `src/test_vectors.rs` holds 186.
+`src/resolver.rs` holds 259 `#[test]` functions; `src/test_vectors.rs` holds 190.
 
 ## 9. When `test-suite/` is absent
 
