@@ -171,13 +171,15 @@ that file exactly (txid, block height, block hash, signal bytes, and an address
 whose captured history carries the transaction). An unknown child under
 `resolve/` (neither the main pair nor a numbered case) fails discovery loudly.
 
-A `resolve-option` row inherits its set's `resolve` skip reasons: a case of an
-SMT-beacon set is skipped like the main pair.
+A `resolve-option` row is driven like its set's main pair: no derived reason
+skips either. An override names exactly one row, so one on the main pair leaves
+the cases driven.
 
 Content the resolver asks for by hash (a genesis document the sidecar lacks, an
 update, a CAS Announcement) is answered from the vector's network store under
-`fixtures/cas/<network>/`, so the CAS-delivered and CAS-beacon sets are driven
-like any other. An object missing from the store fails its row by name; it is
+`fixtures/cas/<network>/`, so the CAS-delivered, CAS-beacon and SMT-beacon sets
+are driven like any other (11a/b's genesis document and update come from the
+store). An object missing from the store fails its row by name; it is
 never a skip.
 
 ### The live ledger
@@ -189,14 +191,11 @@ operation-vector coverage: 236 vectors, 1161 rows
   kind            driven  skipped
   derivation         236        0
   genesis-key        236        0
-  resolve            196       40
+  resolve            236        0
   update-crypto      200        0
   end-state          108       92
   resolve-option      53        0
   skipped rows by reason (a row may carry several):
-    CAS delivery of an SMT beacon set, which has no chain snapshot               8
-    SMT Proofs delivered by the sidecar: no chain snapshot of the set           40
-    SMT beacon signals: no chain snapshot of the set                            40
     the set's expected result is an error; there is no end state to reproduce   92
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
@@ -219,30 +218,15 @@ the 53 `resolve/NN` cases. The 92 skipped rows are all `end-state` rows: the 23
 negative sets per network that ship update steps. Their `update-crypto` rows are
 driven, against the negative-set expectation table below.
 
-### The four skip reasons
+### The two skip reasons
 
-Defined by `SkipReason` (`src/test_vectors.rs`) and derived from each vector's
-own files in `Vector::row_skip_reasons` — the delivery and beacon rules by
-`derived_resolve_skip_reasons`, `ExpectedError` beside them. They are
-**additive**: a skipped row carries every applicable reason, not the first
-match, which is why the counts above sum to more than the skipped rows.
+Defined by `SkipReason` (`src/test_vectors.rs`) and computed in
+`Vector::row_skip_reasons`: `ExpectedError` derived from the vector's own
+files, `Override` stated by hand. They are **additive**: a skipped row carries
+every applicable reason, not the first match. Neither delivery nor beacon type
+is a reason: every `resolve` row is driven, the CAS-delivered, CAS-beacon and
+SMT-beacon sets included.
 
-- **`SmtDelivery`** — the genesis document declares an `SMTBeacon` service, so
-  its updates are delivered by SMT Proofs in the sidecar. The resolver requests
-  SMT beacon addresses and processes SMT signals, but chain-capture does not
-  capture SMT sets yet, so the set has no chain snapshot to replay.
-- **`CasDelivery`** — CAS delivery of a set that also needs an SMT proof: the
-  delivery derived from the set's files is CAS (see "Delivery is derived from
-  the files" below) and its genesis document declares an `SMTBeacon`. Its CAS
-  content would be answered from the store, but the set has no chain snapshot.
-  Never recorded alone: CAS delivery or a `CASBeacon` without an SMT beacon is
-  driven from the CAS store.
-- **`UnsupportedBeaconType`** — the genesis document declares an SMT beacon,
-  whose signals would be replayed from a chain snapshot that does not exist,
-  because chain-capture does not capture SMT sets yet. A CAS beacon is requested
-  like a Singleton one and carries no reason. Distinct from the delivery
-  reasons, which are about how content is delivered. All are recorded when they
-  apply.
 - **`ExpectedError`** — the set's main `resolve/output.json` carries
   `didResolutionMetadata.error`. **`end-state` only**: the set is built to fail
   resolution, so there is no end state to reproduce. Its `resolve` row asserts
@@ -251,7 +235,7 @@ match, which is why the counts above sum to more than the skipped rows.
   stay driven, because `create/` still holds a valid DID. A negative
   `resolve/NN` case does not make its set negative.
 - **`Override(&str)`** — a hand-written one-off. `SKIP_OVERRIDES` is currently
-  **empty by design**, so every skip on disk today comes from a derived rule.
+  **empty by design**, so every skip on disk today comes from `ExpectedError`.
   An entry names exactly one row: a `resolve-option` entry names its case, and
   every other entry names none.
 
@@ -278,8 +262,8 @@ repeated `update` only with `duplicate: true`) and checks cohorts across sets:
 each cohort member names exactly one sibling set's `scenarioId`, and every
 member records the same cohort id and transaction. This is structure only:
 cohort members declare an aggregate beacon; the CAS-beacon members' resolve
-rows are driven from their capture and the CAS store, and the SMT-beacon
-members' rows skip under the beacon-type rules.
+rows are driven from their capture and the CAS store, and so are the SMT-beacon
+members' rows, whose SMT Proofs come from their sidecar.
 
 ### Error-code divergences
 
@@ -345,9 +329,11 @@ identifier, n04 the genesis-hash comparison) and is not contained in the detail
 of the other three, so a set rejected on another parse path, or an n04 DID that
 fails to parse before its genesis document is compared, fails. n01 and n02 pair
 this crate's `Bech32 error:` wrapper with the decoder's own reason.
-The list is empty exactly when the set's `resolve` row is not driven (n29–n31,
-SMT-delivered); `negative_set_table_matches_the_corpus` enforces that in both
-directions, with no waiver. `a_wrong_expected_cause_fails_naming_the_set` keeps
+n29's cause names the failed verification and its cause (the proof's computed
+root is not its `id`); n30's and n31's name the missing proof for the signal's
+root. The list is empty exactly when the set's `resolve` row is not driven,
+which no live negative set is; `negative_set_table_matches_the_corpus` enforces
+that in both directions, with no waiver. `a_wrong_expected_cause_fails_naming_the_set` keeps
 the comparison live: with n24's cause replaced (a set with update steps), and
 again with n04's (a set without), the regtest set fails
 naming the set, the scenario and the cause check, although its code still
@@ -366,7 +352,7 @@ and editing the entry, never by editing the vector.
 `DRIVEN_FLOOR` (`src/test_vectors.rs`) records the minimum driven rows per kind:
 
 ```
-Derivation 236, GenesisKey 236, Resolve 196, UpdateCrypto 200, EndState 108, ResolveOption 53
+Derivation 236, GenesisKey 236, Resolve 236, UpdateCrypto 200, EndState 108, ResolveOption 53
 ```
 
 It is compared with `>=`, so upstream adding vectors raises coverage without
@@ -374,14 +360,14 @@ failing the build. Only a silent coverage **loss** fails. The floor is a
 minimum, so nothing raises it automatically: re-measure it by hand when the
 corpus grows.
 
-`resolve_driven_set_is_every_set_outside_the_smt_scenarios` says which row
-moved when the Resolve count does: it pins the driven Resolve set, 49 per
-network and 196 in all, as every set except the 10 SMT-beacon scenarios; the
-eight CAS scenarios (05, 06, 08, 09a/b, 10a/b, 20) are among the driven.
-`live_vectors_name_the_beacon_types_the_resolver_cannot_query` pins the 10
-SMT-beacon scenarios and `live_vectors_derive_exactly_the_cas_delivery_set` the
-8 `CasDelivery` rows (11a/b), by scenario on every network. A derived rule that
-skipped the CAS sets again fails the floor and both pins.
+`resolve_driven_set_is_every_set` says which row moved when the Resolve count
+does: it pins the driven Resolve set, 59 per network and 236 in all, as every
+set, and checks by scenario on every network that the ten CAS scenarios (05,
+06, 08, 09a/b, 10a/b, 11a/b, 20) and the ten SMT-beacon scenarios (11a/b,
+12a/b, 25a–c, n29–n31) are among the driven. `cas_driven_scenarios_show_cas_in_their_files`
+holds the CAS list to the scenarios whose files show CAS delivery or a CAS
+beacon. A skip rule that came back for the CAS or SMT sets fails the floor and
+the pin.
 
 ### `versionId` is read strictly
 
@@ -464,12 +450,12 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 | 05 | v1 | external, no sidecar genesis, no beacon; genesis from the CAS store | driven | none |
 | 06, 08, 20 | v2–v4 | CAS-delivered updates, captured | driven off the capture and the CAS store | driven |
 | 09a/b, 10a/b | v2 | `CASBeacon`, captured | driven off the capture and the CAS store | driven |
-| 11a/b | v2 | `SMTBeacon`, CAS-delivered update | `CasDelivery`, `SmtDelivery`, `UnsupportedBeaconType` | driven |
-| 12a/b, 25a | v2 | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | driven |
-| 25b, 25c | v1 | `SMTBeacon`, genesis-only | `SmtDelivery`, `UnsupportedBeaconType` | none |
+| 11a/b | v2 | `SMTBeacon`, CAS-delivered genesis and update, captured | driven off the capture and the CAS store | driven |
+| 12a/b, 25a | v2 | `SMTBeacon`, captured | driven off the capture | driven |
+| 25b, 25c | v1 | `SMTBeacon`, genesis-only, captured | driven off the capture | none |
 | n01–n04 | `INVALID_DID` | genesis-only, raised before any request | driven, code and cause | none (`NoUpdateSteps` in the expectation table) |
 | n05, n10–n28 | `MISSING_UPDATE_DATA`, `INVALID_DID_UPDATE`, `LATE_PUBLISHING_ERROR` | Singleton beacons, captured | driven off the capture | update-crypto driven against the expectation table; end-state `ExpectedError` |
-| n29–n31 | `INVALID_SIGNAL_DATA`, `MISSING_UPDATE_DATA` | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | update-crypto driven against the expectation table; end-state `ExpectedError` |
+| n29–n31 | `INVALID_SIGNAL_DATA`, `MISSING_UPDATE_DATA` | `SMTBeacon`, captured | driven off the capture, code and cause | update-crypto driven against the expectation table; end-state `ExpectedError` |
 
 The scenarios with `resolve/NN` cases: 21 (one), 22 (ten on regtest, nine
 elsewhere; regtest's tenth is a `minConf` that holds only at `recordedTip`),
@@ -515,10 +501,10 @@ the key. `x1` is an external DID, whose genesis document must be supplied out of
 band — which is why the external vectors carry
 `resolutionOptions.sidecar.genesisDocument`.
 
-Sidecar presence is **not** what decides whether a vector is driven: an
-external set without a sidecar genesis (05) is driven, its genesis document
-fetched from the CAS store, and the `SMTBeacon` scenarios with a sidecar
-genesis (12a/b, 25a–c, n29–n31) are still skipped, on beacon-type grounds.
+Sidecar presence is **not** what decides whether a vector is driven: every set
+is. An external set without a sidecar genesis (05, 11a/b) has its genesis
+document fetched from the CAS store, and one with it (12a/b, 25a–c, n29–n31
+among them) resolves from the sidecar.
 
 ### Update-step layout
 
@@ -546,27 +532,28 @@ checked out.
 
 ## 6. Chain fixtures
 
-`fixtures/chain/` holds 170 captures: 168 vendor captures, one for each of the
-42 captured scenarios on each network (the 15 positive Singleton ones 02, 04,
+`fixtures/chain/` holds 210 captures: 208 vendor captures, one for each of the
+52 captured scenarios on each network (the 15 positive Singleton ones 02, 04,
 07, 13–19, 21–24, 26, the 7 CAS ones past genesis 06, 08, 09a/b, 10a/b, 20,
-and the 20 negative ones n05, n10–n28), plus the 2 minted scenarios.
+the 10 SMT-beacon ones 11a/b, 12a/b, 25a–c, n29–n31, and the 20 other negative
+ones n05, n10–n28), plus the 2 minted scenarios.
 `ALL_CHAIN_FIXTURES` (`src/test_vectors.rs`) lists them, and the vendor part is
 exactly `chain-capture`'s `DRIVABLE_VECTORS`.
 
 | Network | endpoint | captures | tip | addrs | signals |
 |---|---|---|---|---|---|
-| regtest | http://localhost:3000 | 42 | 601 | 3–4 | 1–3 |
-| mutinynet | https://mutinynet.com/api | 42 | 3449794–3449804, per set | 3–4 | 1–3 |
-| signet | https://mempool.space/signet/api | 42 | 323394 | 3–4 | 1–3 |
-| testnet4 | https://mempool.space/testnet4/api | 42 | 153720 | 3–4 | 1–3 |
+| regtest | http://localhost:3000 | 52 | 601 | 3–4 | 1–3 |
+| mutinynet | https://mutinynet.com/api | 52 | 3449794–3449805, per set | 3–4 | 1–3 |
+| signet | https://mempool.space/signet/api | 52 | 323394 | 3–4 | 1–3 |
+| testnet4 | https://mempool.space/testnet4/api | 52 | 153720 | 3–4 | 1–3 |
 | minted/clean-rotating-beacons | https://mutinynet.com/api | 1 | 3443751 | 4 | 3 (3443744, 3443745, 3443746) |
 | minted/late-publishing-fork | http://localhost:3000 | 1 | 778 | 3 | 2 (771, 773) |
 
 `addrs` is the number of beacon addresses captured; `signals` is the number of
 OP_RETURN announcements found. The other scenarios need no capture: 01, 03, 05
-and n01–n04 resolve without a chain, and the SMT-beacon scenarios are not
-driven. A capture of a CAS set records only chain data; the content its
-resolve read stays in `fixtures/cas/` (§7).
+and n01–n04 resolve without a chain. A capture of a CAS-delivered or CAS-beacon
+set records only chain data; the content its resolve read stays in
+`fixtures/cas/` (§7).
 
 ### Captures pin to each set's `recordedTip`
 
@@ -698,7 +685,7 @@ for the client.
 Three tests pin the store's contents:
 
 - `cas_fixture_tree_matches_the_list` (`src/test_vectors.rs`): the files on
-  disk equal `ALL_CAS_OBJECTS`, the one hand-written list of the 56 CIDs, so a
+  disk equal `ALL_CAS_OBJECTS`, the one hand-written list of the 72 CIDs, so a
   deleted object fails by name rather than as content the resolver could not
   find.
 - `the_cas_store_holds_exactly_what_the_driven_rows_request`
