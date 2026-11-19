@@ -1189,11 +1189,11 @@ mod tests {
     }
 
     /// A set that needs CAS content fails when its network's store cannot be
-    /// opened. The check needs no transport, and `run` makes it before the
-    /// first capture, so no request goes out. With the committed store, the
-    /// store opened serves every object the set needs.
+    /// opened. With the committed store, the store opened serves every object
+    /// the set needs. `content_for_session` takes no transport; that `run`
+    /// calls it before the first capture is not observed here.
     #[test]
-    fn a_cas_set_without_its_store_is_refused_before_any_request() {
+    fn a_cas_set_without_its_store_is_refused() {
         use did_btcr2_client::ContentSource as _;
         if !targets::test_suite_present() {
             return;
@@ -1245,10 +1245,10 @@ mod tests {
     }
 
     /// An SMT-beacon set whose genesis document and update come from CAS is
-    /// refused without its store before any request, like a CAS-beacon set; the
-    /// committed store serves both objects.
+    /// refused without its store, like a CAS-beacon set; the committed store
+    /// serves both objects.
     #[test]
-    fn an_smt_set_reading_cas_without_its_store_is_refused_before_any_request() {
+    fn an_smt_set_reading_cas_without_its_store_is_refused() {
         use did_btcr2_client::ContentSource as _;
         if !targets::test_suite_present() {
             return;
