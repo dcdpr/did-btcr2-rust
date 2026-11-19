@@ -308,10 +308,6 @@ impl Tree {
 /// is `[seed; 32]`.
 pub const COHORT_SEEDS: [u8; 3] = [0xc1, 0xc2, 0xc3];
 
-/// The URL-safe base64 alphabet (RFC 4648 §5), by symbol value.
-const URL_SAFE_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 /// `proof` with its `id` replaced by the base64url (no padding) text of
 /// `id`, every other member kept: a proof filed under another key of a
 /// resolver's `smtProofs` table (did-btcr2/src/operations/resolve.md:80).
@@ -342,12 +338,14 @@ pub fn with_pad_bit_id(mut proof: Value) -> Value {
         "an id text with pad bits, {} symbols long",
         text.len()
     );
+    // The URL-safe alphabet (RFC 4648 §5), by symbol value.
+    let alphabet = base64::alphabet::URL_SAFE.as_str().as_bytes();
     let last = text.last_mut().expect("a non-empty id text");
-    let index = URL_SAFE_ALPHABET
+    let index = alphabet
         .iter()
         .position(|symbol| symbol == last)
         .expect("an id text in the URL-safe alphabet");
-    *last = URL_SAFE_ALPHABET[index | 1];
+    *last = alphabet[index | 1];
     let text = String::from_utf8(text).expect("the URL-safe alphabet is ASCII");
     object.insert("id".to_owned(), text.into());
     proof
