@@ -454,10 +454,13 @@ impl Resolver {
                 // the pass's signals name and the sidecar lacks is asked for
                 // in one round before any tuple is built, so
                 // MISSING_UPDATE_DATA is still raised while the tuples are
-                // built, before the versionTime bound. An update an
-                // announcement names is known only once the announcement is
-                // in hand, so it can need a second round. The parked tuples
-                // stay in `pending_signals` while the caller answers.
+                // built, before the versionTime bound. An update an SMT Proof
+                // names is known from the sidecar, so it is asked in this
+                // round too. An update an announcement names is known only
+                // once the announcement is in hand, so it can need a second
+                // round. The round stops at the first SMT signal the sidecar
+                // shows fails. The parked tuples stay in `pending_signals`
+                // while the caller answers.
                 let round = self.first_content_round(&next_signals);
                 let pass = Pass {
                     signals: next_signals,
@@ -566,11 +569,19 @@ impl Resolver {
     }
 
     /// The first of a pass's two content rounds: the update hashes the
-    /// Singleton signals of `signals` carry that the update table lacks, and
-    /// the CAS Announcement hashes the CAS signals carry that the
-    /// announcement table lacks (did-btcr2/src/operations/resolve.md:159-161,
-    /// :168). Distinct and sorted by their bytes, so the round does not
-    /// depend on the order the histories arrived in.
+    /// Singleton signals of `signals` carry that the update table lacks, the
+    /// CAS Announcement hashes the CAS signals carry that the announcement
+    /// table lacks (did-btcr2/src/operations/resolve.md:159-161, :168), and
+    /// the update hashes the SMT Proofs of the SMT signals name that the
+    /// update table lacks, decided from the sidecar alone (resolve.md:175-177).
+    /// `signals` are taken in the order the walk judges them (beacon by beacon
+    /// in document order, each beacon's transactions in history order), and
+    /// the round stops at the first SMT signal the sidecar shows fails: no
+    /// proof under its root, no proof that verifies for the DID, or verifying
+    /// proofs that announce different updates. The walk raises that signal's
+    /// error, so nothing behind it is asked for. Distinct and sorted by their
+    /// bytes, so the round does not depend on the order the histories arrived
+    /// in.
     ///
     /// Only an SMT beacon is refused at request build now:
     /// `next_signals_requests` refuses a document declaring one before any
@@ -580,18 +591,32 @@ impl Resolver {
     /// builds with every other tuple of the pass before any is processed
     /// (did-btcr2/src/operations/resolve.md:156-163).
     fn first_content_round(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
-        let mut round: Vec<Sha256Hash> = signals
-            .iter()
-            .filter_map(|signal| {
-                let hash = signal.signal_bytes;
-                let held = match signal.beacon_type {
-                    BeaconType::Singleton => self.update_lookup_table.contains_key(&hash),
-                    BeaconType::Cas => self.cas_lookup_table.contains_key(&hash),
-                    BeaconType::SparseMerkleTree => return None,
-                };
-                (!held).then_some(hash)
-            })
-            .collect();
+        let did = &self.doc().fields.id;
+        let mut round: Vec<Sha256Hash> = Vec::new();
+        for signal in signals {
+            let hash = signal.signal_bytes;
+            let (wanted, held) = match signal.beacon_type {
+                BeaconType::Singleton => (hash, self.update_lookup_table.contains_key(&hash)),
+                BeaconType::Cas => (hash, self.cas_lookup_table.contains_key(&hash)),
+                // What an SMT signal announces is decided from the sidecar
+                // alone (did-btcr2/src/operations/resolve.md:175-177): the
+                // update its proof names is asked here, and a signal the
+                // sidecar shows fails ends the round, because the walk
+                // raises its error there (resolve.md:149-163) and no tuple
+                // behind it is processed. Its proof is never asked for.
+                BeaconType::SparseMerkleTree => match self.smt_signal_announced(hash, did) {
+                    Ok(Announced::Update(smt_update_hash)) => (
+                        smt_update_hash,
+                        self.update_lookup_table.contains_key(&smt_update_hash),
+                    ),
+                    Ok(Announced::Nothing) => continue,
+                    Err(_) => break,
+                },
+            };
+            if !held {
+                round.push(wanted);
+            }
+        }
         round.sort_by_key(|hash| *hash.as_bytes());
         round.dedup();
         round
@@ -1175,18 +1200,22 @@ impl Resolver {
     /// Before the second content round (`final_round` false), the walk adds
     /// each update hash a CAS Announcement names that the update table lacks
     /// and no content round of this pass asked for to the second round, and
-    /// goes on. The first error ends the walk: if the second round is still
-    /// empty the error is the pass's result, otherwise the second round is
-    /// asked as collected. A walk that reaches the end with nothing collected
-    /// returns every tuple. The final walk (`final_round` true) collects
-    /// nothing and builds every tuple, or raises the first error.
+    /// goes on. An update an SMT Proof names was asked in the first round,
+    /// so the walk finds it in `pass.asked` and does not collect it again.
+    /// The first error ends the walk: if the second round is still empty the
+    /// error is the pass's result, otherwise the second round is asked as
+    /// collected. A walk that reaches the end with nothing collected returns
+    /// every tuple. The final walk (`final_round` true) collects nothing and
+    /// builds every tuple, or raises the first error.
     ///
     /// The result is the spec's per-transaction result: the first tuple that
     /// fails is reached in history order in both walks, because a hash
     /// answered or found missing in one round stays so (each round's answer
     /// is checked against that round's request on its own, and a hash is
     /// never asked twice). And no content round is fetched for a tuple
-    /// behind one already known to fail.
+    /// behind one already known to fail: the first round stops at the first
+    /// SMT signal the sidecar shows fails, and the walk stops at the first
+    /// failing tuple before it asks the second round.
     fn process_beacon_signals(
         &mut self,
         pass: &Pass,
@@ -1806,7 +1835,8 @@ enum Announced {
     /// The JSON Document Hash of the update the signal announces.
     Update(Sha256Hash),
     /// No update for the DID: a CAS Announcement with no entry for it
-    /// (resolve.md:170).
+    /// (resolve.md:170), or a verified SMT Proof without an `updateId`
+    /// (resolve.md:177).
     Nothing,
 }
 
@@ -10298,6 +10328,139 @@ mod tests {
                 "{order}"
             );
         }
+    }
+
+    /// The first content round stops at an SMT signal the sidecar shows
+    /// fails: a Singleton signal behind it whose update the sidecar lacks is
+    /// not asked for, and the walk raises the SMT signal's error, not a
+    /// second round (did-btcr2/src/operations/resolve.md:149-163, :175-177).
+    /// For each failing sidecar: no proof under the root, only another
+    /// cohort member's proof, the proof beside its `updateId`-only rewrite.
+    #[test]
+    fn the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let honest = tree.proof(&did);
+        let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
+        let sidecars = [
+            (
+                "no proof under the root",
+                vec![],
+                ErrorCode::MissingUpdateData,
+            ),
+            (
+                "only another cohort member's proof",
+                vec![tree.proof(&external_did(COHORT_SEEDS[0]))],
+                ErrorCode::InvalidSignalData,
+            ),
+            (
+                "the proof and its updateId-only rewrite",
+                vec![honest, rewrite],
+                ErrorCode::InvalidSignalData,
+            ),
+        ];
+        for (sidecar, proofs, code) in sidecars {
+            let mut resolver = resolver_with_smt_proofs(proofs);
+            let signals = vec![
+                beacon_signal(&resolver, BeaconType::SparseMerkleTree, root),
+                beacon_signal(
+                    &resolver,
+                    BeaconType::Singleton,
+                    Sha256Hash::from([0x07; 32]),
+                ),
+            ];
+            assert_eq!(
+                resolver.first_content_round(&signals),
+                Vec::new(),
+                "{sidecar}: nothing is asked behind the failing SMT signal"
+            );
+            let err = resolver
+                .process_beacon_signals(&unanswered_pass(signals), false)
+                .expect_err("the walk raises the SMT signal's error");
+            assert_eq!(err.code(), code, "{sidecar}: {err:?}");
+            assert!(
+                err.detail()
+                    .starts_with(&format!("smt_root={}: ", hex::encode(root.as_bytes()))),
+                "{sidecar}: the error names the root: {err:?}"
+            );
+        }
+    }
+
+    /// A signal in front of a failing SMT signal still has its missing
+    /// update asked in the first content round.
+    #[test]
+    fn the_first_content_round_asks_for_updates_before_a_failing_smt_signal() {
+        let resolver = resolver_with_smt_proofs(vec![]);
+        let signals = [
+            beacon_signal(
+                &resolver,
+                BeaconType::Singleton,
+                Sha256Hash::from([0x07; 32]),
+            ),
+            beacon_signal(
+                &resolver,
+                BeaconType::SparseMerkleTree,
+                Sha256Hash::from([0x02; 32]),
+            ),
+        ];
+        assert_eq!(
+            resolver.first_content_round(&signals),
+            vec![Sha256Hash::from([0x07; 32])]
+        );
+    }
+
+    /// The update a verified SMT Proof names and the update table lacks is
+    /// asked in the first content round, once even when a Singleton signal
+    /// carries the same hash; a proof without an `updateId` asks nothing.
+    #[test]
+    fn the_first_content_round_asks_for_an_update_an_smt_proof_names() {
+        let did = qgpakaw4_did();
+        let update_hash = Sha256Hash::from([0x0b; 32]);
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(update_hash.as_bytes()));
+        let resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
+        let smt = beacon_signal(&resolver, BeaconType::SparseMerkleTree, tree.root_hash());
+        assert_eq!(
+            resolver.first_content_round(std::slice::from_ref(&smt)),
+            vec![update_hash]
+        );
+        let singleton = beacon_signal(&resolver, BeaconType::Singleton, update_hash);
+        assert_eq!(
+            resolver.first_content_round(&[smt, singleton]),
+            vec![update_hash],
+            "one entry for the hash both signals name"
+        );
+
+        let nonce_only = Tree::cohort(&did, Some(&[0x0a; 32]), None);
+        let resolver = resolver_with_smt_proofs(vec![nonce_only.proof(&did)]);
+        let smt = beacon_signal(
+            &resolver,
+            BeaconType::SparseMerkleTree,
+            nonce_only.root_hash(),
+        );
+        assert_eq!(resolver.first_content_round(&[smt]), Vec::new());
+    }
+
+    /// An SMT-named update the first content round asked and the caller left
+    /// out is not available: the walk finds it in `pass.asked` and raises
+    /// `MISSING_UPDATE_DATA` for it instead of asking a second round.
+    #[test]
+    fn the_walk_does_not_ask_again_for_an_smt_named_update_the_first_round_asked() {
+        let did = qgpakaw4_did();
+        let update_hash = Sha256Hash::from([0x0b; 32]);
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(update_hash.as_bytes()));
+        let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
+        let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, tree.root_hash());
+        let pass = Pass {
+            signals: vec![signal],
+            answers: HashMap::new(),
+            asked: HashSet::from([update_hash]),
+        };
+        let err = resolver
+            .process_beacon_signals(&pass, false)
+            .expect_err("an asked update left out is missing");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(err.detail(), format!("update_hash={}", "0b".repeat(32)));
     }
 
     /// A contemporary document carrying an `SMTBeacon` service is
