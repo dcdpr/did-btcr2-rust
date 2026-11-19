@@ -1304,6 +1304,37 @@ mod tests {
         );
     }
 
+    /// The members of an SMT Proof are decoded to their raw bytes before any
+    /// hashing (did-btcr2/src/algorithms.md:147,
+    /// did-btcr2/src/appendix/optimized-smt.md:132). A leaf built over the
+    /// base64url text of its nonce, under a proof whose `nonce` is that text,
+    /// does not verify: the verifier hashes the decoded nonce. The nonce's
+    /// decoded length is free (did-btcr2/src/algorithms.md:145), so only this
+    /// member can show it by a proof that verifies when the text is kept.
+    #[test]
+    fn a_proof_built_over_the_nonce_text_bytes_fails_verification() {
+        let nonce = [0x0a; 32];
+        let nonce_text = URL_SAFE_NO_PAD.encode(nonce);
+        let did = external_did(1);
+        let mut tree = Tree::new();
+        tree.insert(&did, Some(nonce_text.as_bytes()), Some(&[2; 32]));
+        tree.insert(&external_did(2), Some(&[3; 32]), None);
+
+        let mut value = tree.proof(&did);
+        value["nonce"] = json!(nonce_text);
+        let proof = SmtProof::from_json_value(value).unwrap();
+        assert_eq!(proof.verify(&did), Err(SmtVerifyError::RootMismatch));
+        assert_eq!(proof.nonce(), Some(&nonce[..]));
+
+        let control = SmtProof::from_json_value(tree.proof(&did)).unwrap();
+        assert_eq!(control.nonce(), Some(nonce_text.as_bytes()));
+        assert_eq!(
+            control.verify(&did),
+            Ok(Some(Sha256Hash::from([2; 32]))),
+            "the proof whose nonce is the leaf's own nonce bytes verifies"
+        );
+    }
+
     /// An empty `nonce` and an empty `hashes` array are well-formed, and a
     /// lone leaf's proof with both verifies.
     #[test]
