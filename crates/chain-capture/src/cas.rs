@@ -391,13 +391,18 @@ fn cid_of(bytes: &[u8]) -> Cid {
 ///   Proofs under that root announce for the set's DID, and it names none when
 ///   they announce none (a set expecting an error is not held to this).
 ///
-/// A cohort entry's `beaconId` must be a DID URL of the set's own DID, and its
-/// beacon type is the `type` of the genesis service whose `id` fragment is the
-/// entry's `beaconId` fragment, in either genesis copy (`other.json` or the
-/// sidecar); the copies name the DID by the placeholder `did:btcr2:_`, so only
-/// the fragment is compared there. The copies that declare it must agree, and
-/// a cohort entry on another DID's beacon, on no beacon, on a Singleton Beacon
-/// or on an unknown type is a malformed set.
+/// Every entry is classified by its `beaconId`, which must be a DID URL of the
+/// set's own DID. Its beacon type is the `type` of the genesis service whose
+/// `id` fragment is the entry's `beaconId` fragment, in either genesis copy
+/// (`other.json` or the sidecar); the copies name the DID by the placeholder
+/// `did:btcr2:_`, so only the fragment is compared there, and the copies that
+/// declare it must agree. An entry carries `cohort` exactly when its beacon is
+/// a CAS or SMT Beacon. An entry without `cohort` on a beacon no genesis
+/// service declares is a Singleton signal: an update may add a Singleton
+/// Beacon, or remove the one a signal the resolver then ignores is on. An
+/// entry on another DID's beacon, a cohort entry on no genesis beacon or on a
+/// Singleton Beacon, a CAS or SMT entry without `cohort`, and an entry on a
+/// service whose `type` is no beacon type make a malformed set.
 ///
 /// One object needed by several sets is one entry with every set as a user.
 pub fn needed_objects(
@@ -626,98 +631,125 @@ fn set_needs(
             .map(|step| update_file_hash(set_dir, id, &signals_path, step))
             .transpose()?;
 
-        if entry["cohort"].is_null() {
-            let update_hash = update_hash.ok_or_else(|| {
-                bad(format!(
-                    "entry {index} is a Singleton signal that names no update"
-                ))
-            })?;
-            if sidecar_updates.contains(&signal_bytes) {
-                continue;
-            }
-            if update_hash != signal_bytes {
+        let beacon_id = entry["beaconId"]
+            .as_str()
+            .ok_or_else(|| bad(format!("entry {index} has no `beaconId` string")))?;
+        // A genesis copy names its own DID by the placeholder `did:btcr2:_`
+        // (did-btcr2/src/data-structures.md, "Genesis Document"), so its
+        // services are matched on the fragment alone; the entry's own DID part
+        // must be the set's DID, or a cohort-mate's beacon would be read as the
+        // set's.
+        let fragment = match beacon_id.rsplit_once('#') {
+            Some((beacon_did, fragment)) if beacon_did == did_encoded => fragment,
+            _ => {
                 return Err(bad(format!(
-                    "entry {index} signals {}, but the update it names hashes to {}",
-                    hex::encode(signal_bytes.as_bytes()),
-                    hex::encode(update_hash.as_bytes())
+                    "entry {index} names beacon `{beacon_id}`, which is not a service of the set's DID"
                 ))
                 .into());
             }
-            needs.push(one(Cid::from(signal_bytes), Role::Update));
-        } else {
-            let beacon_id = entry["beaconId"]
-                .as_str()
-                .ok_or_else(|| bad(format!("entry {index} has no `beaconId` string")))?;
-            // A genesis copy names its own DID by the placeholder
-            // `did:btcr2:_` (did-btcr2/src/data-structures.md, "Genesis
-            // Document"), so its services are matched on the fragment alone;
-            // the entry's own DID part must be the set's DID, or a
-            // cohort-mate's beacon would be read as the set's.
-            let fragment = match beacon_id.rsplit_once('#') {
-                Some((beacon_did, fragment)) if beacon_did == did_encoded => fragment,
-                _ => {
-                    return Err(bad(format!(
-                        "entry {index} names beacon `{beacon_id}`, which is not a service of the set's DID"
-                    ))
-                    .into());
-                }
-            };
-            let mut types = services
-                .iter()
-                .filter(|(service, _)| *service == fragment)
-                .map(|(_, ty)| *ty);
-            let Some(ty) = types.next() else {
+        };
+        let mut types = services
+            .iter()
+            .filter(|(service, _)| *service == fragment)
+            .map(|(_, ty)| *ty);
+        let declared = types.next();
+        if let Some(ty) = declared
+            && types.any(|other| other != ty)
+        {
+            return Err(bad(format!(
+                "entry {index} names beacon `{beacon_id}`, which the genesis documents declare with different types"
+            ))
+            .into());
+        }
+        let cohort = !entry["cohort"].is_null();
+        let beacon_type = match declared {
+            // No genesis service: an update added the beacon, or removed it
+            // and the resolver never reads the signal. A Singleton signal is
+            // held to its update by its own bytes below.
+            None if !cohort => BeaconType::Singleton,
+            None => {
                 return Err(bad(format!(
                     "entry {index} names beacon `{beacon_id}`, which no genesis service declares"
                 ))
                 .into());
-            };
-            if types.any(|other| other != ty) {
-                return Err(bad(format!(
-                    "entry {index} names beacon `{beacon_id}`, which the genesis documents declare with different types"
-                ))
-                .into());
             }
-            let ty = ty.unwrap_or("<none>");
-            let cas_update = update_hash.filter(|hash| !sidecar_updates.contains(hash));
-            match ty.parse::<BeaconType>() {
-                // The signal bytes of an SMT Beacon are the tree's root
-                // (did-btcr2/src/operations/resolve.md:173-177), and its proof
-                // travels only in the sidecar: only the update can come from CAS.
-                // The resolver fetches the update the proof's `updateId` names
-                // (resolve.md:177), so a positive set's entry must name that
-                // update, and name none when the proof announces none.
-                Ok(BeaconType::SparseMerkleTree) => {
-                    if !negative {
-                        let announced = smt_announcement(sidecar, signal_bytes, &did)
-                            .map_err(|detail| bad(format!("entry {index} {detail}")))?;
-                        if let Some(detail) = smt_disagreement(update_hash, announced) {
-                            return Err(bad(format!("entry {index} {detail}")).into());
-                        }
+            Some(ty) => {
+                let ty = ty.unwrap_or("<none>");
+                match ty.parse::<BeaconType>() {
+                    Ok(BeaconType::Singleton) if cohort => {
+                        return Err(bad(format!(
+                            "entry {index} names beacon `{beacon_id}` of type `{ty}`, which carries no cohort signal"
+                        ))
+                        .into());
                     }
-                    if let Some(update_hash) = cas_update {
-                        needs.push(one(Cid::from(update_hash), Role::Update));
+                    Ok(BeaconType::Cas | BeaconType::SparseMerkleTree) if !cohort => {
+                        return Err(bad(format!(
+                            "entry {index} names beacon `{beacon_id}` of type `{ty}`, but carries no `cohort`"
+                        ))
+                        .into());
                     }
-                }
-                Ok(BeaconType::Cas) => {
-                    if let Some(update_hash) = cas_update {
-                        needs.push(one(Cid::from(update_hash), Role::Update));
-                    }
-                    if !sidecar_announcements.contains(&signal_bytes) {
-                        let mut announcement = one(Cid::from(signal_bytes), Role::Announcement);
-                        if let Some(update_hash) = update_hash {
-                            announcement
-                                .update_for
-                                .insert(did_encoded.clone(), update_hash);
-                        }
-                        needs.push(announcement);
+                    Ok(beacon_type) => beacon_type,
+                    Err(_) => {
+                        return Err(bad(format!(
+                            "entry {index} names beacon `{beacon_id}` of type `{ty}`, which is not a beacon type"
+                        ))
+                        .into());
                     }
                 }
-                Ok(BeaconType::Singleton) | Err(_) => {
+            }
+        };
+
+        let cas_update = update_hash.filter(|hash| !sidecar_updates.contains(hash));
+        match beacon_type {
+            BeaconType::Singleton => {
+                let update_hash = update_hash.ok_or_else(|| {
+                    bad(format!(
+                        "entry {index} is a Singleton signal that names no update"
+                    ))
+                })?;
+                if sidecar_updates.contains(&signal_bytes) {
+                    continue;
+                }
+                if update_hash != signal_bytes {
                     return Err(bad(format!(
-                        "entry {index} names beacon `{beacon_id}` of type `{ty}`, which carries no cohort signal"
+                        "entry {index} signals {}, but the update it names hashes to {}",
+                        hex::encode(signal_bytes.as_bytes()),
+                        hex::encode(update_hash.as_bytes())
                     ))
                     .into());
+                }
+                needs.push(one(Cid::from(signal_bytes), Role::Update));
+            }
+            // The signal bytes of an SMT Beacon are the tree's root
+            // (did-btcr2/src/operations/resolve.md:173-177), and its proof
+            // travels only in the sidecar: only the update can come from CAS.
+            // The resolver fetches the update the proof's `updateId` names
+            // (resolve.md:177), so a positive set's entry must name that
+            // update, and name none when the proof announces none.
+            BeaconType::SparseMerkleTree => {
+                if !negative {
+                    let announced = smt_announcement(sidecar, signal_bytes, &did)
+                        .map_err(|detail| bad(format!("entry {index} {detail}")))?;
+                    if let Some(detail) = smt_disagreement(update_hash, announced) {
+                        return Err(bad(format!("entry {index} {detail}")).into());
+                    }
+                }
+                if let Some(update_hash) = cas_update {
+                    needs.push(one(Cid::from(update_hash), Role::Update));
+                }
+            }
+            BeaconType::Cas => {
+                if let Some(update_hash) = cas_update {
+                    needs.push(one(Cid::from(update_hash), Role::Update));
+                }
+                if !sidecar_announcements.contains(&signal_bytes) {
+                    let mut announcement = one(Cid::from(signal_bytes), Role::Announcement);
+                    if let Some(update_hash) = update_hash {
+                        announcement
+                            .update_for
+                            .insert(did_encoded.clone(), update_hash);
+                    }
+                    needs.push(announcement);
                 }
             }
         }
@@ -3217,10 +3249,119 @@ mod tests {
         std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
     }
 
+    /// Write a set under `root/id` whose one entry, with no `cohort`, names the
+    /// beacon `fragment` of the set's DID and the golden update as update 1,
+    /// signalling that update's hash; `other` is the genesis document of
+    /// `other.json`. Returns the update's hash.
+    fn write_singleton_set(
+        root: &Path,
+        id: &str,
+        fragment: &str,
+        other: Option<Value>,
+    ) -> Sha256Hash {
+        use crate::targets::tests::{REGTEST_DID, entry, positive_output, write_set};
+        let mut single = entry(Some(1), 0xd2, 300, 0x5e, 310);
+        single["beaconId"] = serde_json::json!(format!("{REGTEST_DID}#{fragment}"));
+        write_set(
+            root,
+            id,
+            Some(serde_json::json!([single])),
+            Some(serde_json::json!({})),
+            positive_output(),
+            other.map(|genesis| serde_json::json!({ "genesisDocument": genesis })),
+        );
+        let hash = write_golden_update(root, id);
+        let signals_path = root.join(id).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]["signalBytes"] = serde_json::json!(hex::encode(hash.as_bytes()));
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        hash
+    }
+
+    /// An entry without `cohort` is classified by its beacon like a cohort
+    /// entry: on a CAS or SMT Beacon it is refused for the missing cohort, not
+    /// for its signal bytes. On a Singleton Beacon, or on a beacon no genesis
+    /// service declares (one an update adds), it is a Singleton signal.
     #[test]
-    fn a_cohort_entry_on_an_unknown_beacon_type_is_malformed() {
+    fn an_entry_without_a_cohort_is_classified_by_its_beacon() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("no-cohort");
+        for kind in ["SMTBeacon", "CASBeacon"] {
+            let id = "regtest/k1/qnocohort";
+            write_singleton_set(&suite, id, "b", Some(genesis_with_beacon(kind)));
+            assert_malformed_entry(
+                objects_for(&suite, "regtest", id),
+                &suite,
+                id,
+                &format!(
+                    "entry 0 names beacon `{REGTEST_DID}#b` of type `{kind}`, but carries no `cohort`"
+                ),
+            );
+            std::fs::remove_dir_all(suite.join(id)).expect("the scratch set is removable");
+        }
+
+        for (fragment, why) in [
+            ("a", "a genesis Singleton Beacon"),
+            ("added", "no genesis beacon"),
+        ] {
+            let id = "regtest/k1/qsingle";
+            let hash =
+                write_singleton_set(&suite, id, fragment, Some(genesis_with_beacon("SMTBeacon")));
+            assert_eq!(
+                objects_for(&suite, "regtest", id).expect("a Singleton signal derives"),
+                vec![NeededObject {
+                    cid: Cid::from(hash),
+                    role: Role::Update,
+                    users: vec![id.to_string()],
+                    update_for: BTreeMap::new(),
+                }],
+                "{why}"
+            );
+            std::fs::remove_dir_all(suite.join(id)).expect("the scratch set is removable");
+        }
+
+        // Without `beaconId`, an entry without `cohort` cannot be classified.
+        let id = "regtest/k1/qnobeaconid";
+        write_singleton_set(&suite, id, "a", None);
+        let signals_path = suite.join(id).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]
+            .as_object_mut()
+            .expect("an entry object")
+            .remove("beaconId");
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", id),
+            &suite,
+            id,
+            "entry 0 has no `beaconId` string",
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    #[test]
+    fn an_entry_on_an_unknown_beacon_type_is_malformed() {
         use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
         let suite = scratch_suite("unknown-type");
+        // Without `cohort`, too.
+        let single = "regtest/k1/qmadeupsingle";
+        write_singleton_set(
+            &suite,
+            single,
+            "b",
+            Some(genesis_with_beacon("MadeUpBeacon")),
+        );
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", single),
+            &suite,
+            single,
+            &format!(
+                "entry 0 names beacon `{REGTEST_DID}#b` of type `MadeUpBeacon`, which is not a beacon type"
+            ),
+        );
+
         let id = "regtest/k1/qmadeup";
         write_cohort_member_set(
             &suite,
@@ -3235,7 +3376,7 @@ mod tests {
             &suite,
             id,
             &format!(
-                "entry 0 names beacon `{REGTEST_DID}#b` of type `MadeUpBeacon`, which carries no cohort signal"
+                "entry 0 names beacon `{REGTEST_DID}#b` of type `MadeUpBeacon`, which is not a beacon type"
             ),
         );
 
@@ -3252,7 +3393,7 @@ mod tests {
             &suite,
             untyped,
             &format!(
-                "entry 0 names beacon `{REGTEST_DID}#b` of type `<none>`, which carries no cohort signal"
+                "entry 0 names beacon `{REGTEST_DID}#b` of type `<none>`, which is not a beacon type"
             ),
         );
         std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
