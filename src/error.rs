@@ -1,7 +1,8 @@
 //! Error types and W3C DID Resolution Problem Details mapping for did:btcr2
 //! operations.
 
-use crate::identifier::Sha256Hash;
+use crate::identifier::{Did, Sha256Hash};
+use crate::smt::SmtVerifyError;
 use serde_json::{Value, json};
 
 /// The namespace of the error codes DID Resolution defines.
@@ -130,8 +131,9 @@ pub enum ErrorCode {
     /// `INVALID_SIGNAL_DATA`: the data for a beacon signal does not agree
     /// with its signal bytes: a CAS Announcement the caller supplied for a
     /// signal that is not JSON, gives a member name more than once, is not an
-    /// announcement, or whose JSON Document Hash is not the signal's. The SMT
-    /// arm (a proof that does not verify) is not resolved yet.
+    /// announcement, or whose JSON Document Hash is not the signal's; or, for
+    /// an SMT Beacon Signal, no SMT Proof under its root that verifies for the
+    /// DID, or verifying proofs that announce different updates.
     InvalidSignalData,
 }
 
@@ -461,6 +463,64 @@ impl Btcr2Error {
                 hex::encode(map_update_hash.as_bytes())
             ),
         )
+    }
+
+    /// A `MISSING_UPDATE_DATA` error for an SMT Beacon Signal whose root
+    /// `smt_root` has no SMT Proof in the sidecar
+    /// (did-btcr2/src/operations/resolve.md:175). The detail is `smt_root=`,
+    /// the lowercase hex of the root, and the reason. When the sidecar held
+    /// proofs ignored because their `id` has non-zero pad bits
+    /// (resolve.md:82) it counts them, since one may have been meant for this
+    /// root (resolve.md:64 lets a resolver say which sidecar data went
+    /// unused).
+    pub(crate) fn missing_smt_proof(smt_root: Sha256Hash, ignored: usize) -> Self {
+        let root = hex::encode(smt_root.as_bytes());
+        let detail = match ignored {
+            0 => format!("smt_root={root}: no SMT Proof in the sidecar has this id"),
+            1 => format!(
+                "smt_root={root}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+            ),
+            n => format!(
+                "smt_root={root}: no SMT Proof in the sidecar has this id; {n} proofs in the sidecar were ignored because their id has non-zero pad bits"
+            ),
+        };
+        Self::new(ErrorCode::MissingUpdateData, detail)
+    }
+
+    /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal none of whose
+    /// `candidates` SMT Proofs under `smt_root` verifies for `did`
+    /// (did-btcr2/src/operations/resolve.md:177), with the first candidate's
+    /// failure as the cause.
+    pub(crate) fn unverified_smt_proof(
+        smt_root: Sha256Hash,
+        did: &Did,
+        candidates: usize,
+        first_failure: SmtVerifyError,
+    ) -> Self {
+        let root = hex::encode(smt_root.as_bytes());
+        let did = did.encode();
+        let detail = if candidates == 1 {
+            format!("smt_root={root}: the SMT Proof for this root does not verify for {did}")
+        } else {
+            format!(
+                "smt_root={root}: none of the {candidates} SMT Proofs for this root verifies for {did}; the first fails"
+            )
+        };
+        Self::invalid_signal_data(detail).with_source(first_failure)
+    }
+
+    /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal whose SMT
+    /// Proofs under `smt_root` that verify for `did` announce different
+    /// updates. did-btcr2/src/operations/resolve.md:80 keys the lookup table by decoded
+    /// `id` and :175 retrieves one SMT Proof for the root; neither says which
+    /// of two proofs under one `id` to take. Refusing keeps the result
+    /// independent of the order of `smtProofs`.
+    pub(crate) fn disagreeing_smt_proofs(smt_root: Sha256Hash, did: &Did) -> Self {
+        Self::invalid_signal_data(format!(
+            "smt_root={}: the SMT Proofs for this root that verify for {} announce different updates",
+            hex::encode(smt_root.as_bytes()),
+            did.encode()
+        ))
     }
 
     /// An `INVALID_UPDATE_PROOF` error with the given detail.
@@ -805,6 +865,124 @@ mod tests {
         assert_eq!(err.detail(), format!("map_update_hash={}", "ab".repeat(32)));
     }
 
+    /// The DID the SMT error tests name.
+    fn smt_test_did() -> Did {
+        "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6"
+            .parse::<Did>()
+            .expect("the regtest k1 qgpakaw4 DID parses")
+    }
+
+    /// An SMT root with no proof is `MISSING_UPDATE_DATA`
+    /// (did-btcr2/src/operations/resolve.md:175), its detail naming the root
+    /// and, when there were any, counting the proofs ignored for non-zero pad
+    /// bits in their `id` (resolve.md:82), in the singular for one.
+    #[test]
+    fn missing_smt_proof_names_the_root_and_counts_ignored_proofs() {
+        let root = Sha256Hash::from([0xab; 32]);
+        let hex = "ab".repeat(32);
+        let none = Btcr2Error::missing_smt_proof(root, 0);
+        assert_eq!(none.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            none.detail(),
+            format!("smt_root={hex}: no SMT Proof in the sidecar has this id")
+        );
+        assert!(std::error::Error::source(&none).is_none());
+
+        let one = Btcr2Error::missing_smt_proof(root, 1);
+        assert_eq!(one.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            one.detail(),
+            format!(
+                "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+            )
+        );
+
+        let two = Btcr2Error::missing_smt_proof(root, 2);
+        assert_eq!(two.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            two.detail(),
+            format!(
+                "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id has non-zero pad bits"
+            )
+        );
+    }
+
+    /// SMT Proofs under a root none of which verifies for the DID are
+    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:177): one
+    /// candidate is named as such, several are counted, and the first
+    /// failure is the cause.
+    #[test]
+    fn unverified_smt_proof_names_the_root_and_the_did_and_keeps_the_cause() {
+        let root = Sha256Hash::from([0xab; 32]);
+        let hex = "ab".repeat(32);
+        let did = smt_test_did();
+
+        let one = Btcr2Error::unverified_smt_proof(root, &did, 1, SmtVerifyError::RootMismatch);
+        assert_eq!(one.code(), ErrorCode::InvalidSignalData);
+        assert_eq!(
+            one.detail(),
+            format!(
+                "smt_root={hex}: the SMT Proof for this root does not verify for {}",
+                did.encode()
+            )
+        );
+        assert_eq!(
+            one.rendered_detail(),
+            format!(
+                "smt_root={hex}: the SMT Proof for this root does not verify for {}: the SMT Proof's computed root is not its id",
+                did.encode()
+            )
+        );
+        assert_eq!(
+            assert_keeps_cause::<SmtVerifyError>(&one),
+            &SmtVerifyError::RootMismatch
+        );
+
+        let three = Btcr2Error::unverified_smt_proof(
+            root,
+            &did,
+            3,
+            SmtVerifyError::UpdateIdLength { len: 31 },
+        );
+        assert_eq!(three.code(), ErrorCode::InvalidSignalData);
+        assert_eq!(
+            three.detail(),
+            format!(
+                "smt_root={hex}: none of the 3 SMT Proofs for this root verifies for {}; the first fails",
+                did.encode()
+            )
+        );
+        assert_eq!(
+            three.rendered_detail(),
+            format!(
+                "smt_root={hex}: none of the 3 SMT Proofs for this root verifies for {}; the first fails: the SMT Proof's updateId decodes to 31 bytes, not 32",
+                did.encode()
+            )
+        );
+        assert_eq!(
+            assert_keeps_cause::<SmtVerifyError>(&three),
+            &SmtVerifyError::UpdateIdLength { len: 31 }
+        );
+    }
+
+    /// Verifying SMT Proofs under one root that announce different updates
+    /// are `INVALID_SIGNAL_DATA`, naming the root and the DID, with no cause.
+    #[test]
+    fn disagreeing_smt_proofs_names_the_root_and_the_did() {
+        let did = smt_test_did();
+        let err = Btcr2Error::disagreeing_smt_proofs(Sha256Hash::from([0xab; 32]), &did);
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData);
+        assert_eq!(
+            err.detail(),
+            format!(
+                "smt_root={}: the SMT Proofs for this root that verify for {} announce different updates",
+                "ab".repeat(32),
+                did.encode()
+            )
+        );
+        assert!(std::error::Error::source(&err).is_none());
+    }
+
     /// `Display` is the error's own detail, for every code: never the title,
     /// and never its source's text, so a printer that walks the source chain
     /// shows each cause once. The cause is `source()`, and the wire `detail`
@@ -872,7 +1050,7 @@ mod tests {
     /// message.
     #[test]
     fn unsupported_problem_details_carries_provisional_code_and_detail() {
-        let message = "sparse Merkle tree beacon resolution is not yet implemented";
+        let message = "beacon address bcrt1qexample is declared as both SingletonBeacon and SMTBeacon; which type reads its signals is not specified";
         let details = Btcr2Error::unsupported_beacon(message).problem_details();
         assert_eq!(
             details["type"],
