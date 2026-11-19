@@ -15,15 +15,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
-/// The sets this tool drives on-chain: forty-two per network.
+/// The sets this tool drives on-chain: fifty-two per network.
 ///
 /// Derived, not chosen. A set is drivable when it ships `signals.json` (it
-/// announces at least one Beacon Signal) and its genesis document declares no
-/// SMT beacon. A set whose data is served from CAS — a genesis document, an
-/// update or a CAS Announcement the sidecar does not carry, including a signal
-/// aggregated in a CAS cohort — is drivable too: the capture reads that content
-/// from the repository's CAS fixture store, `fixtures/cas/<network>/`, the same
-/// bytes the replay reads (see [`crate::capture::content_for_session`]).
+/// announces at least one Beacon Signal), whatever beacon types its genesis
+/// document declares; whether its expected outcome is one the capture can
+/// check is decided when the set is loaded ([`load_in`]). A set whose data is
+/// served from CAS — a genesis document, an update or a CAS Announcement the
+/// sidecar does not carry, including a signal aggregated in a CAS cohort — is
+/// drivable too: the capture reads that content from the repository's CAS
+/// fixture store, `fixtures/cas/<network>/`, the same bytes the replay reads
+/// (see [`crate::capture::content_for_session`]). A set announcing through an
+/// SMT Beacon carries its SMT Proofs in the sidecar's `smtProofs`, which the
+/// capture's resolve reads like the rest of the sidecar.
 ///
 /// Sets that expect an error are captured too. Their capture gate proves that
 /// the recorded chain makes the resolve fail with the specification error the
@@ -34,8 +38,8 @@ use std::str::FromStr as _;
 /// core crate's vector-classification machinery is test-only and unreachable from
 /// here: a runtime re-derivation would be a SECOND independent implementation of
 /// the same rules, able to drift in two directions instead of one. The derivation
-/// instead lives in `drivable_set_matches_the_tree` below, which recomputes both
-/// lists from the vector files and fails if they disagree — the drift check
+/// instead lives in `drivable_set_matches_the_tree` below, which recomputes the
+/// list from the vector files and fails if they disagree — the drift check
 /// without the duplicate control flow.
 ///
 /// Ordered by network (regtest, mutinynet, signet, testnet4), then by id.
@@ -67,19 +71,29 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "regtest/k1/qgpx06u2",
     "regtest/k1/qgpxl5uu",
     "regtest/k1/qgpz0cp4",
+    "regtest/x1/q2tyuy6t",
     "regtest/x1/q2z78yxz",
+    "regtest/x1/qf0zm452",
+    "regtest/x1/qf9ruh87",
     "regtest/x1/qfaqdrxu",
     "regtest/x1/qfgeftze",
+    "regtest/x1/qfgm2swr",
     "regtest/x1/qfmlfxut",
+    "regtest/x1/qfqxmcf0",
     "regtest/x1/qfuuz6h4",
+    "regtest/x1/qfwwah7z",
+    "regtest/x1/qfzppzx5",
     "regtest/x1/qg4zny9h",
     "regtest/x1/qg5kgjm0",
     "regtest/x1/qg935lwg",
+    "regtest/x1/qgncuznq",
     "regtest/x1/qgxluz9h",
     "regtest/x1/qt04c7dn",
+    "regtest/x1/qtcszm9j",
     "regtest/x1/qtg5vcwk",
     "regtest/x1/qtk24dpv",
     "regtest/x1/qtrhj3w0",
+    "regtest/x1/qttq27ml",
     "regtest/x1/qtxu0aj9",
     "regtest/x1/qty0lp74",
     "mutinynet/k1/q5p08ynf",
@@ -109,21 +123,31 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "mutinynet/k1/q5py5sz0",
     "mutinynet/k1/q5pyz053",
     "mutinynet/k1/q5pzmjfx",
+    "mutinynet/x1/q4as9ul0",
     "mutinynet/x1/q4d3qyze",
     "mutinynet/x1/q4nw2tdl",
     "mutinynet/x1/q4typvtp",
     "mutinynet/x1/q4u560pr",
+    "mutinynet/x1/q4zfcvh0",
     "mutinynet/x1/q52dx36q",
+    "mutinynet/x1/q53st3h5",
+    "mutinynet/x1/q5cegwvp",
     "mutinynet/x1/q5k5xn0z",
     "mutinynet/x1/q5kssq8u",
     "mutinynet/x1/q5mp6cxq",
     "mutinynet/x1/q5pzvvxz",
     "mutinynet/x1/q5rp7phe",
+    "mutinynet/x1/q5x8n94l",
+    "mutinynet/x1/qh2etls9",
     "mutinynet/x1/qhem7zpy",
     "mutinynet/x1/qhfjzym7",
+    "mutinynet/x1/qhwkcy3u",
     "mutinynet/x1/qhwufjvy",
+    "mutinynet/x1/qhyt2nkm",
     "mutinynet/x1/qk58te4e",
+    "mutinynet/x1/qk66z56a",
     "mutinynet/x1/qkj4a5xu",
+    "mutinynet/x1/qklrxhg4",
     "signet/k1/qyp0nl7q",
     "signet/k1/qyp2ju95",
     "signet/k1/qyp3yvm3",
@@ -153,18 +177,28 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "signet/k1/qypyl83s",
     "signet/x1/q82utypv",
     "signet/x1/q84gyrkg",
+    "signet/x1/q8sxjrau",
+    "signet/x1/q8wpt5qu",
     "signet/x1/q8y5x5f3",
     "signet/x1/q93l6dxt",
     "signet/x1/q98uadmd",
     "signet/x1/q99qwj9u",
     "signet/x1/q9j6lwt5",
     "signet/x1/q9nhcz2z",
+    "signet/x1/q9pspvd9",
     "signet/x1/q9rxnv97",
+    "signet/x1/q9wkxze8",
     "signet/x1/qx6ld2rx",
     "signet/x1/qxkut6n0",
+    "signet/x1/qxqfmajn",
+    "signet/x1/qxrwycar",
     "signet/x1/qxs3zu4m",
+    "signet/x1/qxsfdgg9",
     "signet/x1/qxtpqesc",
     "signet/x1/qxunyl82",
+    "signet/x1/qxvg5h46",
+    "signet/x1/qy0glluz",
+    "signet/x1/qyuvshka",
     "signet/x1/qyzmtprn",
     "testnet4/k1/qsp2x348",
     "testnet4/k1/qsp3k0pq",
@@ -195,87 +229,36 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "testnet4/k1/qspzu0kw",
     "testnet4/x1/q359fq2n",
     "testnet4/x1/q37ws22m",
+    "testnet4/x1/q3kwecw9",
+    "testnet4/x1/q3wj7wpq",
     "testnet4/x1/q3zsv63l",
+    "testnet4/x1/qj0ku5u9",
+    "testnet4/x1/qj7t8rsc",
     "testnet4/x1/qjdupajy",
     "testnet4/x1/qjg3rvgl",
     "testnet4/x1/qjmhfkyx",
     "testnet4/x1/qjszxrzd",
     "testnet4/x1/qjw0t0e4",
+    "testnet4/x1/qn7jezzt",
     "testnet4/x1/qnenf7q8",
     "testnet4/x1/qnwp673e",
     "testnet4/x1/qny5xjfv",
-    "testnet4/x1/qs7clm0n",
-    "testnet4/x1/qsryv830",
-    "testnet4/x1/qsukh94m",
-    "testnet4/x1/qsvpyve8",
-];
-
-/// The ten SMT sets per network: they ship `signals.json` but declare an SMT
-/// genesis beacon, and this tool does not capture SMT sets yet. Named so
-/// asking for one says why instead of reporting it as unknown. Same order as
-/// [`DRIVABLE_VECTORS`].
-pub const UNSUPPORTED_BEACON_VECTORS: &[&str] = &[
-    "regtest/x1/q2tyuy6t",
-    "regtest/x1/qf0zm452",
-    "regtest/x1/qf9ruh87",
-    "regtest/x1/qfgm2swr",
-    "regtest/x1/qfqxmcf0",
-    "regtest/x1/qfwwah7z",
-    "regtest/x1/qfzppzx5",
-    "regtest/x1/qgncuznq",
-    "regtest/x1/qtcszm9j",
-    "regtest/x1/qttq27ml",
-    "mutinynet/x1/q4as9ul0",
-    "mutinynet/x1/q4zfcvh0",
-    "mutinynet/x1/q53st3h5",
-    "mutinynet/x1/q5cegwvp",
-    "mutinynet/x1/q5x8n94l",
-    "mutinynet/x1/qh2etls9",
-    "mutinynet/x1/qhwkcy3u",
-    "mutinynet/x1/qhyt2nkm",
-    "mutinynet/x1/qk66z56a",
-    "mutinynet/x1/qklrxhg4",
-    "signet/x1/q8sxjrau",
-    "signet/x1/q8wpt5qu",
-    "signet/x1/q9pspvd9",
-    "signet/x1/q9wkxze8",
-    "signet/x1/qxqfmajn",
-    "signet/x1/qxrwycar",
-    "signet/x1/qxsfdgg9",
-    "signet/x1/qxvg5h46",
-    "signet/x1/qy0glluz",
-    "signet/x1/qyuvshka",
-    "testnet4/x1/q3kwecw9",
-    "testnet4/x1/q3wj7wpq",
-    "testnet4/x1/qj0ku5u9",
-    "testnet4/x1/qj7t8rsc",
-    "testnet4/x1/qn7jezzt",
     "testnet4/x1/qs3ep4v7",
+    "testnet4/x1/qs7clm0n",
     "testnet4/x1/qsjx2r7d",
     "testnet4/x1/qsk6l540",
     "testnet4/x1/qsp4ahzq",
+    "testnet4/x1/qsryv830",
+    "testnet4/x1/qsukh94m",
     "testnet4/x1/qsvhmpzp",
+    "testnet4/x1/qsvpyve8",
 ];
-
-/// Genesis beacon service types a set is not captured for: an SMT beacon, since
-/// this tool does not capture SMT sets yet. Every member of an SMT cohort
-/// declares one, so this check refuses the SMT cohort sets too.
-///
-/// Read at runtime by [`load_in`], so a set reached through an explicit suite
-/// root is refused the same way the allow-list refuses one by name; the test
-/// `drivable_set_matches_the_tree` uses the same list to re-derive the
-/// allow-lists from the tree.
-const UNSUPPORTED_BEACON_TYPES: &[&str] = &["SMTBeacon"];
 
 /// Target-layer failures. Every message names the vector it is about, including
 /// the network segment, so an operator reading a capture log knows which row
 /// failed without cross-referencing.
 #[derive(Debug, Error)]
 pub enum TargetError {
-    /// The vector declares an SMT beacon in its genesis document.
-    #[error("{0}: declares an SMT beacon, and this tool does not capture SMT sets yet")]
-    UnsupportedBeacon(String),
-
     /// The id is not one this tool captures. Checked before any path is built,
     /// so an operator-supplied `--vector` is never a free-form path.
     #[error(
@@ -788,7 +771,7 @@ struct RawCohort {
 
 /// Load one allow-listed set's capture target from the test-suite tree.
 ///
-/// The id is matched against the allow-lists BEFORE any path is built, so an
+/// The id is matched against the allow-list BEFORE any path is built, so an
 /// operator-supplied id is never joined onto the fixture root as a free-form
 /// path. The set is then read by [`load_in`], the one loader every capture goes
 /// through.
@@ -799,9 +782,6 @@ pub fn load(id: &str) -> Result<VectorTarget, TargetError> {
 /// [`load`] against an explicit root, so the allow-list prologue and the
 /// missing-fixture paths are testable without mutating the repository's tree.
 fn load_from(root: &Path, id: &str) -> Result<VectorTarget, TargetError> {
-    if UNSUPPORTED_BEACON_VECTORS.contains(&id) {
-        return Err(TargetError::UnsupportedBeacon(id.to_string()));
-    }
     if !DRIVABLE_VECTORS.contains(&id) {
         return Err(TargetError::NotDrivable {
             vector: id.to_string(),
@@ -821,11 +801,15 @@ fn load_from(root: &Path, id: &str) -> Result<VectorTarget, TargetError> {
 /// with.
 ///
 /// Refusals, in order: a malformed id; no `signals.json`; a `signals.json` that
-/// breaks its shape rules; a set that is out of scope because its genesis
-/// document, in `other.json` or the sidecar, declares an SMT beacon. A set
-/// whose signals are aggregated in a CAS cohort is accepted: its CAS
+/// breaks its shape rules; a `resolve/input.json` or `resolve/output.json` that
+/// cannot be read as JSON; a main input with no DID string, a DID that does not
+/// parse, a refused option or a sidecar that is not an object; an expected
+/// outcome that is malformed or that the signals record cannot support. The
+/// beacon types the genesis document declares are not checked. A set whose
+/// signals are aggregated in a cohort is accepted: for a CAS Beacon its CAS
 /// Announcement and the update it names are read from the CAS fixture store
-/// when the set is captured.
+/// when the set is captured; for an SMT Beacon the capture's resolve reads the
+/// sidecar's `smtProofs`.
 ///
 /// A set may carry no sidecar (read as `{}`, as the core crate's replay reads
 /// it), a sidecar without `updates`, and an expected error rather than a
@@ -855,12 +839,6 @@ pub fn load_in(suite_root: &Path, id: &str) -> Result<VectorTarget, TargetError>
     let output_path = set_dir.join("resolve/output.json");
     let input = read_json(id, &input_path)?;
     let output = read_json(id, &output_path)?;
-    let other_path = set_dir.join("other.json");
-    let other = if other_path.exists() {
-        read_json(id, &other_path)?
-    } else {
-        Value::Null
-    };
 
     let did_str = input["did"].as_str().ok_or_else(|| {
         malformed(
@@ -891,21 +869,6 @@ pub fn load_in(suite_root: &Path, id: &str) -> Result<VectorTarget, TargetError>
             ));
         }
     };
-
-    // The genesis document of an x1 set lives in other.json or in the sidecar;
-    // a k1 set's is generated from its key and carries Singleton beacons only.
-    for genesis in [&other["genesisDocument"], &sidecar["genesisDocument"]] {
-        let declares_unsupported = genesis["service"].as_array().is_some_and(|services| {
-            services.iter().any(|service| {
-                service["type"]
-                    .as_str()
-                    .is_some_and(|t| UNSUPPORTED_BEACON_TYPES.contains(&t))
-            })
-        });
-        if declares_unsupported {
-            return Err(TargetError::UnsupportedBeacon(id.to_string()));
-        }
-    }
 
     let expected = match &output["didResolutionMetadata"]["error"] {
         Value::Null => resolved_outcome(id, &output_path, &output)?,
@@ -994,10 +957,11 @@ fn is_hex64(value: &str) -> bool {
 ///   signal not on chain, pointing at the chain instead of the file);
 /// - `update` is optional, but an entry without it must carry `cohort`, and
 ///   `duplicate` on an entry without `update` is malformed;
-/// - an entry carrying a cohort is read like any other: its signal bytes are
-///   the cohort's CAS Announcement hash, and the gate compares them with the
-///   chain the same way (an SMT cohort's sets are refused by their genesis
-///   beacon, in [`load_in`]);
+/// - an entry carrying a cohort is read like any other, and may name no
+///   update: its signal bytes are the cohort's CAS Announcement hash for a CAS
+///   Beacon and the root of the cohort's tree for an SMT Beacon
+///   (did-btcr2/src/operations/resolve.md:173-177), and the gate compares them
+///   with the chain the same way;
 /// - duplicates are keyed on `update`, never on `signalBytes`: an entry repeating
 ///   an earlier entry's `update` needs `duplicate: true`, the same
 ///   `signalBytes` and a strictly higher `blockHeight`, and `duplicate: true` on
@@ -1356,9 +1320,7 @@ mod tests {
     enum SetClass {
         /// In [`DRIVABLE_VECTORS`].
         Drivable,
-        /// In [`UNSUPPORTED_BEACON_VECTORS`].
-        Unsupported,
-        /// In neither list: no Beacon Signal to capture.
+        /// Not in the list: no Beacon Signal to capture.
         Neither,
     }
 
@@ -1376,49 +1338,29 @@ mod tests {
         )
     }
 
-    /// True when a genesis document declares an SMT beacon service.
-    fn declares_unsupported_beacon(genesis: &Value) -> bool {
-        genesis["service"].as_array().is_some_and(|services| {
-            services.iter().any(|service| {
-                service["type"]
-                    .as_str()
-                    .is_some_and(|t| UNSUPPORTED_BEACON_TYPES.contains(&t))
-            })
-        })
-    }
-
     /// The capture rule, stated once, over a set directory
     /// `<root>/<network>/<k1|x1>/<id>`:
     ///
-    /// - no `signals.json`: nothing announced on chain, so neither list;
-    /// - an SMT beacon in the genesis document of `other.json` or of the
-    ///   resolve sidecar: unsupported;
-    /// - everything else, including a set whose data is served from CAS and a
-    ///   set aggregated in a CAS cohort: drivable.
+    /// - no `signals.json`: nothing announced on chain, so not in the list;
+    /// - everything else, whatever beacon types its genesis document declares,
+    ///   including a set whose data is served from CAS and a set aggregated in
+    ///   a CAS or SMT cohort: drivable.
     fn classify_set(set_dir: &Path) -> SetClass {
         if optional_json(&set_dir.join("signals.json")).is_none() {
             return SetClass::Neither;
         }
-        let input = optional_json(&set_dir.join("resolve/input.json")).unwrap_or_else(|| {
+        if optional_json(&set_dir.join("resolve/input.json")).is_none() {
             panic!(
                 "{}: a set with signals.json must ship resolve/input.json",
                 set_dir.display()
-            )
-        });
-        let other = optional_json(&set_dir.join("other.json")).unwrap_or(Value::Null);
-        let sidecar = &input["resolutionOptions"]["sidecar"];
-
-        if declares_unsupported_beacon(&other["genesisDocument"])
-            || declares_unsupported_beacon(&sidecar["genesisDocument"])
-        {
-            return SetClass::Unsupported;
+            );
         }
         SetClass::Drivable
     }
 
-    /// Recompute both target lists from the vector tree with [`classify_set`]
-    /// and require them to match the constants above. If this fails, the tree
-    /// gained or lost a set, or a set changed class, and the constants need
+    /// Recompute the target list from the vector tree with [`classify_set`]
+    /// and require it to match [`DRIVABLE_VECTORS`]. If this fails, the tree
+    /// gained or lost a set, or a set changed class, and the constant needs
     /// recomputing; the message names the ids on each side.
     #[test]
     fn drivable_set_matches_the_tree() {
@@ -1427,7 +1369,6 @@ mod tests {
         }
         let root = test_suite_root();
         let mut drivable = BTreeSet::new();
-        let mut unsupported = BTreeSet::new();
         let mut seen = 0usize;
 
         for network_dir in SUITE_NETWORK_DIRS {
@@ -1440,9 +1381,6 @@ mod tests {
                         SetClass::Drivable => {
                             drivable.insert(id);
                         }
-                        SetClass::Unsupported => {
-                            unsupported.insert(id);
-                        }
                         SetClass::Neither => {}
                     }
                 }
@@ -1453,25 +1391,15 @@ mod tests {
             "the probe found a corpus but no set was classified"
         );
 
-        let declared =
-            |ids: &[&str]| -> BTreeSet<String> { ids.iter().map(|s| s.to_string()).collect() };
-        for (name, derived, declared) in [
-            ("DRIVABLE_VECTORS", &drivable, declared(DRIVABLE_VECTORS)),
-            (
-                "UNSUPPORTED_BEACON_VECTORS",
-                &unsupported,
-                declared(UNSUPPORTED_BEACON_VECTORS),
-            ),
-        ] {
-            let only_in_tree: Vec<&String> = derived.difference(&declared).collect();
-            let only_declared: Vec<&String> = declared.difference(derived).collect();
-            assert!(
-                only_in_tree.is_empty() && only_declared.is_empty(),
-                "{name} does not match the set re-derived from the tree.\n\
-                 derived but not declared: {only_in_tree:?}\n\
-                 declared but not derived: {only_declared:?}"
-            );
-        }
+        let declared: BTreeSet<String> = DRIVABLE_VECTORS.iter().map(|s| s.to_string()).collect();
+        let only_in_tree: Vec<&String> = drivable.difference(&declared).collect();
+        let only_declared: Vec<&String> = declared.difference(&drivable).collect();
+        assert!(
+            only_in_tree.is_empty() && only_declared.is_empty(),
+            "DRIVABLE_VECTORS does not match the set re-derived from the tree.\n\
+             derived but not declared: {only_in_tree:?}\n\
+             declared but not derived: {only_declared:?}"
+        );
     }
 
     /// A scratch set under `root/id` with a signals record, for the rule tests.
@@ -1539,7 +1467,8 @@ mod tests {
         );
         assert_eq!(
             classify_set(&root.join("regtest/x1/qsmtother")),
-            SetClass::Unsupported
+            SetClass::Drivable,
+            "an SMT genesis beacon in other.json does not change the class"
         );
 
         rule_set(
@@ -1553,7 +1482,8 @@ mod tests {
         );
         assert_eq!(
             classify_set(&root.join("regtest/x1/qsmtside")),
-            SetClass::Unsupported
+            SetClass::Drivable,
+            "an SMT genesis beacon in the sidecar does not change the class"
         );
 
         rule_set(
@@ -1625,7 +1555,7 @@ mod tests {
         std::fs::remove_dir_all(&root).expect("the scratch root is removable");
     }
 
-    /// Network order of the allow-lists: regtest, mutinynet, signet, testnet4.
+    /// Network order of the allow-list: regtest, mutinynet, signet, testnet4.
     fn list_order(id: &str) -> (usize, &str) {
         let (network, rest) = id.split_once('/').expect("an id has a network segment");
         let rank = SUITE_NETWORK_DIRS
@@ -1636,35 +1566,25 @@ mod tests {
     }
 
     #[test]
-    fn drivable_vectors_are_sorted_unique_and_disjoint_from_unsupported() {
-        for (name, list, per_network) in [
-            ("DRIVABLE_VECTORS", DRIVABLE_VECTORS, 42),
-            ("UNSUPPORTED_BEACON_VECTORS", UNSUPPORTED_BEACON_VECTORS, 10),
-        ] {
-            for pair in list.windows(2) {
-                assert!(
-                    list_order(pair[0]) < list_order(pair[1]),
-                    "{name}: `{}` must come before `{}` (network order, then id; no repeats)",
-                    pair[0],
-                    pair[1]
-                );
-            }
-            for network in SUITE_NETWORK_DIRS {
-                let count = list
-                    .iter()
-                    .filter(|id| id.split('/').next() == Some(network))
-                    .count();
-                assert_eq!(count, per_network, "{name}: {network} holds {count} sets");
-            }
-            for id in list {
-                check_vector_id(id).unwrap_or_else(|e| panic!("{name}: {e}"));
-            }
-        }
-        for id in UNSUPPORTED_BEACON_VECTORS {
+    fn drivable_vectors_are_sorted_and_unique() {
+        for pair in DRIVABLE_VECTORS.windows(2) {
             assert!(
-                !DRIVABLE_VECTORS.contains(id),
-                "{id} cannot be both drivable and foreclosed"
+                list_order(pair[0]) < list_order(pair[1]),
+                "DRIVABLE_VECTORS: `{}` must come before `{}` (network order, then id; no repeats)",
+                pair[0],
+                pair[1]
             );
+        }
+        for network in SUITE_NETWORK_DIRS {
+            let count = DRIVABLE_VECTORS
+                .iter()
+                .filter(|id| id.split('/').next() == Some(network))
+                .count();
+            assert_eq!(count, 52, "DRIVABLE_VECTORS: {network} holds {count} sets");
+        }
+        assert_eq!(DRIVABLE_VECTORS.len(), 208);
+        for id in DRIVABLE_VECTORS {
+            check_vector_id(id).unwrap_or_else(|e| panic!("DRIVABLE_VECTORS: {e}"));
         }
     }
 
@@ -1783,23 +1703,35 @@ mod tests {
     }
 
     #[test]
-    fn load_refuses_a_real_smt_set_and_a_real_set_without_signals() {
+    fn load_reads_a_real_smt_set_and_refuses_a_real_set_without_signals() {
         if !test_suite_present() {
             return;
         }
-        let smt = UNSUPPORTED_BEACON_VECTORS
-            .iter()
-            .find(|id| id.starts_with("regtest/"))
-            .expect("regtest has SMT sets");
-        let error = load(smt).expect_err("an SMT set is refused");
+        // test-suite/regtest/x1/qfgm2swr/signals.json: an SMT cohort member
+        // whose genesis document and update are served from CAS.
+        let smt = "regtest/x1/qfgm2swr";
+        let target = load(smt).expect("an SMT cohort set is a capture target");
+        assert_eq!(target.expected_version_id(), 2);
+        assert_eq!(target.signals.entries.len(), 1, "{smt}: one announcement");
+        let entry = &target.signals.entries[0];
+        assert_eq!(
+            entry.cohort.as_deref(),
+            Some("smt-11"),
+            "{smt}: the entry is read with its cohort"
+        );
+        assert_eq!(entry.update, Some(1));
         assert!(
-            matches!(error, TargetError::UnsupportedBeacon(ref id) if id == smt),
-            "an SMT set is refused with its reason: {error}"
+            target.sidecar.get("genesisDocument").is_none()
+                && target.sidecar.get("updates").is_none(),
+            "{smt}: the sidecar carries neither the genesis document nor the update"
         );
         assert!(
-            load_in(&test_suite_root(), smt)
-                .is_err_and(|e| matches!(e, TargetError::UnsupportedBeacon(ref id) if id == smt)),
-            "{smt}: the loader's own genesis check refuses it too, not only the allow-list"
+            target.sidecar.get("smtProofs").is_some(),
+            "{smt}: the sidecar's SMT Proofs reach the capture"
+        );
+        assert!(
+            load_in(&test_suite_root(), smt).is_ok(),
+            "{smt}: the loader reads it through an explicit root too, not only the allow-list"
         );
         assert!(
             matches!(
@@ -1857,21 +1789,30 @@ mod tests {
     }
 
     #[test]
-    fn load_refuses_an_smt_beacon_vector_with_the_reason() {
-        let id = UNSUPPORTED_BEACON_VECTORS[0];
-        let error = load(id).expect_err("a foreclosed vector must not load");
-        let message = error.to_string();
-        assert!(
-            matches!(error, TargetError::UnsupportedBeacon(ref got) if got == id),
-            "got: {error}"
+    fn load_reads_an_smt_negative_with_its_expected_error() {
+        if !test_suite_present() {
+            return;
+        }
+        // test-suite/regtest/x1/qttq27ml: the SMT Proof for the cohort's root
+        // is withheld from the sidecar.
+        let target = load("regtest/x1/qttq27ml").expect("a drivable SMT negative set loads");
+        assert_eq!(
+            target.expected,
+            ExpectedOutcome::Error {
+                code: "MISSING_UPDATE_DATA".to_string()
+            }
         );
         assert!(
-            message.contains(id),
-            "the message names the vector: {message}"
+            !target.signals.entries.is_empty(),
+            "an SMT negative set is captured against its signals record"
         );
         assert!(
-            message.contains("declares an SMT beacon") && !message.contains("CAS"),
-            "the message names the blocker, SMT only, not a missing file: {message}"
+            target
+                .signals
+                .entries
+                .iter()
+                .all(|entry| entry.cohort.is_some()),
+            "every entry is read with its cohort"
         );
     }
 
@@ -1995,7 +1936,7 @@ mod tests {
         for network in SUITE_NETWORK_DIRS {
             let targets =
                 load_all(network).unwrap_or_else(|e| panic!("every {network} target loads: {e}"));
-            assert_eq!(targets.len(), 42, "{network}");
+            assert_eq!(targets.len(), 52, "{network}");
             assert!(targets.iter().all(|t| t.network_dir == network));
             assert!(
                 targets
@@ -2810,16 +2751,18 @@ mod tests {
     }
 
     #[test]
-    fn load_in_refuses_an_smt_genesis_beacon() {
-        let root = scratch_suite("smt-beacon");
+    fn load_in_accepts_an_smt_genesis_beacon_and_a_cohort_entry() {
+        let root = scratch_suite("smt-cohort");
         let mut member = entry(Some(1), 0xa1, 300, 0x11, 310);
         member["cohort"] = serde_json::json!({ "id": "smt-11", "members": ["a", "b"] });
-        // Once in other.json, once in the sidecar; with and without a cohort.
+
+        // Once in other.json with a positive outcome, once in the sidecar with
+        // an expected error.
         let in_other = "regtest/x1/qsmtother";
         write_set(
             &root,
             in_other,
-            Some(serde_json::json!([member])),
+            Some(serde_json::json!([member.clone()])),
             None,
             positive_output(),
             Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("SMTBeacon") })),
@@ -2828,18 +2771,29 @@ mod tests {
         write_set(
             &root,
             in_sidecar,
-            Some(serde_json::json!([entry(Some(1), 0xa1, 300, 0x11, 310)])),
+            Some(serde_json::json!([member])),
             Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("SMTBeacon") })),
-            error_output("INVALID_DID_UPDATE"),
+            error_output("MISSING_UPDATE_DATA"),
             None,
         );
+
         for id in [in_other, in_sidecar] {
-            let error = load_in(&root, id).expect_err("an SMT genesis is out of scope");
-            assert!(
-                matches!(error, TargetError::UnsupportedBeacon(ref v) if v == id),
-                "{id}: got {error}"
-            );
+            let target =
+                load_in(&root, id).unwrap_or_else(|e| panic!("{id}: an SMT cohort set loads: {e}"));
+            let [entry] = target.signals.entries.as_slice() else {
+                panic!("{id}: one entry, got {:?}", target.signals.entries);
+            };
+            assert_eq!(entry.cohort.as_deref(), Some("smt-11"), "{id}");
+            assert_eq!(entry.update, Some(1), "{id}");
         }
+        assert_eq!(
+            load_in(&root, in_sidecar)
+                .expect("the sidecar set loads")
+                .expected,
+            ExpectedOutcome::Error {
+                code: "MISSING_UPDATE_DATA".to_string()
+            }
+        );
         std::fs::remove_dir_all(&root).expect("scratch suite root is removable");
     }
 
@@ -3074,7 +3028,6 @@ mod tests {
     fn every_target_error_message_is_one_plain_line() {
         fn variant_name(e: &TargetError) -> &'static str {
             match e {
-                TargetError::UnsupportedBeacon(_) => "UnsupportedBeacon",
                 TargetError::NotDrivable { .. } => "NotDrivable",
                 TargetError::InvalidVectorId { .. } => "InvalidVectorId",
                 TargetError::NoSignals { .. } => "NoSignals",
@@ -3094,10 +3047,6 @@ mod tests {
         let vector = || "regtest/k1/x".to_string();
         let path = || "/tmp/k".to_string();
         let samples: Vec<(TargetError, &str)> = vec![
-            (
-                TargetError::UnsupportedBeacon(vector()),
-                "regtest/k1/x: declares an SMT beacon, and this tool does not capture SMT sets yet",
-            ),
             (
                 TargetError::NotDrivable {
                     vector: vector(),
@@ -3211,7 +3160,7 @@ mod tests {
         ];
 
         let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 14, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 13, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
         }
