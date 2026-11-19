@@ -373,8 +373,8 @@ fn cid_of(bytes: &[u8]) -> Cid {
 ///
 /// A set contributes only if it expects a resolved document (no
 /// `didResolutionMetadata.error`): a set expecting an error leaves its objects
-/// out of the store, whatever it reads ([`objects_for`] derives them for the
-/// capture). Any other set needs:
+/// out of the store ([`objects_for`] derives them for the capture). Any other
+/// set needs:
 ///
 /// - its genesis document, when its DID is external (`x1`) and the sidecar
 ///   carries none; the CID is the DID's genesis bytes;
@@ -430,16 +430,18 @@ pub fn needed_objects(
     Ok(needed)
 }
 
-/// What the set `id` under `suite_root` needs from CAS, whatever its expected
-/// outcome: the objects [`needed_objects`] would derive for it, each with `id`
-/// as its only user, and for a set expecting an error what its resolve reads
-/// from CAS before it fails.
+/// What the set `id` under `suite_root` would read from CAS on its success
+/// path, whatever its expected outcome: the objects [`needed_objects`] would
+/// derive for it if it expected a resolved document, each with `id` as its
+/// only user. The derivation has no notion of where a failing resolve stops,
+/// so for a set expecting an error this is an upper bound on what it reads:
+/// a set that fails before a content round reads none of it.
 ///
-/// The capture reads it for each set it captures, so a negative set that reads
-/// CAS opens the store without its objects joining the store's exact set. Call
-/// it for one set at a time, never over a whole network with the negatives:
-/// a set whose DID does not parse carries no `signals.json`, is never a
-/// capture target, and is refused here.
+/// The capture reads it for each set it captures, so a negative set whose
+/// derivation names objects opens the store without its objects joining the
+/// store's exact set. Call it for one set at a time, never over a whole
+/// network with the negatives: a set whose DID does not parse carries no
+/// `signals.json`, is never a capture target, and is refused here.
 pub fn objects_for(
     suite_root: &Path,
     network_dir: &str,
