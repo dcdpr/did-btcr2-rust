@@ -61,7 +61,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   09a/b, 10a/b and 20 on regtest, mutinynet, signet and testnet4) are driven:
   the vector harness answers the resolver's content rounds from
   `fixtures/cas/`, checking each object against its CID when it loads the
-  store. Only the sets with an SMT beacon are skipped.
+  store. The SMT-beacon vectors (11a/b, 12a/b, 25a–c and n29–n31 on the four
+  networks) are driven too, from their chain snapshots, 11a/b's genesis
+  document and update from the CAS store; the negatives assert the crate's
+  own cause text. Every test-suite set's resolve row is driven.
 - `chain-capture capture` captures the CAS-delivered and CAS-beacon sets: the
   capture gate resolves them with content read from `fixtures/cas/<network>/`
   through the client's content source, and never records that content in a
