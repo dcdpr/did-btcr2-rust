@@ -391,11 +391,13 @@ fn cid_of(bytes: &[u8]) -> Cid {
 ///   Proofs under that root announce for the set's DID, and it names none when
 ///   they announce none (a set expecting an error is not held to this).
 ///
-/// A cohort entry's beacon type is the `type` of the genesis service whose `id`
-/// fragment is the entry's `beaconId` fragment, in either genesis copy
-/// (`other.json` or the sidecar). The copies that declare it must agree, and a
-/// cohort entry on no beacon, on a Singleton Beacon or on an unknown type is a
-/// malformed set.
+/// A cohort entry's `beaconId` must be a DID URL of the set's own DID, and its
+/// beacon type is the `type` of the genesis service whose `id` fragment is the
+/// entry's `beaconId` fragment, in either genesis copy (`other.json` or the
+/// sidecar); the copies name the DID by the placeholder `did:btcr2:_`, so only
+/// the fragment is compared there. The copies that declare it must agree, and
+/// a cohort entry on another DID's beacon, on no beacon, on a Singleton Beacon
+/// or on an unknown type is a malformed set.
 ///
 /// One object needed by several sets is one entry with every set as a user.
 pub fn needed_objects(
@@ -555,6 +557,7 @@ fn set_needs(
         did: did_text.to_string(),
         source,
     })?;
+    let did_encoded = did.encode().to_string();
     if did.components().network() != network {
         return Err(targets::malformed(
             id,
@@ -588,7 +591,7 @@ fn set_needs(
         needs.push(one(
             Cid::from(genesis_bytes),
             Role::Genesis {
-                did: did.encode().to_string(),
+                did: did_encoded.clone(),
             },
         ));
     }
@@ -645,10 +648,23 @@ fn set_needs(
             let beacon_id = entry["beaconId"]
                 .as_str()
                 .ok_or_else(|| bad(format!("entry {index} has no `beaconId` string")))?;
-            let fragment = beacon_id.rsplit_once('#').map(|(_, fragment)| fragment);
+            // A genesis copy names its own DID by the placeholder
+            // `did:btcr2:_` (did-btcr2/src/data-structures.md, "Genesis
+            // Document"), so its services are matched on the fragment alone;
+            // the entry's own DID part must be the set's DID, or a
+            // cohort-mate's beacon would be read as the set's.
+            let fragment = match beacon_id.rsplit_once('#') {
+                Some((beacon_did, fragment)) if beacon_did == did_encoded => fragment,
+                _ => {
+                    return Err(bad(format!(
+                        "entry {index} names beacon `{beacon_id}`, which is not a service of the set's DID"
+                    ))
+                    .into());
+                }
+            };
             let mut types = services
                 .iter()
-                .filter(|(service, _)| Some(*service) == fragment)
+                .filter(|(service, _)| *service == fragment)
                 .map(|(_, ty)| *ty);
             let Some(ty) = types.next() else {
                 return Err(bad(format!(
@@ -692,7 +708,7 @@ fn set_needs(
                         if let Some(update_hash) = update_hash {
                             announcement
                                 .update_for
-                                .insert(did.encode().to_string(), update_hash);
+                                .insert(did_encoded.clone(), update_hash);
                         }
                         needs.push(announcement);
                     }
@@ -3123,6 +3139,57 @@ mod tests {
             no_id,
             "entry 0 has no `beaconId` string",
         );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// A cohort entry naming a beacon of another DID is refused, although the
+    /// set's genesis declares a beacon with the same fragment; so is a
+    /// `beaconId` with no fragment. The set's own DID URL derives.
+    #[test]
+    fn a_cohort_entry_on_another_dids_beacon_is_malformed() {
+        use crate::targets::tests::{genesis_with_beacon, scratch_suite};
+        use did_btcr2::test_support::smt::external_did;
+        let suite = scratch_suite("other-did");
+        let id = "regtest/k1/qotherdid";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            None,
+            Some(genesis_with_beacon("CASBeacon")),
+            None,
+        );
+        assert!(
+            objects_for(&suite, "regtest", id).is_ok(),
+            "the set's own beacon derives"
+        );
+        let signals_path = suite.join(id).join("signals.json");
+        let name_beacon = |beacon_id: &str| {
+            let mut signals: Value =
+                serde_json::from_slice(&std::fs::read(&signals_path).expect("signals"))
+                    .expect("JSON");
+            signals[0]["beaconId"] = serde_json::json!(beacon_id);
+            std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON"))
+                .expect("write");
+        };
+        for beacon_id in [
+            format!("{}#b", external_did(7).encode()),
+            crate::targets::tests::REGTEST_DID.to_string(),
+        ] {
+            name_beacon(&beacon_id);
+            assert_malformed_entry(
+                objects_for(&suite, "regtest", id),
+                &suite,
+                id,
+                &format!(
+                    "entry 0 names beacon `{beacon_id}`, which is not a service of the set's DID"
+                ),
+            );
+            assert!(
+                needed_objects(&suite, "regtest").is_err(),
+                "the exact set refuses `{beacon_id}` too"
+            );
+        }
         std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
     }
 
