@@ -144,7 +144,7 @@ them:
 | `data-structures.md:proof-purpose-capability-invocation` | MUST | Covered | `document::tests::construct_signed_update_round_trips`, `document::tests::apply_update_rejects_non_capability_invocation_proof_purpose`, `document::tests::apply_update_rejects_foreign_root_capability`, `document::tests::apply_update_bad_proof_surfaces_invalid_did_update` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_non_capability_invocation_proof_purpose`, `document::tests::apply_update_rejects_foreign_root_capability`, `document::tests::apply_update_bad_proof_surfaces_invalid_did_update` |
 | `data-structures.md:proof-value-detached-schnorr` | MUST | Covered | `document::tests::proof_value_is_base58btc_64_bytes`, `cryptosuite::tests::verify_proof_round_trips_locally_signed`, `cryptosuite::tests::test_bip340_sign_verify_round_trip` | — |
 | `data-structures.md:smt-proofs-one-per-smt-signal` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
-| `data-structures.md:cas-announcement-hashes-base64url` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
+| `data-structures.md:smt-proof-hashes-base64url` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `data-structures.md:smt-proof-nonce-base64url` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `data-structures.md:smt-proof-collapsed-bitmap` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `data-structures.md:smt-proof-hashes-sibling-nodes` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
@@ -219,7 +219,7 @@ The justified non-gaps are:
 - `conformance.md:conformant-to-did-core` (MUST) — NotApplicable: umbrella conformance statement over DID-Core/Resolution; covered transitively by the specific rows below, not a single testable behavior
 - `data-structures.md:json-ld-conformance` (MUST) — NotApplicable: JSON-LD 1.1 layer is out of scope (see PROJECT.md Out of Scope); JCS hashing needs are met without a general JSON-LD conformance layer
 - `data-structures.md:smt-proofs-one-per-smt-signal` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
-- `data-structures.md:cas-announcement-hashes-base64url` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
+- `data-structures.md:smt-proof-hashes-base64url` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-nonce-base64url` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-collapsed-bitmap` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-hashes-sibling-nodes` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
