@@ -1326,7 +1326,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::DeferredAggregation,
     },
     ConformanceRow {
-        id: "data-structures.md:cas-announcement-hashes-base64url",
+        id: "data-structures.md:smt-proof-hashes-base64url",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "sha-256 hashes (`id`, `updateid`, `hashes`) must be `\"base64url\"` encoded withou",
