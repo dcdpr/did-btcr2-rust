@@ -362,7 +362,7 @@ pub enum CasError {
 
 /// The network a store directory names, refusing anything but the four test
 /// suite network directories: the name becomes a path segment.
-fn suite_network(network_dir: &str) -> Result<Network, CasError> {
+pub(crate) fn suite_network(network_dir: &str) -> Result<Network, CasError> {
     if !SUITE_NETWORK_DIRS.contains(&network_dir) {
         return Err(CasError::UnknownNetwork(network_dir.to_string()));
     }
@@ -378,8 +378,11 @@ fn cid_of(bytes: &[u8]) -> Cid {
 /// the CID's text (the store's file name), so iteration is in file-name order.
 ///
 /// A set contributes only if it expects a resolved document (no
-/// `didResolutionMetadata.error`) and its genesis document, in `other.json` or
-/// the sidecar, declares no [`SMT_BEACON_TYPE`] service. Such a set needs:
+/// `didResolutionMetadata.error`): a set expecting an error leaves its objects
+/// out of the store, whatever it reads ([`objects_for`] derives them for the
+/// capture). A set whose genesis document, in `other.json` or the sidecar,
+/// declares an [`SMT_BEACON_TYPE`] service contributes nothing either. Any
+/// other set needs:
 ///
 /// - its genesis document, when its DID is external (`x1`) and the sidecar
 ///   carries none; the CID is the DID's genesis bytes;
@@ -403,12 +406,41 @@ pub fn needed_objects(
         for short in set_dirs(&kind_dir, &format!("{network_dir}/{kind}"))? {
             let id = format!("{network_dir}/{kind}/{short}");
             let set_dir = suite_root.join(&id);
+            if expects_error(&set_dir, &id)? {
+                continue;
+            }
             for object in set_needs(&set_dir, &id, network)? {
                 merge(&mut needed, object, &id, &set_dir)?;
             }
         }
     }
     Ok(needed)
+}
+
+/// What the set `id` under `suite_root` needs from CAS, whatever its expected
+/// outcome: the objects [`needed_objects`] would derive for it, each with `id`
+/// as its only user, and for a set expecting an error what its resolve reads
+/// from CAS before it fails.
+///
+/// The capture reads it for each set it captures, so a negative set that reads
+/// CAS opens the store without its objects joining the store's exact set. Call
+/// it for one set at a time, never over a whole network with the negatives:
+/// a set whose DID does not parse carries no `signals.json`, is never a
+/// capture target, and is refused here.
+pub fn objects_for(
+    suite_root: &Path,
+    network_dir: &str,
+    id: &str,
+) -> Result<Vec<NeededObject>, CasError> {
+    let network = suite_network(network_dir)?;
+    set_needs(&suite_root.join(id), id, network)
+}
+
+/// Whether the set expects its resolve to fail: `resolve/output.json` carries a
+/// `didResolutionMetadata.error`.
+fn expects_error(set_dir: &Path, id: &str) -> Result<bool, CasError> {
+    let output = targets::read_json(id, &set_dir.join("resolve/output.json"))?;
+    Ok(!output["didResolutionMetadata"]["error"].is_null())
 }
 
 /// The set directories under one `k1`/`x1` directory, sorted; none when it does
@@ -479,12 +511,8 @@ fn merge(
     Ok(())
 }
 
-/// What one set needs, unmerged.
+/// What one set needs, unmerged, whatever its expected outcome.
 fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObject>, CasError> {
-    let output = targets::read_json(id, &set_dir.join("resolve/output.json"))?;
-    if !output["didResolutionMetadata"]["error"].is_null() {
-        return Ok(Vec::new());
-    }
     let input_path = set_dir.join("resolve/input.json");
     let input = targets::read_json(id, &input_path)?;
     let sidecar = &input["resolutionOptions"]["sidecar"];
@@ -1320,6 +1348,13 @@ mod tests {
             assert!(
                 matches!(
                     needed_objects(scratch.path(), network),
+                    Err(CasError::UnknownNetwork(ref n)) if n == network
+                ),
+                "{network}"
+            );
+            assert!(
+                matches!(
+                    objects_for(scratch.path(), network, "regtest/k1/qany"),
                     Err(CasError::UnknownNetwork(ref n)) if n == network
                 ),
                 "{network}"
@@ -2389,6 +2424,83 @@ mod tests {
                 "{network}: every file of the store is an object"
             );
         }
+    }
+
+    /// A set expecting an error derives what it reads from CAS through
+    /// `objects_for`, and contributes nothing to `needed_objects`; the same set
+    /// expecting a resolved document contributes the same object.
+    #[test]
+    fn needed_objects_leaves_out_a_negative_set_objects_for_derives() {
+        use crate::targets::tests::{
+            error_output, positive_output, scratch_suite, write_cas_cohort_set,
+        };
+        let suite = scratch_suite("negative-needs");
+        let id = "regtest/k1/qcasneg";
+        write_cas_cohort_set(&suite, id, error_output("INVALID_DID_UPDATE"));
+        let announcement = Cid::from(Sha256Hash::from([0x7c; 32]));
+
+        let objects = objects_for(&suite, "regtest", id).expect("the negative set derives");
+        assert_eq!(
+            objects,
+            vec![NeededObject {
+                cid: announcement,
+                role: Role::Announcement,
+                users: vec![id.to_string()],
+                update_for: BTreeMap::new(),
+            }]
+        );
+        let needed = needed_objects(&suite, "regtest").expect("the scratch suite derives");
+        assert!(
+            needed
+                .values()
+                .all(|object| !object.users.iter().any(|user| user == id)),
+            "the negative set joins no exact-set entry: {needed:?}"
+        );
+
+        let positive = "regtest/k1/qcaspos";
+        write_cas_cohort_set(&suite, positive, positive_output());
+        let needed = needed_objects(&suite, "regtest").expect("the scratch suite derives");
+        let users: Vec<&str> = needed
+            .get(&announcement.to_string())
+            .map(|object| object.users.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(users, vec![positive], "only the positive set is a user");
+
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// Every drivable set, the negatives included, derives what it reads from
+    /// CAS: a whole-network capture derives each target, so one that cannot
+    /// would stop it.
+    #[test]
+    fn every_drivable_set_derives_its_cas_objects() {
+        if !test_suite_present() {
+            return;
+        }
+        let root = test_suite_root();
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        let mut negatives = 0;
+        for id in targets::DRIVABLE_VECTORS {
+            let network = id.split('/').next().expect("an id has a network segment");
+            if let Err(error) = objects_for(&root, network, id) {
+                let chain: Vec<String> = error.sources().map(|e| e.to_string()).collect();
+                failures.push(format!("{id}: {}", chain.join(": ")));
+            }
+            checked += 1;
+            let target = targets::load(id).expect("a drivable set loads");
+            if matches!(target.expected, targets::ExpectedOutcome::Error { .. }) {
+                negatives += 1;
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "sets whose CAS objects do not derive:\n{}",
+            failures.join("\n")
+        );
+        assert_eq!(checked, targets::DRIVABLE_VECTORS.len());
+        assert!(checked > 0, "the allow-list names sets");
+        assert!(negatives > 0, "the drivable sets include negatives");
     }
 
     #[test]
