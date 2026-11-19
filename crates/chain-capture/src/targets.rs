@@ -30,9 +30,11 @@ use std::str::FromStr as _;
 /// capture's resolve reads like the rest of the sidecar.
 ///
 /// Sets that expect an error are captured too. Their capture gate proves that
-/// the recorded chain makes the resolve fail with the specification error the
-/// set names, so replay exercises that failure against real transactions
-/// rather than an absent chain.
+/// the recorded chain makes the resolve fail with a specification error, any
+/// code but `INTERNAL_ERROR`, so replay exercises a failure against real
+/// transactions rather than an absent chain. Whether it is the code and cause
+/// the set names is the core crate's harness's judgement, on the replay that
+/// follows the capture (see `check_outcome` in [`crate::capture`]).
 ///
 /// Written out as an allow-list rather than re-derived at runtime because the
 /// core crate's vector-classification machinery is test-only and unreachable from
@@ -252,6 +254,21 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
     "testnet4/x1/qsukh94m",
     "testnet4/x1/qsvhmpzp",
     "testnet4/x1/qsvpyve8",
+];
+
+/// The drivable sets expecting an error that withhold CAS content on purpose:
+/// scenario n05 on each network, whose one Singleton signal names an update
+/// that neither the sidecar nor CAS serves, so its resolve fails with
+/// `MISSING_UPDATE_DATA`. The store leaves that update out, and the capture
+/// does not require it ([`crate::capture::content_for_session`]); any other set
+/// expecting an error must find every object it derives in the store.
+///
+/// Ordered like [`DRIVABLE_VECTORS`].
+pub const WITHHELD_CAS_SETS: &[&str] = &[
+    "regtest/x1/qfuuz6h4",
+    "mutinynet/x1/qhwufjvy",
+    "signet/x1/qyzmtprn",
+    "testnet4/x1/qnwp673e",
 ];
 
 /// Target-layer failures. Every message names the vector it is about, including
