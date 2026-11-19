@@ -2214,13 +2214,15 @@ fn smt_announced(
     candidates: &[SmtProof],
     ignored: usize,
 ) -> Result<Announced, Btcr2Error> {
-    let mut verified: Option<&SmtProof> = None;
+    // What the first verifying candidate announces: its update hash, or
+    // `None` for a proof without `updateId`.
+    let mut verified: Option<Option<Sha256Hash>> = None;
     let mut first_failure: Option<SmtVerifyError> = None;
     for proof in candidates {
         match proof.verify(did) {
-            Ok(()) => match verified {
-                None => verified = Some(proof),
-                Some(earlier) if earlier.update_id() != proof.update_id() => {
+            Ok(announced) => match verified {
+                None => verified = Some(announced),
+                Some(earlier) if earlier != announced => {
                     return Err(Btcr2Error::disagreeing_smt_proofs(smt_root, did));
                 }
                 Some(_) => {}
@@ -2230,8 +2232,8 @@ fn smt_announced(
             }
         }
     }
-    let proof = match (verified, first_failure) {
-        (Some(proof), _) => proof,
+    let update_hash = match (verified, first_failure) {
+        (Some(update_hash), _) => update_hash,
         (None, Some(failure)) => {
             return Err(Btcr2Error::unverified_smt_proof(
                 smt_root,
@@ -2242,22 +2244,9 @@ fn smt_announced(
         }
         (None, None) => return Err(Btcr2Error::missing_smt_proof(smt_root, ignored)),
     };
-    let Some(update_id) = proof.update_id() else {
+    let Some(update_hash) = update_hash else {
         return Ok(Announced::Nothing);
     };
-    // `verify` refuses an `updateId` that is not 32 bytes
-    // (did-btcr2/src/algorithms.md:177), so this cannot fail; the bytes come
-    // from the caller's sidecar, so a failure is reported, never unwrapped.
-    let update_hash = Sha256Hash::try_from(update_id.to_vec()).map_err(|_| {
-        Btcr2Error::unverified_smt_proof(
-            smt_root,
-            did,
-            candidates.len(),
-            SmtVerifyError::UpdateIdLength {
-                len: update_id.len(),
-            },
-        )
-    })?;
     Ok(Announced::Update(update_hash))
 }
 

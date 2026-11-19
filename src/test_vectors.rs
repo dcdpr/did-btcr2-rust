@@ -7244,7 +7244,10 @@ fn every_smt_set_proof_verifies_or_fails_as_its_scenario_says() {
                 );
                 for proof in &proofs {
                     proofs_checked += 1;
-                    assert_eq!(proof.verify(&did), Ok(()), "{}", v.id);
+                    let announced = proof
+                        .update_id()
+                        .map(|bytes| Sha256Hash::try_from(bytes.to_vec()).unwrap());
+                    assert_eq!(proof.verify(&did), Ok(announced), "{}", v.id);
                     *arms
                         .entry((proof.nonce().is_some(), proof.update_id().is_some()))
                         .or_default() += 1;

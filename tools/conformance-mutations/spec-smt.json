@@ -2,7 +2,7 @@
  {
   "row": "note:smt-verify",
   "label": "smt-a",
-  "desc": "`SmtProof::verify` accepts an `updateId` that is not 32 bytes (did-btcr2/src/algorithms.md:177): `update_id.len() != SHA256_HASH_LEN` becomes `false`",
+  "desc": "`SmtProof::verify` accepts an `updateId` that is not 32 bytes (did-btcr2/src/algorithms.md:177): a failed conversion to the update hash announces no update instead of failing",
   "tests": [
    "smt::tests::an_update_id_that_is_not_32_bytes_fails_verification",
    "smt::tests::an_update_id_only_leaf_whose_update_id_is_not_32_bytes_fails_verification"
@@ -10,8 +10,8 @@
   "edits": [
    {
     "file": "src/smt.rs",
-    "old": "update_id.len() != SHA256_HASH_LEN",
-    "new": "false"
+    "old": "Err(_) => {\n                    return Err(SmtVerifyError::UpdateIdLength {\n                        len: update_id.len(),\n                    });\n                }",
+    "new": "Err(_) => None"
    }
   ]
  },
@@ -365,7 +365,7 @@
    {
     "file": "src/resolver.rs",
     "old": "match proof.verify(did) {",
-    "new": "match Ok::<(), SmtVerifyError>(()) {"
+    "new": "match Ok::<Option<Sha256Hash>, SmtVerifyError>(proof.update_id().and_then(|bytes| Sha256Hash::try_from(bytes.to_vec()).ok())) {"
    }
   ]
  },
@@ -444,8 +444,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "Some(earlier) if earlier.update_id() != proof.update_id() => {",
-    "new": "Some(earlier) if false && earlier.update_id() != proof.update_id() => {"
+    "old": "Some(earlier) if earlier != announced => {",
+    "new": "Some(earlier) if false && earlier != announced => {"
    }
   ]
  },
@@ -468,16 +468,17 @@
  {
   "row": "note:smt-resolve",
   "label": "smt-ac",
-  "desc": "`smt_announced` takes the update hash from the hash of the `updateId` text instead of its base64url-decoded bytes (did-btcr2/src/operations/resolve.md:177, did-btcr2/src/algorithms.md:147): `hash(updateId text)`",
+  "desc": "`SmtProof::verify` announces as the update hash the hash of the `updateId` text instead of its base64url-decoded bytes, which `smt_announced` takes (did-btcr2/src/operations/resolve.md:177, did-btcr2/src/algorithms.md:147): `hash(updateId text)`",
   "tests": [
+   "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
    "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
    "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content"
   ],
   "edits": [
    {
-    "file": "src/resolver.rs",
-    "old": "Sha256Hash::try_from(update_id.to_vec())",
-    "new": "Sha256Hash::try_from(crate::smt::hash(AsRef::<serde_json::Value>::as_ref(proof)[\"updateId\"].as_str().unwrap_or_default().as_bytes()).to_vec())"
+    "file": "src/smt.rs",
+    "old": "Ok(bytes) => Some(Sha256Hash::from(bytes)),",
+    "new": "Ok(_) => Some(Sha256Hash::from(hash(self.json[\"updateId\"].as_str().unwrap_or_default().as_bytes()))),"
    }
   ]
  },
