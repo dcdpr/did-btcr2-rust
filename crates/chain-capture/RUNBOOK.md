@@ -120,6 +120,15 @@ for both commands: **18 per network, 72 in all**. A block or a gateway answer
 nobody needs is not copied, a needed object that cannot be found fails the
 run, and a test keeps the committed store equal to the needed set.
 
+The derivation reads each `signals.json` entry's beacon type from the set's
+genesis document (`other.json` or the sidecar), and stops the run before any
+object is read on a set it cannot read:
+
+| Refusal | What it means |
+|---|---|
+| `… signals.json is unusable: entry N …` (another DID's beacon, a cohort on a Singleton Beacon, a CAS or SMT entry without `cohort`, a service type that is no beacon type, an update that does not hash to a Singleton signal, an SMT entry naming another update than its SMT Proof announces) | A malformed set. Report it upstream. |
+| `entry N is a cohort signal on beacon …, which no genesis document of the set declares — this tool …` | Not a defect in the set: an update may add a CAS or SMT Beacon, and this tool does not read the beacons updates add (nor a `k1` set's, whose genesis declares only Singleton Beacons). Capturing such a set needs the tool extended to read the beacon's type from the updates; do not report the set upstream. Until then, the network's derivation stops on it. |
+
 Nothing here needs Docker or a key. You need `unzip` and HTTPS access to the
 gateway.
 
@@ -1029,6 +1038,7 @@ Every refusal writes nothing for the set.
 | An announcement differs from `signals.json`: an entry with no announcement on chain, an announcement with no entry, a disagreeing height, block hash or signal bytes, or an entry naming an address its transaction does not spend from. | Check that `--network`, the endpoint and the suite checkout are the ones the set was recorded on, then re-run. If they are, report the set upstream. |
 | `signals.json` repeats an `update` without `duplicate: true` on the later entry, records one `txid` in two entries, or records an entry whose `blockHeight` is above its `recordedTip`. | A malformed set. Report it upstream. |
 | The CAS fixture store of the network cannot be opened, for a set that needs content from CAS. | Capture the network's CAS objects first (Part 0), then re-run. |
+| `cannot derive the CAS objects the captured sets need`, caused by a set's `signals.json`. | The session derives what each set it captures reads from CAS, so one such set stops the whole session; the cause names it. Read the cause as in Part 0's derivation table: an `is unusable` set is malformed (report it upstream), while a cohort beacon no genesis document declares is a limitation of this tool, not of the set. Capture the other sets with `--vector` meanwhile. |
 | The main `resolve/input.json` sets `versionId`, `versionTime` or `minConf` under `resolutionOptions`. | The capture resolves the main pair with only its sidecar and the recorded tip, while the conformance harness honours those options, so the two would check different resolves. This tool does not yet capture a main resolve carrying those options; that is a limitation of the tool, not a defect in the set. Capturing it needs the tool extended to resolve with the input's options; until then, skip the set. |
 | The set's `resolve/output.json` states a version past genesis whose update `signals.json` does not announce, or states more `confirmations` than its record gives at `recordedTip` (more than `0`, for a set that resolves to its genesis version). Checked from the set's files when it is loaded, before any request. | A set inconsistent with its own record. Report it upstream. |
 | The resolve outcome does not match (see above). | Either the chain no longer carries what the set was recorded against, or the resolver disagrees with the set. Establish which before re-running. |

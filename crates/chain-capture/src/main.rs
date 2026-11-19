@@ -1134,7 +1134,7 @@ mod tests {
             (include_str!("chain.rs"), "ChainError", 10),
             (include_str!("fixture.rs"), "FixtureError", 3),
             (include_str!("mint.rs"), "MintError", 28),
-            (include_str!("targets.rs"), "TargetError", 13),
+            (include_str!("targets.rs"), "TargetError", 14),
             (include_str!("validate.rs"), "ValidateError", 9),
         ];
         for (src, name, count) in enums {
