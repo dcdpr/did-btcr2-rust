@@ -2796,11 +2796,12 @@ impl fmt::Display for RowKey {
 /// Why a (vector x kind) row is not driven.
 ///
 /// A skipped row carries EVERY applicable reason, not a first-match winner, so
-/// each downstream body of work has a mechanically derivable target set: rows
-/// carrying `UnsupportedBeaconType` are what SMT beacon requests unlock — the
-/// resolver refuses to issue a request for an SMT beacon at all — and the
-/// `SmtDelivery` rows are what an implemented SMT delivery unlocks. CAS
-/// delivery on its own is no reason: the harness answers the resolver's
+/// each downstream body of work has a mechanically derivable target set. The
+/// SMT-beacon rows carry `SmtDelivery` and `UnsupportedBeaconType`: the
+/// resolver requests SMT beacon addresses and processes SMT signals, but
+/// chain-capture does not capture SMT sets yet, so no chain snapshot of their
+/// beacon signals exists to replay. The two are kept as separate markers of
+/// that target set. CAS delivery on its own is no reason: the harness answers the resolver's
 /// content rounds from the committed CAS fixtures (`fixtures/cas/<network>/`),
 /// so a CAS-delivered or CAS-beacon set is driven like any other.
 ///
@@ -2821,18 +2822,19 @@ impl fmt::Display for RowKey {
 pub(crate) enum SkipReason {
     /// The vector's genesis document or updates are CAS-delivered AND its
     /// genesis document declares an SMT beacon. The CAS content would be
-    /// answered from the fixture store, but the SMT beacon cannot be queried,
-    /// so the row stays skipped; recorded so the set of SMT-blocked rows that
-    /// also depend on the CAS store stays visible. Never recorded alone.
+    /// answered from the fixture store, but the set has no captured chain
+    /// snapshot, so the row stays skipped; recorded so the set of SMT rows
+    /// that also depend on the CAS store stays visible. Never recorded alone.
     CasDelivery,
-    /// The vector's genesis document or delivery recipe uses SMT aggregation.
+    /// The vector's genesis document declares an SMT beacon, so its updates
+    /// are delivered by SMT Proofs in the sidecar. Skipped because the set has
+    /// no captured chain snapshot.
     SmtDelivery,
-    /// The genesis document declares a beacon the resolver cannot query at all:
-    /// building the next round of requests returns `UNSUPPORTED_BEACON` on the
-    /// first SMT beacon, before any transaction is read. Distinct from
+    /// The genesis document declares an SMT beacon, whose signals the driver
+    /// would replay from a chain snapshot; chain-capture does not capture SMT
+    /// sets yet, so none exists and the row is skipped. Distinct from
     /// `CasDelivery`/`SmtDelivery`, which are about how the genesis document or
-    /// an announcement is DELIVERED — a different problem fixed in different
-    /// code. Both are recorded when both apply.
+    /// an update is DELIVERED. Both are recorded when both apply.
     UnsupportedBeaconType,
     /// The set's main `resolve/output.json` carries
     /// `didResolutionMetadata.error`. Applies to EndState only: the set is
@@ -2850,12 +2852,14 @@ impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CasDelivery => {
-                f.write_str("CAS delivery of a set whose SMT beacon cannot be queried")
+                f.write_str("CAS delivery of an SMT beacon set, which has no chain snapshot")
             }
-            Self::SmtDelivery => f.write_str("SMT-aggregated delivery not implemented"),
-            Self::UnsupportedBeaconType => f.write_str(
-                "resolver cannot query this beacon type (SMT beacon requests unimplemented)",
-            ),
+            Self::SmtDelivery => {
+                f.write_str("SMT Proofs delivered by the sidecar: no chain snapshot of the set")
+            }
+            Self::UnsupportedBeaconType => {
+                f.write_str("SMT beacon signals: no chain snapshot of the set")
+            }
             Self::ExpectedError => f.write_str(
                 "the set's expected result is an error; there is no end state to reproduce",
             ),
@@ -3060,13 +3064,13 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 ///    fired on -> `CasDelivery`
 ///
 /// Rule 1 applies to every set, negative sets included, and is what makes the
-/// SMT target set mechanically derivable. An SMT beacon in the genesis document
-/// blocks resolve twice over — the delivery mechanism is unimplemented, and the
-/// resolver refuses to issue a request for that beacon type at all — and those
-/// are fixed in different code. Rows carrying `UnsupportedBeaconType` are the
-/// SMT-beacon rows. A `CASBeacon` contributes nothing: the resolver requests it
-/// like a Singleton beacon, and the CAS Announcement its signal commits to is
-/// answered from the fixture store.
+/// SMT target set mechanically derivable. The resolver requests SMT beacon
+/// addresses and processes SMT signals, but chain-capture does not capture SMT
+/// sets yet, so an SMT set has no chain snapshot to replay its signals from.
+/// Rows carrying `UnsupportedBeaconType` are the SMT-beacon rows. A
+/// `CASBeacon` contributes nothing: the resolver requests it like a Singleton
+/// beacon, and the CAS Announcement its signal commits to is answered from the
+/// fixture store.
 ///
 /// Rule 2 reads the delivery [`derive_delivery`] reads off the files (an
 /// external set with no sidecar genesis document; update steps with no sidecar
@@ -3075,8 +3079,8 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// document, a CAS-announced update or a CAS Announcement is fetched by hash
 /// like a resolver would, and an object missing from the store fails its row by
 /// name. The reason is recorded only beside the SMT reasons, so the SMT-blocked
-/// rows that will also read the CAS store once their beacon is queryable stay a
-/// derivable set.
+/// rows that will also read the CAS store once their chain snapshot exists stay
+/// a derivable set.
 ///
 /// The expected `versionId` is deliberately NOT read. A past-genesis vector is
 /// driven from its captured chain snapshot, so "past genesis" is no longer a
@@ -3089,12 +3093,11 @@ pub(crate) fn derived_resolve_skip_reasons(
     let mut reasons = BTreeSet::new();
 
     // Rule 1: the genesis document's beacon services, by their wire strings.
-    // An SMT beacon blocks resolve TWICE over: the delivery mechanism is
-    // unimplemented, AND the resolver refuses to issue a request for an SMT
-    // beacon at all. Recording both keeps each downstream target set precise.
-    // `SingletonBeacon` and `CASBeacon` are requested and their content
-    // answered, and a non-beacon service (DIDComm, a web node) says nothing
-    // about delivery OR about whether the resolver can query a beacon.
+    // An SMT set has no chain snapshot, because chain-capture does not capture
+    // SMT sets yet, so its signals cannot be replayed. Both SMT reasons are
+    // recorded. `SingletonBeacon` and `CASBeacon` sets are captured and their
+    // content answered, and a non-beacon service (DIDComm, a web node) says
+    // nothing about delivery OR about the beacon signals.
     let smt_beacon = genesis_service_types.iter().any(|t| t == "SMTBeacon");
     if smt_beacon {
         reasons.insert(SkipReason::SmtDelivery);
@@ -4616,9 +4619,7 @@ fn derived_reasons_cover_the_two_rules() {
         );
     }
     // Rule 1 on the beacon type, with `SingletonBeacon` contributing nothing.
-    // An SMT beacon in the genesis document blocks resolve twice over: the
-    // delivery mechanism is unimplemented, AND the resolver will not issue a
-    // request for that beacon type at all.
+    // An SMT beacon in the genesis document records both SMT reasons.
     assert_eq!(
         derived_resolve_skip_reasons(
             &delivery_of(G::Sidecar, None),
@@ -5253,7 +5254,7 @@ fn redundant_override_on_a_derived_skip_row_is_reported() {
         vector: "mutinynet/x1/qh66uy2s",
         kind: AssertionKind::Resolve,
         case: None,
-        reason: "the beacon cannot be queried",
+        reason: "no chain snapshot of the set",
     }];
 
     let mut smt_beacon = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
@@ -7772,7 +7773,7 @@ fn resolve_option_has_one_row_per_case() {
 }
 
 /// A resolve case inherits exactly its set's derived Resolve reasons: a case of
-/// a set with an SMT beacon is as unqueryable as the main pair, and a case of a
+/// a set with an SMT beacon is skipped like the main pair, and a case of a
 /// set with a CAS beacon or a CAS-delivered genesis document is driven like it.
 #[test]
 fn resolve_option_inherits_the_sets_resolve_reasons() {
