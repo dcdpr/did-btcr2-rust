@@ -49,9 +49,9 @@ of free disk for the unpacked regtest chain.
    objects from the Polar export (no Docker) and fetches the mutinynet, signet
    and testnet4 objects from the test suite's gateway. Once the store is
    committed it is only re-run when the suite's sets change.
-1. **Part 1** — stand the Polar chain up and capture the **42** drivable
+1. **Part 1** — stand the Polar chain up and capture the **52** drivable
    regtest sets. Leave the stack **running**.
-2. **Part 2** — capture the **42** drivable sets on each of mutinynet, signet
+2. **Part 2** — capture the **52** drivable sets on each of mutinynet, signet
    and testnet4, mutinynet first. Independent of Polar, so it can run before
    Part 1 or while the stack comes up.
 3. **Part 3** — mint the scenarios. As written it is the first rung, on the
@@ -216,7 +216,7 @@ and `git status` shows no modification.
 
 ## Part 1 — regtest sets
 
-Captures the 42 drivable regtest sets, each at `recordedTip` 601. The
+Captures the 52 drivable regtest sets, each at `recordedTip` 601. The
 expected outcome is the set's own `resolve/output.json`; the scenario name is
 the one in `test-suite/regtest/README.md`.
 
@@ -231,6 +231,10 @@ the one in `test-suite/regtest/README.md`.
 | 09b-x1-cas-update-announcement-paired | `regtest/x1/qfmlfxut` | versionId 2, confirmations ≥ 319 |
 | 10a-x1-sidecar-update-cas-announcement | `regtest/x1/qgxluz9h` | versionId 2, confirmations ≥ 319 |
 | 10b-x1-sidecar-update-cas-announcement-paired | `regtest/x1/qtxu0aj9` | versionId 2, confirmations ≥ 319 |
+| 11a-x1-cas-update-smt-proof | `regtest/x1/qfgm2swr` | versionId 2, confirmations ≥ 17 |
+| 11b-x1-cas-update-smt-proof-paired | `regtest/x1/qfzppzx5` | versionId 2, confirmations ≥ 17 |
+| 12a-x1-sidecar-update-smt-proof | `regtest/x1/qfwwah7z` | versionId 2, confirmations ≥ 17 |
+| 12b-x1-sidecar-update-smt-proof-paired | `regtest/x1/qf9ruh87` | versionId 2, confirmations ≥ 17 |
 | 13-k1-update-p2wpkh | `regtest/k1/qgpseq0v` | versionId 2, confirmations ≥ 319 |
 | 14-k1-update-p2tr | `regtest/k1/qgpw4847` | versionId 2, confirmations ≥ 319 |
 | 15-x1-beacon-rotation | `regtest/x1/qfaqdrxu` | versionId 3, confirmations ≥ 297 |
@@ -243,6 +247,9 @@ the one in `test-suite/regtest/README.md`.
 | 22-x1-three-updates-resolution-options | `regtest/x1/qg4zny9h` | versionId 4, confirmations ≥ 276 |
 | 23-k1-duplicate-signal | `regtest/k1/qgp0enf0` | versionId 3, confirmations ≥ 297 |
 | 24-k1-removed-beacon-signal | `regtest/k1/qgpz0cp4` | versionId 2, confirmations ≥ 319 |
+| 25a-x1-smt-update-no-nonce | `regtest/x1/qfqxmcf0` | versionId 2, confirmations ≥ 17 |
+| 25b-x1-smt-nonce-no-update | `regtest/x1/qtcszm9j` | versionId 1, confirmations 0 |
+| 25c-x1-smt-empty-index | `regtest/x1/q2tyuy6t` | versionId 1, confirmations 0 |
 | 26-k1-signal-below-current-height | `regtest/k1/qgpqx326` | versionId 2, confirmations ≥ 15 |
 | n05-x1-missing-update-data | `regtest/x1/qfuuz6h4` | error `MISSING_UPDATE_DATA` |
 | n10-k1-invalid-update-context-member | `regtest/k1/qgp040ju` | error `INVALID_DID_UPDATE` |
@@ -264,13 +271,22 @@ the one in `test-suite/regtest/README.md`.
 | n26-k1-invalid-update-expires-before-mediantime | `regtest/k1/qgp33y4v` | error `INVALID_DID_UPDATE` |
 | n27-k1-invalid-update-expires-before-created | `regtest/k1/qgpp9e44` | error `INVALID_DID_UPDATE` |
 | n28-k1-late-publishing | `regtest/k1/qgpepnx0` | error `LATE_PUBLISHING_ERROR` |
+| n29-x1-smt-proof-hash | `regtest/x1/qgncuznq` | error `INVALID_SIGNAL_DATA` |
+| n30-x1-smt-proof-root-id | `regtest/x1/qf0zm452` | error `MISSING_UPDATE_DATA` |
+| n31-x1-smt-proof-withheld | `regtest/x1/qttq27ml` | error `MISSING_UPDATE_DATA` |
 
-The 20 sets that expect an error are captured too. For those the gate proves
+The 23 sets that expect an error are captured too. For those the gate proves
 that the chain makes the resolve fail with a specification error, and the
 fixture records exactly what the resolver asked for on the way to that failure;
 which code is right is asserted by the conformance harness on the run that
-follows. Of the regenerated regtest sets, only the ones with SMT beacons and
-the ones with no beacon signal at all are not captured (see Part 5).
+follows. Of the regenerated regtest sets, only the ones with no beacon signal
+at all are not captured (see Part 5).
+
+Ten of the sets use a Sparse Merkle Tree beacon: 11a, 11b, 12a, 12b, 25a, 25b,
+25c, n29, n30 and n31. An SMT signal's bytes are the tree's root, and the set's
+proof travels in its sidecar. 11a and 11b read their genesis document and
+update from `fixtures/cas/regtest/`, so Part 0 comes first; the other eight
+carry theirs in the sidecar.
 
 ### 1. Unpack the Polar export OUTSIDE the repository
 
@@ -424,7 +440,7 @@ for that vector, and the other rows are unaffected.
 git status --short fixtures/chain/
 ```
 
-42 new files, for a fresh full capture. If any row failed, fix it and re-run
+52 new files, for a fresh full capture. If any row failed, fix it and re-run
 the whole capture: it is idempotent, and re-capturing a set that already
 succeeded rewrites an equivalent file.
 
@@ -434,6 +450,22 @@ own with `--vector <network>/<k1|x1>/<id>`, for example
 fixture of the network, and each rewritten file differs in its `captured_at`
 even where nothing else changed. `git status --short fixtures/chain/` then shows
 the new files (`??`) and no modified one (`M`).
+
+**Adding the SMT sets to a tree that already has captures.** Capture the ten
+SMT-beacon sets one `--vector` at a time, for the same reason. Run Part 0 first:
+11a and 11b read their genesis document and update from `fixtures/cas/regtest/`,
+and a set that needs the store fails before any request when it cannot be
+opened.
+
+```sh
+for id in qfgm2swr qfzppzx5 qfwwah7z qf9ruh87 qfqxmcf0 qtcszm9j q2tyuy6t qgncuznq qf0zm452 qttq27ml; do
+  cargo run -q -p chain-capture -- \
+    capture --network regtest --esplora-url http://localhost:3000 --vector "regtest/x1/$id"
+done
+git status --short fixtures/chain/
+```
+
+Expected: ten new files under `fixtures/chain/regtest/x1/` and no `M` line.
 
 ### 8. Leave the stack running
 
@@ -520,9 +552,9 @@ On a fresh unpack this cannot happen; on a copy that was mined on, unpack fresh.
 
 ## Part 2 — mutinynet, signet and testnet4 sets (live chains)
 
-Captures the 42 drivable sets on each public network. Each network's sets are
+Captures the 52 drivable sets on each public network. Each network's sets are
 listed in `DRIVABLE_VECTORS` in `src/targets.rs` and described in that
-network's `README.md` in the test suite; the scenarios are the same 42 as in
+network's `README.md` in the test suite; the scenarios are the same 52 as in
 Part 1, minted again on each chain. The CAS sets among them read their content
 from `fixtures/cas/<network>/` (Part 0), never from a gateway.
 
@@ -550,6 +582,26 @@ new set with `--vector`, as in Part 1 §7, mutinynet first:
 cargo run -q -p chain-capture -- capture --network mutinynet --vector mutinynet/x1/q5kssq8u
 ```
 
+The ten SMT-beacon sets of each network (11a, 11b, 12a, 12b, 25a, 25b, 25c,
+n29, n30 and n31, as in Part 1) are added to a tree that already has captures
+the same way, one network after another. Run Part 0 first: 11a and 11b read
+their genesis document and update from `fixtures/cas/<network>/`.
+
+```sh
+for id in q4as9ul0 q4zfcvh0 q53st3h5 q5cegwvp q5x8n94l qh2etls9 qhwkcy3u qhyt2nkm qk66z56a qklrxhg4; do
+  cargo run -q -p chain-capture -- capture --network mutinynet --vector "mutinynet/x1/$id"
+done
+for id in q8sxjrau q8wpt5qu q9pspvd9 q9wkxze8 qxqfmajn qxrwycar qxsfdgg9 qxvg5h46 qy0glluz qyuvshka; do
+  cargo run -q -p chain-capture -- capture --network signet --vector "signet/x1/$id"
+done
+for id in q3kwecw9 q3wj7wpq qj0ku5u9 qj7t8rsc qn7jezzt qs3ep4v7 qsjx2r7d qsk6l540 qsp4ahzq qsvhmpzp; do
+  cargo run -q -p chain-capture -- capture --network testnet4 --vector "testnet4/x1/$id"
+done
+git status --short fixtures/chain/
+```
+
+Expected: thirty new files, ten under each network's `x1/`, and no `M` line.
+
 ### 2. The pinned tips
 
 Every capture is pinned to its set's `recordedTip`. On signet (323394) and
@@ -574,7 +626,7 @@ suite's sets' chain data cannot.
 git status --short fixtures/chain/
 ```
 
-168 new files now, for a fresh full capture: 42 under each of `fixtures/chain/regtest/`,
+208 new files now, for a fresh full capture: 52 under each of `fixtures/chain/regtest/`,
 `fixtures/chain/mutinynet/`, `fixtures/chain/signet/` and
 `fixtures/chain/testnet4/`.
 
@@ -857,7 +909,7 @@ rm -rf /tmp/btcr2-polar
 
 ### What lands in the tree
 
-**170** fixture files under `fixtures/chain/` — 168 test-suite captures (42 on
+**210** fixture files under `fixtures/chain/` — 208 test-suite captures (52 on
 each of regtest, mutinynet, signet and testnet4) and two minted — each
 pretty-printed, so a re-capture produces a reviewable line-oriented diff rather
 than one enormous line.
@@ -866,7 +918,7 @@ Nothing else from a session is committed: not the unpacked Polar directory, not
 the key files, not the state files.
 
 ```sh
-find fixtures/chain -name '*.json' | wc -l   # 170
+find fixtures/chain -name '*.json' | wc -l   # 210
 git status --short                           # only fixtures/chain/ paths
 ```
 
