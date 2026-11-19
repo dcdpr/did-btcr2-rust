@@ -334,5 +334,231 @@
     "new": "hash(did.encode().trim_start_matches(\"did:btcr2:\").as_bytes())"
    }
   ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-u",
+  "desc": "`smt_announced` announces nothing for a root with no SMT Proof instead of raising MISSING_UPDATE_DATA (did-btcr2/src/operations/resolve.md:175): `return Ok(Announced::Nothing)`",
+  "tests": [
+   "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
+   "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
+   "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "(None, None) => return Err(Btcr2Error::missing_smt_proof(smt_root, ignored)),",
+    "new": "(None, None) => return Ok(Announced::Nothing),"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-v",
+  "desc": "`smt_announced` uses an SMT Proof without verifying it for the DID instead of raising INVALID_SIGNAL_DATA when verification fails (did-btcr2/src/operations/resolve.md:177): every candidate counts as verified",
+  "tests": [
+   "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
+   "resolver::tests::when_no_smt_proof_under_a_root_verifies_the_detail_counts_them_and_keeps_the_first_failure",
+   "resolver::tests::an_smt_proof_that_does_not_verify_fails_the_resolution_as_invalid_signal_data"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "match proof.verify(did) {",
+    "new": "match Ok::<(), SmtVerifyError>(()) {"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-w",
+  "desc": "`deserialize_smt_proofs` refuses the sidecar for an SMT Proof whose `id` has non-zero pad bits instead of ignoring the proof (did-btcr2/src/operations/resolve.md:82): the pad-bit error becomes a parse error",
+  "tests": [
+   "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
+   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
+  ],
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),",
+    "new": "Err(SmtProofError::IdNonZeroPadBits) => Err(serde::de::Error::custom(SmtProofError::IdNonZeroPadBits)),"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-x",
+  "desc": "`SmtProof::from_json_value` decodes `id` allowing non-zero pad bits, so a proof the spec ignores is kept under its root (did-btcr2/src/operations/resolve.md:82): a decoder that allows trailing bits",
+  "tests": [
+   "resolver::tests::an_smt_root_whose_proofs_were_ignored_counts_them",
+   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof",
+   "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept"
+  ],
+  "edits": [
+   {
+    "file": "src/smt.rs",
+    "old": "let id = decode_base64url(id_text).map_err(|e| {",
+    "new": "let id = base64::Engine::decode(&base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, base64::engine::GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true)), id_text).map_err(|e| {"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-y",
+  "desc": "`smt_announced` judges only the first SMT Proof under the root instead of every proof keyed by its decoded `id` (did-btcr2/src/operations/resolve.md:64, :80): `candidates.iter().take(1)`",
+  "tests": [
+   "resolver::tests::proofs_for_other_cohort_members_under_the_root_do_not_change_the_result",
+   "resolver::tests::smt_proofs_under_one_root_resolve_the_same_in_either_order"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "for proof in candidates {",
+    "new": "for proof in candidates.iter().take(1) {"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-z",
+  "desc": "`smt_announced` judges only the last SMT Proof under the root instead of every proof keyed by its decoded `id` (did-btcr2/src/operations/resolve.md:64, :80): `candidates.iter().rev().take(1)`",
+  "tests": [
+   "resolver::tests::proofs_for_other_cohort_members_under_the_root_do_not_change_the_result",
+   "resolver::tests::smt_proofs_under_one_root_resolve_the_same_in_either_order"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "for proof in candidates {",
+    "new": "for proof in candidates.iter().rev().take(1) {"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-aa",
+  "desc": "`smt_announced` takes the first verifying SMT Proof when verifying proofs under one root announce different updates, so the result depends on the order of `smtProofs` (did-btcr2/src/operations/resolve.md:80, :175): the disagreement refusal never fires",
+  "tests": [
+   "resolver::tests::an_update_id_only_rewrite_beside_the_proof_is_invalid_signal_data_in_either_order"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "Some(earlier) if earlier.update_id() != proof.update_id() => {",
+    "new": "Some(earlier) if false && earlier.update_id() != proof.update_id() => {"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-ab",
+  "desc": "`smt_announced` announces the root as an update for a verified SMT Proof without `updateId` instead of no update (did-btcr2/src/operations/resolve.md:177): `Announced::Update(smt_root)`",
+  "tests": [
+   "resolver::tests::an_smt_proof_without_an_update_id_announces_no_update",
+   "resolver::tests::an_smt_proof_without_an_update_id_leaves_the_did_at_version_1"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "return Ok(Announced::Nothing);",
+    "new": "return Ok(Announced::Update(smt_root));"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-ac",
+  "desc": "`smt_announced` takes the update hash from the hash of the `updateId` text instead of its base64url-decoded bytes (did-btcr2/src/operations/resolve.md:177, did-btcr2/src/algorithms.md:147): `hash(updateId text)`",
+  "tests": [
+   "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id",
+   "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "Sha256Hash::try_from(update_id.to_vec())",
+    "new": "Sha256Hash::try_from(crate::smt::hash(AsRef::<serde_json::Value>::as_ref(proof)[\"updateId\"].as_str().unwrap_or_default().as_bytes()).to_vec())"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-ad",
+  "desc": "`next_signals_requests` refuses an SMT beacon as UNSUPPORTED_BEACON at request build instead of requesting its address like a Singleton or CAS beacon (did-btcr2/src/operations/resolve.md:133-154, :175-177): a refusing SMT arm",
+  "tests": [
+   "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
+   "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
+   "resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {",
+    "new": "BeaconType::SparseMerkleTree => return Err(Btcr2Error::unsupported_beacon(\"sparse Merkle tree beacon resolution is not yet implemented\")),\n                BeaconType::Singleton | BeaconType::Cas => {"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-ae",
+  "desc": "`first_content_round` asks the caller for the root of an SMT signal it cannot judge, as if its proof could be fetched, instead of raising MISSING_UPDATE_DATA with no request (did-btcr2/src/operations/resolve.md:175): the root joins the round",
+  "tests": [
+   "resolver::tests::an_smt_signal_asks_no_content_for_its_proof",
+   "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "Ok(Announced::Nothing) => continue,\n                    Err(_) => break,",
+    "new": "Ok(Announced::Nothing) => continue,\n                    Err(_) => (hash, false),"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-af",
+  "desc": "`Resolver::with_options` drops the count of SMT Proofs ignored for non-zero pad bits, so MISSING_UPDATE_DATA no longer tells the caller which sidecar data went unused (did-btcr2/src/operations/resolve.md:64): the count is 0",
+  "tests": [
+   "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "let smt_ignored_proofs = sidecar.ignored_smt_proof_count();",
+    "new": "let smt_ignored_proofs = 0;"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-ag",
+  "desc": "`first_content_round` keeps collecting past an SMT signal the sidecar shows fails, though the walk raises its error there and processes nothing behind it (did-btcr2/src/operations/resolve.md:149-163, :175-177): `continue` instead of stopping",
+  "tests": [
+   "resolver::tests::the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails",
+   "resolver::tests::a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "Ok(Announced::Nothing) => continue,\n                    Err(_) => break,",
+    "new": "Ok(Announced::Nothing) => continue,\n                    Err(_) => continue,"
+   }
+  ]
+ },
+ {
+  "row": "note:smt-resolve",
+  "label": "smt-ah",
+  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:175-177): `true` instead of the update table lookup",
+  "tests": [
+   "resolver::tests::the_first_content_round_asks_for_an_update_an_smt_proof_names",
+   "resolver::tests::a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round"
+  ],
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "self.update_lookup_table.contains_key(&smt_update_hash)",
+    "new": "true"
+   }
+  ]
  }
 ]
