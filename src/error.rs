@@ -247,7 +247,9 @@ impl ErrorCode {
             Self::ProofVerificationError => "Proof verification error",
             Self::ProofTransformationError => "Proof transformation error",
             Self::ProofGenerationError => "Proof generation error",
-            Self::UnsupportedBeacon => "Not yet implemented",
+            Self::UnsupportedBeacon => {
+                "The DID document declares a beacon this resolver does not resolve"
+            }
             Self::ResourceLimitExceeded => "Resource limit exceeded",
             Self::InvalidSignalData => {
                 "The data for a Beacon Signal does not agree with its Signal Bytes"
@@ -550,9 +552,9 @@ impl Btcr2Error {
         Self::new(ErrorCode::ProofGenerationError, detail)
     }
 
-    /// An `UNSUPPORTED_BEACON` error with the given detail: a beacon kind or
-    /// arm this implementation does not yet resolve, returned instead of
-    /// panicking the resolver.
+    /// An `UNSUPPORTED_BEACON` error with the given detail: a beacon this
+    /// resolver does not resolve. Its only producer is a document declaring
+    /// one Beacon Address under two beacon types.
     pub fn unsupported_beacon(detail: impl Into<String>) -> Self {
         Self::new(ErrorCode::UnsupportedBeacon, detail)
     }
@@ -753,7 +755,7 @@ mod tests {
             Btcr2Error::unsupported_beacon,
             ErrorCode::UnsupportedBeacon,
             "https://btcr2.dev/context/v1#UNSUPPORTED_BEACON",
-            "Not yet implemented",
+            "The DID document declares a beacon this resolver does not resolve",
         ),
         (
             Btcr2Error::resource_limit_exceeded,
@@ -1388,7 +1390,7 @@ mod tests {
                 ErrorCode::UnsupportedBeacon,
                 METHOD,
                 "UNSUPPORTED_BEACON",
-                "Not yet implemented",
+                "The DID document declares a beacon this resolver does not resolve",
             ),
             (
                 ErrorCode::ResourceLimitExceeded,
