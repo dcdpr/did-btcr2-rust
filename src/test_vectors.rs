@@ -1089,12 +1089,16 @@ pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
     "mutinynet/bafkreibning6ewsubcy5ibb5rfleykrig355khei5ooljjy75lsd3t32w4",
     "mutinynet/bafkreibwdvqmbl2yxvx2dhywmjt6tyyiquqmxlvomdmsavdvmnbmclbb5q",
     "mutinynet/bafkreicvlw2tf4kdppdky2472jfkqxwokykals2rdufjkhmisdu42i4ije",
+    "mutinynet/bafkreid3alz67xpkduhkkrmp6roi5kmdkeqxq7d2d4k3jqdybnvxc2ainu",
     "mutinynet/bafkreidechutq3wqmpjtoqzism6hbnio52hmibga6zfdpol6hs6i7i7o2q",
+    "mutinynet/bafkreidfcqye6xmy6osbprw3xn7iaftc6ymdlncnpqdd4fzuk522jf52c4",
     "mutinynet/bafkreidgwnnbp5eqhsx4zr2v7nvnr56fsrk47qgt547spddndkos3trfuu",
     "mutinynet/bafkreidzju6chtog7k2decyihhggbnpoyxpy6ybptntdqvjn6symjhhxym",
     "mutinynet/bafkreie6qse7mpydwzxuerllq5pghhcuzzji7tzbsoopeiosy6vthsi4qm",
     "mutinynet/bafkreiekhsvraugvidhkc2io2wk4qlgwdqqo3wu5utvtgx3bkdcncxdnx4",
+    "mutinynet/bafkreif6gnorknrmqxjbecn6gfeikifduqgl23hdy66q7k4bqjd3r5la4y",
     "mutinynet/bafkreifmecrs7wq422g5kdcvhvh57hhuphbhydumhrawrm2ljozuvb7zd4",
+    "mutinynet/bafkreify5apy4t246uee6xsyajc6ogval4nnxsuyiuiot6tp762o2y33de",
     "mutinynet/bafkreigdb26bhsvvstnxrp3ya27h6cpqpjdtj62pjw6hdgde2pvejvr4ca",
     "mutinynet/bafkreiguzdrscnotmog3xujskoe7tfnn6q7ttrlpg3wvdwedletkpipfca",
     "mutinynet/bafkreih6a4iemse3nvixnb6kur4ynzqrt7j7zwu4z3kaednq4gockrrg34",
@@ -1103,10 +1107,14 @@ pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
     "regtest/bafkreibef4o76p54mzqr5aeqsjnls5ft6bfbyzx57sybi4drintnlikuoq",
     "regtest/bafkreibjmrfw7xavspyalkl6ixxeqdt5757tybxebvaeaklmr7ijfi56mm",
     "regtest/bafkreiboc64uu4sitnztmb5i23piigrzktwu6nrk7gck3eecwd2tbnn6cq",
+    "regtest/bafkreiceccenicbdpau3ixkxsmjcdl5mqypx7qz22yn57bpzdyrl5pktry",
+    "regtest/bafkreicgzg33mzkrwwlbrbywvccfyqlsbkz6qhstfla5gktizjhvjlqg64",
     "regtest/bafkreicrcgkvnzdbd73yhejqsaikhf4chxhefh7r3svxibcbukzq7hil5m",
     "regtest/bafkreicrsswftejwpyk4idsl47btgdl6ouxmx2qur37i3cypmydgsvm6pe",
+    "regtest/bafkreicrwva4hant374hfaoxxk2rab2wbiaxlvrjqi3upq6sruljguezdm",
     "regtest/bafkreidtsnegyrhs25mr63f36qkxx545hs7og3h33c5yzgt27cxpwryqdq",
     "regtest/bafkreidx6snyxmvziad2or7invcguesp3krpk4jszzkryhrnarnarrskti",
+    "regtest/bafkreie2by5nwtpegnxjdjcik22ecvora6r6m4yewvsxcipm3qbrbze4ey",
     "regtest/bafkreiegatpm6psk2aixzenevd7jytby7tslqildxjhbgm53dtiot5y7ku",
     "regtest/bafkreieicuw3w6nybx5pfh4saylonvmsztblz2s7ox56pxzau4hxldmg64",
     "regtest/bafkreig2x7dosk7xzfmowb2pc5cmutbk3y5qybka6i5poc7xg2g4apoj3m",
@@ -1114,12 +1122,16 @@ pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
     "regtest/bafkreigrizq5mnpzb7vijovpi57bv5brbj5qeggyk2eqdyufo7ivid6jpe",
     "signet/bafkreiaezskwerpuu3pue46sbhx5nfsyf77mk2fjfi32xtoabuuz5q3wf4",
     "signet/bafkreibcbzj4d446vpts7xbs7hiydyszvh2ogq2inygfmw3j32boxlkjmm",
+    "signet/bafkreibcv7evvltdod3lfemtd3dj5tzdcbbdqumaiyfzoqa2nvrrnjvycu",
+    "signet/bafkreic5mmfsof2j6taeo7vywsiptjkrziko2lzjxzcwy43h3x4ylmscoq",
     "signet/bafkreicl3bza4yerqawxhnzqm3kre6efky6eqe5ui44cx5bf672gvzbfym",
     "signet/bafkreidgcgxqzzlguls6mahucl3lsgqbbv6dbiio7napqfsncl7kqdoofu",
     "signet/bafkreidl6gyt6ca3hi2yh5jskj745ulwviwvv7vgvz3sltbuzpgnbcgj5y",
     "signet/bafkreieajstodlkuqenwhsnot3rulkj5ez7ulr2rq5afqikqkdlpkm4a4u",
     "signet/bafkreieuxy5b3l6mtuyktrqqdy2zbog473wyn225lhmv6vbrh5b3y2ygk4",
     "signet/bafkreiewcbtbqxinpup3i33dtgsljuowxvjfz5mg6yu57ipyd6gd7dz7r4",
+    "signet/bafkreif6irytitkxbjzxqp4bbixkpk42lb6hvwmu2a5dmprovlou7i5m3y",
+    "signet/bafkreifas2qqlfigoypjabtknpexneeze2refqyzelugqbq5ylpa2ys2xa",
     "signet/bafkreifbcfzlxxexeqxewgnd26ptktrfdx4j7s4j4iz4nu77zh6wxi6ywq",
     "signet/bafkreifkfglpgri2roza5jwndoszxhm337wci35exiyqkgslco6fgyyrxq",
     "signet/bafkreifzgj6ovd4zbpylwe6z3nbavgzbm2mzoixngfzv5joalbuhfuhz7e",
@@ -1127,7 +1139,9 @@ pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
     "signet/bafkreigvywiczusyc6tdwkk235nlqyxujfk6iuntlpjektp6kgctwnu2se",
     "signet/bafkreihc35qhp3vkka5h74udqjigaseuwcjzvxsn6hnw7kohkonjstdjd4",
     "testnet4/bafkreia2jsvfmycu2mpd3udfaxvk75wrvxt65g33c4k27st42qqfkeo5aa",
+    "testnet4/bafkreiazpwcedhvbevdtcv57n6hrjezm5r5i244xtu6l5lokpshv4rskwm",
     "testnet4/bafkreibmcptklaybodrhkjiws22prl6nxf77vay5budv7lonbjct2h6iku",
+    "testnet4/bafkreibnv7jk75nwe2nyilrz5paibfbx77yatqylkb32fq76oz4ayu3i6u",
     "testnet4/bafkreibu7p74sipspetzynou3rfg7vawazp74outmrbndnv256xqnwmyqe",
     "testnet4/bafkreicoi5i6trwfb4tuzk45zarkvvbotoaom5jqkhe5po2zq5u52idd3y",
     "testnet4/bafkreicw54n55v5zthhc2kjkftz7mcqd6btgugcoywa7sifeea2vncckte",
@@ -1135,7 +1149,9 @@ pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
     "testnet4/bafkreidnpsq3hbjjlkxdfmfydho6v3mk7v2ntibbobuzx3gjlfvn5rzebq",
     "testnet4/bafkreie3yd3eiwelragwfcxfh2b67uwr5eao6izlizfdvnf46dwt4jqe6e",
     "testnet4/bafkreiercgyr7s3ehyqyy7bhn4mqo7roii4scitbav4c4klpjnyq7dzlua",
+    "testnet4/bafkreieri6qtghryoo47oybguw67xptk2qgzkwn4qnj7damrb7sr2iqbte",
     "testnet4/bafkreifdlr5sim6wladoiiepbvrpqhbgoexv4hmm2qpmtbdqxrbxccwdjy",
+    "testnet4/bafkreig6q3r7rxq4bymg6dtsalru5jhabjmwkgk5rx3dmioqg3kz6c2wk4",
     "testnet4/bafkreigjineszjr7kztt7mcyg2yubeg4npvwe2a24z3mk722jwfp4kdw3a",
     "testnet4/bafkreigopzqwpcd7olw2dnr25mqj2nivyb7njkpw2w64p4aoab2yy6bzue",
     "testnet4/bafkreihpdfcn3j4rgtv7nboyewdkxgrsbpajdh4botqlgkli44kkbvhsua",
@@ -5615,7 +5631,15 @@ fn every_committed_cas_store_loads() {
                     .sha256()
             })
             .collect();
-        assert_eq!(store.len(), 14, "{network}: the store holds 14 objects");
+        assert!(
+            !listed.is_empty(),
+            "{network}: ALL_CAS_OBJECTS lists objects for it"
+        );
+        assert_eq!(
+            store.len(),
+            listed.len(),
+            "{network}: the store holds the objects ALL_CAS_OBJECTS lists"
+        );
         assert_eq!(store.hashes(), listed, "{network}");
     }
 }
@@ -5665,7 +5689,10 @@ fn regtest_cas_copy(root: &TempRoot, tag: &str) -> (PathBuf, Vec<PathBuf>) {
 fn a_corrupted_cas_object_fails_the_load() {
     let root = TempRoot::new("cas-corrupt");
     let (dir, files) = regtest_cas_copy(&root, "store");
-    assert_eq!(read_cas_store_in(&dir).expect("the copy loads").len(), 14);
+    assert_eq!(
+        read_cas_store_in(&dir).expect("the copy loads").len(),
+        files.len()
+    );
 
     let victim = &files[files.len() / 2];
     let mut bytes = std::fs::read(victim).unwrap();
@@ -5719,14 +5746,14 @@ fn a_misnamed_cas_object_fails_the_load() {
         other => panic!("expected NotAFile, got {other:?}"),
     }
 
-    let (dir, _) = regtest_cas_copy(&root, "dot");
+    let (dir, files) = regtest_cas_copy(&root, "dot");
     std::fs::write(dir.join(".DS_Store"), "local metadata").unwrap();
     std::fs::create_dir(dir.join(".hidden")).unwrap();
     assert_eq!(
         read_cas_store_in(&dir)
             .expect("dot entries are skipped")
             .len(),
-        14
+        files.len()
     );
 }
 
@@ -5754,14 +5781,14 @@ fn a_symbolic_link_in_a_cas_store_fails_the_load() {
 #[test]
 fn a_cas_object_over_the_content_bound_fails_the_load() {
     let root = TempRoot::new("cas-bound");
-    let (dir, _) = regtest_cas_copy(&root, "store");
+    let (dir, files) = regtest_cas_copy(&root, "store");
     let at_bound = vec![b' '; MAX_ANNOUNCEMENT_BYTES];
     let held = Cid::from(Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(
         &at_bound,
     ))));
     std::fs::write(dir.join(held.to_string()), &at_bound).unwrap();
     let store = read_cas_store_in(&dir).expect("a file at the bound loads");
-    assert_eq!(store.len(), 15);
+    assert_eq!(store.len(), files.len() + 1);
     assert!(store.hashes().contains(&held.sha256()));
 
     // A sparse file: refused on its size, so its bytes are never read and
