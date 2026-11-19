@@ -917,6 +917,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `"smtProofs": null` still reads as absent. `did-btcr2-cli`'s `update` and
   `deactivate` now refuse a `--sidecar` file holding a malformed SMT Proof,
   since they parse it as sidecar data.
+- The fixed title of `UNSUPPORTED_BEACON` (problem-details `title`) is now
+  "The DID document declares a beacon this resolver does not resolve" (was
+  "Not yet implemented"). Its only producer is a document declaring one Beacon
+  Address under two beacon types, which the resolver refuses because the
+  specification does not say which type reads that address's signals, not
+  because support is pending.
 
 ### Deprecated
 
