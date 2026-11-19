@@ -470,7 +470,8 @@ mod tests {
             assert_eq!(proof.update_id(), *update_id);
             assert_eq!(proof.id(), &root[..]);
             assert_eq!(walked_root(&proof, did), root);
-            assert_eq!(proof.verify(did), Ok(()), "{}", did.encode());
+            let announced = update_id.map(|bytes| Sha256Hash::try_from(bytes.to_vec()).unwrap());
+            assert_eq!(proof.verify(did), Ok(announced), "{}", did.encode());
         }
     }
 
@@ -489,7 +490,7 @@ mod tests {
             .count();
         assert!(ones > 0 && ones < LEVELS, "{ones} collapsed levels");
         assert_eq!(proof.hashes().len(), LEVELS - ones);
-        assert_eq!(proof.verify(&did), Ok(()));
+        assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([0x02; 32]))));
     }
 
     /// A DID with no leaf gets the proof of an empty leaf: no `nonce`, no
@@ -505,7 +506,7 @@ mod tests {
         assert!(value.get("updateId").is_none());
         let proof = SmtProof::from_json_value(value).unwrap();
         assert_eq!(proof.id(), &tree.root()[..]);
-        assert_eq!(proof.verify(&absent), Ok(()));
+        assert_eq!(proof.verify(&absent), Ok(None));
     }
 
     /// A lone leaf's proof collapses every level, and the tree's root is the
@@ -533,7 +534,7 @@ mod tests {
         let proof = SmtProof::from_json_value(value).unwrap();
         assert_eq!(proof.collapsed(), &[0xff; 32][..]);
         assert_eq!(proof.id(), &expected[..]);
-        assert_eq!(proof.verify(&did), Ok(()));
+        assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([0x02; 32]))));
     }
 
     /// A leaf beside the DID's path at every level gives a proof with 256
@@ -552,7 +553,7 @@ mod tests {
         let proof = SmtProof::from_json_value(tree.proof(&did)).unwrap();
         assert_eq!(proof.hashes().len(), LEVELS);
         assert_eq!(proof.collapsed(), &[0x00; 32][..]);
-        assert_eq!(proof.verify(&did), Ok(()));
+        assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([0x02; 32]))));
     }
 
     /// A sibling subtree whose value is an empty subtree's is collapsed, even
@@ -570,7 +571,7 @@ mod tests {
         assert_eq!(value, lone.proof(&did));
         let proof = SmtProof::from_json_value(value).unwrap();
         assert!(bit_at(proof.collapsed(), 255));
-        assert_eq!(proof.verify(&did), Ok(()));
+        assert_eq!(proof.verify(&did), Ok(None));
     }
 
     /// Every injected proof parses and its `id` is the root its own decoded
@@ -625,7 +626,7 @@ mod tests {
         let tree = honest_cohort();
         let proof = tree.smt_proof(&did);
         assert_eq!(proof.id(), &tree.root()[..]);
-        assert_eq!(proof.verify(&did), Ok(()));
+        assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([0x0b; 32]))));
         assert!(!proof.hashes().is_empty(), "an uncollapsed level");
         assert!(
             proof.hashes().len() < LEVELS,
@@ -637,7 +638,7 @@ mod tests {
         assert_eq!(other.id(), proof.id());
         assert_eq!(other.nonce(), Some(&[COHORT_SEEDS[0]; 32][..]));
         assert_eq!(other.update_id(), None);
-        assert_eq!(other.verify(&other_did), Ok(()));
+        assert_eq!(other.verify(&other_did), Ok(None));
         assert_eq!(other.verify(&did), Err(SmtVerifyError::RootMismatch));
     }
 
@@ -691,16 +692,24 @@ mod tests {
         assert_eq!(rewrite.id(), honest.id());
         assert_eq!(rewrite.collapsed(), honest.collapsed());
         assert_eq!(rewrite.hashes(), honest.hashes());
-        assert_eq!(rewrite.verify(&did), Ok(()));
         let leaf = leaf_value(honest.nonce(), honest.update_id());
+        let leaf_hash = Sha256Hash::try_from(leaf.clone()).expect("a 32-byte leaf value");
+        assert_eq!(rewrite.verify(&did), Ok(Some(leaf_hash)));
+        assert_ne!(honest.verify(&did), Ok(Some(leaf_hash)));
         assert_eq!(rewrite.update_id(), Some(&leaf[..]));
         assert_ne!(rewrite.update_id(), honest.update_id());
 
         let nonce_only = Tree::cohort(&did, Some(&[0x0a; 32]), None).smt_proof(&did);
         assert_eq!(nonce_only.update_id(), None);
+        assert_eq!(nonce_only.verify(&did), Ok(None));
+        let leaf = leaf_value(nonce_only.nonce(), None);
         let rewrite = SmtProof::from_json_value(update_id_only_rewrite(&nonce_only))
             .expect("the rewrite parses");
-        assert_eq!(rewrite.verify(&did), Ok(()));
-        assert!(rewrite.update_id().is_some());
+        assert_eq!(
+            rewrite.verify(&did),
+            Ok(Some(
+                Sha256Hash::try_from(leaf).expect("a 32-byte leaf value")
+            ))
+        );
     }
 }

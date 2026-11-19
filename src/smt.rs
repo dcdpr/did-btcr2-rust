@@ -7,7 +7,9 @@
 //! (did-btcr2/src/algorithms.md:175-181).
 #![warn(clippy::unwrap_used)]
 
-use crate::identifier::{Did, SHA256_HASH_LEN, decode_base64url, is_only_non_zero_pad_bits};
+use crate::identifier::{
+    Did, SHA256_HASH_LEN, Sha256Hash, decode_base64url, is_only_non_zero_pad_bits,
+};
 use onlyerror::Error;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -333,6 +335,12 @@ impl SmtProof {
     /// Verify that this proof proves `did`'s leaf under the root `id`, by SMT
     /// Proof Verification (did-btcr2/src/algorithms.md:141-240).
     ///
+    /// `Ok` is the algorithm's `true`, carrying what the proof announces for
+    /// `did`: its decoded `updateId` as the update hash, or `None` for a
+    /// proof without one (did-btcr2/src/operations/resolve.md:177). The
+    /// length check on `updateId` is the conversion to [`Sha256Hash`], so a
+    /// verified proof's update hash needs no second check.
+    ///
     /// `Err` is the algorithm's `false`, naming the first failed condition in
     /// this order: the length of `updateId`, of `collapsed`, of each `hashes`
     /// entry, the count of `hashes` entries plus `1` bits of `collapsed`, a
@@ -344,14 +352,18 @@ impl SmtProof {
     /// [`Did::encode`]. At most 256 node hashes are computed, plus the leaf
     /// value: the count check runs before the walk, so a proof of any size
     /// costs no more.
-    pub fn verify(&self, did: &Did) -> Result<(), SmtVerifyError> {
-        if let Some(update_id) = &self.update_id
-            && update_id.len() != SHA256_HASH_LEN
-        {
-            return Err(SmtVerifyError::UpdateIdLength {
-                len: update_id.len(),
-            });
-        }
+    pub fn verify(&self, did: &Did) -> Result<Option<Sha256Hash>, SmtVerifyError> {
+        let update_hash = match self.update_id.as_deref() {
+            None => None,
+            Some(update_id) => match <[u8; SHA256_HASH_LEN]>::try_from(update_id) {
+                Ok(bytes) => Some(Sha256Hash::from(bytes)),
+                Err(_) => {
+                    return Err(SmtVerifyError::UpdateIdLength {
+                        len: update_id.len(),
+                    });
+                }
+            },
+        };
         if self.collapsed.len() != SHA256_HASH_LEN {
             return Err(SmtVerifyError::CollapsedLength {
                 len: self.collapsed.len(),
@@ -405,7 +417,7 @@ impl SmtProof {
         if root.as_slice() != self.id.as_slice() {
             return Err(SmtVerifyError::RootMismatch);
         }
-        Ok(())
+        Ok(update_hash)
     }
 }
 
@@ -977,8 +989,16 @@ mod tests {
             SmtProof::from_json_value(serde_json::from_str(SPEC_EXAMPLE_WITH_UPDATE).unwrap())
                 .unwrap();
         assert!(proof.nonce().is_some());
-        assert!(proof.update_id().is_some());
-        assert_eq!(proof.verify(&SPEC_EXAMPLE_DID.parse().unwrap()), Ok(()));
+        let example: Value = serde_json::from_str(SPEC_EXAMPLE_WITH_UPDATE).unwrap();
+        let update_id: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(example["updateId"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            proof.verify(&SPEC_EXAMPLE_DID.parse().unwrap()),
+            Ok(Some(Sha256Hash::from(update_id)))
+        );
     }
 
     /// The example proof with neither `nonce` nor `updateId` (an empty leaf)
@@ -989,7 +1009,7 @@ mod tests {
             SmtProof::from_json_value(serde_json::from_str(SPEC_EXAMPLE_EMPTY).unwrap()).unwrap();
         assert_eq!(proof.nonce(), None);
         assert_eq!(proof.update_id(), None);
-        assert_eq!(proof.verify(&SPEC_EXAMPLE_DID.parse().unwrap()), Ok(()));
+        assert_eq!(proof.verify(&SPEC_EXAMPLE_DID.parse().unwrap()), Ok(None));
     }
 
     /// Each verification failure keeps its message as its `Display`.
@@ -1263,7 +1283,7 @@ mod tests {
             SmtProof::from_json_value(tree.proof(&did))
                 .unwrap()
                 .verify(&did),
-            Ok(())
+            Ok(Some(Sha256Hash::from([2; 32])))
         );
 
         root[31] ^= 0x01;
@@ -1296,7 +1316,37 @@ mod tests {
         assert_eq!(value["hashes"], json!([]));
         let proof = SmtProof::from_json_value(value).unwrap();
         assert_eq!(proof.nonce(), Some(&[][..]));
-        assert_eq!(proof.verify(&did), Ok(()));
+        assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([2; 32]))));
+    }
+
+    /// A verified proof announces its decoded `updateId` as the update hash,
+    /// and a proof without `updateId` announces none, in a leaf with a
+    /// `nonce` and in one without (did-btcr2/src/operations/resolve.md:177,
+    /// did-btcr2/src/algorithms.md:185-188).
+    #[test]
+    fn a_verified_proof_announces_its_decoded_update_id_or_none() {
+        /// A DID with its leaf's `nonce` and `updateId`.
+        type Arm = (Did, Option<&'static [u8]>, Option<&'static [u8]>);
+        let arms: [Arm; 4] = [
+            (external_did(1), Some(&[0x01; 32]), Some(&[0x02; 32])),
+            (external_did(2), Some(&[0x03; 32]), None),
+            (external_did(3), None, Some(&[0x04; 32])),
+            (external_did(4), None, None),
+        ];
+        let mut tree = Tree::new();
+        for (did, nonce, update_id) in &arms {
+            tree.insert(did, *nonce, *update_id);
+        }
+        let announced = [
+            Some(Sha256Hash::from([0x02; 32])),
+            None,
+            Some(Sha256Hash::from([0x04; 32])),
+            None,
+        ];
+        for ((did, _, _), expected) in arms.iter().zip(announced) {
+            let proof = SmtProof::from_json_value(tree.proof(did)).unwrap();
+            assert_eq!(proof.verify(did), Ok(expected), "{}", did.encode());
+        }
     }
 
     /// The trees of the two example signals of did-btcr2/bin/gen-examples.ts
@@ -1375,14 +1425,11 @@ mod tests {
             (&signal_b, &cohort_a),
             (&signal_b, &cohort_b),
         ] {
-            assert_eq!(
-                SmtProof::from_json_value(tree.proof(did))
-                    .unwrap()
-                    .verify(did),
-                Ok(()),
-                "{}",
-                did.encode()
-            );
+            let proof = SmtProof::from_json_value(tree.proof(did)).unwrap();
+            let announced = proof
+                .update_id()
+                .map(|bytes| Sha256Hash::try_from(bytes.to_vec()).unwrap());
+            assert_eq!(proof.verify(did), Ok(announced), "{}", did.encode());
         }
     }
 }
