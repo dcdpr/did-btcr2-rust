@@ -365,6 +365,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   turn it on only from `[dev-dependencies]`; a unit test fails when a normal or
   build dependency, a member feature or a feature of the crate (the default
   included) turns it on.
+- `did-btcr2`: the resolver resolves SMT beacons: it requests an SMT beacon's
+  address like a Singleton or CAS beacon's, finds each signal's SMT Proofs in
+  the sidecar by the root, verifies them for the DID and takes the decoded
+  `updateId` as the update hash (from the sidecar or a content round) or no
+  update; no proof is `MISSING_UPDATE_DATA`, and no verifying proof, or
+  verifying proofs that announce different updates, `INVALID_SIGNAL_DATA`. A
+  document declaring one address under two beacon types is still
+  `UNSUPPORTED_BEACON`.
 
 ### Changed
 
@@ -476,8 +484,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `versionId=1` now requests the genesis beacons' histories instead of
   returning the genesis document at once, so an unknown-hash signal on a
   genesis beacon raises `MISSING_UPDATE_DATA` at every `versionId`, and a
-  genesis document with an SMT beacon returns `UNSUPPORTED_BEACON` for
-  `versionId=1` as it already did for later versions. Beacons added by the
+  genesis document declaring one Beacon Address under two beacon types returns
+  `UNSUPPORTED_BEACON` for `versionId=1` as it already did for later versions. Beacons added by the
   deactivating or requested update are scanned before the document is
   returned.
 - On-wire DID prefix flipped from `did:btc1:` to `did:btcr2:` (no back-compat;
@@ -848,7 +856,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   accepts: `update --sidecar-out`, each of `deactivate`'s flags, and the
   `regtest` network were missing.
 - `did-btcr2`: a DID document declaring a CAS beacon resolves; it was
-  `UNSUPPORTED_BEACON`. An SMT beacon still is.
+  `UNSUPPORTED_BEACON`.
 - **Breaking:** `did-btcr2`: `ErrorCode::MissingUpdateData` refines
   `InvalidOptions`, not `NotFound`. An update supplied by hash that is not
   JSON, repeats a member name, is not I-JSON or has another JSON Document Hash
