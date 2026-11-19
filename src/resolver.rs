@@ -328,14 +328,25 @@ impl Resolver {
                 "chain_tip_height is required: the resolver counts the confirmations of every beacon signal, and of the resolution, against it",
             ));
         };
-        let (update_lookup_table, cas_lookup_table) = match resolution_options.sidecar_data {
-            Some(SidecarData {
-                update_lookup_table,
-                cas_lookup_table,
-                ..
-            }) => (update_lookup_table, cas_lookup_table),
-            None => (HashMap::new(), HashMap::new()),
-        };
+        let (update_lookup_table, cas_lookup_table, smt_lookup_table, smt_ignored_proofs) =
+            match resolution_options.sidecar_data {
+                Some(sidecar) => {
+                    let smt_ignored_proofs = sidecar.ignored_smt_proof_count();
+                    let SidecarData {
+                        update_lookup_table,
+                        cas_lookup_table,
+                        smt_lookup_table,
+                        ..
+                    } = sidecar;
+                    (
+                        update_lookup_table,
+                        cas_lookup_table,
+                        smt_lookup_table,
+                        smt_ignored_proofs,
+                    )
+                }
+                None => (HashMap::new(), HashMap::new(), HashMap::new(), 0),
+            };
 
         Ok(Self {
             contemporary_doc: initial_doc,
@@ -344,8 +355,8 @@ impl Resolver {
             update_hash_history: vec![],
             update_lookup_table,
             cas_lookup_table,
-            smt_lookup_table: HashMap::new(),
-            smt_ignored_proofs: 0,
+            smt_lookup_table,
+            smt_ignored_proofs,
             chain_tip_height,
             min_conf,
             current_block_height: None,
@@ -2439,7 +2450,7 @@ mod tests {
     use super::*;
     use crate::document::Document;
     use crate::error::{ErrorCode, assert_keeps_cause};
-    use crate::smt::{SmtProof, SmtProofError, SmtVerifyError};
+    use crate::smt::{SmtProof, SmtVerifyError};
     use crate::test_support::smt::{
         COHORT_SEEDS, Injection, Tree, external_did, update_id_only_rewrite, with_id,
         with_pad_bit_id,
@@ -9920,23 +9931,16 @@ mod tests {
             .expect("the regtest k1 qgpakaw4 DID parses")
     }
 
-    /// A resolver over the regtest k1 qgpakaw4 document whose SMT table holds
-    /// `smt_proofs` (proof JSON, in sidecar order); a proof whose `id` has
-    /// non-zero pad bits is counted as ignored.
+    /// A resolver over the regtest k1 qgpakaw4 document whose sidecar's
+    /// `smtProofs` is `smt_proofs` (proof JSON, in sidecar order), read
+    /// through `SidecarData`: a proof whose `id` has non-zero pad bits is
+    /// counted as ignored.
     fn resolver_with_smt_proofs(smt_proofs: Vec<serde_json::Value>) -> Resolver {
-        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        for value in smt_proofs {
-            match SmtProof::from_json_value(value) {
-                Ok(proof) => resolver
-                    .smt_lookup_table
-                    .entry(proof.id().to_vec())
-                    .or_default()
-                    .push(proof),
-                Err(SmtProofError::IdNonZeroPadBits) => resolver.smt_ignored_proofs += 1,
-                Err(e) => panic!("a test SMT Proof parses or has pad bits in its id: {e}"),
-            }
-        }
-        resolver
+        resolver_with(
+            SidecarData::from_json_value(serde_json::json!({ "smtProofs": smt_proofs }))
+                .expect("the SMT Proofs form sidecar data"),
+            TEST_CHAIN_TIP,
+        )
     }
 
     /// A Beacon Signal of `beacon_type` carrying `signal_bytes` at
