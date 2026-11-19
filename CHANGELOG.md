@@ -64,8 +64,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `chain-capture capture` captures the CAS-delivered and CAS-beacon sets: the
   capture gate resolves them with content read from `fixtures/cas/<network>/`
   through the client's content source, opened only when a set of the session
-  needs it, and never records that content in a chain fixture. Only sets with
-  an SMT beacon stay refused.
+  needs it, and never records that content in a chain fixture. The sets that
+  announce through an SMT Beacon are captured the same way, the capture's
+  resolve reading the SMT Proofs from their sidecar's `smtProofs`.
 - `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
   of regtest, mutinynet, signet and testnet4, captured one set at a time.
 - `tools/conformance-mutations/`: a mutation kit that re-runs the evidence
