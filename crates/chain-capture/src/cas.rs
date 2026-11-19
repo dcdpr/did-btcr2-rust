@@ -2700,8 +2700,11 @@ mod tests {
             return;
         }
         let root = test_suite_root();
+        assert!(
+            !targets::DRIVABLE_VECTORS.is_empty(),
+            "the allow-list names sets"
+        );
         let mut failures = Vec::new();
-        let mut checked = 0;
         let mut negatives = 0;
         for id in targets::DRIVABLE_VECTORS {
             let network = id.split('/').next().expect("an id has a network segment");
@@ -2709,7 +2712,6 @@ mod tests {
                 let chain: Vec<String> = error.sources().map(|e| e.to_string()).collect();
                 failures.push(format!("{id}: {}", chain.join(": ")));
             }
-            checked += 1;
             let target = targets::load(id).expect("a drivable set loads");
             if matches!(target.expected, targets::ExpectedOutcome::Error { .. }) {
                 negatives += 1;
@@ -2720,8 +2722,6 @@ mod tests {
             "sets whose CAS objects do not derive:\n{}",
             failures.join("\n")
         );
-        assert_eq!(checked, targets::DRIVABLE_VECTORS.len());
-        assert!(checked > 0, "the allow-list names sets");
         assert!(negatives > 0, "the drivable sets include negatives");
     }
 
