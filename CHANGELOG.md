@@ -71,8 +71,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   malformed set the session does not capture no longer stops it. The sets that
   announce through an SMT Beacon are captured the same way, the capture's
   resolve reading the SMT Proofs from their sidecar's `smtProofs`.
-- `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
-  of regtest, mutinynet, signet and testnet4, captured one set at a time.
+- `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis and of
+  the ten SMT-beacon sets (scenarios 11a/b, 12a/b, 25a/b/c and n29 to n31) on
+  each of regtest, mutinynet, signet and testnet4, captured one set at a time.
 - `tools/conformance-mutations/`: a mutation kit that re-runs the evidence
   behind `CONFORMANCE.md`. For each Covered or Partial row it breaks the
   requirement in a copy of the crate and records which cited tests go red. It
