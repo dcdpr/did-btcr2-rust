@@ -402,11 +402,11 @@ enum Status {
         missing: &'static str,
         rejection: Rejection,
     },
-    /// Applies only to the aggregation and producer side: what aggregation
-    /// participants, an aggregation service or a producer of stored content
-    /// must do. This crate resolves; it does not aggregate or produce.
-    /// Deferred to a future milestone.
-    DeferredAggregation,
+    /// Applies only to the producer side, the parties that make what a
+    /// resolver reads: what aggregation participants, an aggregation service
+    /// or a producer of stored content must do. This crate resolves; it does
+    /// not aggregate or produce. Deferred to a future milestone.
+    DeferredProducerSide,
     /// Out of scope for this method implementation, with a reason.
     NotApplicable(&'static str),
     /// Applies to the Singleton scope and is NOT implemented by the crate.
@@ -899,7 +899,7 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/appendix/privacy-considerations.md",
         keyword: "MUST",
         prefix: "within [smt beacons][smt beacon], the did is used as a path to an [smt] leaf nod",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
     // ---- appendix/security-considerations.md -------------------------------
     ConformanceRow {
@@ -982,35 +982,35 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/beacons/aggregate-beacons.md",
         keyword: "MUST",
         prefix: "* participants must persist their `nonce` values.",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
     ConformanceRow {
         id: "aggregate-beacons.md:service-received-responses",
         file: "did-btcr2/src/beacons/aggregate-beacons.md",
         keyword: "MUST",
         prefix: "once the [aggregation service] has received responses to an update opportunity f",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
     ConformanceRow {
         id: "aggregate-beacons.md:smt-service-constructs-tree",
         file: "did-btcr2/src/beacons/aggregate-beacons.md",
         keyword: "MUST",
         prefix: "* for [smt beacons][smt beacon], the [aggregation service] constructs a [sparse",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
     ConformanceRow {
         id: "aggregate-beacons.md:cas-participant-checks-index",
         file: "did-btcr2/src/beacons/aggregate-beacons.md",
         keyword: "MUST",
         prefix: "* for a [cas beacon], the [aggregation participant] checks that every registered",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
     ConformanceRow {
         id: "aggregate-beacons.md:smt-participant-validates-index",
         file: "did-btcr2/src/beacons/aggregate-beacons.md",
         keyword: "MUST",
         prefix: "* for an [smt beacon], the [aggregation participant] validates that all the inde",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
     // ---- beacons.md --------------------------------------------------------
     ConformanceRow {
@@ -2362,7 +2362,7 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/update-data-distribution.md",
         keyword: "MUST",
         prefix: "for **did:btcr2** identifiers, files stored in ipfs must override the default ch",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
 ];
 
@@ -2415,7 +2415,7 @@ fn backticked(tests: &[&str]) -> String {
 fn rejection_cell(status: &Status) -> String {
     let rejection = match status {
         Status::Covered { rejection, .. } | Status::Partial { rejection, .. } => rejection,
-        Status::DeferredAggregation | Status::NotApplicable(_) | Status::Gap(_) => {
+        Status::DeferredProducerSide | Status::NotApplicable(_) | Status::Gap(_) => {
             return String::from("—");
         }
     };
@@ -2450,9 +2450,9 @@ fn render_matrix() -> String {
          which fail when the requirement is broken.\n\
          - **Partial** — the crate implements some clauses of the MUST and not others; the row cites the\n  \
          tests for the implemented clauses and names the missing clause.\n\
-         - **DeferredAggregation** — applies only to the aggregation and producer side (aggregation\n  \
-         participants, the aggregation service, a producer of stored content); deferred to a future\n  \
-         milestone.\n\
+         - **DeferredProducerSide** — applies only to the producer side, the parties that make what a\n  \
+         resolver reads (aggregation participants, the aggregation service, a producer of stored\n  \
+         content); deferred to a future milestone.\n\
          - **NotApplicable** — out of scope for this method implementation, with a reason.\n\
          - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is\n  \
          missing.\n\n",
@@ -2486,13 +2486,13 @@ fn render_matrix() -> String {
         match row.status {
             Status::Covered { .. } => covered += 1,
             Status::Partial { .. } => partial += 1,
-            Status::DeferredAggregation => deferred += 1,
+            Status::DeferredProducerSide => deferred += 1,
             Status::NotApplicable(_) => na += 1,
             Status::Gap(_) => gap += 1,
         }
     }
     out.push_str(&format!(
-        "**Totals:** {} requirements — {} Covered, {} Partial, {} DeferredAggregation, {} NotApplicable, {} Gap.\n\n",
+        "**Totals:** {} requirements — {} Covered, {} Partial, {} DeferredProducerSide, {} NotApplicable, {} Gap.\n\n",
         CURATED.len(),
         covered,
         partial,
@@ -2568,9 +2568,9 @@ fn render_matrix() -> String {
                 "Partial",
                 format!("{}; missing: {missing}", backticked(tests)),
             ),
-            Status::DeferredAggregation => (
-                "DeferredAggregation",
-                String::from("aggregation or producer side — future milestone"),
+            Status::DeferredProducerSide => (
+                "DeferredProducerSide",
+                String::from("producer side — future milestone"),
             ),
             Status::NotApplicable(r) => ("NotApplicable", r.to_string()),
             Status::Gap(r) => ("Gap", r.to_string()),
@@ -2589,14 +2589,14 @@ fn render_matrix() -> String {
     // Gap list: Gap rows are the genuine gaps — Singleton-applicable MUSTs the
     // crate does not implement — and are listed first so the matrix cannot
     // overstate conformance. Partial rows, which the crate implements only in
-    // part, follow with their missing clause. DeferredAggregation/NotApplicable
+    // part, follow with their missing clause. DeferredProducerSide/NotApplicable
     // rows are explicitly-justified non-gaps and follow under their own
     // sentence.
     out.push_str("## Gap List\n\n");
     if gap == 0 && partial == 0 {
         out.push_str(
             "No Singleton-applicable MUST/SHALL is left uncovered: every requirement above is either\n\
-             Covered by a test or explicitly justified as DeferredAggregation / NotApplicable.\n\n",
+             Covered by a test or explicitly justified as DeferredProducerSide / NotApplicable.\n\n",
         );
     }
     if gap > 0 {
@@ -2629,9 +2629,9 @@ fn render_matrix() -> String {
     out.push_str("The justified non-gaps are:\n\n");
     for row in CURATED {
         match row.status {
-            Status::DeferredAggregation => {
+            Status::DeferredProducerSide => {
                 out.push_str(&format!(
-                    "- `{}` ({}) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.\n",
+                    "- `{}` ({}) — DeferredProducerSide: the producer side, not this crate's resolver.\n",
                     row.id, row.keyword,
                 ));
             }
