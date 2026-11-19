@@ -11,9 +11,9 @@ coverage status:
   which fail when the requirement is broken.
 - **Partial** — the crate implements some clauses of the MUST and not others; the row cites the
   tests for the implemented clauses and names the missing clause.
-- **DeferredAggregation** — applies only to the aggregation and producer side (aggregation
-  participants, the aggregation service, a producer of stored content); deferred to a future
-  milestone.
+- **DeferredProducerSide** — applies only to the producer side, the parties that make what a
+  resolver reads (aggregation participants, the aggregation service, a producer of stored
+  content); deferred to a future milestone.
 - **NotApplicable** — out of scope for this method implementation, with a reason.
 - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is
   missing.
@@ -37,7 +37,7 @@ reports; the binding's media-type headers are tested there
 (`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
-**Totals:** 94 requirements — 68 Covered, 2 Partial, 7 DeferredAggregation, 15 NotApplicable, 2 Gap.
+**Totals:** 94 requirements — 68 Covered, 2 Partial, 7 DeferredProducerSide, 15 NotApplicable, 2 Gap.
 
 ## Spec pin and known gaps
 
@@ -115,15 +115,15 @@ them:
 | `algorithms.md:smt-proof-verification-false-conditions` | MUST | Covered | `smt::tests::an_update_id_that_is_not_32_bytes_fails_verification`, `smt::tests::an_update_id_only_leaf_whose_update_id_is_not_32_bytes_fails_verification`, `smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification`, `smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification`, `smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification`, `smt::tests::an_uncollapsed_cached_zero_fails_verification`, `resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `UpdateIdLength`, asserted by `smt::tests::an_update_id_that_is_not_32_bytes_fails_verification`, `smt::tests::an_update_id_only_leaf_whose_update_id_is_not_32_bytes_fails_verification`; rejects `CollapsedLength`, asserted by `smt::tests::a_collapsed_that_is_not_32_bytes_fails_verification`; rejects `HashLength`, asserted by `smt::tests::a_hashes_entry_that_is_not_32_bytes_fails_verification`; rejects `Count`, asserted by `smt::tests::hashes_entries_and_collapsed_bits_not_numbering_256_fail_verification`; rejects `UncollapsedCachedZero`, asserted by `smt::tests::an_uncollapsed_cached_zero_fails_verification`; rejects `ErrorCode::InvalidSignalData`, asserted by `resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data` |
 | `optimized-smt.md:smt-proof-fields-decoded-before-hashing` | MUST | Covered | `smt::tests::the_cached_zero_of_level_0_is_the_hash_of_64_zero_bytes`, `smt::tests::the_spec_example_trees_rebuild_to_their_proof_ids`, `smt::tests::the_spec_example_proofs_parse_to_their_decoded_bytes`, `smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `RootMismatch`, asserted by `smt::tests::a_proof_built_over_the_nonce_text_bytes_fails_verification` |
 | `privacy-considerations.md:test-suite-consensus-splits` | MUST | NotApplicable | non-normative test-suite design guidance, not an implementable method behavior | — |
-| `privacy-considerations.md:smt-aggregation-service-path` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
+| `privacy-considerations.md:smt-aggregation-service-path` | MUST | DeferredProducerSide | producer side — future milestone | — |
 | `security-considerations.md:avoid-late-publishing` | MUST | Covered | `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data` | rejects `https://btcr2.dev/context/v1#LATE_PUBLISHING`, asserted by `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation`; rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` |
 | `security-considerations.md:invalidation-attacks` | MUST | Covered | `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` |
 | `security-considerations.md:updates-available-at-resolution` | MUST | NotApplicable | an obligation on DID controllers ("It is the responsibility of DID controllers to persist this data"); the resolver side, that missing data fails resolution, is covered by `terminology.md:must-not-complete-resolution-if-data-missing` and `security-considerations.md:invalidation-attacks` | — |
-| `aggregate-beacons.md:participants-persist-nonce` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
-| `aggregate-beacons.md:service-received-responses` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
-| `aggregate-beacons.md:smt-service-constructs-tree` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
-| `aggregate-beacons.md:cas-participant-checks-index` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
-| `aggregate-beacons.md:smt-participant-validates-index` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
+| `aggregate-beacons.md:participants-persist-nonce` | MUST | DeferredProducerSide | producer side — future milestone | — |
+| `aggregate-beacons.md:service-received-responses` | MUST | DeferredProducerSide | producer side — future milestone | — |
+| `aggregate-beacons.md:smt-service-constructs-tree` | MUST | DeferredProducerSide | producer side — future milestone | — |
+| `aggregate-beacons.md:cas-participant-checks-index` | MUST | DeferredProducerSide | producer side — future milestone | — |
+| `aggregate-beacons.md:smt-participant-validates-index` | MUST | DeferredProducerSide | producer side — future milestone | — |
 | `beacons.md:process-each-found-signal` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found`, `resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height`, `resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal`, `resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations`, `resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one`, `resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal`, `resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error`, `resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal`, `resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::a_parked_update_below_the_introducing_height_still_applies` | — |
 | `beacons.md:active-beacons-in-service` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::a_signal_from_a_removed_beacon_is_ignored`, `resolver::tests::a_parked_update_below_the_introducing_height_still_applies`, `resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order` | — |
 | `beacons.md:resolvers-support-beacon-types` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`, `resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update`, `resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon`, `resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies`, `resolver::tests::op_vectors_resolve_matches_output` | — |
@@ -187,7 +187,7 @@ them:
 | `terminology.md:history-changes-detected` | MUST | Covered | `update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing`, `resolver::tests::minted_fork_raises_late_publishing`, `resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing` | rejects `https://btcr2.dev/context/v1#LATE_PUBLISHING`, asserted by `update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing`, `resolver::tests::minted_fork_raises_late_publishing`, `resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing` |
 | `terminology.md:carry-did-document-history` | MUST | NotApplicable | an obligation on the DID controller (bring along the DID document history); the resolver side is `resolve.md:input-through-decode-and-sidecar` | — |
 | `update-data-distribution.md:cas-retrieval-hash-verified` | MUST NOT | Covered | `resolver::tests::content_whose_raw_hash_differs_is_not_used`, `resolver::tests::cas_content_under_another_hash_is_missing_update_data`, `document::tests::a_supplied_genesis_whose_raw_hash_differs_is_not_found`, `resolver::tests::op_vectors_resolve_matches_output` | — |
-| `update-data-distribution.md:ipfs-chunking` | MUST | DeferredAggregation | aggregation or producer side — future milestone | — |
+| `update-data-distribution.md:ipfs-chunking` | MUST | DeferredProducerSide | producer side — future milestone | — |
 
 ## Gap List
 
@@ -205,13 +205,13 @@ this matrix does not overstate conformance:
 The justified non-gaps are:
 
 - `privacy-considerations.md:test-suite-consensus-splits` (MUST) — NotApplicable: non-normative test-suite design guidance, not an implementable method behavior
-- `privacy-considerations.md:smt-aggregation-service-path` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
+- `privacy-considerations.md:smt-aggregation-service-path` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
 - `security-considerations.md:updates-available-at-resolution` (MUST) — NotApplicable: an obligation on DID controllers ("It is the responsibility of DID controllers to persist this data"); the resolver side, that missing data fails resolution, is covered by `terminology.md:must-not-complete-resolution-if-data-missing` and `security-considerations.md:invalidation-attacks`
-- `aggregate-beacons.md:participants-persist-nonce` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
-- `aggregate-beacons.md:service-received-responses` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
-- `aggregate-beacons.md:smt-service-constructs-tree` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
-- `aggregate-beacons.md:cas-participant-checks-index` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
-- `aggregate-beacons.md:smt-participant-validates-index` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
+- `aggregate-beacons.md:participants-persist-nonce` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
+- `aggregate-beacons.md:service-received-responses` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
+- `aggregate-beacons.md:smt-service-constructs-tree` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
+- `aggregate-beacons.md:cas-participant-checks-index` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
+- `aggregate-beacons.md:smt-participant-validates-index` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
 - `conformance.md:bcp14-keyword-interpretation` (MUST NOT) — NotApplicable: BCP 14 boilerplate: names the RFC 2119 keywords and how to read them; imposes no requirement on an implementation
 - `conformance.md:conformant-to-did-core` (MUST) — NotApplicable: umbrella conformance statement over DID-Core/Resolution; covered transitively by the specific rows below, not a single testable behavior
 - `data-structures.md:json-ld-conformance` (MUST) — NotApplicable: JSON-LD 1.1 layer is out of scope (see PROJECT.md Out of Scope); JCS hashing needs are met without a general JSON-LD conformance layer
@@ -225,7 +225,7 @@ The justified non-gaps are:
 - `update.md:source-did-document-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution
 - `update.md:no-announcement-while-an-earlier-one-is-unresolved` (MUST NOT) — NotApplicable: a DID-controller operating rule: the library cannot see what a controller announced earlier; the CLI refuses to announce while its `--sidecar` holds an update for a later version than a fresh resolution returns, naming that update's targetVersionId and hash (did-btcr2-cli)
 - `terminology.md:carry-did-document-history` (MUST) — NotApplicable: an obligation on the DID controller (bring along the DID document history); the resolver side is `resolve.md:input-through-decode-and-sidecar`
-- `update-data-distribution.md:ipfs-chunking` (MUST) — DeferredAggregation: the aggregation or producer side, not this crate's resolver.
+- `update-data-distribution.md:ipfs-chunking` (MUST) — DeferredProducerSide: the producer side, not this crate's resolver.
 
 ## Implementation limits
 
