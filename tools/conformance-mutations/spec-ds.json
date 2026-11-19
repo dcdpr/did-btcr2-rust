@@ -149,7 +149,7 @@
  {
   "row": "data-structures.md:base64url-no-pad-encoding",
   "label": "c",
-  "desc": "`src/identifier.rs` `Serialize for Sha256Hash` and `decode_hash_text`: both use `STANDARD_NO_PAD` (self-consistent)",
+  "desc": "`src/identifier.rs` `Serialize for Sha256Hash` and `decode_base64url`: both use `STANDARD_NO_PAD` (self-consistent)",
   "edits": [
    {
     "file": "src/identifier.rs",
@@ -158,8 +158,8 @@
    },
    {
     "file": "src/identifier.rs",
-    "old": "    let bytes = URL_SAFE_NO_PAD\n        .decode(text)",
-    "new": "    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD\n        .decode(text)"
+    "old": "    URL_SAFE_NO_PAD.decode(text)",
+    "new": "    base64::engine::general_purpose::STANDARD_NO_PAD.decode(text)"
    }
   ],
   "tests": [
