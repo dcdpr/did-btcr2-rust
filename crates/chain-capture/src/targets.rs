@@ -328,6 +328,25 @@ pub enum TargetError {
         detail: String,
     },
 
+    /// A cohort entry names a beacon of the set's DID that no genesis copy
+    /// declares. Such a beacon may be one an update adds, which the
+    /// specification allows and the resolver scans, so the set is not known
+    /// to be malformed: this tool reads a cohort beacon's type from the
+    /// genesis document only, and cannot tell what the set needs from CAS.
+    #[error(
+        "{vector}: {path}: entry {index} is a cohort signal on beacon `{beacon_id}`, which no genesis document of the set declares — this tool reads a cohort beacon's type from the genesis document only (other.json or the sidecar) and does not classify a beacon an update adds, so it cannot derive what the set reads from CAS; the set itself may be valid"
+    )]
+    UnclassifiedBeacon {
+        /// The set whose entry it is.
+        vector: String,
+        /// Its `signals.json`.
+        path: String,
+        /// The entry's index in `signals.json`.
+        index: usize,
+        /// The entry's `beaconId`.
+        beacon_id: String,
+    },
+
     /// The vector's `did` field is not a valid `did:btcr2` identifier.
     #[error("{vector}: `{did}` is not a valid did:btcr2 identifier")]
     Identifier {
@@ -3052,6 +3071,7 @@ pub(crate) mod tests {
                 TargetError::MissingFixture { .. } => "MissingFixture",
                 TargetError::UnparseableFixture { .. } => "UnparseableFixture",
                 TargetError::MalformedFixture { .. } => "MalformedFixture",
+                TargetError::UnclassifiedBeacon { .. } => "UnclassifiedBeacon",
                 TargetError::Identifier { .. } => "Identifier",
                 TargetError::UnannouncedVersion { .. } => "UnannouncedVersion",
                 TargetError::ConfirmationsAboveRecord { .. } => "ConfirmationsAboveRecord",
@@ -3112,6 +3132,19 @@ pub(crate) mod tests {
                     detail: "no `did`".to_string(),
                 },
                 "regtest/k1/x: /tmp/k is unusable: no `did`",
+            ),
+            (
+                TargetError::UnclassifiedBeacon {
+                    vector: vector(),
+                    path: path(),
+                    index: 2,
+                    beacon_id: "did:btcr2:x#b".to_string(),
+                },
+                "regtest/k1/x: /tmp/k: entry 2 is a cohort signal on beacon `did:btcr2:x#b`, \
+                 which no genesis document of the set declares — this tool reads a cohort \
+                 beacon's type from the genesis document only (other.json or the sidecar) and \
+                 does not classify a beacon an update adds, so it cannot derive what the set \
+                 reads from CAS; the set itself may be valid",
             ),
             (
                 TargetError::Identifier {
@@ -3178,7 +3211,7 @@ pub(crate) mod tests {
         ];
 
         let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 13, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 14, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
         }

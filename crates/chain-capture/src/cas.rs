@@ -400,9 +400,12 @@ fn cid_of(bytes: &[u8]) -> Cid {
 /// a CAS or SMT Beacon. An entry without `cohort` on a beacon no genesis
 /// service declares is a Singleton signal: an update may add a Singleton
 /// Beacon, or remove the one a signal the resolver then ignores is on. An
-/// entry on another DID's beacon, a cohort entry on no genesis beacon or on a
-/// Singleton Beacon, a CAS or SMT entry without `cohort`, and an entry on a
-/// service whose `type` is no beacon type make a malformed set.
+/// entry on another DID's beacon, a cohort entry on a Singleton Beacon, a CAS
+/// or SMT entry without `cohort`, and an entry on a service whose `type` is no
+/// beacon type make a malformed set. A cohort entry on a beacon no genesis
+/// service declares is refused as [`TargetError::UnclassifiedBeacon`]: an
+/// update may add a CAS or SMT Beacon, and this derivation does not read the
+/// updates' services, so the set may be valid.
 ///
 /// One object needed by several sets is one entry with every set as a user.
 pub fn needed_objects(
@@ -667,10 +670,17 @@ fn set_needs(
             // and the resolver never reads the signal. A Singleton signal is
             // held to its update by its own bytes below.
             None if !cohort => BeaconType::Singleton,
+            // A cohort beacon an update adds is valid, and its type is in the
+            // update, not the genesis: refused as unclassified, not malformed.
+            // A k1 set carries no genesis copy (its generated genesis declares
+            // only Singleton Beacons), so a k1 cohort entry lands here too.
             None => {
-                return Err(bad(format!(
-                    "entry {index} names beacon `{beacon_id}`, which no genesis service declares"
-                ))
+                return Err(TargetError::UnclassifiedBeacon {
+                    vector: id.to_string(),
+                    path: signals_path.display().to_string(),
+                    index,
+                    beacon_id: beacon_id.to_string(),
+                }
                 .into());
             }
             Some(ty) => {
@@ -3117,8 +3127,39 @@ mod tests {
         std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
     }
 
+    /// Asserts that `result` refuses entry 0 of `id`'s `signals.json` under
+    /// `root`, naming `beacon_id`, as a beacon this tool does not classify, in
+    /// one plain line.
+    fn assert_unclassified_entry(
+        result: Result<Vec<NeededObject>, CasError>,
+        root: &Path,
+        id: &str,
+        beacon_id: &str,
+    ) {
+        let error = result.expect_err("the beacon is not classified");
+        let CasError::Vector(inner @ TargetError::UnclassifiedBeacon { .. }) = &error else {
+            panic!("not an unclassified beacon: {error:?}");
+        };
+        let path = root.join(id).join("signals.json");
+        crate::assert_plain_line(
+            &inner.to_string(),
+            &format!(
+                "{id}: {}: entry 0 is a cohort signal on beacon `{beacon_id}`, which no genesis \
+                 document of the set declares — this tool reads a cohort beacon's type from the \
+                 genesis document only (other.json or the sidecar) and does not classify a \
+                 beacon an update adds, so it cannot derive what the set reads from CAS; the set \
+                 itself may be valid",
+                path.display()
+            ),
+        );
+    }
+
+    /// A cohort entry on a beacon no genesis copy declares, such as one an
+    /// update adds, is refused as a beacon this tool does not classify, not as
+    /// a malformed set; so is a k1 cohort entry, whose genesis declares only
+    /// Singleton Beacons. The whole network's derivation stops on it.
     #[test]
-    fn a_cohort_entry_on_no_genesis_beacon_is_malformed() {
+    fn a_cohort_entry_on_a_beacon_no_genesis_declares_is_unclassified() {
         use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
         let suite = scratch_suite("no-beacon");
         let unknown = "regtest/k1/qnobeacon";
@@ -3130,23 +3171,37 @@ mod tests {
             Some(genesis_with_beacon("SMTBeacon")),
             None,
         );
-        assert_malformed_entry(
+        assert_unclassified_entry(
             objects_for(&suite, "regtest", unknown),
             &suite,
             unknown,
-            &format!("entry 0 names beacon `{REGTEST_DID}#zz`, which no genesis service declares"),
+            &format!("{REGTEST_DID}#zz"),
         );
+        assert!(
+            matches!(
+                needed_objects(&suite, "regtest"),
+                Err(CasError::Vector(TargetError::UnclassifiedBeacon { .. }))
+            ),
+            "the exact set stops on it too"
+        );
+        std::fs::remove_dir_all(suite.join(unknown)).expect("the scratch set is removable");
 
-        // No genesis document at all.
+        // No genesis copy at all, as in a k1 set.
         let bare = "regtest/k1/qnogenesis";
         write_cohort_member_set(&suite, bare, "b", None, None, None);
-        assert_malformed_entry(
+        assert_unclassified_entry(
             objects_for(&suite, "regtest", bare),
             &suite,
             bare,
-            &format!("entry 0 names beacon `{REGTEST_DID}#b`, which no genesis service declares"),
+            &format!("{REGTEST_DID}#b"),
         );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
 
+    #[test]
+    fn a_cohort_entry_with_no_beacon_id_is_malformed() {
+        use crate::targets::tests::{genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("no-beacon-id");
         // An entry with no `beaconId`.
         let no_id = "regtest/k1/qnobeaconid";
         write_cohort_member_set(
