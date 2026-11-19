@@ -21,11 +21,22 @@
 //! Proofs (a test that skips when the test-suite submodule is absent, unless
 //! `BTCR2_REQUIRE_TEST_SUITE` is set).
 //!
+//! The module also builds what the tests of an SMT Beacon Signal feed a
+//! resolver: the root as Signal Bytes (`Tree::root_hash`), parsed proofs
+//! (`Tree::smt_proof`), a tree holding a DID's leaf among a cohort of others
+//! (`Tree::cohort`), and proofs altered at the sidecar boundary: a replaced
+//! `id` (`with_id`), an `id` with non-zero pad bits (`with_pad_bit_id`) and
+//! the `updateId`-only rewrite of a proof (`update_id_only_rewrite`).
+//!
 //! Test code only: it uses `expect` and `assert!` with messages, never
 //! `unwrap`.
 
-use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network, SHA256_HASH_LEN};
-use crate::smt::{LEVELS, bit_at, cached_zero, concat_hash, leaf_index, leaf_value, put_bit, walk};
+use crate::identifier::{
+    Did, DidComponents, DidVersion, IdType, Network, SHA256_HASH_LEN, Sha256Hash,
+};
+use crate::smt::{
+    LEVELS, SmtProof, bit_at, cached_zero, concat_hash, leaf_index, leaf_value, put_bit, walk,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value};
@@ -263,6 +274,99 @@ impl Tree {
         }
         (collapsed, hashes)
     }
+
+    /// A tree holding `did`'s leaf with `nonce` and `update_id`, and a
+    /// nonce-only leaf for each member of [`COHORT_SEEDS`], so `did`'s proof
+    /// has uncollapsed levels and the other members' proofs share its root:
+    /// the several proofs one SMT Beacon Signal commits to
+    /// (did-btcr2/src/operations/resolve.md:175).
+    pub fn cohort(did: &Did, nonce: Option<&[u8]>, update_id: Option<&[u8]>) -> Self {
+        let mut tree = Self::new();
+        for seed in COHORT_SEEDS {
+            tree.insert(&external_did(seed), Some(&[seed; SHA256_HASH_LEN]), None);
+        }
+        tree.insert(did, nonce, update_id);
+        tree
+    }
+
+    /// The tree's root as the Signal Bytes of an SMT Beacon Signal
+    /// (did-btcr2/src/operations/resolve.md:175).
+    pub fn root_hash(&self) -> Sha256Hash {
+        Sha256Hash::from(self.root())
+    }
+
+    /// The SMT Proof of `did`'s leaf, parsed: [`Tree::proof`] through
+    /// [`SmtProof::from_json_value`], as a resolver's `smtProofs` table holds
+    /// it (did-btcr2/src/operations/resolve.md:80).
+    pub fn smt_proof(&self, did: &Did) -> SmtProof {
+        SmtProof::from_json_value(self.proof(did)).expect("a minted proof parses")
+    }
+}
+
+/// The seeds of the cohort members [`Tree::cohort`] puts beside a DID's
+/// leaf, each as [`external_did`]`(seed)` with a nonce-only leaf whose nonce
+/// is `[seed; 32]`.
+pub const COHORT_SEEDS: [u8; 3] = [0xc1, 0xc2, 0xc3];
+
+/// The URL-safe base64 alphabet (RFC 4648 §5), by symbol value.
+const URL_SAFE_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// `proof` with its `id` replaced by the base64url (no padding) text of
+/// `id`, every other member kept: a proof filed under another key of a
+/// resolver's `smtProofs` table (did-btcr2/src/operations/resolve.md:80).
+pub fn with_id(mut proof: Value, id: &[u8]) -> Value {
+    proof
+        .as_object_mut()
+        .expect("an SMT Proof is a JSON object")
+        .insert("id".to_owned(), URL_SAFE_NO_PAD.encode(id).into());
+    proof
+}
+
+/// `proof` with the last symbol of its `id` text changed so the text's pad
+/// bits are not zero (RFC 4648 §3.5): the same bytes under a decoder that
+/// ignores pad bits, refused by this crate's decoder, and a proof a resolver
+/// must ignore (did-btcr2/src/operations/resolve.md:82).
+pub fn with_pad_bit_id(mut proof: Value) -> Value {
+    let object = proof
+        .as_object_mut()
+        .expect("an SMT Proof is a JSON object");
+    let mut text = object
+        .get("id")
+        .and_then(Value::as_str)
+        .expect("an SMT Proof's id is a string")
+        .as_bytes()
+        .to_vec();
+    assert!(
+        matches!(text.len() % 4, 2 | 3),
+        "an id text with pad bits, {} symbols long",
+        text.len()
+    );
+    let last = text.last_mut().expect("a non-empty id text");
+    let index = URL_SAFE_ALPHABET
+        .iter()
+        .position(|symbol| symbol == last)
+        .expect("an id text in the URL-safe alphabet");
+    *last = URL_SAFE_ALPHABET[index | 1];
+    let text = String::from_utf8(text).expect("the URL-safe alphabet is ASCII");
+    object.insert("id".to_owned(), text.into());
+    proof
+}
+
+/// The `updateId`-only rewrite of `proof`: no `nonce`, `updateId` set to the
+/// honest leaf value, the same `id`, `collapsed` and `hashes`. An
+/// `updateId`-only leaf takes the raw `updateId` as its value
+/// (did-btcr2/src/algorithms.md:187), so the rewrite walks to the same root
+/// and verifies for the same DID while announcing a different update hash.
+pub fn update_id_only_rewrite(proof: &SmtProof) -> Value {
+    let leaf = leaf_value(proof.nonce(), proof.update_id());
+    json(
+        proof.id(),
+        None,
+        Some(&leaf),
+        proof.collapsed(),
+        proof.hashes(),
+    )
 }
 
 /// The value of the subtree of height `height` holding `members`, `(index,
@@ -326,7 +430,7 @@ fn json(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::SmtProof;
+    use crate::smt::{SmtProofError, SmtVerifyError};
 
     /// The root `proof`'s own decoded members walk to, for `did`.
     fn walked_root(proof: &SmtProof, did: &Did) -> [u8; SHA256_HASH_LEN] {
@@ -492,5 +596,111 @@ mod tests {
             assert_eq!(proof.id(), &walked_root(&proof, &did)[..], "{injection:?}");
             assert_eq!(proof.id() == &root[..], keeps_root, "{injection:?}");
         }
+    }
+
+    /// The DID whose leaf the sidecar helpers' tests put in a cohort.
+    fn member() -> Did {
+        external_did(0x01)
+    }
+
+    /// The cohort tree of [`member`] with a `nonce` and an `updateId`.
+    fn honest_cohort() -> Tree {
+        Tree::cohort(&member(), Some(&[0x0a; 32]), Some(&[0x0b; 32]))
+    }
+
+    /// The root as Signal Bytes is the tree's root, byte for byte.
+    #[test]
+    fn the_root_hash_is_the_root_as_signal_bytes() {
+        let tree = honest_cohort();
+        assert_eq!(tree.root_hash(), Sha256Hash::from(tree.root()));
+        assert_eq!(tree.root_hash().as_bytes(), &tree.root());
+    }
+
+    /// A cohort member's proof has collapsed and uncollapsed levels and
+    /// verifies for its member; another member's proof shares the root,
+    /// verifies for that member and not for the first.
+    #[test]
+    fn a_cohort_proof_verifies_only_for_its_member() {
+        let did = member();
+        let tree = honest_cohort();
+        let proof = tree.smt_proof(&did);
+        assert_eq!(proof.id(), &tree.root()[..]);
+        assert_eq!(proof.verify(&did), Ok(()));
+        assert!(!proof.hashes().is_empty(), "an uncollapsed level");
+        assert!(
+            proof.hashes().len() < LEVELS,
+            "a collapsed level: {} hashes",
+            proof.hashes().len()
+        );
+        let other_did = external_did(COHORT_SEEDS[0]);
+        let other = tree.smt_proof(&other_did);
+        assert_eq!(other.id(), proof.id());
+        assert_eq!(other.nonce(), Some(&[COHORT_SEEDS[0]; 32][..]));
+        assert_eq!(other.update_id(), None);
+        assert_eq!(other.verify(&other_did), Ok(()));
+        assert_eq!(other.verify(&did), Err(SmtVerifyError::RootMismatch));
+    }
+
+    /// `with_id` writes the new `id` and keeps every other member.
+    #[test]
+    fn with_id_replaces_only_the_id() {
+        let original = honest_cohort().proof(&member());
+        let replaced = with_id(original.clone(), &[7u8; 31]);
+        let proof = SmtProof::from_json_value(replaced.clone()).expect("the proof parses");
+        assert_eq!(proof.id(), &[7u8; 31][..]);
+        let mut rest = replaced.as_object().expect("an object").clone();
+        let mut original_rest = original.as_object().expect("an object").clone();
+        assert_ne!(rest.remove("id"), original_rest.remove("id"));
+        assert_eq!(rest, original_rest);
+    }
+
+    /// An `id` with non-zero pad bits is reported as such, not as a
+    /// malformed proof, and its text differs from the honest text in the last
+    /// symbol only.
+    #[test]
+    fn a_pad_bit_id_is_reported_apart_from_a_malformed_proof() {
+        let original = honest_cohort().proof(&member());
+        let altered = with_pad_bit_id(original.clone());
+        assert_eq!(
+            SmtProof::from_json_value(altered.clone()),
+            Err(SmtProofError::IdNonZeroPadBits)
+        );
+        let honest = original["id"].as_str().expect("an id text");
+        let padded = altered["id"].as_str().expect("an id text");
+        assert_eq!(padded.len(), honest.len());
+        assert_ne!(padded, honest);
+        assert_eq!(padded[..padded.len() - 1], honest[..honest.len() - 1]);
+        let mut rest = altered.as_object().expect("an object").clone();
+        let mut original_rest = original.as_object().expect("an object").clone();
+        rest.remove("id");
+        original_rest.remove("id");
+        assert_eq!(rest, original_rest);
+    }
+
+    /// The `updateId`-only rewrite of a valid proof verifies for the same DID
+    /// under the same root and announces the honest leaf value as its update
+    /// hash: for a leaf with `nonce` and `updateId` a different update, for a
+    /// nonce-only leaf an update where the honest proof announces none.
+    #[test]
+    fn an_update_id_only_rewrite_verifies_and_announces_the_leaf_value() {
+        let did = member();
+        let honest = honest_cohort().smt_proof(&did);
+        let rewrite =
+            SmtProof::from_json_value(update_id_only_rewrite(&honest)).expect("the rewrite parses");
+        assert_eq!(rewrite.nonce(), None);
+        assert_eq!(rewrite.id(), honest.id());
+        assert_eq!(rewrite.collapsed(), honest.collapsed());
+        assert_eq!(rewrite.hashes(), honest.hashes());
+        assert_eq!(rewrite.verify(&did), Ok(()));
+        let leaf = leaf_value(honest.nonce(), honest.update_id());
+        assert_eq!(rewrite.update_id(), Some(&leaf[..]));
+        assert_ne!(rewrite.update_id(), honest.update_id());
+
+        let nonce_only = Tree::cohort(&did, Some(&[0x0a; 32]), None).smt_proof(&did);
+        assert_eq!(nonce_only.update_id(), None);
+        let rewrite = SmtProof::from_json_value(update_id_only_rewrite(&nonce_only))
+            .expect("the rewrite parses");
+        assert_eq!(rewrite.verify(&did), Ok(()));
+        assert!(rewrite.update_id().is_some());
     }
 }
