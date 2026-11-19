@@ -546,18 +546,18 @@ fn set_needs(
     } else {
         Value::Null
     };
-    // Every genesis service of both copies, as (id fragment, type). The copies
-    // are compared, never merged, so two that disagree on a beacon are seen.
-    let services: Vec<(&str, Option<&str>)> =
-        [&other["genesisDocument"], &sidecar["genesisDocument"]]
-            .into_iter()
-            .filter_map(|genesis| genesis["service"].as_array())
-            .flatten()
-            .filter_map(|service| {
-                let (_, fragment) = service["id"].as_str()?.rsplit_once('#')?;
-                Some((fragment, service["type"].as_str()))
-            })
-            .collect();
+    // Every genesis service of both copies, as (id fragment, raw `type`). The
+    // copies are compared, never merged, so two that disagree on a beacon are
+    // seen.
+    let services: Vec<(&str, &Value)> = [&other["genesisDocument"], &sidecar["genesisDocument"]]
+        .into_iter()
+        .filter_map(|genesis| genesis["service"].as_array())
+        .flatten()
+        .filter_map(|service| {
+            let (_, fragment) = service["id"].as_str()?.rsplit_once('#')?;
+            Some((fragment, &service["type"]))
+        })
+        .collect();
 
     let did_text = input["did"]
         .as_str()
@@ -685,29 +685,42 @@ fn set_needs(
                 }
                 .into());
             }
-            Some(ty) => {
-                let ty = ty.unwrap_or("<none>");
-                match ty.parse::<BeaconType>() {
-                    Ok(BeaconType::Singleton) if cohort => {
-                        return Err(bad(format!(
+            Some(Value::Null) => {
+                return Err(bad(format!(
+                    "entry {index} names beacon `{beacon_id}`, whose genesis service has no `type`"
+                ))
+                .into());
+            }
+            Some(Value::String(ty)) => match ty.parse::<BeaconType>() {
+                Ok(BeaconType::Singleton) if cohort => {
+                    return Err(bad(format!(
                             "entry {index} names beacon `{beacon_id}` of type `{ty}`, which carries no cohort signal"
                         ))
                         .into());
-                    }
-                    Ok(BeaconType::Cas | BeaconType::SparseMerkleTree) if !cohort => {
-                        return Err(bad(format!(
+                }
+                Ok(BeaconType::Cas | BeaconType::SparseMerkleTree) if !cohort => {
+                    return Err(bad(format!(
                             "entry {index} names beacon `{beacon_id}` of type `{ty}`, but carries no `cohort`"
                         ))
                         .into());
-                    }
-                    Ok(beacon_type) => beacon_type,
-                    Err(_) => {
-                        return Err(bad(format!(
+                }
+                Ok(beacon_type) => beacon_type,
+                Err(_) => {
+                    return Err(bad(format!(
                             "entry {index} names beacon `{beacon_id}` of type `{ty}`, which is not a beacon type"
                         ))
                         .into());
-                    }
                 }
+            },
+            // DID Core lets a service `type` be a set of strings, but a beacon
+            // type is one string (did-btcr2/src/beacons.md, Table 1), and the
+            // core refuses a set naming a beacon type: such a service is never
+            // a beacon. The raw JSON is shown.
+            Some(ty) => {
+                return Err(bad(format!(
+                    "entry {index} names beacon `{beacon_id}` of type `{ty}`, which is not a string, so not a beacon type"
+                ))
+                .into());
             }
         };
 
@@ -3436,6 +3449,73 @@ mod tests {
                 "entry 0 names beacon `{REGTEST_DID}#b` of type `MadeUpBeacon`, which is not a beacon type"
             ),
         );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// A genesis service whose `type` is not a string is refused with the
+    /// `type` as written: a set of strings (which DID Core allows, and a
+    /// beacon type never is), another JSON value, or none at all. The same
+    /// entry on a string-typed Singleton Beacon derives its update.
+    #[test]
+    fn an_entry_on_a_service_whose_type_is_not_a_string_is_malformed() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("non-string-type");
+        let with_type = |ty: Value| {
+            let mut genesis = genesis_with_beacon("SingletonBeacon");
+            genesis["service"][1]["type"] = ty;
+            genesis
+        };
+
+        let id = "regtest/k1/qstringtype";
+        let hash = write_singleton_set(
+            &suite,
+            id,
+            "b",
+            Some(with_type(serde_json::json!("SingletonBeacon"))),
+        );
+        assert_eq!(
+            objects_for(&suite, "regtest", id).expect("a Singleton signal derives"),
+            vec![NeededObject {
+                cid: Cid::from(hash),
+                role: Role::Update,
+                users: vec![id.to_string()],
+                update_for: BTreeMap::new(),
+            }]
+        );
+
+        // A cohort entry on a set naming a beacon type, and a Singleton signal
+        // on a set naming none or on a number.
+        let cases = [
+            (
+                "regtest/k1/qsettypecohort",
+                serde_json::json!(["SMTBeacon"]),
+                r#"["SMTBeacon"]"#,
+                true,
+            ),
+            (
+                "regtest/k1/qsettypesingle",
+                serde_json::json!(["LinkedDomains", "Website"]),
+                r#"["LinkedDomains","Website"]"#,
+                false,
+            ),
+            ("regtest/k1/qnumbertype", serde_json::json!(7), "7", false),
+        ];
+        for (id, ty, shown, cohort) in cases {
+            let genesis = with_type(ty);
+            if cohort {
+                write_cohort_member_set(&suite, id, "b", None, Some(genesis), None);
+            } else {
+                write_singleton_set(&suite, id, "b", Some(genesis));
+            }
+            assert_malformed_entry(
+                objects_for(&suite, "regtest", id),
+                &suite,
+                id,
+                &format!(
+                    "entry 0 names beacon `{REGTEST_DID}#b` of type `{shown}`, which is not a string, so not a beacon type"
+                ),
+            );
+        }
 
         // A service with no `type`.
         let untyped = "regtest/k1/quntyped";
@@ -3449,9 +3529,7 @@ mod tests {
             objects_for(&suite, "regtest", untyped),
             &suite,
             untyped,
-            &format!(
-                "entry 0 names beacon `{REGTEST_DID}#b` of type `<none>`, which is not a beacon type"
-            ),
+            &format!("entry 0 names beacon `{REGTEST_DID}#b`, whose genesis service has no `type`"),
         );
         std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
     }
