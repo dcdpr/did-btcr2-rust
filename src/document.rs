@@ -804,8 +804,9 @@ pub struct ResolutionOptions {
     /// The version of the identifier and/or DID document
     ///
     /// Resolution still scans every beacon declared up to that version before
-    /// returning it, so an unprocessable signal (`MISSING_UPDATE_DATA`) fails
-    /// the request even for `versionId=1`.
+    /// returning it, so a signal that cannot be processed (for example
+    /// `MISSING_UPDATE_DATA` or `INVALID_SIGNAL_DATA`) fails the request even
+    /// for `versionId=1`.
     pub version_id: Option<NonZeroU64>,
 
     /// A timestamp used during resolution as a bound for when to stop resolving
