@@ -1156,8 +1156,9 @@ impl Resolver {
         // bytes by the Beacon Type (:151-154), and says nothing of an address
         // two beacon types declare. Read as a Singleton signal, the bytes are
         // an update hash; read as a CAS signal, the same bytes must name a
-        // CAS Announcement, so one reading can resolve the DID and the other
-        // invalidate it. Until the specification decides, such a document is
+        // CAS Announcement; read as an SMT signal, they must be the root of a
+        // proof that verifies for the DID. So one reading can resolve the DID
+        // and another invalidate it. Until the specification decides, such a document is
         // refused rather than read under whichever type comes first. Two
         // beacons of one type at one address read every signal the same way
         // and are scanned once.
@@ -1176,12 +1177,12 @@ impl Resolver {
 
         for (ty, address) in beacons {
             match ty {
-                // A CAS Beacon's signals are found as a Singleton Beacon's
-                // are, as the transactions spending from its address
+                // CAS and SMT Beacons' signals are found as a Singleton
+                // Beacon's are, as the transactions spending from its address
                 // (did-btcr2/src/operations/resolve.md:138); only how their
                 // signal bytes are read differs (Process CAS Beacon,
-                // resolve.md:166-170).
-                BeaconType::Singleton | BeaconType::Cas => {
+                // resolve.md:166-170; Process SMT Beacon, resolve.md:175-177).
+                BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {
                     // TODO: Move this to Esploda
                     let req = self.request(&format!("/address/{address}/txs"))?;
 
@@ -1190,11 +1191,6 @@ impl Resolver {
                         map.entry(ty).or_default().push(req);
                         round_addresses.push(address);
                     }
-                }
-                BeaconType::SparseMerkleTree => {
-                    return Err(Btcr2Error::unsupported_beacon(
-                        "sparse Merkle tree beacon resolution is not yet implemented",
-                    ));
                 }
             }
         }
@@ -10467,30 +10463,44 @@ mod tests {
         assert_eq!(err.detail(), format!("update_hash={}", "0b".repeat(32)));
     }
 
-    /// A contemporary document carrying an `SMTBeacon` service is
-    /// `Unsupported` at the request build (`next_signals_requests`), with or
-    /// without `versionId=1`, as a typed error rather than a panic: the
-    /// document names the beacon type, so it is subject-controlled.
-    /// `versionId=1` scans the genesis beacons too: a beacon this crate
-    /// cannot scan cannot be shown to be empty, so even the genesis version
-    /// cannot be returned.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:46.
+    /// An SMT Beacon's signals are found as a Singleton Beacon's are, from the
+    /// transactions spending from its address
+    /// (did-btcr2/src/operations/resolve.md:138): with or without
+    /// `versionId=1`, the request build gives it the same
+    /// `/address/{address}/txs` request, grouped under its own type.
     #[test]
-    fn smt_service_request_returns_unsupported() {
+    fn an_smt_beacon_is_requested_like_a_singleton_beacon() {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
         for version_id in [None, Some(NonZeroU64::MIN)] {
-            let mut resolver = resolver_from_options(ResolutionOptions {
+            let options = ResolutionOptions {
                 version_id,
                 ..test_options()
-            });
-            resolver.doc_mut().fields.service[0].ty = BeaconType::SparseMerkleTree;
+            };
+            let mut resolver =
+                Resolver::new(initial.clone(), options).expect("the options are valid");
+            retype_beacon(&mut resolver, 0, BeaconType::SparseMerkleTree);
 
-            let err = resolver
-                .resolve()
-                .expect_err("an unscannable beacon's request build must error, not panic");
-            assert!(
-                err.code() == ErrorCode::UnsupportedBeacon,
-                "SMT beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
+            let state = resolver.resolve();
+            let Ok(ResolverState::Requests(_, map)) = state else {
+                panic!("versionId {version_id:?}: expected a request round, got {state:?}");
+            };
+            let uris = |ty: BeaconType| -> Vec<String> {
+                map[&ty].iter().map(|req| req.uri().to_string()).collect()
+            };
+            assert_eq!(map.len(), 2, "versionId {version_id:?}: {map:?}");
+            assert_eq!(
+                uris(BeaconType::SparseMerkleTree),
+                vec![format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[0])],
+                "versionId {version_id:?}"
+            );
+            assert_eq!(
+                uris(BeaconType::Singleton),
+                vec![
+                    format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[1]),
+                    format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[2]),
+                ],
+                "versionId {version_id:?}"
             );
         }
     }
@@ -10555,8 +10565,9 @@ mod tests {
     }
 
     /// A Beacon Address declared under two beacon types is refused at the
-    /// request build as `UNSUPPORTED_BEACON`, in either declaration order and
-    /// with or without `versionId=1`: the specification scans each address
+    /// request build as `UNSUPPORTED_BEACON`, for every pair of Singleton,
+    /// CAS and SMT, in either declaration order and with or without
+    /// `versionId=1`: the specification scans each address
     /// once (did-btcr2/src/operations/resolve.md:135) but reads a signal's
     /// bytes by the Beacon Type (:151-154), and does not say which type an
     /// address two types declare takes.
@@ -10567,6 +10578,10 @@ mod tests {
         let pairs = [
             (BeaconType::Singleton, BeaconType::Cas),
             (BeaconType::Cas, BeaconType::Singleton),
+            (BeaconType::Singleton, BeaconType::SparseMerkleTree),
+            (BeaconType::SparseMerkleTree, BeaconType::Singleton),
+            (BeaconType::Cas, BeaconType::SparseMerkleTree),
+            (BeaconType::SparseMerkleTree, BeaconType::Cas),
         ];
         for (first, second) in pairs {
             for version_id in [None, Some(NonZeroU64::MIN)] {
@@ -10603,7 +10618,11 @@ mod tests {
         let addresses = chain_beacon_addresses(&initial);
         let did = chained_did(&initial);
         let h2 = v2.json_document_hash();
-        for ty in [BeaconType::Singleton, BeaconType::Cas] {
+        for ty in [
+            BeaconType::Singleton,
+            BeaconType::Cas,
+            BeaconType::SparseMerkleTree,
+        ] {
             let resolver =
                 resolver_sharing_the_first_address(initial.clone(), test_options(), ty, ty);
             let Ok(ResolverState::Requests(_, map)) = resolver.resolve() else {
@@ -10623,16 +10642,36 @@ mod tests {
             );
 
             // A Singleton signal carries v2's hash; a CAS signal carries the
-            // hash of a sidecar announcement naming v2 for the DID.
-            let (signal_bytes, cas_updates) = match ty {
+            // hash of a sidecar announcement naming v2 for the DID; an SMT
+            // signal carries the root of a tree whose sidecar proof names v2
+            // for the DID.
+            let (signal_bytes, cas_updates, smt_proofs) = match ty {
+                BeaconType::Singleton => (h2, None, None),
                 BeaconType::Cas => {
                     let announcement = announcement_naming(&did, h2);
-                    (announcement.json_document_hash(), Some(vec![announcement]))
+                    (
+                        announcement.json_document_hash(),
+                        Some(vec![announcement]),
+                        None,
+                    )
                 }
-                _ => (h2, None),
+                BeaconType::SparseMerkleTree => {
+                    let tree =
+                        Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+                    (
+                        tree.root_hash(),
+                        None,
+                        Some(vec![tree.smt_proof(&initial.fields.id)]),
+                    )
+                }
             };
             let options = ResolutionOptions {
-                sidecar_data: Some(SidecarData::new(None, vec![v2.clone()], cas_updates, None)),
+                sidecar_data: Some(SidecarData::new(
+                    None,
+                    vec![v2.clone()],
+                    cas_updates,
+                    smt_proofs,
+                )),
                 ..test_options()
             };
             let resolver = resolver_sharing_the_first_address(initial.clone(), options, ty, ty);
@@ -14112,54 +14151,17 @@ mod tests {
         );
     }
 
-    /// A document declaring a Singleton and an SMT beacon fails at the
-    /// request build, where Find Beacon Signals identifies the beacons
-    /// (did-btcr2/src/operations/resolve.md:133): the first step returns the
-    /// error, not a `Requests` round, so no history arrives and a missing
-    /// update the history would announce never becomes a content round.
-    #[test]
-    fn a_pass_never_asks_for_content_while_a_declared_beacon_is_unsupported() {
-        let (initial, v2, _v3) = chained_two_updates();
-        let tx = confirmed_signal_tx(
-            v2.json_document_hash(),
-            100,
-            1_700_000_000,
-            0xd1,
-            &chain_first_beacon(&initial),
-        );
-        let resolver = || {
-            let mut resolver = resolver_without_updates(initial.clone());
-            resolver.doc_mut().fields.service[1].ty = BeaconType::SparseMerkleTree;
-            resolver
-        };
-        let assert_smt_refusal = |err: &Btcr2Error| {
-            assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
-            assert!(
-                err.detail()
-                    .contains("sparse Merkle tree beacon resolution is not yet implemented"),
-                "{err:?}"
-            );
-        };
-
-        let Err(err) = resolver().resolve() else {
-            panic!("the first step refuses the SMT beacon instead of returning a round");
-        };
-        assert_smt_refusal(&err);
-
-        let (result, rounds) = drive_answering_content(resolver(), vec![tx], &HashMap::new());
-        assert!(rounds.is_empty(), "no content round: {rounds:?}");
-        assert_smt_refusal(&result.expect_err("a declared SMT beacon is refused"));
-    }
-
     /// One pass holds U1, which the sidecar holds and which adds an SMT
     /// beacon, and U2, which the sidecar lacks. Find Beacon Signals builds
     /// every tuple of the pass, retrieving U2 included, before Process Next
     /// Update applies any (did-btcr2/src/operations/resolve.md:43-49 and
     /// :156-163). So the pass asks for U2 first; once U1 has added the SMT
-    /// beacon, the next request build refuses it. Left unanswered, U2 fails
-    /// the pass as `MISSING_UPDATE_DATA` before U1 applies.
+    /// beacon, the next request build requests its address under
+    /// `SMTBeacon`, and its empty history leaves U2 to apply. Left
+    /// unanswered, U2 fails the pass as `MISSING_UPDATE_DATA` before U1
+    /// applies.
     #[test]
-    fn a_pass_asks_for_its_missing_update_before_an_smt_beacon_an_earlier_update_adds_is_refused() {
+    fn a_pass_asks_for_its_missing_update_before_scanning_an_smt_beacon_an_earlier_update_adds() {
         let (did, initial) = chain_initial_document();
         let vm_id = format!("{}#initialKey", did.encode());
         let u1 = Document::from(initial.clone())
@@ -14198,20 +14200,46 @@ mod tests {
             ..test_options()
         };
 
+        let content = HashMap::from([(h_u2, jcs_bytes(&u2))]);
+
+        let next = match Resolver::new(initial.clone(), options())
+            .expect("the options are valid")
+            .resolve()
+        {
+            Ok(ResolverState::Requests(next, requests)) => {
+                next.process_responses(history_under_first_request(&requests, history.clone()))
+            }
+            other => panic!("expected the genesis beacons' request round, got {other:?}"),
+        };
+        let next = match next.resolve() {
+            Ok(ResolverState::ContentRequests(next, hashes)) => {
+                assert_eq!(hashes, vec![h_u2], "the pass asks for U2 alone");
+                next.process_content(content.clone())
+            }
+            other => panic!("expected a content round for U2, got {other:?}"),
+        };
+        match next.resolve() {
+            Ok(ResolverState::Requests(_, map)) => {
+                let uris: Vec<String> = map[&BeaconType::SparseMerkleTree]
+                    .iter()
+                    .map(|req| req.uri().to_string())
+                    .collect();
+                assert_eq!(
+                    uris,
+                    vec![format!(
+                        "{TEST_ESPLORA_URL}/address/{ROTATED_BEACON_ADDRESS}/txs"
+                    )],
+                    "the SMT beacon U1 adds is requested: {map:?}"
+                );
+            }
+            other => panic!("expected a request round for the SMT beacon U1 adds, got {other:?}"),
+        }
+
         let resolver = Resolver::new(initial.clone(), options()).expect("the options are valid");
-        let (result, rounds) = drive_answering_content(
-            resolver,
-            history.clone(),
-            &HashMap::from([(h_u2, jcs_bytes(&u2))]),
-        );
+        let (result, rounds) = drive_answering_content(resolver, history.clone(), &content);
         assert_eq!(rounds, vec![vec![h_u2]], "the pass asks for U2 alone");
-        let err = result.expect_err("the SMT beacon U1 adds is refused at the next request build");
-        assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
-        assert!(
-            err.detail()
-                .contains("sparse Merkle tree beacon resolution is not yet implemented"),
-            "{err:?}"
-        );
+        let result = result.expect("U1 and U2 apply; the SMT beacon U1 adds is scanned and empty");
+        assert_eq!(result.document_metadata.version_id.get(), 3);
 
         let resolver = Resolver::new(initial, options()).expect("the options are valid");
         let (result, rounds) = drive_answering_content(resolver, history, &HashMap::new());
@@ -16178,5 +16206,57 @@ mod tests {
             err.detail(),
             format!("update_hash={}", hex::encode(h1.as_bytes()))
         );
+    }
+
+    // ──────────────────────────────────────────────────────────────────────
+    // SMT Beacons end to end: requested like the other beacons, their
+    // signals judged by Process SMT Beacon against the sidecar's proofs.
+    // ──────────────────────────────────────────────────────────────────────
+
+    /// An SMT signal whose proof and update are both in the sidecar resolves
+    /// from the sidecar alone: the proof is found by the signal's root,
+    /// verifies for the DID, and its `updateId` names the sidecar's update
+    /// (did-btcr2/src/operations/resolve.md:80, :175-177).
+    #[test]
+    fn an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+        let sidecar = SidecarData::new(None, vec![v2], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("the update the SMT Proof names applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An SMT signal whose proof is in the sidecar but whose update is not
+    /// has the update asked for by the hash the proof's `updateId` names, in
+    /// one content round (did-btcr2/src/operations/resolve.md:159-161, :177).
+    #[test]
+    fn an_smt_signal_whose_update_is_only_in_content_takes_one_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+        let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]], "one content round, naming v2");
+        let result = result.expect("the update the SMT Proof names applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
     }
 }
