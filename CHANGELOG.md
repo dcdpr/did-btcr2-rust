@@ -898,6 +898,17 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   this resolver reads" (was "the resolver failed internally").
 - docs.rs builds the crate with default features (no longer `all-features`),
   so test-only items never appear in its documentation.
+- **Breaking:** `did-btcr2`: `SidecarData::new` takes
+  `smt_proofs: Option<Vec<SmtProof>>` (was `Option<Vec<Value>>`), and
+  `sidecar.smtProofs` is parsed when the sidecar is read, through
+  `from_json_str` and `from_json_value` alike, into a lookup table keyed by
+  each proof's decoded `id`. A malformed proof refuses the whole sidecar as
+  `INVALID_OPTIONS`, as a malformed `casUpdates` entry does (it was carried
+  unparsed); a proof whose `id` has non-zero pad bits is ignored by the
+  resolver and kept, so `update`/`deactivate --sidecar-out` write it back.
+  `"smtProofs": null` still reads as absent. `did-btcr2-cli`'s `update` and
+  `deactivate` now refuse a `--sidecar` file holding a malformed SMT Proof,
+  since they parse it as sidecar data.
 
 ### Deprecated
 
