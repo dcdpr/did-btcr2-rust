@@ -1248,7 +1248,7 @@ fn confirmations(vector: &str, path: &Path, value: &Value) -> Result<Option<u64>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_addresses::BEACON_REGTEST;
     use std::collections::BTreeSet;
@@ -2107,11 +2107,11 @@ mod tests {
     /// A DID from the vendor vectors. `load_in` does not compare a set's DID
     /// with its directory (the capture does, before any request), so the scratch
     /// sets below reuse it under every network.
-    const REGTEST_DID: &str =
+    pub(crate) const REGTEST_DID: &str =
         "did:btcr2:k1qgph7nrekhzerkmsktp8l7rdtpxh2mw45xp6e90sjvxszpz6au0grssegjx6z";
 
     /// A scratch suite root unique to one test, removed by the test itself.
-    fn scratch_suite(tag: &str) -> PathBuf {
+    pub(crate) fn scratch_suite(tag: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -2125,7 +2125,7 @@ mod tests {
 
     /// One `signals.json` entry in the upstream shape. `seed` fills the txid,
     /// `bytes` the signal bytes.
-    fn entry(update: Option<u64>, seed: u8, height: u32, bytes: u8, tip: u32) -> Value {
+    pub(crate) fn entry(update: Option<u64>, seed: u8, height: u32, bytes: u8, tip: u32) -> Value {
         let mut entry = serde_json::json!({
             "beaconId": format!("{REGTEST_DID}#initialP2WPKH"),
             "address": BEACON_REGTEST,
@@ -2145,13 +2145,13 @@ mod tests {
     }
 
     /// A cohort member entry: no `update`, a `cohort`.
-    fn cohort_entry(seed: u8) -> Value {
+    pub(crate) fn cohort_entry(seed: u8) -> Value {
         let mut entry = entry(None, seed, 1000, 0x7c, 1010);
         entry["cohort"] = serde_json::json!({ "id": "cas-09", "members": ["a", "b"] });
         entry
     }
 
-    fn positive_output() -> Value {
+    pub(crate) fn positive_output() -> Value {
         serde_json::json!({
             "didDocument": { "id": REGTEST_DID },
             "didDocumentMetadata": {
@@ -2163,7 +2163,7 @@ mod tests {
         })
     }
 
-    fn error_output(code: &str) -> Value {
+    pub(crate) fn error_output(code: &str) -> Value {
         serde_json::json!({
             "didDocumentMetadata": {},
             "didResolutionMetadata": { "error": code, "errorMessage": "JS text" },
@@ -2171,7 +2171,7 @@ mod tests {
     }
 
     /// Write a set's files under `root/id`. `None` leaves a file out.
-    fn write_set(
+    pub(crate) fn write_set(
         root: &Path,
         id: &str,
         signals: Option<Value>,
@@ -2701,7 +2701,7 @@ mod tests {
     }
 
     /// A genesis document declaring a Singleton beacon and one of `kind`.
-    fn genesis_with_beacon(kind: &str) -> Value {
+    pub(crate) fn genesis_with_beacon(kind: &str) -> Value {
         serde_json::json!({
             "id": REGTEST_DID,
             "service": [
@@ -2709,6 +2709,24 @@ mod tests {
                 { "id": "#b", "type": kind, "serviceEndpoint": "bitcoin:y" },
             ],
         })
+    }
+
+    /// Write a set announcing through a CAS Beacon under `root/id`: its genesis
+    /// document (in other.json) declares a CAS Beacon `#b`, its one cohort
+    /// entry names that beacon and carries the signal bytes `0x7c…`, and its
+    /// sidecar is empty, so its resolve needs the CAS Announcement those bytes
+    /// name.
+    pub(crate) fn write_cas_cohort_set(root: &Path, id: &str, output: Value) {
+        let mut member = cohort_entry(0xc1);
+        member["beaconId"] = serde_json::json!(format!("{REGTEST_DID}#b"));
+        write_set(
+            root,
+            id,
+            Some(serde_json::json!([member])),
+            Some(serde_json::json!({})),
+            output,
+            Some(serde_json::json!({ "genesisDocument": genesis_with_beacon("CASBeacon") })),
+        );
     }
 
     #[test]

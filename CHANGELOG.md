@@ -63,8 +63,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   store. Only the sets with an SMT beacon are skipped.
 - `chain-capture capture` captures the CAS-delivered and CAS-beacon sets: the
   capture gate resolves them with content read from `fixtures/cas/<network>/`
-  through the client's content source, opened only when a set of the session
-  needs it, and never records that content in a chain fixture. The sets that
+  through the client's content source, and never records that content in a
+  chain fixture. What a set reads from CAS is derived for each set the session
+  captures, negatives included, so a negative set that reads CAS opens the
+  store without its objects joining the store's exact-set check, and a
+  malformed set the session does not capture no longer stops it. The sets that
   announce through an SMT Beacon are captured the same way, the capture's
   resolve reading the SMT Proofs from their sidecar's `smtProofs`.
 - `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
