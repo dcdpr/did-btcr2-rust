@@ -20,6 +20,9 @@
 //! value that starts with `-` is refused naming only its flag, for path flags
 //! as for value flags, so a flag given without its value never prints the
 //! argument it would have taken in its place.
+//!
+//! The credential file is reported as present and never named, so a credential
+//! typed where its path belongs is not printed.
 
 use std::process::{Command, Output};
 
@@ -335,6 +338,59 @@ fn a_network_vector_or_scenario_carrying_a_credential_is_never_printed() {
             assert!(stderr.contains(flag), "{args:?}: {stderr}");
             assert!(!stderr.contains("s3cret"), "{args:?}: {stderr}");
             assert!(!stderr.contains("host.example"), "{args:?}: {stderr}");
+        }
+    }
+}
+
+/// An operator may type the node credential where the credential file's path
+/// belongs, as `user:password` or as a bare password. The session line reports
+/// only that a file supplies the credential, and the refusal to read it names
+/// only the flag, so neither shape is printed.
+#[test]
+fn a_credential_typed_into_the_auth_file_flag_is_never_printed() {
+    for value in ["rpcuser:hunter2", "hunter2bare-pw"] {
+        assert!(
+            !std::path::Path::new(value).exists(),
+            "{value} must not exist in the working directory, or the binary reads it"
+        );
+        let args = [
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "k.hex",
+            "--state-file",
+            "s.json",
+            "--bitcoind-auth-file",
+            value,
+        ];
+        let output = chain_capture(&args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("Error: --bitcoind-auth-file could not be read\n  Caused by: "),
+            "{args:?}: the refusal names the flag and keeps the OS cause: {stderr}"
+        );
+        assert!(
+            stderr.contains("bitcoind-auth=<set from file>"),
+            "{args:?}: the session line reports the credential as present: {stderr}"
+        );
+        assert!(
+            !stderr.contains("bitcoind-auth-file="),
+            "{args:?}: {stderr}"
+        );
+        for echoed in ["rpcuser", "hunter2"] {
+            assert!(
+                !stdout.contains(echoed),
+                "{args:?} echoed {echoed}: {stdout}"
+            );
+            assert!(
+                !stderr.contains(echoed),
+                "{args:?} echoed {echoed}: {stderr}"
+            );
         }
     }
 }
