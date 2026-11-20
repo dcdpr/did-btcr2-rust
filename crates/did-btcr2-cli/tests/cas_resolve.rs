@@ -16,10 +16,10 @@ use std::process::Output;
 use did_btcr2::error::ErrorCode;
 use upstream::{
     CAS_BEACON_IDS, PROXY_VARS, Reply, SMT_CAS_DELIVERED_IDS, SMT_INVALID_PROOF_ID,
-    SMT_SIDECAR_COMPLETE_ID, Scratch, Upstream, announcement_cid, asked_cids,
-    assert_matches_resolve_output, cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway,
-    fake_gateway_without, fixture_did, loopback_command, singleton_cids_by_role, smt_cids_by_role,
-    test_suite_json_or_skip, vector_sidecar_or_skip,
+    SMT_SIDECAR_COMPLETE_ID, SMT_WITHHELD_PROOF_ID, Scratch, Upstream, announcement_cid,
+    asked_cids, assert_matches_resolve_output, cas_cids_by_role, chain_fixture, fake_esplora,
+    fake_gateway, fake_gateway_without, fixture_did, loopback_command, singleton_cids_by_role,
+    smt_cids_by_role, test_suite_json_or_skip, vector_sidecar_or_skip,
 };
 
 /// The regtest chain fixture of a DID whose genesis document and two updates
@@ -360,6 +360,56 @@ fn resolve_of_an_smt_beacon_did_whose_proof_does_not_verify_prints_invalid_signa
         stderr.contains("the SMT Proof for this root does not verify for"),
         "{stderr}"
     );
+}
+
+/// The sidecar carries the genesis document and the update but withholds the
+/// SMT Proof for the signal's root: the binary exits with
+/// `MISSING_UPDATE_DATA` on stderr, prints nothing on stdout, and asks the
+/// gateway for nothing, since only a proof could name the update.
+#[test]
+fn resolve_of_an_smt_beacon_did_whose_proof_is_withheld_prints_missing_update_data() {
+    let id = SMT_WITHHELD_PROOF_ID;
+    let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    assert_eq!(
+        output["didResolutionMetadata"]["error"],
+        ErrorCode::MissingUpdateData.name()
+    );
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let gateway_url = gateway.base_url();
+    let scratch = Scratch::new(
+        "resolve_of_an_smt_beacon_did_whose_proof_is_withheld_prints_missing_update_data",
+    );
+    let file = sidecar_file(&scratch, &sidecar);
+
+    let out = resolve(
+        &fixture_did(&fixture),
+        &esplora,
+        &["--sidecar", &file, "--ipfs-gateway", &gateway_url],
+    );
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "stdout: {stdout}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.ends_with(&format!(
+            "  Code: {}\n",
+            ErrorCode::MissingUpdateData.name()
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("no SMT Proof in the sidecar has this id"),
+        "{stderr}"
+    );
+    assert_eq!(asked_cids(&gateway), BTreeSet::new());
 }
 
 /// A gateway URL carrying a credential is refused while the arguments are
