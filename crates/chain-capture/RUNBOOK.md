@@ -173,8 +173,8 @@ cargo run -q -p chain-capture -- cas-fetch --network testnet4 --gateway https://
 ```
 
 Expected: **18 written** per network. A gateway URL that is not an absolute
-`http` or `https` URL, that carries a userinfo component, a query string or a
-fragment, or whose path ends in `/ipfs`, is refused while the arguments are
+`http` or `https` URL, that carries an `@`, a query string or a fragment, or
+whose path ends in `/ipfs`, is refused while the arguments are
 parsed, before the session line and any request: an argument error naming
 `--gateway` with the reason, without echoing the URL.
 

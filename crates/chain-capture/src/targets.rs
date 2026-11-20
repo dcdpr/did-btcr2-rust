@@ -449,7 +449,8 @@ pub enum TargetError {
         "--esplora-url carries {part}, and every capture and minting session records its base URL verbatim into a fixture this repository commits and into the state file beside it — so a credential in the endpoint would be published. Pass the base URL alone (scheme, host, port and path) and supply the credential another way, such as a local proxy that adds it"
     )]
     CredentialInEndpoint {
-        /// Which part is unusable: `a userinfo component` or `a query string`.
+        /// Which part is unusable: `a userinfo component`, `a query string` or
+        /// [`AT_AFTER_HOST`].
         part: &'static str,
     },
 }
@@ -569,6 +570,43 @@ pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, T
     })
 }
 
+/// The text after a URL's `://`, or the whole value when it has none.
+fn after_scheme(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, rest)| rest)
+}
+
+/// Screen a text value the session report prints for a credential the way a
+/// URL carries one: a userinfo component (an `@` inside the RFC 3986
+/// authority) or a query string (a `?` after it).
+pub(crate) fn reject_credential_in_value(value: &str) -> Result<(), TargetError> {
+    // Hand-parsed rather than through a URI type: only two components matter,
+    // and the check must not depend on a parser accepting the whole URL — an
+    // endpoint this rejected for being unparseable would be one an operator
+    // could not diagnose from the message, which names no part of the value.
+    let after_scheme = after_scheme(value);
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    if after_scheme[..authority_end].contains('@') {
+        return Err(TargetError::CredentialInEndpoint {
+            part: "a userinfo component",
+        });
+    }
+    if after_scheme[authority_end..].contains('?') {
+        return Err(TargetError::CredentialInEndpoint {
+            part: "a query string",
+        });
+    }
+    Ok(())
+}
+
+/// The part named for an `@` outside an endpoint URL's authority.
+///
+/// A password holding `/`, `?` or `#` ends the RFC 3986 authority before its
+/// `@` (RFC 3986 §3.2), so the URL has no userinfo component and its host is
+/// the user name, yet the password is in the text.
+pub(crate) const AT_AFTER_HOST: &str = "an `@` after the host";
+
 /// Refuse a base URL that carries a credential.
 ///
 /// `resolve_base_url` returns an operator's `--esplora-url` with only trailing
@@ -584,23 +622,17 @@ pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, T
 /// here, before a single request goes out, rather than at the write: a capture
 /// taken against an endpoint whose URL could not be recorded anyway is a session
 /// spent for nothing.
+///
+/// No Esplora, bitcoind or gateway base URL needs an `@` anywhere, so any `@`
+/// after the scheme is refused, not only one inside the authority: a password
+/// holding `/`, `?` or `#` ends the authority before its `@`. The part is
+/// named as RFC 3986 reads the URL ([`reject_credential_in_value`] first, then
+/// [`AT_AFTER_HOST`]).
 pub(crate) fn reject_credential_in_endpoint(url: &str) -> Result<(), TargetError> {
-    // Hand-parsed rather than through a URI type: only two components matter,
-    // and the check must not depend on a parser accepting the whole URL — an
-    // endpoint this rejected for being unparseable would be one an operator
-    // could not diagnose from the message, which names no part of the value.
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    if after_scheme[..authority_end].contains('@') {
+    reject_credential_in_value(url)?;
+    if after_scheme(url).contains('@') {
         return Err(TargetError::CredentialInEndpoint {
-            part: "a userinfo component",
-        });
-    }
-    if after_scheme[authority_end..].contains('?') {
-        return Err(TargetError::CredentialInEndpoint {
-            part: "a query string",
+            part: AT_AFTER_HOST,
         });
     }
     Ok(())
@@ -2069,6 +2101,11 @@ pub(crate) mod tests {
             ("https://token@esplora.example/api", "userinfo"),
             ("https://esplora.example/api?apikey=abc123", "query"),
             ("http://u:p@localhost:3000", "userinfo"),
+            // A password holding `/` or `#` ends the RFC 3986 authority before
+            // its `@`, so the URL has no userinfo, yet the password is in it.
+            ("https://user:tok/en@esplora.example/api", "after the host"),
+            ("https://user:tok#en@esplora.example/api", "after the host"),
+            ("https://user:tok?en@esplora.example/api", "query"),
         ] {
             let error = endpoint("regtest", Some(url.to_string()))
                 .expect_err("an endpoint carrying a credential must not be recorded");
@@ -2083,6 +2120,7 @@ pub(crate) mod tests {
             );
             assert!(
                 !message.contains("token")
+                    && !message.contains("tok")
                     && !message.contains("abc123")
                     && !message.contains("esplora.example"),
                 "the refusal must not echo the value it is refusing: {message}"
@@ -3224,6 +3262,16 @@ pub(crate) mod tests {
                  the state file beside it — so a credential in the endpoint would be published. \
                  Pass the base URL alone (scheme, host, port and path) and supply the credential \
                  another way, such as a local proxy that adds it",
+            ),
+            (
+                TargetError::CredentialInEndpoint {
+                    part: "an `@` after the host",
+                },
+                "--esplora-url carries an `@` after the host, and every capture and minting \
+                 session records its base URL verbatim into a fixture this repository commits \
+                 and into the state file beside it — so a credential in the endpoint would be \
+                 published. Pass the base URL alone (scheme, host, port and path) and supply the \
+                 credential another way, such as a local proxy that adds it",
             ),
         ];
 

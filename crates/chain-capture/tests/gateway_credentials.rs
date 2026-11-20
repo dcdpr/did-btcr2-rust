@@ -13,9 +13,12 @@
 //!
 //! The session lines of `capture` and `mint` name their endpoint URLs
 //! (`--esplora-url`, `--bitcoind-url`), so those are screened for a credential
-//! while parsing too. A value that starts with `-` is refused naming only its
-//! flag, for path flags as for value flags, so a flag given without its value
-//! never prints the argument it would have taken in its place.
+//! while parsing too. Every endpoint URL, the gateway included, is refused for
+//! any `@` after its scheme, so a password holding `/`, `?` or `#`, which ends
+//! the authority before its `@`, is refused as well. A value that starts with
+//! `-` is refused naming only its flag, for path flags as for value flags, so a
+//! flag given without its value never prints the argument it would have taken
+//! in its place.
 
 use std::process::{Command, Output};
 
@@ -217,6 +220,67 @@ fn a_bitcoind_url_with_userinfo_is_refused_before_the_session_line() {
     assert_refused_naming_only(&args, "--bitcoind-url");
     let stderr = refused_stderr(&args);
     assert!(stderr.contains("a userinfo component"), "{stderr}");
+}
+
+/// A password holding `/` or `#` ends the URL's authority before its `@`, and
+/// one holding `?` starts a query there; none of the three reaches stdout or
+/// stderr, for any endpoint flag.
+#[test]
+fn an_endpoint_password_with_a_slash_hash_or_question_mark_is_never_printed() {
+    for (prefix, flag, scheme_and_user, host_and_path, host) in [
+        (
+            &["capture", "--network", "regtest", "--esplora-url"][..],
+            "--esplora-url",
+            "https://user:",
+            "@host.example/api",
+            "host.example",
+        ),
+        (
+            &[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--esplora-url",
+            ][..],
+            "--esplora-url",
+            "https://user:",
+            "@host.example/api",
+            "host.example",
+        ),
+        (
+            &[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--bitcoind-url",
+            ][..],
+            "--bitcoind-url",
+            "http://rpc:",
+            "@host.example:18443",
+            "host.example",
+        ),
+        (
+            &["cas-fetch", "--network", "signet", "--gateway"][..],
+            "--gateway",
+            "https://user:",
+            "@ipfs.example",
+            "ipfs.example",
+        ),
+    ] {
+        for password in ["s3cr/et", "s3cr#et", "s3cr?et"] {
+            let url = format!("{scheme_and_user}{password}{host_and_path}");
+            let mut args = prefix.to_vec();
+            args.push(&url);
+            let stderr = refused_stderr(&args);
+            assert!(stderr.contains(flag), "{args:?}: {stderr}");
+            assert!(!stderr.contains("s3cr"), "{args:?}: {stderr}");
+            assert!(!stderr.contains(host), "{args:?}: {stderr}");
+        }
+    }
 }
 
 /// A value flag given without its value is followed by a joined flag, which

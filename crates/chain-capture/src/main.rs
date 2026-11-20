@@ -216,18 +216,19 @@ enum CaptureRunError {
     #[error("--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>")]
     SuiteRootWithoutVector,
 
-    /// A value the session report prints carries a userinfo component or a
-    /// query string (a `cas-fetch` value, or an endpoint URL of `capture` or
-    /// `mint`). It is refused while parsing, before the report would print it;
-    /// the value is not echoed.
+    /// A value the session report prints carries a credential: a userinfo
+    /// component or a query string (a `cas-fetch` value, or an endpoint URL of
+    /// `capture` or `mint`), or, in an endpoint URL, any `@` after the host.
+    /// It is refused while parsing, before the report would print it; the
+    /// value is not echoed.
     #[error(
         "{flag} carries {part}: the session report prints the value, so a credential in it would be published"
     )]
     CredentialInValue {
         /// The flag whose value was refused.
         flag: String,
-        /// Which part carries the credential: `a userinfo component` or `a
-        /// query string`.
+        /// Which part carries the credential: `a userinfo component`, `a query
+        /// string` or ``an `@` after the host``.
         part: &'static str,
     },
 
@@ -334,7 +335,7 @@ const HELP_TEXT: &str = concat!(
     "                                times, so the chain is never implied.\n",
     "    --esplora-url <url>         Esplora base URL (no trailing slash). Required\n",
     "                                for a chain with no public endpoint (regtest).\n",
-    "                                A URL with userinfo or a query is refused.\n",
+    "                                A URL with an `@` or a query is refused.\n",
     "    --vector <id>               Capture one vector (e.g. regtest/k1/qgph7nre)\n",
     "                                instead of every drivable one.\n",
     "    --suite-root <dir>          Read the set named by --vector (required with\n",
@@ -348,10 +349,10 @@ const HELP_TEXT: &str = concat!(
     "    --scenario <name>           REQUIRED. clean | poisoned.\n",
     "    --network <net>             REQUIRED. Same values as capture; no default.\n",
     "    --esplora-url <url>         Esplora base URL (no trailing slash). A URL\n",
-    "                                with userinfo or a query is refused.\n",
+    "                                with an `@` or a query is refused.\n",
     "    --bitcoind-url <url>        bitcoind JSON-RPC endpoint. Required on a chain\n",
     "                                the tool must mine on (regtest). A URL with\n",
-    "                                userinfo or a query is refused: the credential\n",
+    "                                an `@` or a query is refused: the credential\n",
     "                                goes in --bitcoind-auth-file.\n",
     "    --bitcoind-auth-file <file> File holding `user:password` for that endpoint.\n",
     "                                PREFERRED over --bitcoind-auth.\n",
@@ -384,8 +385,8 @@ const HELP_TEXT: &str = concat!(
     "    --gateway <url>             REQUIRED. Gateway base URL; each object is read\n",
     "                                from <url>/ipfs/<cid>?format=raw.\n",
     "                                No gateway is built in. The URL must be\n",
-    "                                absolute http or https, with no userinfo,\n",
-    "                                query or fragment, and a path not ending in\n",
+    "                                absolute http or https, with no `@`, query\n",
+    "                                or fragment, and a path not ending in\n",
     "                                /ipfs; any other is refused.\n",
     "    --out <dir>                 Write objects under <dir> instead of\n",
     "                                fixtures/cas/.\n",
@@ -573,9 +574,9 @@ fn require_network(network: Option<String>) -> Result<String, CliError> {
 /// Parse the `capture` subcommand.
 ///
 /// `run` prints [`describe`] right after parsing, and that line names the
-/// Esplora endpoint, so an `--esplora-url` carrying a userinfo component or a
-/// query string is refused while parsing ([`screened_text`]), naming the flag
-/// and the part, never the value.
+/// Esplora endpoint, so an `--esplora-url` carrying any `@` after its scheme
+/// or a query string is refused while parsing ([`screened_endpoint`]), naming
+/// the flag and the part, never the value.
 fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
@@ -585,7 +586,9 @@ fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--esplora-url") => esplora_url = Some(screened_text(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => {
+                esplora_url = Some(screened_endpoint(p, sub_args.next())?);
+            }
             Some(p @ "--vector") => vector = Some(screened_value(p, sub_args.next())?),
             Some(p @ "--suite-root") => set_once(&mut suite_root, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
@@ -666,13 +669,14 @@ fn parse_cas_import(
     })
 }
 
-/// Refuse a value the session report prints that carries a credential (a
-/// userinfo component or a query string), naming the flag and the part, never
-/// the value.
-fn refuse_credential(flag: &str, value: &str) -> Result<(), CaptureRunError> {
-    if let Err(TargetError::CredentialInEndpoint { part }) =
-        targets::reject_credential_in_endpoint(value)
-    {
+/// Run `screen` on a text value the session report prints and refuse a
+/// credential it finds, naming the flag and the part, never the value.
+fn refuse_credential(
+    flag: &str,
+    value: &str,
+    screen: fn(&str) -> Result<(), TargetError>,
+) -> Result<(), CaptureRunError> {
+    if let Err(TargetError::CredentialInEndpoint { part }) = screen(value) {
         return Err(CaptureRunError::CredentialInValue {
             flag: flag.to_string(),
             part,
@@ -685,20 +689,30 @@ fn refuse_credential(flag: &str, value: &str) -> Result<(), CaptureRunError> {
 /// free of a credential, since only text can be screened for one.
 fn screened_text(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
     let text = screened_value(flag, value)?;
-    refuse_credential(flag, &text)?;
+    refuse_credential(flag, &text, targets::reject_credential_in_value)?;
     Ok(text)
 }
 
-/// A `cas-fetch` gateway: a [`screened_text`] value, returned as given once it
-/// also passes the client's IPFS gateway URL rule.
+/// An endpoint URL the session report prints: a [`screened_value`] refused
+/// for any `@` after its scheme as well as a userinfo or a query
+/// ([`targets::reject_credential_in_endpoint`]), naming the flag and the
+/// part, never the value.
+fn screened_endpoint(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+    let text = screened_value(flag, value)?;
+    refuse_credential(flag, &text, targets::reject_credential_in_endpoint)?;
+    Ok(text)
+}
+
+/// A `cas-fetch` gateway: a [`screened_endpoint`] value, returned as given
+/// once it also passes the client's IPFS gateway URL rule.
 ///
 /// The fetch applies the same rule, but `run` prints the gateway in its
 /// session report first, so a URL the rule refuses would be printed and then
 /// refused. The refusal names the flag, with the rule's reason as its source,
-/// which never holds the URL. The credential screen runs first, so a userinfo
-/// component or a query string is refused with its own wording.
+/// which never holds the URL. The credential screen runs first, so any `@`
+/// after the scheme, or a query string, is refused with its own wording.
 fn screened_gateway(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
-    let text = screened_text(flag, value)?;
+    let text = screened_endpoint(flag, value)?;
     ipfs_gateway_base_url(&text).map_err(|source| CaptureRunError::GatewayRefused {
         flag: flag.to_string(),
         source,
@@ -739,7 +753,11 @@ fn parse_cas_fetch(
                 let value = sub_args.next();
                 if let Some(path) = &value {
                     refuse_dash_led(p, path)?;
-                    refuse_credential(p, &path.to_string_lossy())?;
+                    refuse_credential(
+                        p,
+                        &path.to_string_lossy(),
+                        targets::reject_credential_in_value,
+                    )?;
                 }
                 set_once(&mut out, p, value)?;
             }
@@ -780,11 +798,11 @@ fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError
 /// Parse the `mint` subcommand.
 ///
 /// `run` prints [`describe`] right after parsing, and that line names both
-/// endpoints, so an `--esplora-url` or `--bitcoind-url` carrying a userinfo
-/// component or a query string is refused while parsing ([`screened_text`]),
-/// naming the flag and the part, never the value. `--bitcoind-url` needs no
-/// userinfo: the node credential comes from `--bitcoind-auth-file` or
-/// `--bitcoind-auth`.
+/// endpoints, so an `--esplora-url` or `--bitcoind-url` carrying any `@` after
+/// its scheme or a query string is refused while parsing
+/// ([`screened_endpoint`]), naming the flag and the part, never the value.
+/// `--bitcoind-url` needs no userinfo: the node credential comes from
+/// `--bitcoind-auth-file` or `--bitcoind-auth`.
 fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut scenario: Option<String> = None;
     let mut network: Option<String> = None;
@@ -800,8 +818,12 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
         match arg.to_str() {
             Some(p @ "--scenario") => scenario = Some(screened_value(p, sub_args.next())?),
             Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--esplora-url") => esplora_url = Some(screened_text(p, sub_args.next())?),
-            Some(p @ "--bitcoind-url") => bitcoind_url = Some(screened_text(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => {
+                esplora_url = Some(screened_endpoint(p, sub_args.next())?);
+            }
+            Some(p @ "--bitcoind-url") => {
+                bitcoind_url = Some(screened_endpoint(p, sub_args.next())?);
+            }
             Some(p @ "--bitcoind-auth") => {
                 bitcoind_auth = Some(screened_value(p, sub_args.next())?);
             }
@@ -1238,6 +1260,14 @@ mod tests {
                 },
                 "--gateway carries a userinfo component: the session report prints the value, \
                  so a credential in it would be published",
+            ),
+            (
+                CaptureRunError::CredentialInValue {
+                    flag: "--esplora-url".to_string(),
+                    part: "an `@` after the host",
+                },
+                "--esplora-url carries an `@` after the host: the session report prints the \
+                 value, so a credential in it would be published",
             ),
             (
                 CaptureRunError::GatewayRefused {
@@ -1856,6 +1886,69 @@ mod tests {
         }
     }
 
+    /// A password holding `/` or `#` ends the RFC 3986 authority before its
+    /// `@`, so the URL has no userinfo component, yet the session line would
+    /// print the password. Every endpoint flag refuses any `@` after the
+    /// scheme, naming the part as RFC 3986 reads the URL; a `?` in the
+    /// password starts a query, and is refused as one.
+    #[test]
+    fn an_endpoint_password_with_a_slash_hash_or_question_mark_is_refused_naming_only_the_flag() {
+        const QUERY: &str = "a query string";
+        for (prefix, flag, scheme_and_user, host_and_path) in [
+            (
+                &["capture", "--network", "regtest", "--esplora-url"][..],
+                "--esplora-url",
+                "https://user:",
+                "@host.example/api",
+            ),
+            (
+                &["mint", "--esplora-url"][..],
+                "--esplora-url",
+                "https://user:",
+                "@host.example/api",
+            ),
+            (
+                &["mint", "--bitcoind-url"][..],
+                "--bitcoind-url",
+                "http://rpc:",
+                "@host.example:18443",
+            ),
+            (
+                &["cas-fetch", "--network", "signet", "--gateway"][..],
+                "--gateway",
+                "https://user:",
+                "@ipfs.example",
+            ),
+        ] {
+            for (password, part) in [
+                ("s3cr/et", targets::AT_AFTER_HOST),
+                ("s3cr#et", targets::AT_AFTER_HOST),
+                ("s3cr?et", QUERY),
+            ] {
+                let url = format!("{scheme_and_user}{password}{host_and_path}");
+                let mut args = prefix.to_vec();
+                args.push(&url);
+                let (error, printed) = refusal(&args, &["s3cr", "host.example", "ipfs.example"]);
+                assert!(
+                    matches!(
+                        error,
+                        CaptureRunError::CredentialInValue { flag: ref f, part: p }
+                            if f == flag && p == part
+                    ),
+                    "{args:?}: {error:?}"
+                );
+                assert_eq!(
+                    printed,
+                    format!(
+                        "Error: {flag} carries {part}: the session report prints the value, so \
+                         a credential in it would be published\n"
+                    ),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
     /// The subcommand and its arguments may follow a leading `--`; a `--`
     /// with nothing after it still reads as a missing command.
     #[test]
@@ -1885,10 +1978,12 @@ mod tests {
     fn the_help_text_states_which_endpoint_urls_are_refused() {
         let joined = HELP_TEXT.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
-            joined
-                .matches("with userinfo or a query is refused")
-                .count(),
+            joined.matches("with an `@` or a query is refused").count(),
             3,
+            "{HELP_TEXT}"
+        );
+        assert!(
+            joined.contains("with no `@`, query or fragment"),
             "{HELP_TEXT}"
         );
         assert!(
@@ -2443,6 +2538,25 @@ mod tests {
         .expect("a plain output root parses");
         assert!(
             matches!(parsed, Command::CasFetch { out: Some(ref o), .. } if o == &PathBuf::from("/data/fixtures/cas"))
+        );
+
+        // An output root is a local path, where an `@` is legitimate: only the
+        // endpoint URLs refuse any `@`.
+        let parsed = parse_cas_fetch(
+            args_from_strings(&[
+                "--network",
+                "signet",
+                "--gateway",
+                "https://ipfs.example",
+                "--out",
+                "/data/u@corp/fixtures",
+            ])
+            .into_iter(),
+        )
+        .expect("an output root holding an `@` parses");
+        assert!(
+            matches!(parsed, Command::CasFetch { out: Some(ref o), .. } if o == &PathBuf::from("/data/u@corp/fixtures")),
+            "{parsed:?}"
         );
     }
 
