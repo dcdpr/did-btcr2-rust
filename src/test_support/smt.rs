@@ -27,14 +27,20 @@
 //! (`Tree::cohort`, and `honest_cohort` with the shared nonce), and proofs
 //! altered at the sidecar boundary: a replaced `id` (`with_id`), an `id` with
 //! non-zero pad bits (`with_pad_bit_id`) and the `updateId`-only rewrite of a
-//! proof (`update_id_only_rewrite`).
+//! proof (`update_id_only_rewrite`); and what the resolver's SMT Beacon arm
+//! decides for a sidecar, by the resolver's own code
+//! (`sidecar_smt_announcement`), for tests that compare a copy of that rule
+//! with it.
 //!
 //! Test code only: it uses `expect` and `assert!` with messages, never
 //! `unwrap`.
 
+use crate::document::SidecarData;
+use crate::error::ErrorCode;
 use crate::identifier::{
     Did, DidComponents, DidVersion, IdType, Network, SHA256_HASH_LEN, Sha256Hash,
 };
+use crate::resolver::Announced;
 use crate::smt::{
     LEVELS, SmtProof, bit_at, cached_zero, concat_hash, leaf_index, leaf_value, put_bit, walk,
 };
@@ -390,6 +396,34 @@ pub fn update_id_only_rewrite(proof: &SmtProof) -> Value {
         proof.collapsed(),
         proof.hashes(),
     )
+}
+
+/// What a resolver's SMT Beacon arm decides for a signal carrying `root`
+/// when it resolves `did` with `sidecar` as `resolutionOptions.sidecar`
+/// (did-btcr2/src/operations/resolve.md:175-177), by the resolver's own code:
+/// the sidecar read through `SidecarData`, its SMT table looked up by the
+/// root, and the candidates judged as the resolver judges them.
+///
+/// `Ok(Some(hash))` is the announced update's hash, `Ok(None)` a verified
+/// proof without `updateId`, and `Err` the code the resolver refuses with
+/// (`INVALID_OPTIONS` for a sidecar it does not read). For comparing copies
+/// of that rule that cannot call it: the core keeps it private.
+pub fn sidecar_smt_announcement(
+    sidecar: &Value,
+    root: Sha256Hash,
+    did: &Did,
+) -> Result<Option<Sha256Hash>, ErrorCode> {
+    let data = SidecarData::from_json_value(sidecar.clone()).map_err(|e| e.code())?;
+    match crate::resolver::smt_root_announced(
+        &data.smt_lookup_table,
+        data.ignored_smt_proof_count(),
+        root,
+        did,
+    ) {
+        Ok(Announced::Update(update_hash)) => Ok(Some(update_hash)),
+        Ok(Announced::Nothing) => Ok(None),
+        Err(e) => Err(e.code()),
+    }
 }
 
 /// The value of the subtree of height `height` holding `members`, `(index,
