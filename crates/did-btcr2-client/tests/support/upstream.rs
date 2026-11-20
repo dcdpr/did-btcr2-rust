@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use did_btcr2::CasAnnouncement;
+use did_btcr2::SmtProof;
 use did_btcr2::cid::Cid;
 use did_btcr2::identifier::{Did, IdType, Sha256Hash};
 
@@ -431,6 +432,35 @@ pub fn test_suite_json_or_skip(rel: &str) -> Option<serde_json::Value> {
 /// genesis document, announcement and update all come from the gateway.
 pub const CAS_BEACON_IDS: [&str; 2] = ["qg5kgjm0", "qfmlfxut"];
 
+/// Regtest DIDs (test-suite sets 11a and 11b) announced on one SMT Beacon
+/// signal whose sidecar carries only their SMT Proof: the genesis document
+/// and the update come from the gateway.
+pub const SMT_CAS_DELIVERED_IDS: [&str; 2] = ["qfgm2swr", "qfzppzx5"];
+
+/// Regtest DID (test-suite set 12b) whose sidecar carries its genesis
+/// document, its update and its SMT Proof, so it resolves with no gateway.
+pub const SMT_SIDECAR_COMPLETE_ID: &str = "qf9ruh87";
+
+/// Regtest DID (test-suite set n29) whose SMT Proof does not verify for it:
+/// `INVALID_SIGNAL_DATA`.
+pub const SMT_INVALID_PROOF_ID: &str = "qgncuznq";
+
+/// The `resolutionOptions.sidecar` of
+/// `test-suite/<network>/x1/<id>/resolve/input.json`, or `None` (skip) as
+/// [`test_suite_json_or_skip`] decides. The whole `input.json` is never a
+/// sidecar: sidecar data tolerates unknown members, so it would parse as an
+/// empty one.
+pub fn vector_sidecar_or_skip(network: &str, id: &str) -> Option<serde_json::Value> {
+    let rel = format!("{network}/x1/{id}/resolve/input.json");
+    let input = test_suite_json_or_skip(&rel)?;
+    let sidecar = input["resolutionOptions"]["sidecar"].clone();
+    assert!(
+        sidecar.is_object(),
+        "test-suite/{rel} carries resolutionOptions.sidecar"
+    );
+    Some(sidecar)
+}
+
 /// Assert that a resolution matches a vector's `resolve/output.json`: the
 /// `didDocument` exactly, and the metadata's `versionId` (a string) and
 /// `deactivated` (a boolean). `row` names the case in a failure.
@@ -476,6 +506,18 @@ pub fn announcement_cid(fixture: &serde_json::Value) -> String {
     Cid::from(Sha256Hash::from(bytes)).to_string()
 }
 
+/// The CID of the genesis document of a fixture's x1 DID, from the hash the
+/// DID carries.
+pub fn genesis_cid(fixture: &serde_json::Value) -> String {
+    let did: Did = fixture_did(fixture)
+        .parse()
+        .expect("the fixture's DID parses");
+    let IdType::External(genesis) = did.components().id_type() else {
+        panic!("an x1 DID");
+    };
+    Cid::from(genesis).to_string()
+}
+
 /// The three CIDs resolving a fixture's x1 DID through one CAS Beacon signal
 /// must fetch, each from its own source: the genesis document's from the
 /// DID's hash, the CAS Announcement's from the signal, and the update's from
@@ -484,9 +526,6 @@ pub fn cas_cids_by_role(fixture: &serde_json::Value, network: &str) -> BTreeSet<
     let did: Did = fixture_did(fixture)
         .parse()
         .expect("the fixture's DID parses");
-    let IdType::External(genesis) = did.components().id_type() else {
-        panic!("an x1 DID");
-    };
     let announcement = announcement_cid(fixture);
     let path = fixtures_root()
         .join("cas")
@@ -500,11 +539,45 @@ pub fn cas_cids_by_role(fixture: &serde_json::Value, network: &str) -> BTreeSet<
         .update_hash(&did)
         .expect("the announcement names the DID");
     let cids = BTreeSet::from([
-        Cid::from(genesis).to_string(),
+        genesis_cid(fixture),
         announcement,
         Cid::from(update).to_string(),
     ]);
     assert_eq!(cids.len(), 3, "three distinct objects: {cids:?}");
+    cids
+}
+
+/// The two CIDs resolving a fixture's x1 DID through one SMT Beacon signal
+/// must fetch when the sidecar carries only SMT Proofs: the genesis
+/// document's, from the DID, and the update's, from the one sidecar proof
+/// that verifies for the DID and names an update.
+pub fn smt_cids_by_role(
+    fixture: &serde_json::Value,
+    sidecar: &serde_json::Value,
+) -> BTreeSet<String> {
+    let did: Did = fixture_did(fixture)
+        .parse()
+        .expect("the fixture's DID parses");
+    let updates: Vec<Sha256Hash> = sidecar["smtProofs"]
+        .as_array()
+        .expect("the sidecar carries smtProofs")
+        .iter()
+        .filter_map(|proof| {
+            SmtProof::from_json_value(proof.clone())
+                .unwrap_or_else(|e| panic!("an SMT Proof: {e}"))
+                .verify(&did)
+                .ok()
+                .flatten()
+        })
+        .collect();
+    let [update] = <[Sha256Hash; 1]>::try_from(updates).unwrap_or_else(|u| {
+        panic!(
+            "one sidecar proof verifies for the DID and names an update, not {}",
+            u.len()
+        )
+    });
+    let cids = BTreeSet::from([genesis_cid(fixture), Cid::from(update).to_string()]);
+    assert_eq!(cids.len(), 2, "two distinct objects: {cids:?}");
     cids
 }
 
