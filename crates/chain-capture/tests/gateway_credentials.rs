@@ -15,10 +15,11 @@
 //! (`--esplora-url`, `--bitcoind-url`), so those are screened for a credential
 //! while parsing too. Every endpoint URL, the gateway included, is refused for
 //! any `@` after its scheme, so a password holding `/`, `?` or `#`, which ends
-//! the authority before its `@`, is refused as well. A value that starts with
-//! `-` is refused naming only its flag, for path flags as for value flags, so a
-//! flag given without its value never prints the argument it would have taken
-//! in its place.
+//! the authority before its `@`, is refused as well. `--network`, `--vector`
+//! and `--scenario` are screened in every subcommand, any `@` included. A
+//! value that starts with `-` is refused naming only its flag, for path flags
+//! as for value flags, so a flag given without its value never prints the
+//! argument it would have taken in its place.
 
 use std::process::{Command, Output};
 
@@ -279,6 +280,61 @@ fn an_endpoint_password_with_a_slash_hash_or_question_mark_is_never_printed() {
             assert!(stderr.contains(flag), "{args:?}: {stderr}");
             assert!(!stderr.contains("s3cr"), "{args:?}: {stderr}");
             assert!(!stderr.contains(host), "{args:?}: {stderr}");
+        }
+    }
+}
+
+/// The session lines name the network, the vector and the scenario, so a
+/// credential in one of them, an `@` after a `/` included, is refused before
+/// anything is printed, in every subcommand.
+#[test]
+fn a_network_vector_or_scenario_carrying_a_credential_is_never_printed() {
+    const REGTEST: [&str; 3] = [
+        "regtest/u:s3cret@host.example",
+        "u:s3cret@host.example",
+        "regtest?token=s3cret",
+    ];
+    const SIGNET: [&str; 3] = [
+        "signet/u:s3cret@host.example",
+        "u:s3cret@host.example",
+        "signet?token=s3cret",
+    ];
+    for (prefix, suffix, flag, values) in [
+        (&["capture", "--network"][..], &[][..], "--network", REGTEST),
+        (
+            &["capture", "--network", "regtest", "--vector"][..],
+            &[][..],
+            "--vector",
+            REGTEST,
+        ),
+        (
+            &["cas-import", "--network"][..],
+            &[][..],
+            "--network",
+            REGTEST,
+        ),
+        (&["mint", "--scenario"][..], &[][..], "--scenario", REGTEST),
+        (
+            &["mint", "--scenario", "clean", "--network"][..],
+            &[][..],
+            "--network",
+            REGTEST,
+        ),
+        (
+            &["cas-fetch", "--network"][..],
+            &["--gateway", "https://ipfs.example"][..],
+            "--network",
+            SIGNET,
+        ),
+    ] {
+        for value in values {
+            let mut args = prefix.to_vec();
+            args.push(value);
+            args.extend_from_slice(suffix);
+            let stderr = refused_stderr(&args);
+            assert!(stderr.contains(flag), "{args:?}: {stderr}");
+            assert!(!stderr.contains("s3cret"), "{args:?}: {stderr}");
+            assert!(!stderr.contains("host.example"), "{args:?}: {stderr}");
         }
     }
 }

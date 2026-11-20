@@ -445,12 +445,16 @@ pub enum TargetError {
     ///
     /// Names the FLAG and the part that is unusable, never the URL: the whole
     /// point is that the value may be a credential.
+    ///
+    /// [`reject_credential_in_value`] and [`reject_credential_in_name`] return
+    /// it too, and `main.rs` maps those onto the flag's own refusal, so this
+    /// message is shown only for an endpoint that [`endpoint`] would record.
     #[error(
         "--esplora-url carries {part}, and every capture and minting session records its base URL verbatim into a fixture this repository commits and into the state file beside it — so a credential in the endpoint would be published. Pass the base URL alone (scheme, host, port and path) and supply the credential another way, such as a local proxy that adds it"
     )]
     CredentialInEndpoint {
-        /// Which part is unusable: `a userinfo component`, `a query string` or
-        /// [`AT_AFTER_HOST`].
+        /// Which part is unusable: `a userinfo component`, `a query string`,
+        /// [`AT_AFTER_HOST`] or [`AT_IN_NAME`].
         part: &'static str,
     },
 }
@@ -606,6 +610,27 @@ pub(crate) fn reject_credential_in_value(value: &str) -> Result<(), TargetError>
 /// `@` (RFC 3986 §3.2), so the URL has no userinfo component and its host is
 /// the user name, yet the password is in the text.
 pub(crate) const AT_AFTER_HOST: &str = "an `@` after the host";
+
+/// The part named for an `@` in a name value.
+///
+/// A name value has no host, so [`AT_AFTER_HOST`]'s wording would misname it.
+pub(crate) const AT_IN_NAME: &str = "an `@`";
+
+/// Refuse a name value the session report prints (a network, a vector id, a
+/// scenario) that carries a credential.
+///
+/// The value screen ([`reject_credential_in_value`]) runs first, so a userinfo
+/// component or a query string is named as such; then any `@` anywhere is
+/// refused ([`AT_IN_NAME`]). A name value has no host, and none ever holds an
+/// `@`; the value screen's authority ends at the first `/`, so
+/// `regtest/u:s3cret@host` would pass it.
+pub(crate) fn reject_credential_in_name(value: &str) -> Result<(), TargetError> {
+    reject_credential_in_value(value)?;
+    if value.contains('@') {
+        return Err(TargetError::CredentialInEndpoint { part: AT_IN_NAME });
+    }
+    Ok(())
+}
 
 /// Refuse a base URL that carries a credential.
 ///
@@ -2140,6 +2165,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_name_value_carrying_an_at_anywhere_is_refused() {
+        // The value screen ends a value's authority at its first `/`, so
+        // `regtest/u:s3cret@host.example` passes it; a name value never holds
+        // an `@`, so any `@` is refused.
+        for (value, part) in [
+            ("regtest/u:s3cret@host.example", AT_IN_NAME),
+            ("u:s3cret@host.example", "a userinfo component"),
+            ("regtest?token=s3cret", "a query string"),
+        ] {
+            let error = reject_credential_in_name(value).expect_err("a credential is refused");
+            assert!(
+                matches!(error, TargetError::CredentialInEndpoint { part: p } if p == part),
+                "`{value}`: {error:?}"
+            );
+            let message = error.to_string();
+            assert!(
+                !message.contains("s3cret") && !message.contains("host.example"),
+                "the refusal must not echo the value it is refusing: {message}"
+            );
+        }
+        for value in ["regtest", "signet", "clean", "regtest/k1/qgph7nre"] {
+            assert!(reject_credential_in_name(value).is_ok(), "`{value}`");
+        }
+    }
+
+    #[test]
     fn network_from_dir_maps_the_tree_names_and_refuses_anything_else() {
         assert_eq!(
             network_from_dir("regtest").expect("regtest"),
@@ -3272,6 +3323,14 @@ pub(crate) mod tests {
                  and into the state file beside it — so a credential in the endpoint would be \
                  published. Pass the base URL alone (scheme, host, port and path) and supply the \
                  credential another way, such as a local proxy that adds it",
+            ),
+            (
+                TargetError::CredentialInEndpoint { part: "an `@`" },
+                "--esplora-url carries an `@`, and every capture and minting session records its \
+                 base URL verbatim into a fixture this repository commits and into the state file \
+                 beside it — so a credential in the endpoint would be published. Pass the base \
+                 URL alone (scheme, host, port and path) and supply the credential another way, \
+                 such as a local proxy that adds it",
             ),
         ];
 
