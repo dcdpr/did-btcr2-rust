@@ -10233,16 +10233,22 @@ mod tests {
     /// The `updateId`-only rewrite of the DID's proof verifies under the same
     /// root (did-btcr2/src/algorithms.md:187) and announces another update:
     /// beside the honest proof it is `INVALID_SIGNAL_DATA` in either order,
-    /// for a leaf with a nonce and an `updateId` and for a nonce-only leaf.
+    /// for a leaf with a nonce and an `updateId`, for a nonce-only leaf and
+    /// for an empty leaf.
     #[test]
     fn an_update_id_only_rewrite_beside_the_proof_is_invalid_signal_data_in_either_order() {
         let did = qgpakaw4_did();
-        let leaves: [(&str, Option<&[u8]>); 2] = [
-            ("nonce and updateId", Some(&[0x0b; 32])),
-            ("nonce only", None),
+        let leaves = [
+            (
+                "nonce and updateId",
+                Some([0x0a; 32].as_slice()),
+                Some([0x0b; 32].as_slice()),
+            ),
+            ("nonce only", Some([0x0a; 32].as_slice()), None),
+            ("empty", None, None),
         ];
-        for (leaf, update_id) in leaves {
-            let tree = Tree::cohort(&did, Some(&[0x0a; 32]), update_id);
+        for (leaf, nonce, update_id) in leaves {
+            let tree = Tree::cohort(&did, nonce, update_id);
             let root = tree.root_hash();
             let honest = tree.proof(&did);
             let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
@@ -16294,10 +16300,12 @@ mod tests {
     /// update hash (did-btcr2/src/algorithms.md:185-188). No signed update
     /// has that hash: its SHA-256 preimage is the proof's own fields,
     /// `hash(nonce) + updateId` for a leaf with both and `hash(nonce)` for a
-    /// nonce-only leaf, and is not JSON. With the rewrite alone in the
-    /// sidecar, a content round that answers nothing fails the resolution
-    /// with `MISSING_UPDATE_DATA`, and one that serves the preimage fails it
-    /// with `INVALID_DID_UPDATE` (did-btcr2/src/operations/resolve.md:159-162).
+    /// nonce-only leaf, or 64 zero bytes for an empty leaf
+    /// (did-btcr2/src/algorithms.md:149), and is not JSON. With the rewrite
+    /// alone in the sidecar, a content round that answers nothing fails the
+    /// resolution with `MISSING_UPDATE_DATA`, and one that serves the
+    /// preimage fails it with `INVALID_DID_UPDATE`
+    /// (did-btcr2/src/operations/resolve.md:159-162).
     #[test]
     fn an_update_id_only_rewrite_alone_names_no_signed_update() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -16308,13 +16316,20 @@ mod tests {
         let leaves = [
             (
                 "a leaf with a nonce and an updateId",
+                Some(nonce.as_slice()),
                 Some(h2.as_bytes().as_slice()),
                 [hashed_nonce.as_bytes().as_slice(), h2.as_bytes().as_slice()].concat(),
             ),
-            ("a nonce-only leaf", None, hashed_nonce.as_bytes().to_vec()),
+            (
+                "a nonce-only leaf",
+                Some(nonce.as_slice()),
+                None,
+                hashed_nonce.as_bytes().to_vec(),
+            ),
+            ("an empty leaf", None, None, vec![0u8; 64]),
         ];
-        for (leaf, update_id, preimage) in leaves {
-            let tree = Tree::cohort(&did, Some(&nonce), update_id);
+        for (leaf, nonce, update_id, preimage) in leaves {
+            let tree = Tree::cohort(&did, nonce, update_id);
             let rewrite = SmtProof::from_json_value(update_id_only_rewrite(&tree.smt_proof(&did)))
                 .expect("the rewrite parses");
             let named = sha256_of(&preimage);
