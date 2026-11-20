@@ -1248,7 +1248,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   is given as `./-name`); an unknown single-dash argument longer than `-x`
   (`-pS3cret`) is refused without being named.
 - `chain-capture`: an endpoint URL (`--esplora-url`, `--bitcoind-url`,
-  `cas-fetch --gateway`) with an `@` anywhere after its scheme is refused while
+  `cas-fetch --gateway`) with an `@` or a `?` anywhere is refused while
   parsing, so a password holding `/` or `#`, which ends the authority before
   its `@`, is no longer printed in the session line or recorded in a fixture
   (the refusal says the `@` is after the host rather than calling it a userinfo
@@ -1256,8 +1256,18 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (in every subcommand), `--vector` and `--scenario` are refused while parsing
   when they carry a userinfo component, a query string or an `@` anywhere,
   since no network, vector id or scenario holds one (`regtest/user:pass@host`
-  passed the old check); and the session line and the credential-file
-  refusals report `--bitcoind-auth-file` without its value, so
-  a credential typed where the path belongs is never printed. Path values
+  passed the old check). Only a scheme at the start of a value is stripped
+  before it is screened: a value with no scheme and a `://` later in it, in a
+  query string or after a credential, passed every screen and was printed
+  (`--esplora-url 'u:s3cret@host/api?k=a://b'`,
+  `--scenario 'clean?token=s3cret&r=a://b'`, and `cas-fetch --out` likewise).
+  The session line and the credential-file refusals report
+  `--bitcoind-auth-file` without its value, and the session line and the
+  unusable-key refusal no longer name `--key-file` (`--key-file names an
+  unusable secret key file: …`), so a credential or the minting key typed
+  where its path belongs is never printed; a parsed command's `Debug` shows
+  those two paths and `--bitcoind-auth` as `<set>` or `<unset>`. Path values
   (`--suite-root`, `--out` outside `cas-fetch`, `--blocks`, `--key-file`,
-  `--state-file`) are still refused only when they start with `-`.
+  `--state-file`) are still refused only when they start with `-`: a file name
+  may hold `@` or `?`, and a secret typed in place of a path has no shape a
+  screen could tell from one.
