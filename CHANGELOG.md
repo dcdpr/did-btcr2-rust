@@ -403,11 +403,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   document. The trust section says what whoever supplies the sidecar can do
   with SMT Proofs at the current spec text
   (did-btcr2/src/algorithms.md:183-188), and a resolver test pins what an
-  `updateId`-only rewrite of a proof resolves to on its own. The client, the built CLI and the binding are tested
-  resolving the regtest SMT-beacon vectors against loopback fakes, both with a
-  sidecar that carries everything and with one that carries only `smtProofs`
-  and a gateway; the CLI's `--sidecar-out` is tested to keep the input's
-  `smtProofs`.
+  `updateId`-only rewrite of a proof resolves to on its own. The client, the
+  built CLI and the binding are tested resolving the regtest SMT-beacon
+  vectors against loopback fakes, both with a sidecar that carries everything
+  and with one that carries only `smtProofs` and a gateway; the CLI's
+  `--sidecar-out` is tested to keep the input's `smtProofs`.
 - `did-btcr2-client`: `Client::resolve`'s documentation names SMT beacons as
   the third group of a round's beacon requests, after Singleton and CAS
   beacons, as the code already did.
@@ -1021,11 +1021,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (did-btcr2/src/terminology.md:26-30), before any request. They built a
   Singleton beacon signal on whatever beacon sat at the index, so a CAS or SMT
   beacon would have been spent from and announced to with a signal no
-  resolver reads as the DID's update (did-btcr2 update.md:135). The CLI's `update --beacon` and
-  `deactivate --beacon` print the refusal, with no code, before any funding
-  request or broadcast (the CLI resolves the DID first and selects the beacon
-  from that document). `UnsupportedBeacon` is a new variant, so an exhaustive
-  `match` on `did_btcr2_client::Error` needs an arm for it.
+  resolver reads as the DID's update (did-btcr2 update.md:135). The CLI's
+  `update --beacon` and `deactivate --beacon` print the refusal, with no code,
+  before any funding request or broadcast (the CLI resolves the DID first and
+  selects the beacon from that document). `UnsupportedBeacon` is a new
+  variant, so an exhaustive `match` on `did_btcr2_client::Error` needs an arm
+  for it.
 - `did-btcr2-cli`: `update --beacon` and `deactivate --beacon` select the
   beacon from the resolved document. An address type (`P2PKH`, `P2WPKH`,
   `P2TR`) names the one Singleton beacon whose address has that type, and a
