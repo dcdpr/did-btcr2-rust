@@ -18,8 +18,8 @@ use upstream::{
     CAS_BEACON_IDS, PROXY_VARS, Reply, SMT_CAS_DELIVERED_IDS, SMT_INVALID_PROOF_ID,
     SMT_SIDECAR_COMPLETE_ID, Scratch, Upstream, announcement_cid, asked_cids,
     assert_matches_resolve_output, cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway,
-    fake_gateway_without, fixture_did, loopback_command, smt_cids_by_role, test_suite_json_or_skip,
-    vector_sidecar_or_skip,
+    fake_gateway_without, fixture_did, loopback_command, singleton_cids_by_role, smt_cids_by_role,
+    test_suite_json_or_skip, vector_sidecar_or_skip,
 };
 
 /// The regtest chain fixture of a DID whose genesis document and two updates
@@ -80,17 +80,11 @@ fn resolve_fetches_a_cas_delivered_did_through_the_gateway_without_a_sidecar() {
         serde_json::json!(true),
         "{stdout}"
     );
-    let seen = gateway.seen();
-    assert!(!seen.is_empty(), "the gateway was asked");
-    for request in &seen {
-        assert!(request.path.starts_with("/ipfs/"), "{request:?}");
-        assert_eq!(request.query.as_deref(), Some("format=raw"), "{request:?}");
-        assert_eq!(
-            request.accept.as_deref(),
-            Some("application/vnd.ipld.raw"),
-            "{request:?}"
-        );
-    }
+    assert_eq!(
+        asked_cids(&gateway),
+        singleton_cids_by_role(&fixture),
+        "{did}"
+    );
 }
 
 #[test]

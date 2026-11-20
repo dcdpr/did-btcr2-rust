@@ -492,7 +492,13 @@ pub fn announcement_cid(fixture: &serde_json::Value) -> String {
         .as_array()
         .expect("a chain fixture lists its signals");
     assert_eq!(signals.len(), 1, "one CAS Beacon signal: {signals:?}");
-    let hex = signals[0]["update_hash"]
+    signal_update_cid(&signals[0])
+}
+
+/// The CID of the content a chain-fixture signal commits to, from its
+/// `update_hash` (64 hex digits).
+fn signal_update_cid(signal: &serde_json::Value) -> String {
+    let hex = signal["update_hash"]
         .as_str()
         .expect("a signal carries its update hash");
     assert!(
@@ -544,6 +550,22 @@ pub fn cas_cids_by_role(fixture: &serde_json::Value, network: &str) -> BTreeSet<
         Cid::from(update).to_string(),
     ]);
     assert_eq!(cids.len(), 3, "three distinct objects: {cids:?}");
+    cids
+}
+
+/// The CIDs resolving a fixture's x1 DID through Singleton Beacon signals,
+/// with no sidecar, must fetch, each from its own source: the genesis
+/// document's from the DID's hash, and each signal's update from the
+/// signal's `update_hash` (a Singleton Beacon signal commits to the update
+/// itself, so no announcement is fetched).
+pub fn singleton_cids_by_role(fixture: &serde_json::Value) -> BTreeSet<String> {
+    let signals = fixture["signals"]
+        .as_array()
+        .expect("a chain fixture lists its signals");
+    assert!(!signals.is_empty(), "at least one Singleton Beacon signal");
+    let mut cids = BTreeSet::from([genesis_cid(fixture)]);
+    cids.extend(signals.iter().map(signal_update_cid));
+    assert_eq!(cids.len(), signals.len() + 1, "distinct objects: {cids:?}");
     cids
 }
 
