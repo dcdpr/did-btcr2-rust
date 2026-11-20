@@ -574,14 +574,34 @@ pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, T
     })
 }
 
-/// The text after a URL's `://`, or the whole value when it has none.
+/// The text after a value's leading scheme and its `://`, or the whole value
+/// when it does not start with one.
+///
+/// Only a scheme as RFC 3986 §3.1 spells it is stripped: a letter, then
+/// letters, digits, `+`, `-` and `.`. A `://` anywhere else, such as inside a
+/// query string (`host/api?cb=https://x`) or after a credential
+/// (`u:s3cret@host/api?r=a://b`), is not a scheme's, so the screens read the
+/// whole value: the text before such a `://` holds the `@` or the `?`.
 fn after_scheme(url: &str) -> &str {
-    url.split_once("://").map_or(url, |(_, rest)| rest)
+    match url.split_once("://") {
+        Some((scheme, rest)) if is_scheme(scheme) => rest,
+        _ => url,
+    }
+}
+
+/// Whether `text` is an RFC 3986 §3.1 scheme:
+/// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`. A scheme never holds an `@`
+/// or a `?`.
+fn is_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// Screen a text value the session report prints for a credential the way a
 /// URL carries one: a userinfo component (an `@` inside the RFC 3986
-/// authority) or a query string (a `?` after it).
+/// authority) or a query string (a `?` after it). Since a scheme holds no
+/// `?`, any `?` in the value is refused.
 pub(crate) fn reject_credential_in_value(value: &str) -> Result<(), TargetError> {
     // Hand-parsed rather than through a URI type: only two components matter,
     // and the check must not depend on a parser accepting the whole URL — an
@@ -620,10 +640,10 @@ pub(crate) const AT_IN_NAME: &str = "an `@`";
 /// scenario) that carries a credential.
 ///
 /// The value screen ([`reject_credential_in_value`]) runs first, so a userinfo
-/// component or a query string is named as such; then any `@` anywhere is
-/// refused ([`AT_IN_NAME`]). A name value has no host, and none ever holds an
-/// `@`; the value screen's authority ends at the first `/`, so
-/// `regtest/u:s3cret@host` would pass it.
+/// component or a query string (any `?`) is named as such; then any `@`
+/// anywhere in the value is refused ([`AT_IN_NAME`]). A name value has no
+/// host, and none ever holds an `@`; the value screen's authority ends at the
+/// first `/`, so `regtest/u:s3cret@host` would pass it.
 pub(crate) fn reject_credential_in_name(value: &str) -> Result<(), TargetError> {
     reject_credential_in_value(value)?;
     if value.contains('@') {
@@ -649,13 +669,13 @@ pub(crate) fn reject_credential_in_name(value: &str) -> Result<(), TargetError> 
 /// spent for nothing.
 ///
 /// No Esplora, bitcoind or gateway base URL needs an `@` anywhere, so any `@`
-/// after the scheme is refused, not only one inside the authority: a password
+/// in the value is refused, not only one inside the authority: a password
 /// holding `/`, `?` or `#` ends the authority before its `@`. The part is
 /// named as RFC 3986 reads the URL ([`reject_credential_in_value`] first, then
 /// [`AT_AFTER_HOST`]).
 pub(crate) fn reject_credential_in_endpoint(url: &str) -> Result<(), TargetError> {
     reject_credential_in_value(url)?;
-    if after_scheme(url).contains('@') {
+    if url.contains('@') {
         return Err(TargetError::CredentialInEndpoint {
             part: AT_AFTER_HOST,
         });
@@ -2131,6 +2151,10 @@ pub(crate) mod tests {
             ("https://user:tok/en@esplora.example/api", "after the host"),
             ("https://user:tok#en@esplora.example/api", "after the host"),
             ("https://user:tok?en@esplora.example/api", "query"),
+            // No scheme, and a `://` after the credential: the whole value is
+            // screened, since only a leading scheme is stripped.
+            ("u:s3cret@host.example/api?r=a://b", "userinfo"),
+            ("host.example/api?apikey=s3cret&cb=https://x", "query"),
         ] {
             let error = endpoint("regtest", Some(url.to_string()))
                 .expect_err("an endpoint carrying a credential must not be recorded");
@@ -2147,7 +2171,9 @@ pub(crate) mod tests {
                 !message.contains("token")
                     && !message.contains("tok")
                     && !message.contains("abc123")
-                    && !message.contains("esplora.example"),
+                    && !message.contains("s3cret")
+                    && !message.contains("esplora.example")
+                    && !message.contains("host.example"),
                 "the refusal must not echo the value it is refusing: {message}"
             );
         }
@@ -2164,6 +2190,87 @@ pub(crate) mod tests {
         }
     }
 
+    /// Only a leading RFC 3986 scheme is stripped before the screens read a
+    /// value, so a `://` inside a query string or after a credential cannot
+    /// move the screened text past the credential: any `?` is refused by
+    /// every screen, and any `@` by the endpoint and name screens, wherever a
+    /// `://` sits.
+    #[test]
+    fn the_screens_strip_only_a_leading_scheme() {
+        for (value, rest) in [
+            ("https://host.example/api", "host.example/api"),
+            ("git+ssh://host.example", "host.example"),
+            ("a.b-c://x", "x"),
+            (
+                "u:s3cret@host.example/api?r=a://b",
+                "u:s3cret@host.example/api?r=a://b",
+            ),
+            (
+                "host.example/api?apikey=s3cret&cb=https://x",
+                "host.example/api?apikey=s3cret&cb=https://x",
+            ),
+            (
+                "regtest?token=s3cret&r=a://b",
+                "regtest?token=s3cret&r=a://b",
+            ),
+            ("1http://x", "1http://x"),
+            ("://x", "://x"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(after_scheme(value), rest, "`{value}`");
+        }
+
+        for value in [
+            "regtest?token=s3cret&r=a://b",
+            "host.example/api?apikey=s3cret&cb=https://x",
+            "https://host.example/api?k=a://b",
+            "x?y://z",
+            "?://",
+        ] {
+            for (screen, name) in [
+                (reject_credential_in_value as fn(&str) -> _, "value"),
+                (reject_credential_in_name, "name"),
+                (reject_credential_in_endpoint, "endpoint"),
+            ] {
+                let error = screen(value).expect_err("a `?` is refused");
+                assert!(
+                    matches!(
+                        error,
+                        TargetError::CredentialInEndpoint {
+                            part: "a query string"
+                        }
+                    ),
+                    "{name} `{value}`: {error:?}"
+                );
+            }
+        }
+
+        for (value, endpoint_part, name_part) in [
+            (
+                "u:s3cret@host.example/api?r=a://b",
+                "a userinfo component",
+                "a userinfo component",
+            ),
+            ("host.example/p@x://y", AT_AFTER_HOST, AT_IN_NAME),
+            ("https://host.example/p@x://y", AT_AFTER_HOST, AT_IN_NAME),
+        ] {
+            for (screen, part, name) in [
+                (
+                    reject_credential_in_endpoint as fn(&str) -> _,
+                    endpoint_part,
+                    "endpoint",
+                ),
+                (reject_credential_in_name, name_part, "name"),
+            ] {
+                let error = screen(value).expect_err("an `@` is refused");
+                assert!(
+                    matches!(error, TargetError::CredentialInEndpoint { part: p } if p == part),
+                    "{name} `{value}`: {error:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_name_value_carrying_an_at_anywhere_is_refused() {
         // The value screen ends a value's authority at its first `/`, so
@@ -2173,6 +2280,11 @@ pub(crate) mod tests {
             ("regtest/u:s3cret@host.example", AT_IN_NAME),
             ("u:s3cret@host.example", "a userinfo component"),
             ("regtest?token=s3cret", "a query string"),
+            // A `://` after the credential is not a leading scheme's.
+            ("regtest?token=s3cret&r=a://b", "a query string"),
+            ("clean?token=s3cret&r=a://b", "a query string"),
+            ("regtest/u:s3cret@host.example/r=a://b", AT_IN_NAME),
+            ("u:s3cret@host.example/r=a://b", "a userinfo component"),
         ] {
             let error = reject_credential_in_name(value).expect_err("a credential is refused");
             assert!(

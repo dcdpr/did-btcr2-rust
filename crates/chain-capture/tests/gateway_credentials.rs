@@ -14,9 +14,12 @@
 //! The session lines of `capture` and `mint` name their endpoint URLs
 //! (`--esplora-url`, `--bitcoind-url`), so those are screened for a credential
 //! while parsing too. Every endpoint URL, the gateway included, is refused for
-//! any `@` after its scheme, so a password holding `/`, `?` or `#`, which ends
-//! the authority before its `@`, is refused as well. `--network`, `--vector`
-//! and `--scenario` are screened in every subcommand, any `@` included. A
+//! any `@` or `?`, so a password holding `/`, `?` or `#`, which ends the
+//! authority before its `@`, is refused as well. Only a leading scheme is
+//! stripped before a value is read, so a `://` later in it, in a query string
+//! or after a credential, cannot hide what comes before it. `--network`,
+//! `--vector` and `--scenario` are screened in every subcommand, any `@` or
+//! `?` included. A
 //! value that starts with `-` is refused naming only its flag, for path flags
 //! as for value flags, so a flag given without its value never prints the
 //! argument it would have taken in its place.
@@ -339,6 +342,126 @@ fn a_network_vector_or_scenario_carrying_a_credential_is_never_printed() {
             assert!(!stderr.contains("s3cret"), "{args:?}: {stderr}");
             assert!(!stderr.contains("host.example"), "{args:?}: {stderr}");
         }
+    }
+}
+
+/// A value with no scheme and a `://` after its credential, in a query string
+/// or a name, is screened whole: only a leading scheme is stripped, so the
+/// `@` or `?` before that `://` is refused and the value reaches neither
+/// stream, for every screened flag. Each command line is otherwise complete,
+/// so a value the screens let through would be printed in the session line.
+#[test]
+fn a_value_with_a_later_scheme_separator_is_never_printed() {
+    const USERINFO: &str = "u:s3cret@host.example/api?r=a://b";
+    const QUERY: &str = "host.example/api?apikey=s3cret&cb=https://x";
+    const NAME_QUERY: &str = "regtest?token=s3cret&r=a://b";
+    let mint = |scenario: &'static str,
+                network: &'static str,
+                extra: &[&'static str]|
+     -> Vec<&'static str> {
+        let mut args = vec![
+            "mint",
+            "--scenario",
+            scenario,
+            "--network",
+            network,
+            "--key-file",
+            "/nonexistent-k",
+            "--state-file",
+            "/nonexistent-s",
+        ];
+        args.extend_from_slice(extra);
+        args
+    };
+    let mut rows: Vec<(Vec<&str>, &str, &str)> = vec![
+        (
+            mint("clean?token=s3cret&r=a://b", "regtest", &[]),
+            "--scenario",
+            "a query string",
+        ),
+        (
+            mint("clean", NAME_QUERY, &[]),
+            "--network",
+            "a query string",
+        ),
+        (
+            vec!["capture", "--network", NAME_QUERY],
+            "--network",
+            "a query string",
+        ),
+        (
+            vec!["cas-import", "--network", NAME_QUERY, "--blocks", "/b"],
+            "--network",
+            "a query string",
+        ),
+        (
+            vec![
+                "cas-fetch",
+                "--network",
+                "signet?token=s3cret&r=a://b",
+                "--gateway",
+                "https://ipfs.example",
+            ],
+            "--network",
+            "a query string",
+        ),
+    ];
+    for (value, part) in [
+        (NAME_QUERY, "a query string"),
+        (USERINFO, "a userinfo component"),
+    ] {
+        rows.push((
+            vec!["capture", "--network", "regtest", "--vector", value],
+            "--vector",
+            part,
+        ));
+    }
+    for (value, part) in [
+        (USERINFO, "a userinfo component"),
+        (QUERY, "a query string"),
+    ] {
+        rows.push((
+            vec!["capture", "--network", "regtest", "--esplora-url", value],
+            "--esplora-url",
+            part,
+        ));
+        rows.push((
+            mint("clean", "regtest", &["--esplora-url", value]),
+            "--esplora-url",
+            part,
+        ));
+        rows.push((
+            mint("clean", "regtest", &["--bitcoind-url", value]),
+            "--bitcoind-url",
+            part,
+        ));
+    }
+    for (value, part) in [
+        ("out?token=s3cret&r=a://b", "a query string"),
+        ("u:s3cret@host.example/o?r=a://b", "a userinfo component"),
+    ] {
+        rows.push((
+            vec![
+                "cas-fetch",
+                "--network",
+                "signet",
+                "--gateway",
+                "https://ipfs.example",
+                "--out",
+                value,
+            ],
+            "--out",
+            part,
+        ));
+    }
+    for (args, flag, part) in rows {
+        let stderr = refused_stderr(&args);
+        assert!(
+            stderr.contains(&format!("{flag} carries {part}")),
+            "{args:?}: {stderr}"
+        );
+        assert!(!stderr.contains("s3cret"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("host.example"), "{args:?}: {stderr}");
     }
 }
 
