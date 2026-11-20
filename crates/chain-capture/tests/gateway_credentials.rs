@@ -518,6 +518,69 @@ fn a_credential_typed_into_the_auth_file_flag_is_never_printed() {
     }
 }
 
+/// An operator may paste the minting key where `--key-file`'s path belongs.
+/// The session line does not name the key file, and neither refusal does: no
+/// file by that name (an I/O error, whose text holds no path), and a file by
+/// that name that is not a key (named by the flag and a fixed reason). The
+/// endpoint is a loopback URL the session never reaches: the key is loaded
+/// first.
+#[test]
+fn a_key_typed_into_the_key_file_flag_is_never_printed() {
+    const PASTED_KEY: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
+    let dir =
+        std::env::temp_dir().join(format!("chain-capture-key-as-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is creatable");
+    let args = [
+        "mint",
+        "--scenario",
+        "clean",
+        "--network",
+        "regtest",
+        "--esplora-url",
+        "http://127.0.0.1:9",
+        "--key-file",
+        PASTED_KEY,
+        "--state-file",
+        "s.json",
+    ];
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_chain-capture"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .expect("the chain-capture binary runs")
+    };
+    let absent = run();
+    std::fs::write(dir.join(PASTED_KEY), "not a key").expect("the file is writable");
+    let not_a_key = run();
+    std::fs::remove_dir_all(&dir).expect("the scratch directory is removable");
+
+    for (output, refusal) in [
+        (
+            absent,
+            "Error: the minting session failed\n  Caused by: I/O error\n",
+        ),
+        (
+            not_a_key,
+            "Error: the minting session failed\n  Caused by: --key-file names an unusable \
+             secret key file: expected 64 hex characters\n",
+        ),
+    ] {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("mint (scenario=clean,"), "{stderr}");
+        assert!(!stderr.contains("key-file="), "{stderr}");
+        assert!(stderr.contains(refusal), "{stderr}");
+        for start in 0..=PASTED_KEY.len() - 16 {
+            let window = &PASTED_KEY[start..start + 16];
+            assert!(!stdout.contains(window), "{window}: {stdout}");
+            assert!(!stderr.contains(window), "{window}: {stderr}");
+        }
+    }
+}
+
 /// A value flag given without its value is followed by a joined flag, which
 /// would otherwise be taken as the value and printed in the session line.
 #[test]
