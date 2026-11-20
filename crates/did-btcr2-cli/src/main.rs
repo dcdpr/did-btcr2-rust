@@ -7326,6 +7326,141 @@ mod tests {
         assert_eq!(resolved.document_metadata.version_id.get(), 3);
     }
 
+    /// A confirmed SMT Beacon signal spent from `beacon` and committing to
+    /// `root` in its last output, as the fake Esplora serves it: one input,
+    /// one `OP_RETURN <root>` output.
+    fn smt_signal_tx(
+        beacon: &esploda::bitcoin::Address,
+        root: [u8; 32],
+        height: u32,
+    ) -> serde_json::Value {
+        use esploda::bitcoin::blockdata::opcodes::all::OP_RETURN;
+        use esploda::bitcoin::blockdata::script::{Builder, PushBytesBuf};
+        use esploda::bitcoin::hashes::Hash as _;
+        use esploda::bitcoin::{
+            OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
+            absolute::LockTime,
+        };
+        let mut payload = PushBytesBuf::new();
+        payload
+            .extend_from_slice(&root)
+            .expect("32 bytes fit one push");
+        let tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                // Never a funding UTXO the fake hands out: those are
+                // `format!("{n:064x}")`.
+                previous_output: OutPoint {
+                    txid: Txid::from_byte_array([0x5a; 32]),
+                    vout: 0,
+                },
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::new(),
+            }],
+            output: vec![TxOut {
+                value: 0,
+                script_pubkey: Builder::new()
+                    .push_opcode(OP_RETURN)
+                    .push_slice(&payload)
+                    .into_script(),
+            }],
+        };
+        esplora_tx_from_bitcoin(&tx, beacon, height, 1_700_000_000)
+    }
+
+    /// An update of a DID with an SMT beacon signal in its history writes a
+    /// `--sidecar-out` file that keeps the input sidecar's SMT Proofs, and
+    /// that file resolves to the new version. Without the proofs the same
+    /// file fails `MISSING_UPDATE_DATA`: every SMT Beacon signal needs its
+    /// proof in the sidecar, also one that announces nothing for the DID
+    /// (did-btcr2/src/operations/resolve.md:175).
+    #[test]
+    fn sidecar_out_keeps_the_smt_proofs_of_the_input_sidecar() {
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        // The Singleton beacon sits on P2WPKH, the address type the default
+        // `--beacon` selects; on P2PKH the SMT beacon would be selected and
+        // refused.
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[("SMTBeacon", &p2pkh), ("SingletonBeacon", &p2wpkh)],
+            "smt-sidecar-out",
+        );
+
+        // A one-leaf tree whose leaf has a nonce and no `updateId`: the
+        // signal announces no update for the DID.
+        let mut tree = did_btcr2::test_support::smt::Tree::new();
+        tree.insert(&did, Some([0x6e; 32].as_slice()), None);
+        state
+            .served_txs
+            .borrow_mut()
+            .push(smt_signal_tx(&p2pkh, tree.root(), 90));
+
+        let mut input: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&sidecar_path).expect("the created sidecar reads"),
+        )
+        .expect("the created sidecar is JSON");
+        input["smtProofs"] = serde_json::json!([tree.proof(&did)]);
+        std::fs::write(
+            &sidecar_path,
+            serde_json::to_vec(&input).expect("the sidecar serializes"),
+        )
+        .expect("write the sidecar with its SMT Proof");
+
+        let out = unique_temp_path("smt-sidecar-out-written");
+        let result = execute_write(
+            &client,
+            WriteParams {
+                sidecar_out: Some(out.clone()),
+                ..x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), None, false)
+            },
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        result.expect("the update broadcasts and writes the merged sidecar");
+        assert_eq!(state.post_tx_calls.get(), 1, "the update is broadcast once");
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&out).expect("the merged sidecar is written"))
+                .expect("the merged sidecar is JSON");
+        assert_eq!(written["smtProofs"], input["smtProofs"]);
+        assert_eq!(written["genesisDocument"], input["genesisDocument"]);
+        assert_eq!(written["updates"].as_array().map(Vec::len), Some(1));
+
+        let resolved = client
+            .resolve(
+                &did,
+                load_sidecar(Some(out.clone()), None).expect("the written sidecar loads"),
+            )
+            .expect("the written sidecar resolves");
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(resolved.document_metadata.version_id.get(), 2);
+
+        let mut stripped = written.clone();
+        stripped
+            .as_object_mut()
+            .expect("the merged sidecar is an object")
+            .remove("smtProofs");
+        let stripped_path = temp_file(
+            "smt-sidecar-out-stripped",
+            &serde_json::to_vec(&stripped).expect("the stripped sidecar serializes"),
+        );
+        let loaded = load_sidecar(Some(stripped_path.clone()), None);
+        let _ = std::fs::remove_file(&stripped_path);
+        let err = client
+            .resolve(&did, loaded.expect("the stripped sidecar loads"))
+            .expect_err("no SMT Proof for the signal");
+        assert_eq!(
+            did_btcr2_client::spec_code_in_chain(&err),
+            Some(ErrorCode::MissingUpdateData),
+            "{err:?}"
+        );
+    }
+
     #[test]
     fn unprocessed_announcement_note_names_the_resolved_version() {
         let note = unprocessed_announcement_note(NonZeroU64::new(1).expect("1 is non-zero"));
