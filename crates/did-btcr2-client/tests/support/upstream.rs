@@ -553,19 +553,31 @@ pub fn cas_cids_by_role(fixture: &serde_json::Value, network: &str) -> BTreeSet<
     cids
 }
 
-/// The CIDs resolving a fixture's x1 DID through Singleton Beacon signals,
-/// with no sidecar, must fetch, each from its own source: the genesis
-/// document's from the DID's hash, and each signal's update from the
-/// signal's `update_hash` (a Singleton Beacon signal commits to the update
-/// itself, so no announcement is fetched).
+/// The CIDs resolving a fixture's DID through Singleton Beacon signals, with
+/// no sidecar, must fetch, each from its own source: an x1 DID's genesis
+/// document's from the DID's hash (a k1 DID's initial document is built from
+/// the key the DID carries, so nothing is fetched for it), and each signal's
+/// update from the signal's `update_hash` (a Singleton Beacon signal commits
+/// to the update itself, so no announcement is fetched).
 pub fn singleton_cids_by_role(fixture: &serde_json::Value) -> BTreeSet<String> {
     let signals = fixture["signals"]
         .as_array()
         .expect("a chain fixture lists its signals");
     assert!(!signals.is_empty(), "at least one Singleton Beacon signal");
-    let mut cids = BTreeSet::from([genesis_cid(fixture)]);
+    let did: Did = fixture_did(fixture)
+        .parse()
+        .expect("the fixture's DID parses");
+    let genesis = match did.components().id_type() {
+        IdType::External(_) => Some(genesis_cid(fixture)),
+        IdType::Key(_) => None,
+    };
+    let mut cids: BTreeSet<String> = genesis.iter().cloned().collect();
     cids.extend(signals.iter().map(signal_update_cid));
-    assert_eq!(cids.len(), signals.len() + 1, "distinct objects: {cids:?}");
+    assert_eq!(
+        cids.len(),
+        signals.len() + usize::from(genesis.is_some()),
+        "distinct objects: {cids:?}"
+    );
     cids
 }
 
