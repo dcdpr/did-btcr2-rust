@@ -21,10 +21,10 @@ use did_btcr2_client::{
 };
 use upstream::{
     CAS_BEACON_IDS, REQUIRE_TEST_SUITE_VAR, SMT_CAS_DELIVERED_IDS, SMT_INVALID_PROOF_ID,
-    SMT_SIDECAR_COMPLETE_ID, announcement_cid, asked_cids, assert_matches_resolve_output,
-    cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway, fake_gateway_without, fixture_did,
-    singleton_cids_by_role, smt_cids_by_role, test_suite_gate, test_suite_json_or_skip,
-    vector_sidecar_or_skip,
+    SMT_SIDECAR_COMPLETE_ID, SMT_WITHHELD_PROOF_ID, announcement_cid, asked_cids,
+    assert_matches_resolve_output, cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway,
+    fake_gateway_without, fixture_did, singleton_cids_by_role, smt_cids_by_role, test_suite_gate,
+    test_suite_json_or_skip, vector_sidecar_or_skip,
 };
 
 /// The regtest chain fixture of a DID whose genesis document and two updates
@@ -316,4 +316,35 @@ fn an_smt_beacon_did_whose_proof_does_not_verify_is_invalid_signal_data() {
             .contains("the SMT Proof for this root does not verify for"),
         "{e}"
     );
+}
+
+/// Each vector-set id constant names the test-suite set whose own record
+/// (`other.json` `scenarioId`, the field the core's vector harness reads)
+/// begins with the scenario the constant's doc names. A re-recorded suite
+/// that moves a scenario to a new DID fails here, by constant name, rather
+/// than as a confusing resolve mismatch elsewhere.
+#[test]
+fn each_named_vector_set_is_the_scenario_its_constant_documents() {
+    let constants = [
+        ("CAS_BEACON_IDS[0]", CAS_BEACON_IDS[0], "09a"),
+        ("CAS_BEACON_IDS[1]", CAS_BEACON_IDS[1], "09b"),
+        ("SMT_CAS_DELIVERED_IDS[0]", SMT_CAS_DELIVERED_IDS[0], "11a"),
+        ("SMT_CAS_DELIVERED_IDS[1]", SMT_CAS_DELIVERED_IDS[1], "11b"),
+        ("SMT_SIDECAR_COMPLETE_ID", SMT_SIDECAR_COMPLETE_ID, "12b"),
+        ("SMT_INVALID_PROOF_ID", SMT_INVALID_PROOF_ID, "n29"),
+        ("SMT_WITHHELD_PROOF_ID", SMT_WITHHELD_PROOF_ID, "n31"),
+    ];
+    for (name, id, scenario) in constants {
+        let Some(other) = test_suite_json_or_skip(&format!("regtest/x1/{id}/other.json")) else {
+            return;
+        };
+        let scenario_id = other["scenarioId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} ({id}): other.json has no scenarioId string"));
+        let prefix = scenario_id.split('-').next().unwrap_or(scenario_id);
+        assert_eq!(
+            prefix, scenario,
+            "{name} ({id}) is scenario {scenario_id}, not {scenario}"
+        );
+    }
 }

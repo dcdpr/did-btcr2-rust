@@ -445,6 +445,11 @@ pub const SMT_SIDECAR_COMPLETE_ID: &str = "qf9ruh87";
 /// `INVALID_SIGNAL_DATA`.
 pub const SMT_INVALID_PROOF_ID: &str = "qgncuznq";
 
+/// Regtest DID (test-suite set n31) whose sidecar carries its genesis
+/// document and update but withholds the SMT Proof for its signal's root:
+/// `MISSING_UPDATE_DATA`.
+pub const SMT_WITHHELD_PROOF_ID: &str = "qttq27ml";
+
 /// The `resolutionOptions.sidecar` of
 /// `test-suite/<network>/x1/<id>/resolve/input.json`, or `None` (skip) as
 /// [`test_suite_json_or_skip`] decides. The whole `input.json` is never a

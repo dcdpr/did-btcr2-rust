@@ -1381,6 +1381,7 @@ fn confirmations(vector: &str, path: &Path, value: &Value) -> Result<Option<u64>
 pub(crate) mod tests {
     use super::*;
     use crate::test_addresses::BEACON_REGTEST;
+    use crate::upstream::{SMT_CAS_DELIVERED_IDS, SMT_WITHHELD_PROOF_ID};
     use std::collections::BTreeSet;
 
     /// With `BTCR2_REQUIRE_TEST_SUITE` set, an empty submodule fails here by
@@ -1837,9 +1838,9 @@ pub(crate) mod tests {
         if !test_suite_present() {
             return;
         }
-        // test-suite/regtest/x1/qfgm2swr/signals.json: an SMT cohort member
-        // whose genesis document and update are served from CAS.
-        let smt = "regtest/x1/qfgm2swr";
+        // The 11a set's signals.json: an SMT cohort member whose genesis
+        // document and update are served from CAS.
+        let smt = &format!("regtest/x1/{}", SMT_CAS_DELIVERED_IDS[0]);
         let target = load(smt).expect("an SMT cohort set is a capture target");
         assert_eq!(target.expected_version_id(), 2);
         assert_eq!(target.signals.entries.len(), 1, "{smt}: one announcement");
@@ -1923,9 +1924,10 @@ pub(crate) mod tests {
         if !test_suite_present() {
             return;
         }
-        // test-suite/regtest/x1/qttq27ml: the SMT Proof for the cohort's root
-        // is withheld from the sidecar.
-        let target = load("regtest/x1/qttq27ml").expect("a drivable SMT negative set loads");
+        // Set n31: the SMT Proof for the cohort's root is withheld from the
+        // sidecar.
+        let target = load(&format!("regtest/x1/{SMT_WITHHELD_PROOF_ID}"))
+            .expect("a drivable SMT negative set loads");
         assert_eq!(
             target.expected,
             ExpectedOutcome::Error {
