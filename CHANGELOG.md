@@ -391,6 +391,26 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: the crate and
+  `Resolver` documentation, `README.md`, the CLI's README and `resolve` help,
+  and the HTTP binding's crate documentation and `DEPLOY.md` say SMT beacons
+  resolve, that every SMT Beacon signal needs its SMT Proof in the sidecar (no
+  endpoint serves proofs, so a signal without one is `MISSING_UPDATE_DATA`),
+  and that announcing on a CAS or SMT beacon needs an Aggregation Service
+  (did-btcr2/src/terminology.md:26-30). A GET to the binding carries no
+  sidecar, so it answers 400 `MISSING_UPDATE_DATA` at the SMT signal, or 404
+  `NOT_FOUND` first when no configured gateway holds the x1 DID's genesis
+  document. The trust section says what whoever supplies the sidecar can do
+  with SMT Proofs at the current spec text
+  (did-btcr2/src/algorithms.md:183-188), and a resolver test pins what an
+  `updateId`-only rewrite of a proof resolves to on its own. The client, the built CLI and the binding are tested
+  resolving the regtest SMT-beacon vectors against loopback fakes, both with a
+  sidecar that carries everything and with one that carries only `smtProofs`
+  and a gateway; the CLI's `--sidecar-out` is tested to keep the input's
+  `smtProofs`.
+- `did-btcr2-client`: `Client::resolve`'s documentation names SMT beacons as
+  the third group of a round's beacon requests, after Singleton and CAS
+  beacons, as the code already did.
 - `did-btcr2`: a DID document with no beacon service or no
   `capabilityInvocation` entry resolves; it was refused as
   `INVALID_DID_DOCUMENT`. The spec lists both among the properties a DID
@@ -996,11 +1016,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   DID.
 - `did-btcr2-client`: `build_update_tx`, and through it `update` and
   `deactivate`, refuse a beacon that is not a Singleton beacon with the new
-  `Error::UnsupportedBeacon`, which names the service id and the beacon type,
-  before any request. They built a Singleton beacon signal on whatever beacon
-  sat at the index, so a CAS or SMT beacon would have been spent from and
-  announced to with a signal no resolver reads as the DID's update
-  (did-btcr2 update.md:135). The CLI's `update --beacon` and
+  `Error::UnsupportedBeacon`, which names the service id and the beacon type
+  and says announcing on a CAS or SMT beacon needs an Aggregation Service
+  (did-btcr2/src/terminology.md:26-30), before any request. They built a
+  Singleton beacon signal on whatever beacon sat at the index, so a CAS or SMT
+  beacon would have been spent from and announced to with a signal no
+  resolver reads as the DID's update (did-btcr2 update.md:135). The CLI's `update --beacon` and
   `deactivate --beacon` print the refusal, with no code, before any funding
   request or broadcast (the CLI resolves the DID first and selects the beacon
   from that document). `UnsupportedBeacon` is a new variant, so an exhaustive
