@@ -5930,9 +5930,9 @@ pub(crate) mod tests {
     /// The JSON of an honest SMT Proof for the DID of `seed`, in a cohort
     /// tree of its own: a different `seed` gives a different root.
     fn honest_smt_proof(seed: u8) -> (crate::test_support::smt::Tree, Value) {
-        use crate::test_support::smt::{external_did, honest_cohort};
+        use crate::test_support::smt::{HONEST_UPDATE_ID, external_did, honest_cohort};
         let did = external_did(seed);
-        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
         let proof = tree.proof(&did);
         (tree, proof)
     }

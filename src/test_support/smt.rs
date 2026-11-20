@@ -313,6 +313,11 @@ pub const COHORT_SEEDS: [u8; 3] = [0xc1, 0xc2, 0xc3];
 /// for every test that announces through an honest SMT cohort.
 pub const HONEST_NONCE: [u8; SHA256_HASH_LEN] = [0x0a; SHA256_HASH_LEN];
 
+/// The update id a test's honest cohort leaf announces: one convention for
+/// every test that passes an update to [`honest_cohort`] and checks the
+/// update hash a verified proof names.
+pub const HONEST_UPDATE_ID: [u8; SHA256_HASH_LEN] = [0x0b; SHA256_HASH_LEN];
+
 /// [`Tree::cohort`] with `did`'s leaf holding [`HONEST_NONCE`] and
 /// `update_id`: the tree an honest aggregator builds for a member that
 /// announces `update_id`, or none when it is `None`.
@@ -625,7 +630,7 @@ mod tests {
     /// The root as Signal Bytes is the tree's root, byte for byte.
     #[test]
     fn the_root_hash_is_the_root_as_signal_bytes() {
-        let tree = honest_cohort(&member(), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&member(), Some(&HONEST_UPDATE_ID));
         assert_eq!(tree.root_hash(), Sha256Hash::from(tree.root()));
         assert_eq!(tree.root_hash().as_bytes(), &tree.root());
     }
@@ -636,10 +641,13 @@ mod tests {
     #[test]
     fn a_cohort_proof_verifies_only_for_its_member() {
         let did = member();
-        let tree = honest_cohort(&member(), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&member(), Some(&HONEST_UPDATE_ID));
         let proof = tree.smt_proof(&did);
         assert_eq!(proof.id(), &tree.root()[..]);
-        assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([0x0b; 32]))));
+        assert_eq!(
+            proof.verify(&did),
+            Ok(Some(Sha256Hash::from(HONEST_UPDATE_ID)))
+        );
         assert!(!proof.hashes().is_empty(), "an uncollapsed level");
         assert!(
             proof.hashes().len() < LEVELS,
@@ -658,7 +666,7 @@ mod tests {
     /// `with_id` writes the new `id` and keeps every other member.
     #[test]
     fn with_id_replaces_only_the_id() {
-        let original = honest_cohort(&member(), Some(&[0x0b; 32])).proof(&member());
+        let original = honest_cohort(&member(), Some(&HONEST_UPDATE_ID)).proof(&member());
         let replaced = with_id(original.clone(), &[7u8; 31]);
         let proof = SmtProof::from_json_value(replaced.clone()).expect("the proof parses");
         assert_eq!(proof.id(), &[7u8; 31][..]);
@@ -673,7 +681,7 @@ mod tests {
     /// symbol only.
     #[test]
     fn a_pad_bit_id_is_reported_apart_from_a_malformed_proof() {
-        let original = honest_cohort(&member(), Some(&[0x0b; 32])).proof(&member());
+        let original = honest_cohort(&member(), Some(&HONEST_UPDATE_ID)).proof(&member());
         let altered = with_pad_bit_id(original.clone());
         assert_eq!(
             SmtProof::from_json_value(altered.clone()),
@@ -699,7 +707,7 @@ mod tests {
     #[test]
     fn an_update_id_only_rewrite_verifies_and_announces_the_leaf_value() {
         let did = member();
-        let honest = honest_cohort(&member(), Some(&[0x0b; 32])).smt_proof(&did);
+        let honest = honest_cohort(&member(), Some(&HONEST_UPDATE_ID)).smt_proof(&did);
         let rewrite =
             SmtProof::from_json_value(update_id_only_rewrite(&honest)).expect("the rewrite parses");
         assert_eq!(rewrite.nonce(), None);
