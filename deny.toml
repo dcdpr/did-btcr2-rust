@@ -5,9 +5,17 @@ version = 2
 yanked = "deny"
 unmaintained = "all"
 unsound = "all"
-# Each entry names the advisory and why it is unreachable from this workspace:
+# Each entry names the advisory, why it does not apply or cannot be acted on
+# yet, and when the entry goes:
 # { id = "RUSTSEC-YYYY-NNNN", reason = "..." }
-ignore = []
+ignore = [
+    # Informational, not a vulnerability: chrono's maintainer is winding it
+    # down (chronotope/chrono#1768). The core and three member crates use it,
+    # and esploda depends on it and re-exports it, so replacing it in this
+    # workspace alone leaves it in Cargo.lock. Remove this entry when chrono
+    # leaves Cargo.lock.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; still reached through esploda, remove when chrono leaves Cargo.lock" },
+]
 
 [licenses]
 version = 2
