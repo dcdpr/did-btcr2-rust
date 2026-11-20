@@ -2438,8 +2438,8 @@ mod tests {
     use crate::error::{ErrorCode, assert_keeps_cause};
     use crate::smt::{SmtProof, SmtVerifyError};
     use crate::test_support::smt::{
-        COHORT_SEEDS, Injection, Tree, external_did, update_id_only_rewrite, with_id,
-        with_pad_bit_id,
+        COHORT_SEEDS, HONEST_NONCE, Injection, QGPAKAW4_DID, Tree, external_did, honest_cohort,
+        update_id_only_rewrite, with_id, with_pad_bit_id,
     };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
@@ -6415,11 +6415,6 @@ mod tests {
         }
     }
 
-    /// The DID of the regtest k1 qgpakaw4 vector that `resolver_with` /
-    /// `resolver_from_options` build over.
-    const QGPAKAW4_DID: &str =
-        "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
-
     /// Drive a resolver to its terminal state with empty beacon-signal
     /// responses (no on-chain signals → resolves to the contemporary document).
     fn resolve_with_no_signals(resolver: Resolver) -> ResolutionResult {
@@ -10026,7 +10021,7 @@ mod tests {
     #[test]
     fn an_smt_root_whose_proofs_were_ignored_counts_them() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let root = tree.root_hash();
         let hex = hex::encode(root.as_bytes());
 
@@ -10064,7 +10059,7 @@ mod tests {
     #[test]
     fn a_proof_whose_id_is_not_32_bytes_never_matches_a_root() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let root = tree.root_hash();
         let short = with_id(tree.proof(&did), &root.as_bytes()[..31]);
         let mut resolver = resolver_with_smt_proofs(vec![short]);
@@ -10095,7 +10090,7 @@ mod tests {
     #[test]
     fn an_smt_proof_with_an_update_id_announces_the_decoded_update_id() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let root = tree.root_hash();
         let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
         let update_hash = Sha256Hash::from([0x0b; 32]);
@@ -10121,7 +10116,7 @@ mod tests {
     fn an_smt_proof_without_an_update_id_announces_no_update() {
         let did = qgpakaw4_did();
         let leaves: [(&str, Option<&[u8]>); 2] =
-            [("nonce only", Some(&[0x0a; 32])), ("empty leaf", None)];
+            [("nonce only", Some(&HONEST_NONCE)), ("empty leaf", None)];
         for (leaf, nonce) in leaves {
             let tree = Tree::cohort(&did, nonce, None);
             let root = tree.root_hash();
@@ -10150,7 +10145,7 @@ mod tests {
     #[test]
     fn an_smt_proof_that_does_not_verify_is_invalid_signal_data() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         /// Whether a verification failure is the one a case expects.
         type ExpectedCause = fn(&SmtVerifyError) -> bool;
         let cases: [(&str, serde_json::Value, ExpectedCause); 6] = [
@@ -10213,7 +10208,7 @@ mod tests {
     #[test]
     fn proofs_for_other_cohort_members_under_the_root_do_not_change_the_result() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let root = tree.root_hash();
         let honest = tree.proof(&did);
         let other = tree.proof(&external_did(COHORT_SEEDS[0]));
@@ -10241,10 +10236,10 @@ mod tests {
         let leaves = [
             (
                 "nonce and updateId",
-                Some([0x0a; 32].as_slice()),
+                Some(HONEST_NONCE.as_slice()),
                 Some([0x0b; 32].as_slice()),
             ),
-            ("nonce only", Some([0x0a; 32].as_slice()), None),
+            ("nonce only", Some(HONEST_NONCE.as_slice()), None),
             ("empty", None, None),
         ];
         for (leaf, nonce, update_id) in leaves {
@@ -10274,7 +10269,7 @@ mod tests {
     #[test]
     fn the_same_smt_proof_twice_announces_its_update() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did), tree.proof(&did)]);
         assert_eq!(
             smt_outcome(&mut resolver, tree.root_hash()),
@@ -10289,7 +10284,7 @@ mod tests {
     fn when_no_smt_proof_under_a_root_verifies_the_detail_counts_them_and_keeps_the_first_failure()
     {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let root = tree.root_hash();
         let first = tree.proof(&external_did(COHORT_SEEDS[0]));
         let second = tree.proof(&external_did(COHORT_SEEDS[1]));
@@ -10335,7 +10330,7 @@ mod tests {
     #[test]
     fn the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails() {
         let did = qgpakaw4_did();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&[0x0b; 32]));
         let root = tree.root_hash();
         let honest = tree.proof(&did);
         let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
@@ -10413,7 +10408,7 @@ mod tests {
     fn the_first_content_round_asks_for_an_update_an_smt_proof_names() {
         let did = qgpakaw4_did();
         let update_hash = Sha256Hash::from([0x0b; 32]);
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(update_hash.as_bytes()));
+        let tree = honest_cohort(&did, Some(update_hash.as_bytes()));
         let resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
         let smt = beacon_signal(&resolver, BeaconType::SparseMerkleTree, tree.root_hash());
         assert_eq!(
@@ -10427,7 +10422,7 @@ mod tests {
             "one entry for the hash both signals name"
         );
 
-        let nonce_only = Tree::cohort(&did, Some(&[0x0a; 32]), None);
+        let nonce_only = honest_cohort(&did, None);
         let resolver = resolver_with_smt_proofs(vec![nonce_only.proof(&did)]);
         let smt = beacon_signal(
             &resolver,
@@ -10444,7 +10439,7 @@ mod tests {
     fn the_walk_does_not_ask_again_for_an_smt_named_update_the_first_round_asked() {
         let did = qgpakaw4_did();
         let update_hash = Sha256Hash::from([0x0b; 32]);
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(update_hash.as_bytes()));
+        let tree = honest_cohort(&did, Some(update_hash.as_bytes()));
         let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
         let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, tree.root_hash());
         let pass = Pass {
@@ -10652,8 +10647,7 @@ mod tests {
                     )
                 }
                 BeaconType::SparseMerkleTree => {
-                    let tree =
-                        Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+                    let tree = honest_cohort(&initial.fields.id, Some(h2.as_bytes()));
                     (
                         tree.root_hash(),
                         None,
@@ -16227,7 +16221,7 @@ mod tests {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
         let h2 = v2.json_document_hash();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+        let tree = honest_cohort(&did, Some(h2.as_bytes()));
         let sidecar = SidecarData::new(None, vec![v2], None, Some(vec![tree.smt_proof(&did)]));
 
         let (result, rounds) = drive_beacon_signals(
@@ -16250,7 +16244,7 @@ mod tests {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
         let h2 = v2.json_document_hash();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+        let tree = honest_cohort(&did, Some(h2.as_bytes()));
         let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
 
         let (result, rounds) = drive_beacon_signals(
@@ -16276,7 +16270,7 @@ mod tests {
         let did = initial.fields.id.clone();
         let pretty = serde_json::to_vec_pretty(&v2.json).expect("the update serializes");
         let raw = sha256_of(&pretty);
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(raw.as_bytes()));
+        let tree = honest_cohort(&did, Some(raw.as_bytes()));
         let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
 
         let (result, rounds) = drive_beacon_signals(
@@ -16310,7 +16304,7 @@ mod tests {
     fn an_update_id_only_rewrite_alone_names_no_signed_update() {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
-        let nonce = [0x0a; 32];
+        let nonce = HONEST_NONCE;
         let h2 = v2.json_document_hash();
         let hashed_nonce = sha256_of(&nonce);
         let leaves = [
@@ -16396,7 +16390,7 @@ mod tests {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
         let h2 = v2.json_document_hash();
-        let root = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes())).root_hash();
+        let root = honest_cohort(&did, Some(h2.as_bytes())).root_hash();
         let sidecar = SidecarData::new(None, vec![v2], None, None);
 
         let (result, rounds) = drive_beacon_signals(
@@ -16420,11 +16414,7 @@ mod tests {
     fn an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof() {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
-        let tree = Tree::cohort(
-            &did,
-            Some(&[0x0a; 32]),
-            Some(v2.json_document_hash().as_bytes()),
-        );
+        let tree = honest_cohort(&did, Some(v2.json_document_hash().as_bytes()));
         let sidecar = SidecarData::from_json_value(
             serde_json::json!({ "smtProofs": [with_pad_bit_id(tree.proof(&did))] }),
         )
@@ -16457,11 +16447,7 @@ mod tests {
     fn an_smt_proof_that_does_not_verify_fails_the_resolution_as_invalid_signal_data() {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
-        let tree = Tree::cohort(
-            &did,
-            Some(&[0x0a; 32]),
-            Some(v2.json_document_hash().as_bytes()),
-        );
+        let tree = honest_cohort(&did, Some(v2.json_document_hash().as_bytes()));
         let other = tree.smt_proof(&external_did(COHORT_SEEDS[0]));
         let sidecar = SidecarData::new(None, vec![v2], None, Some(vec![other]));
 
@@ -16496,7 +16482,7 @@ mod tests {
     fn an_smt_proof_without_an_update_id_leaves_the_did_at_version_1() {
         let (initial, _v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), None);
+        let tree = honest_cohort(&did, None);
         let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
 
         let (result, rounds) = drive_beacon_signals(
@@ -16519,11 +16505,7 @@ mod tests {
     fn smt_proofs_under_one_root_resolve_the_same_in_either_order() {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
-        let tree = Tree::cohort(
-            &did,
-            Some(&[0x0a; 32]),
-            Some(v2.json_document_hash().as_bytes()),
-        );
+        let tree = honest_cohort(&did, Some(v2.json_document_hash().as_bytes()));
         let own = tree.smt_proof(&did);
         let other = tree.smt_proof(&external_did(COHORT_SEEDS[0]));
         for (order, proofs) in [
@@ -16552,8 +16534,7 @@ mod tests {
     fn a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it() {
         let (initial, v2, _v3) = chained_two_updates();
         let h2 = v2.json_document_hash();
-        let root =
-            Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes())).root_hash();
+        let root = honest_cohort(&initial.fields.id, Some(h2.as_bytes())).root_hash();
 
         let (result, rounds) = drive_beacon_signals(
             initial,
@@ -16575,8 +16556,7 @@ mod tests {
     fn a_singleton_signal_before_a_failing_smt_signal_still_has_its_update_asked() {
         let (initial, v2, _v3) = chained_two_updates();
         let h2 = v2.json_document_hash();
-        let root =
-            Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes())).root_hash();
+        let root = honest_cohort(&initial.fields.id, Some(h2.as_bytes())).root_hash();
 
         let (result, rounds) = drive_beacon_signals(
             initial,
@@ -16600,7 +16580,7 @@ mod tests {
         let (initial, v2, v3) = chained_two_updates();
         let did = initial.fields.id.clone();
         let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h3.as_bytes()));
+        let tree = honest_cohort(&did, Some(h3.as_bytes()));
         let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
 
         let (result, rounds) = drive_beacon_signals(
@@ -16629,11 +16609,7 @@ mod tests {
     #[test]
     fn an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies() {
         let (did, initial, u1, u2) = chained_smt_beacon_addition();
-        let tree = Tree::cohort(
-            &did,
-            Some(&[0x0a; 32]),
-            Some(u2.json_document_hash().as_bytes()),
-        );
+        let tree = honest_cohort(&did, Some(u2.json_document_hash().as_bytes()));
         let beacon = chain_first_beacon(&initial);
         let histories = HashMap::from([
             (
