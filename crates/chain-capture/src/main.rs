@@ -47,7 +47,7 @@ mod validate;
 
 use crate::pace::{PacePolicy, PaceState, PacedTransport, SystemClock};
 use crate::secret::Secret;
-use crate::targets::TargetError;
+use crate::targets::CredentialPart;
 use did_btcr2_client::{UreqTransport, ipfs_gateway_base_url};
 use error_iter::ErrorIter as _;
 use onlyargs::{CliError, traits::*};
@@ -226,9 +226,8 @@ enum CaptureRunError {
     CredentialInValue {
         /// The flag whose value was refused.
         flag: String,
-        /// Which part carries the credential: `a userinfo component`, `a query
-        /// string`, ``an `@` after the host`` or `` an `@` ``.
-        part: &'static str,
+        /// Which part carries the credential.
+        part: CredentialPart,
     },
 
     /// A `--gateway` value the client's IPFS gateway URL rule refuses. The
@@ -670,19 +669,17 @@ fn parse_cas_import(
 /// credential it finds, naming the flag and the part, never the value. The
 /// screens are [`targets::reject_credential_in_value`],
 /// [`targets::reject_credential_in_endpoint`] and
-/// [`targets::reject_credential_in_name`].
+/// [`targets::reject_credential_in_name`]; each fails only with the
+/// [`CredentialPart`] it found, so every failure is a refusal.
 fn refuse_credential(
     flag: &str,
     value: &str,
-    screen: fn(&str) -> Result<(), TargetError>,
+    screen: fn(&str) -> Result<(), CredentialPart>,
 ) -> Result<(), CaptureRunError> {
-    if let Err(TargetError::CredentialInEndpoint { part }) = screen(value) {
-        return Err(CaptureRunError::CredentialInValue {
-            flag: flag.to_string(),
-            part,
-        });
-    }
-    Ok(())
+    screen(value).map_err(|part| CaptureRunError::CredentialInValue {
+        flag: flag.to_string(),
+        part,
+    })
 }
 
 /// A name value the session report prints (`--network`, `--vector`,
@@ -1253,7 +1250,7 @@ mod tests {
             (
                 CaptureRunError::CredentialInValue {
                     flag: "--gateway".to_string(),
-                    part: "a userinfo component",
+                    part: CredentialPart::Userinfo,
                 },
                 "--gateway carries a userinfo component: the session report prints the value, \
                  so a credential in it would be published",
@@ -1261,7 +1258,7 @@ mod tests {
             (
                 CaptureRunError::CredentialInValue {
                     flag: "--esplora-url".to_string(),
-                    part: "an `@` after the host",
+                    part: CredentialPart::AtAfterHost,
                 },
                 "--esplora-url carries an `@` after the host: the session report prints the \
                  value, so a credential in it would be published",
@@ -1269,7 +1266,7 @@ mod tests {
             (
                 CaptureRunError::CredentialInValue {
                     flag: "--vector".to_string(),
-                    part: "an `@`",
+                    part: CredentialPart::AtInName,
                 },
                 "--vector carries an `@`: the session report prints the value, so a credential \
                  in it would be published",
@@ -1807,14 +1804,42 @@ mod tests {
         assert_eq!(out, Some(PathBuf::from("./-out")));
     }
 
+    /// A screen fails only with the part it found, and `refuse_credential`
+    /// turns every such failure into a refusal naming the flag and that part;
+    /// a value the screen passes is kept.
+    #[test]
+    fn refuse_credential_refuses_every_part_a_screen_names() {
+        let screen: fn(&str) -> Result<(), CredentialPart> = |value| match value {
+            "userinfo" => Err(CredentialPart::Userinfo),
+            "query" => Err(CredentialPart::Query),
+            "after-host" => Err(CredentialPart::AtAfterHost),
+            "in-name" => Err(CredentialPart::AtInName),
+            _ => Ok(()),
+        };
+        for (value, part) in [
+            ("userinfo", CredentialPart::Userinfo),
+            ("query", CredentialPart::Query),
+            ("after-host", CredentialPart::AtAfterHost),
+            ("in-name", CredentialPart::AtInName),
+        ] {
+            let error = refuse_credential("--flag", value, screen).expect_err("refused");
+            assert!(
+                matches!(error, CaptureRunError::CredentialInValue { ref flag, part: p }
+                    if flag == "--flag" && p == part),
+                "{value}: {error:?}"
+            );
+        }
+        assert!(refuse_credential("--flag", "plain", screen).is_ok());
+    }
+
     /// `run` prints the session line right after parsing, and it names the
     /// endpoints. `capture` and `mint` refuse an endpoint URL with a userinfo
     /// component or a query string while parsing, naming the flag and the
     /// part, never the value.
     #[test]
     fn capture_and_mint_refuse_a_credential_in_an_endpoint_url() {
-        const USERINFO: &str = "a userinfo component";
-        const QUERY: &str = "a query string";
+        const USERINFO: CredentialPart = CredentialPart::Userinfo;
+        const QUERY: CredentialPart = CredentialPart::Query;
         for (args, flag, part) in [
             (
                 &[
@@ -1949,7 +1974,7 @@ mod tests {
     /// password starts a query, and is refused as one.
     #[test]
     fn an_endpoint_password_with_a_slash_hash_or_question_mark_is_refused_naming_only_the_flag() {
-        const QUERY: &str = "a query string";
+        const QUERY: CredentialPart = CredentialPart::Query;
         for (prefix, flag, scheme_and_user, host_and_path) in [
             (
                 &["capture", "--network", "regtest", "--esplora-url"][..],
@@ -1977,8 +2002,8 @@ mod tests {
             ),
         ] {
             for (password, part) in [
-                ("s3cr/et", targets::AT_AFTER_HOST),
-                ("s3cr#et", targets::AT_AFTER_HOST),
+                ("s3cr/et", CredentialPart::AtAfterHost),
+                ("s3cr#et", CredentialPart::AtAfterHost),
                 ("s3cr?et", QUERY),
             ] {
                 let url = format!("{scheme_and_user}{password}{host_and_path}");
@@ -2027,13 +2052,16 @@ mod tests {
             ),
         ] {
             for (value, part) in [
-                ("regtest/u:s3cret@host.example", targets::AT_IN_NAME),
-                ("u:s3cret@host.example", "a userinfo component"),
-                ("regtest?token=s3cret", "a query string"),
+                ("regtest/u:s3cret@host.example", CredentialPart::AtInName),
+                ("u:s3cret@host.example", CredentialPart::Userinfo),
+                ("regtest?token=s3cret", CredentialPart::Query),
                 // A `://` after the credential is not a leading scheme's.
-                ("regtest?token=s3cret&r=a://b", "a query string"),
-                ("clean?token=s3cret&r=a://b", "a query string"),
-                ("u:s3cret@host.example/api?r=a://b", "a userinfo component"),
+                ("regtest?token=s3cret&r=a://b", CredentialPart::Query),
+                ("clean?token=s3cret&r=a://b", CredentialPart::Query),
+                (
+                    "u:s3cret@host.example/api?r=a://b",
+                    CredentialPart::Userinfo,
+                ),
             ] {
                 let mut args = prefix.to_vec();
                 args.push(value);
@@ -2500,10 +2528,10 @@ mod tests {
     #[test]
     fn a_gateway_carrying_a_credential_is_refused_while_parsing_without_echoing_it() {
         for (url, part, secret) in [
-            ("https://u:p@ipfs.example", "a userinfo component", "u:p"),
+            ("https://u:p@ipfs.example", CredentialPart::Userinfo, "u:p"),
             (
                 "https://ipfs.example/?token=s3cret",
-                "a query string",
+                CredentialPart::Query,
                 "s3cret",
             ),
         ] {
@@ -2516,7 +2544,7 @@ mod tests {
                     if flag == "--gateway" && p == part),
                 "{error:?}"
             );
-            assert!(printed.contains(part), "{printed}");
+            assert!(printed.contains(&part.to_string()), "{printed}");
         }
 
         // An argument the parser does not know is named by its flag part
@@ -2629,45 +2657,45 @@ mod tests {
             (
                 "--network",
                 "https://u:p@gw.example",
-                "a userinfo component",
+                CredentialPart::Userinfo,
                 "u:p",
             ),
             (
                 "--network",
                 "signet?token=s3cret",
-                "a query string",
+                CredentialPart::Query,
                 "s3cret",
             ),
             (
                 "--network",
                 "signet/u:s3cret@host.example",
-                targets::AT_IN_NAME,
+                CredentialPart::AtInName,
                 "s3cret",
             ),
             (
                 "--out",
                 "https://u:p@gw.example",
-                "a userinfo component",
+                CredentialPart::Userinfo,
                 "u:p",
             ),
-            ("--out", "/o?token=s3cret", "a query string", "s3cret"),
+            ("--out", "/o?token=s3cret", CredentialPart::Query, "s3cret"),
             // A `://` after the credential is not a leading scheme's.
             (
                 "--network",
                 "signet?token=s3cret&r=a://b",
-                "a query string",
+                CredentialPart::Query,
                 "s3cret",
             ),
             (
                 "--out",
                 "out?token=s3cret&r=a://b",
-                "a query string",
+                CredentialPart::Query,
                 "s3cret",
             ),
             (
                 "--out",
                 "u:s3cret@host.example/o?r=a://b",
-                "a userinfo component",
+                CredentialPart::Userinfo,
                 "s3cret",
             ),
         ] {
@@ -2769,7 +2797,7 @@ mod tests {
         out.extend([OsString::from("--out"), raw()]);
         let error = parse_cas_fetch(out.into_iter()).expect_err("a credential in the path");
         assert!(
-            matches!(error, CaptureRunError::CredentialInValue { ref flag, part: "a userinfo component" }
+            matches!(error, CaptureRunError::CredentialInValue { ref flag, part: CredentialPart::Userinfo }
                 if flag == "--out"),
             "{error:?}"
         );
