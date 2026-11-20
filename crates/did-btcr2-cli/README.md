@@ -340,7 +340,7 @@ The output is the spec resolution triple as pretty-printed JSON. This is the
 ### Resolve with sidecar data
 
 `resolve --sidecar <file>` supplies out-of-band data the resolver cannot fetch
-from the chain. It covers two distinct flows:
+from the chain. It covers three distinct flows:
 
 1. **Update-payload sidecar** — for a DID whose updates were delivered
    out-of-band rather than as on-chain OP_RETURN signals:
@@ -363,6 +363,13 @@ from the chain. It covers two distinct flows:
    # 2. resolve it back using that sidecar
    cargo run -p did-btcr2-cli -- resolve --sidecar ./sidecar.json <the-x1-did>
    ```
+
+3. **SMT Proofs** (`smtProofs`) — for a DID with an SMT beacon signal, which
+   needs that signal's SMT Proof. No endpoint serves proofs, so the sidecar is
+   their only source: a signal whose proof is missing fails
+   `MISSING_UPDATE_DATA`, also one that announces no update for the DID. The
+   genesis document and the update the proof names can come from the same
+   sidecar or through `--ipfs-gateway`.
 
 `--sidecar` is a *resolve-time* **input**. Note the distinction from create's
 `--sidecar-out`, which is an **output**: `create` does not accept `--sidecar` (a
