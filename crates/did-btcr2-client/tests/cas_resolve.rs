@@ -318,6 +318,46 @@ fn an_smt_beacon_did_whose_proof_does_not_verify_is_invalid_signal_data() {
     );
 }
 
+/// The sidecar carries the genesis document and the update but withholds the
+/// SMT Proof for the signal's root: the client fails `MISSING_UPDATE_DATA`,
+/// the vector's expected error. Only a proof could name the update, and SMT
+/// Proofs never come from CAS (did-btcr2/src/operations/resolve.md:175), so
+/// the gateway is asked for nothing.
+#[test]
+fn an_smt_beacon_did_whose_proof_is_withheld_is_missing_update_data() {
+    let id = SMT_WITHHELD_PROOF_ID;
+    let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    assert_eq!(
+        output["didResolutionMetadata"]["error"],
+        ErrorCode::MissingUpdateData.name()
+    );
+    let fixture = chain_fixture("regtest", "x1", id);
+    let did = did_of(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+
+    let err = client_over(&did, &esplora, &gateway)
+        .resolve(&did, sidecar_options(id, &sidecar))
+        .expect_err("the SMT Proof is withheld");
+
+    let Error::Btcr2(e) = &err else {
+        panic!("expected Error::Btcr2(_), got {err:?}");
+    };
+    assert_eq!(e.code(), ErrorCode::MissingUpdateData, "{err:?}");
+    assert!(
+        e.to_string()
+            .contains("no SMT Proof in the sidecar has this id"),
+        "{e}"
+    );
+    assert_eq!(asked_cids(&gateway), BTreeSet::new());
+}
+
 /// Each vector-set id constant names the test-suite set whose own record
 /// (`other.json` `scenarioId`, the field the core's vector harness reads)
 /// begins with the scenario the constant's doc names. A re-recorded suite
