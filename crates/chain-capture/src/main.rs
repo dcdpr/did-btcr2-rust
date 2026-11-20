@@ -1866,8 +1866,64 @@ mod tests {
                 "--bitcoind-url",
                 QUERY,
             ),
+            // No scheme, and a `://` after the credential: only a leading
+            // scheme is stripped, so the whole value is screened.
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url",
+                    "u:s3cret@host.example/api?r=a://b",
+                ][..],
+                "--esplora-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url",
+                    "host.example/api?apikey=s3cret&cb=https://x",
+                ][..],
+                "--esplora-url",
+                QUERY,
+            ),
+            (
+                &["mint", "--esplora-url", "u:s3cret@host.example/api?r=a://b"][..],
+                "--esplora-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "mint",
+                    "--esplora-url",
+                    "host.example/api?apikey=s3cret&cb=https://x",
+                ][..],
+                "--esplora-url",
+                QUERY,
+            ),
+            (
+                &[
+                    "mint",
+                    "--bitcoind-url",
+                    "u:s3cret@host.example/api?r=a://b",
+                ][..],
+                "--bitcoind-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "mint",
+                    "--bitcoind-url",
+                    "host.example/api?apikey=s3cret&cb=https://x",
+                ][..],
+                "--bitcoind-url",
+                QUERY,
+            ),
         ] {
-            let (error, printed) = refusal(args, &["u:p", "secret", "host.example"]);
+            let (error, printed) = refusal(args, &["u:p", "secret", "s3cret", "host.example"]);
             assert!(
                 matches!(
                     error,
@@ -1974,6 +2030,10 @@ mod tests {
                 ("regtest/u:s3cret@host.example", targets::AT_IN_NAME),
                 ("u:s3cret@host.example", "a userinfo component"),
                 ("regtest?token=s3cret", "a query string"),
+                // A `://` after the credential is not a leading scheme's.
+                ("regtest?token=s3cret&r=a://b", "a query string"),
+                ("clean?token=s3cret&r=a://b", "a query string"),
+                ("u:s3cret@host.example/api?r=a://b", "a userinfo component"),
             ] {
                 let mut args = prefix.to_vec();
                 args.push(value);
@@ -2591,6 +2651,25 @@ mod tests {
                 "u:p",
             ),
             ("--out", "/o?token=s3cret", "a query string", "s3cret"),
+            // A `://` after the credential is not a leading scheme's.
+            (
+                "--network",
+                "signet?token=s3cret&r=a://b",
+                "a query string",
+                "s3cret",
+            ),
+            (
+                "--out",
+                "out?token=s3cret&r=a://b",
+                "a query string",
+                "s3cret",
+            ),
+            (
+                "--out",
+                "u:s3cret@host.example/o?r=a://b",
+                "a userinfo component",
+                "s3cret",
+            ),
         ] {
             let mut args = vec![
                 "--network",
