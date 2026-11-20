@@ -14,6 +14,14 @@
 //! pure function over plain structs so the conformance suite drives it
 //! in-process with a scripted resolver; a thin `tiny_http` shell adapts it to
 //! a socket.
+//!
+//! A DID with an SMT beacon signal resolves only through a `POST` whose
+//! `sidecar` carries that signal's SMT Proof (`smtProofs`): no endpoint
+//! serves proofs. A `GET` carries no sidecar, so it answers `400` with
+//! `MISSING_UPDATE_DATA` at that signal; an `x1` DID first needs its genesis
+//! document from CAS, and when no configured gateway holds it the `GET`
+//! answers `404` with `NOT_FOUND` before it reaches the signal.
+//!
 //! `/health` is a liveness route beside the resolver path: `GET` and `HEAD`
 //! answer without reaching the resolver, so a supervisor, a proxy or an
 //! uptime poller can hit it without cost.

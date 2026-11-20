@@ -20,9 +20,11 @@ Pre-1.0, tracking the in-progress
 single beacon). `--beacon P2PKH|P2WPKH|P2TR` selects the Singleton beacon with
 that address type; only when no Singleton beacon has that address type is a
 CAS or SMT beacon of that type selected, and the command is then refused
-naming that beacon and its type, before any funding request. `resolve` follows Singleton and CAS beacons, and fetches
-content held only in CAS through `--ipfs-gateway` (below); Sparse Merkle Tree
-beacons are not resolved. See the
+naming that beacon and its type, before any funding request: announcing on a
+CAS or SMT beacon needs an Aggregation Service. `resolve` follows Singleton,
+CAS and SMT beacons, and fetches content held only in CAS through
+`--ipfs-gateway` (below); a DID with an SMT beacon signal needs `--sidecar`
+with that signal's SMT Proof, since no endpoint serves proofs. See the
 [workspace CONFORMANCE.md](../../CONFORMANCE.md) for the full matrix.
 
 ## Commands
