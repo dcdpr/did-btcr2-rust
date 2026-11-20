@@ -16285,6 +16285,80 @@ mod tests {
         assert_invalid_did_update(raw, &err, "JSON Document Hash of the supplied content");
     }
 
+    /// An SMT Proof rewritten as a bare `updateId` equal to its leaf value
+    /// verifies for the same root and DID and names that leaf value as its
+    /// update hash (did-btcr2/src/algorithms.md:185-188). No signed update
+    /// has that hash: its SHA-256 preimage is the proof's own fields,
+    /// `hash(nonce) + updateId` for a leaf with both and `hash(nonce)` for a
+    /// nonce-only leaf, and is not JSON. With the rewrite alone in the
+    /// sidecar, a content round that answers nothing fails the resolution
+    /// with `MISSING_UPDATE_DATA`, and one that serves the preimage fails it
+    /// with `INVALID_DID_UPDATE` (did-btcr2/src/operations/resolve.md:159-162).
+    #[test]
+    fn an_update_id_only_rewrite_alone_names_no_signed_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let nonce = [0x0a; 32];
+        let h2 = v2.json_document_hash();
+        let hashed_nonce = sha256_of(&nonce);
+        let leaves = [
+            (
+                "a leaf with a nonce and an updateId",
+                Some(h2.as_bytes().as_slice()),
+                [hashed_nonce.as_bytes().as_slice(), h2.as_bytes().as_slice()].concat(),
+            ),
+            ("a nonce-only leaf", None, hashed_nonce.as_bytes().to_vec()),
+        ];
+        for (leaf, update_id, preimage) in leaves {
+            let tree = Tree::cohort(&did, Some(&nonce), update_id);
+            let rewrite = SmtProof::from_json_value(update_id_only_rewrite(&tree.smt_proof(&did)))
+                .expect("the rewrite parses");
+            let named = sha256_of(&preimage);
+            assert_eq!(
+                rewrite.verify(&did),
+                Ok(Some(named)),
+                "{leaf}: the rewrite names the hash of the proof's own fields"
+            );
+            let drive = |content: &HashMap<Sha256Hash, Vec<u8>>| {
+                drive_beacon_signals(
+                    initial.clone(),
+                    Some(SidecarData::new(
+                        None,
+                        vec![],
+                        None,
+                        Some(vec![rewrite.clone()]),
+                    )),
+                    &[(0, BeaconType::SparseMerkleTree)],
+                    &[(0, tree.root_hash(), 100)],
+                    content,
+                )
+            };
+
+            let (result, rounds) = drive(&HashMap::new());
+            assert_eq!(
+                rounds,
+                vec![vec![named]],
+                "{leaf}: one content round, naming the leaf value"
+            );
+            let err = result.expect_err("no source holds an update with that hash");
+            assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{leaf}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                format!("update_hash={}", hex::encode(named.as_bytes())),
+                "{leaf}"
+            );
+
+            let (result, rounds) = drive(&HashMap::from([(named, preimage.clone())]));
+            assert_eq!(
+                rounds,
+                vec![vec![named]],
+                "{leaf}: one content round, naming the leaf value"
+            );
+            let err = result.expect_err("the preimage is not a signed update");
+            assert_invalid_did_update(named, &err, "is not JSON");
+        }
+    }
+
     /// The `MISSING_UPDATE_DATA` detail for an SMT root no sidecar proof has
     /// as its id, with no proof ignored.
     fn no_smt_proof_detail(root: Sha256Hash) -> String {
