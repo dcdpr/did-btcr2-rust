@@ -869,9 +869,9 @@ mod tests {
         assert_eq!(err.detail(), format!("map_update_hash={}", "ab".repeat(32)));
     }
 
-    /// The DID the SMT error tests name.
+    /// The DID the SMT error tests name: the shared SMT test DID.
     fn smt_test_did() -> Did {
-        "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6"
+        crate::test_support::smt::QGPAKAW4_DID
             .parse::<Did>()
             .expect("the regtest k1 qgpakaw4 DID parses")
     }
