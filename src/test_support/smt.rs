@@ -24,9 +24,10 @@
 //! The module also builds what the tests of an SMT Beacon Signal feed a
 //! resolver: the root as Signal Bytes (`Tree::root_hash`), parsed proofs
 //! (`Tree::smt_proof`), a tree holding a DID's leaf among a cohort of others
-//! (`Tree::cohort`), and proofs altered at the sidecar boundary: a replaced
-//! `id` (`with_id`), an `id` with non-zero pad bits (`with_pad_bit_id`) and
-//! the `updateId`-only rewrite of a proof (`update_id_only_rewrite`).
+//! (`Tree::cohort`, and `honest_cohort` with the shared nonce), and proofs
+//! altered at the sidecar boundary: a replaced `id` (`with_id`), an `id` with
+//! non-zero pad bits (`with_pad_bit_id`) and the `updateId`-only rewrite of a
+//! proof (`update_id_only_rewrite`).
 //!
 //! Test code only: it uses `expect` and `assert!` with messages, never
 //! `unwrap`.
@@ -307,6 +308,25 @@ impl Tree {
 /// leaf, each as [`external_did`]`(seed)` with a nonce-only leaf whose nonce
 /// is `[seed; 32]`.
 pub const COHORT_SEEDS: [u8; 3] = [0xc1, 0xc2, 0xc3];
+
+/// The nonce of the DID's own leaf in [`honest_cohort`]: one convention
+/// for every test that announces through an honest SMT cohort.
+pub const HONEST_NONCE: [u8; SHA256_HASH_LEN] = [0x0a; SHA256_HASH_LEN];
+
+/// [`Tree::cohort`] with `did`'s leaf holding [`HONEST_NONCE`] and
+/// `update_id`: the tree an honest aggregator builds for a member that
+/// announces `update_id`, or none when it is `None`.
+pub fn honest_cohort(did: &Did, update_id: Option<&[u8]>) -> Tree {
+    Tree::cohort(did, Some(&HONEST_NONCE), update_id)
+}
+
+/// The DID of the test-suite vector `regtest/k1/qgpakaw4`, which the
+/// resolver's tests build their resolvers over (`resolver_with`,
+/// `resolver_from_options`): the SMT tests prove a leaf for it, so a proof
+/// verifies for the DID the resolver resolves, and the SMT error tests
+/// name it.
+pub const QGPAKAW4_DID: &str =
+    "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 
 /// `proof` with its `id` replaced by the base64url (no padding) text of
 /// `id`, every other member kept: a proof filed under another key of a
@@ -602,15 +622,10 @@ mod tests {
         external_did(0x01)
     }
 
-    /// The cohort tree of [`member`] with a `nonce` and an `updateId`.
-    fn honest_cohort() -> Tree {
-        Tree::cohort(&member(), Some(&[0x0a; 32]), Some(&[0x0b; 32]))
-    }
-
     /// The root as Signal Bytes is the tree's root, byte for byte.
     #[test]
     fn the_root_hash_is_the_root_as_signal_bytes() {
-        let tree = honest_cohort();
+        let tree = honest_cohort(&member(), Some(&[0x0b; 32]));
         assert_eq!(tree.root_hash(), Sha256Hash::from(tree.root()));
         assert_eq!(tree.root_hash().as_bytes(), &tree.root());
     }
@@ -621,7 +636,7 @@ mod tests {
     #[test]
     fn a_cohort_proof_verifies_only_for_its_member() {
         let did = member();
-        let tree = honest_cohort();
+        let tree = honest_cohort(&member(), Some(&[0x0b; 32]));
         let proof = tree.smt_proof(&did);
         assert_eq!(proof.id(), &tree.root()[..]);
         assert_eq!(proof.verify(&did), Ok(Some(Sha256Hash::from([0x0b; 32]))));
@@ -643,7 +658,7 @@ mod tests {
     /// `with_id` writes the new `id` and keeps every other member.
     #[test]
     fn with_id_replaces_only_the_id() {
-        let original = honest_cohort().proof(&member());
+        let original = honest_cohort(&member(), Some(&[0x0b; 32])).proof(&member());
         let replaced = with_id(original.clone(), &[7u8; 31]);
         let proof = SmtProof::from_json_value(replaced.clone()).expect("the proof parses");
         assert_eq!(proof.id(), &[7u8; 31][..]);
@@ -658,7 +673,7 @@ mod tests {
     /// symbol only.
     #[test]
     fn a_pad_bit_id_is_reported_apart_from_a_malformed_proof() {
-        let original = honest_cohort().proof(&member());
+        let original = honest_cohort(&member(), Some(&[0x0b; 32])).proof(&member());
         let altered = with_pad_bit_id(original.clone());
         assert_eq!(
             SmtProof::from_json_value(altered.clone()),
@@ -684,7 +699,7 @@ mod tests {
     #[test]
     fn an_update_id_only_rewrite_verifies_and_announces_the_leaf_value() {
         let did = member();
-        let honest = honest_cohort().smt_proof(&did);
+        let honest = honest_cohort(&member(), Some(&[0x0b; 32])).smt_proof(&did);
         let rewrite =
             SmtProof::from_json_value(update_id_only_rewrite(&honest)).expect("the rewrite parses");
         assert_eq!(rewrite.nonce(), None);
@@ -698,7 +713,7 @@ mod tests {
         assert_eq!(rewrite.update_id(), Some(&leaf[..]));
         assert_ne!(rewrite.update_id(), honest.update_id());
 
-        let nonce_only = Tree::cohort(&did, Some(&[0x0a; 32]), None).smt_proof(&did);
+        let nonce_only = honest_cohort(&did, None).smt_proof(&did);
         assert_eq!(nonce_only.update_id(), None);
         assert_eq!(nonce_only.verify(&did), Ok(None));
         let leaf = leaf_value(nonce_only.nonce(), None);
