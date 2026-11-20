@@ -5543,37 +5543,53 @@ pub(crate) mod tests {
 
     /// A sidecar update the update parser refuses fails the sidecar parse
     /// with the parser's reason in the cause chain, not only the sidecar's
-    /// own detail: a serde error carries a message alone, so the update
-    /// refusal's chain is rendered into serde_json's error, which is the
-    /// sidecar refusal's source.
+    /// own detail, through the text and the value entry points alike: a serde
+    /// error carries a message alone, so the update refusal's chain is
+    /// rendered into serde_json's error, which is the sidecar refusal's
+    /// source. Every case that is not refused is reported, not only the
+    /// first.
     #[test]
     fn sidecar_update_refusal_keeps_its_reason() {
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
         let valid: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
         SidecarData::from_json_value(valid.clone()).expect("the fixture parses");
+        let updates = &valid["updates"];
 
-        let mut array_operation = valid.clone();
-        array_operation["updates"][1]["patch"] = json!([["remove", "/x"]]);
-        let mut inexact = valid;
-        inexact["updates"][1]["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
+        let mut array_operation = updates.clone();
+        array_operation[1]["patch"] = json!([["remove", "/x"]]);
+        let mut inexact = updates.clone();
+        inexact[1]["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
 
-        for (label, sidecar, reason) in [
+        let cases = [
+            ("updates is not an array", json!({}), None),
+            (
+                "an entry that is not an object",
+                json!([1]),
+                Some(
+                    "the update is invalid: a member of the update is missing or malformed: object key `sourceHash` does not exist",
+                ),
+            ),
             (
                 "array-form operation",
                 array_operation,
-                "the update is invalid: the update's JSON Patch operation at index 0 is not a JSON object",
+                Some(
+                    "the update is invalid: the update's JSON Patch operation at index 0 is not a JSON object",
+                ),
             ),
             (
                 "integer above 2^53",
                 inexact,
-                "the update is invalid: the update is not I-JSON: the integer 9007199254740993",
+                Some(
+                    "the update is invalid: the update is not I-JSON: the integer 9007199254740993",
+                ),
             ),
-        ] {
-            let message = SidecarData::from_json_value(sidecar)
-                .expect_err(label)
-                .rendered_detail();
-            assert!(message.contains(reason), "{label}: {message}");
-        }
+        ];
+        let failures = sidecar_array_faults("updates", ErrorCode::InvalidOptions, cases);
+        assert!(
+            failures.is_empty(),
+            "malformed updates not refused as INVALID_OPTIONS:\n{}",
+            failures.join("\n")
+        );
     }
 
     /// A sidecar with a populated `casUpdates` and `smtProofs`: the CAS
@@ -5653,6 +5669,46 @@ pub(crate) mod tests {
         (vector, other)
     }
 
+    /// Run each `(name, value, reason)` case as the sidecar `{ member: value }`
+    /// through the text and the value entry points, and return one line per
+    /// case and entry point that is not refused with `code` and the sidecar's
+    /// own detail, or whose rendered detail lacks `reason` (`None` where serde
+    /// words the refusal). Asserts nothing, so the calling test names the code
+    /// it expects and reports every failing case at once.
+    fn sidecar_array_faults<R: AsRef<str>>(
+        member: &str,
+        code: ErrorCode,
+        cases: impl IntoIterator<Item = (&'static str, Value, Option<R>)>,
+    ) -> Vec<String> {
+        let mut failures: Vec<String> = Vec::new();
+        for (name, value, reason) in cases {
+            let sidecar = json!({ member: value });
+            for (entry, result) in [
+                ("text", SidecarData::from_json_str(&sidecar.to_string())),
+                ("value", SidecarData::from_json_value(sidecar.clone())),
+            ] {
+                match result {
+                    Ok(_) => failures.push(format!("{name} ({entry}): parsed")),
+                    Err(err)
+                        if err.code() != code
+                            || err.detail() != "the sidecar does not parse as sidecar data"
+                            || reason
+                                .as_ref()
+                                .is_some_and(|r| !err.rendered_detail().contains(r.as_ref())) =>
+                    {
+                        failures.push(format!(
+                            "{name} ({entry}): {:?}: {}",
+                            err.code(),
+                            err.rendered_detail()
+                        ))
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        failures
+    }
+
     /// Each `casUpdates` entry is keyed in `cas_lookup_table` by its JSON
     /// Document Hash (did-btcr2/src/operations/resolve.md:79), through the
     /// parse and through `SidecarData::new` alike.
@@ -5684,7 +5740,8 @@ pub(crate) mod tests {
     /// (did-btcr2/src/data-structures.md:274-275). Any fault refuses the whole
     /// sidecar as `INVALID_OPTIONS`, through the text and the value entry
     /// points alike, even when the bad entry is another DID's; the
-    /// announcement's own reason stays in the rendered detail.
+    /// announcement's own reason stays in the rendered detail. Every case that
+    /// is not refused is reported, not only the first.
     #[test]
     fn every_cas_updates_fault_refuses_the_sidecar_as_invalid_options() {
         use base64::Engine as _;
@@ -5737,23 +5794,12 @@ pub(crate) mod tests {
                 )),
             ),
         ];
-        for (label, cas_updates, reason) in cases {
-            let sidecar = json!({ "casUpdates": cas_updates });
-            let from_text = SidecarData::from_json_str(&sidecar.to_string()).expect_err(label);
-            let from_value = SidecarData::from_json_value(sidecar).expect_err(label);
-            for (entry, err) in [("text", from_text), ("value", from_value)] {
-                assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label} ({entry})");
-                assert_eq!(
-                    err.detail(),
-                    "the sidecar does not parse as sidecar data",
-                    "{label} ({entry})"
-                );
-                if let Some(reason) = &reason {
-                    let rendered = err.rendered_detail();
-                    assert!(rendered.contains(reason), "{label} ({entry}): {rendered}");
-                }
-            }
-        }
+        let failures = sidecar_array_faults("casUpdates", ErrorCode::InvalidOptions, cases);
+        assert!(
+            failures.is_empty(),
+            "malformed casUpdates not refused as INVALID_OPTIONS:\n{}",
+            failures.join("\n")
+        );
     }
 
     /// A member name repeated inside a `casUpdates` entry is refused before
@@ -5941,30 +5987,7 @@ pub(crate) mod tests {
                 Some("the SMT Proof is not a JSON object"),
             ),
         ];
-        let mut failures: Vec<String> = Vec::new();
-        for (name, smt_proofs, reason) in cases {
-            let sidecar = json!({ "smtProofs": smt_proofs });
-            for (entry, result) in [
-                ("text", SidecarData::from_json_str(&sidecar.to_string())),
-                ("value", SidecarData::from_json_value(sidecar.clone())),
-            ] {
-                match result {
-                    Ok(_) => failures.push(format!("{name} ({entry}): parsed")),
-                    Err(err)
-                        if err.code() != ErrorCode::InvalidOptions
-                            || err.detail() != "the sidecar does not parse as sidecar data"
-                            || reason.is_some_and(|r| !err.rendered_detail().contains(r)) =>
-                    {
-                        failures.push(format!(
-                            "{name} ({entry}): {:?}: {}",
-                            err.code(),
-                            err.rendered_detail()
-                        ))
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
+        let failures = sidecar_array_faults("smtProofs", ErrorCode::InvalidOptions, cases);
         assert!(
             failures.is_empty(),
             "malformed SMT Proofs not refused as INVALID_OPTIONS:\n{}",
