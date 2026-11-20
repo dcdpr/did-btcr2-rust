@@ -4,8 +4,9 @@
 //! the CAS fixture objects. A DID delivered through CAS, or announced on a CAS
 //! beacon, resolves with no sidecar; a DID announced on an SMT beacon resolves
 //! from a sidecar carrying only its SMT Proof, the genesis document and the
-//! update coming from the gateway. Without a gateway, a CAS-delivered DID fails
-//! with the specification's error and a cause naming the missing CAS endpoint.
+//! update coming from the gateway, or from a sidecar carrying all three with
+//! no gateway. Without a gateway, a CAS-delivered DID fails with the
+//! specification's error and a cause naming the missing CAS endpoint.
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -20,9 +21,10 @@ use did_btcr2_client::{
 };
 use upstream::{
     CAS_BEACON_IDS, REQUIRE_TEST_SUITE_VAR, SMT_CAS_DELIVERED_IDS, SMT_INVALID_PROOF_ID,
-    announcement_cid, asked_cids, assert_matches_resolve_output, cas_cids_by_role, chain_fixture,
-    cids_in, fake_esplora, fake_gateway, fake_gateway_without, fixture_did, smt_cids_by_role,
-    test_suite_gate, test_suite_json_or_skip, vector_sidecar_or_skip,
+    SMT_SIDECAR_COMPLETE_ID, announcement_cid, asked_cids, assert_matches_resolve_output,
+    cas_cids_by_role, chain_fixture, cids_in, fake_esplora, fake_gateway, fake_gateway_without,
+    fixture_did, smt_cids_by_role, test_suite_gate, test_suite_json_or_skip,
+    vector_sidecar_or_skip,
 };
 
 /// The regtest chain fixture of a DID whose genesis document and two updates
@@ -249,6 +251,40 @@ fn an_smt_beacon_did_resolves_from_a_sidecar_of_smt_proofs_through_a_gateway() {
             "{id}"
         );
     }
+}
+
+/// The sidecar carries the genesis document, the update and the SMT Proof, so
+/// the client resolves the DID with no content source. The result is checked
+/// against the vector's `resolve/output.json` as in the rows above.
+#[test]
+fn a_sidecar_complete_smt_beacon_did_resolves_with_no_gateway() {
+    let id = SMT_SIDECAR_COMPLETE_ID;
+    let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    let fixture = chain_fixture("regtest", "x1", id);
+    let did = did_of(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let client = Client::for_did(
+        &did,
+        None,
+        Some(esplora.base_url()),
+        UreqTransport::without_proxy(),
+    )
+    .expect("a loopback Esplora URL")
+    .with_optional_content_source::<IpfsGateway<UreqTransport>>(None);
+
+    let result = client
+        .resolve(&did, sidecar_options(id, &sidecar))
+        .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+
+    let metadata =
+        serde_json::to_value(&result.document_metadata).expect("the metadata serializes");
+    assert_matches_resolve_output(id, result.document.as_ref(), &metadata, &output);
 }
 
 /// The sidecar carries the genesis document, the update and an SMT Proof that
