@@ -7412,7 +7412,15 @@ mod tests {
         )
         .expect("write the sidecar with its SMT Proof");
 
-        let out = unique_temp_path("smt-sidecar-out-written");
+        /// Removes the file at its path when dropped, on a panic too.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let out_guard = RemoveOnDrop(unique_temp_path("smt-sidecar-out-written"));
+        let out = &out_guard.0;
         let result = execute_write(
             &client,
             WriteParams {
@@ -7427,7 +7435,7 @@ mod tests {
         assert_eq!(state.post_tx_calls.get(), 1, "the update is broadcast once");
 
         let written: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&out).expect("the merged sidecar is written"))
+            serde_json::from_slice(&std::fs::read(out).expect("the merged sidecar is written"))
                 .expect("the merged sidecar is JSON");
         assert_eq!(written["smtProofs"], input["smtProofs"]);
         assert_eq!(written["genesisDocument"], input["genesisDocument"]);
@@ -7439,7 +7447,6 @@ mod tests {
                 load_sidecar(Some(out.clone()), None).expect("the written sidecar loads"),
             )
             .expect("the written sidecar resolves");
-        let _ = std::fs::remove_file(&out);
         assert_eq!(resolved.document_metadata.version_id.get(), 2);
 
         let mut stripped = written.clone();
@@ -7460,6 +7467,16 @@ mod tests {
             did_btcr2_client::spec_code_in_chain(&err),
             Some(ErrorCode::MissingUpdateData),
             "{err:?}"
+        );
+        let did_btcr2_client::Error::Btcr2(core) = &err else {
+            panic!("expected a core error, got {err:?}");
+        };
+        assert_eq!(
+            core.detail(),
+            format!(
+                "smt_root={}: no SMT Proof in the sidecar has this id",
+                hex::encode(tree.root())
+            )
         );
     }
 
