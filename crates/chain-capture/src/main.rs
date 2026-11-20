@@ -540,8 +540,18 @@ fn refuse_dash_led(flag: &str, value: &std::ffi::OsStr) -> Result<(), CaptureRun
 
 /// A path flag's value. A missing value is `CliError::MissingValue`; a value
 /// that starts with `-` is refused by [`refuse_dash_led`], since the flag was
-/// most likely given without its value and [`describe`] prints every path. A
+/// most likely given without its value and [`describe`] prints most paths. A
 /// file whose name starts with `-` is given as `./-name`.
+///
+/// No credential screen runs on a path. A file name may hold `@` or `?`, and a
+/// secret typed where a path belongs has no shape a screen could tell from a
+/// file name (a bare password, a hex key beside a file named in hex). The two
+/// flags that name a secret's file, `--bitcoind-auth-file` and `--key-file`,
+/// are therefore never printed instead. `cas-fetch --out` alone also passes
+/// the value screen ([`parse_cas_fetch`]): it has refused a userinfo or a
+/// query since `cas-fetch` screened every value it read, an output root needs
+/// neither, and dropping the refusal would loosen what the flag accepts. The
+/// other output and input paths keep the dash-led screen only.
 fn screened_path(flag: &str, value: Option<OsString>) -> Result<PathBuf, CaptureRunError> {
     if let Some(text) = &value {
         refuse_dash_led(flag, text)?;
@@ -799,11 +809,12 @@ fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError
 /// `run` prints [`describe`] right after parsing, so each text value is
 /// screened for a credential while parsing, naming the flag and the part,
 /// never the value: `--esplora-url` and `--bitcoind-url` through
-/// [`screened_endpoint`] (any `@` after the scheme, or a query string),
-/// `--scenario` and `--network` through [`screened_name`]. The paths
-/// `--key-file` and `--state-file` get the dash-led screen only
-/// ([`screened_path`]). `--bitcoind-url` needs no userinfo: the node
-/// credential comes from `--bitcoind-auth-file` or `--bitcoind-auth`.
+/// [`screened_endpoint`] (any `@`, or a query string), `--scenario` and
+/// `--network` through [`screened_name`]. The paths `--key-file` and
+/// `--state-file` get the dash-led screen only ([`screened_path`]), and
+/// [`describe`] does not print `--key-file`, where the minting key itself may
+/// be typed. `--bitcoind-url` needs no userinfo: the node credential comes
+/// from `--bitcoind-auth-file` or `--bitcoind-auth`.
 fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut scenario: Option<String> = None;
     let mut network: Option<String> = None;
@@ -863,7 +874,10 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
 /// `--bitcoind-auth` is reported as present/absent and NEVER echoed: the
 /// credential belongs in an `Authorization` header, not in this tool's output or
 /// in anything it persists. `--bitcoind-auth-file` is reported as present, not
-/// named, since an operator may type the credential where its path belongs.
+/// named, since an operator may type the credential where its path belongs;
+/// `--key-file` is not named either, for the same reason (the minting key
+/// pasted in place of its path), and being required it has no presence to
+/// report.
 fn describe(command: &Command) -> String {
     match command {
         Command::Capture {
@@ -891,14 +905,14 @@ fn describe(command: &Command) -> String {
             bitcoind_url,
             bitcoind_auth,
             bitcoind_auth_file,
-            key_file,
+            key_file: _,
             state_file,
             fee,
             yes,
         } => format!(
             "mint (scenario={scenario}, network={network}, esplora-url={}, \
-             bitcoind-url={}, bitcoind-auth={}, key-file={}, \
-             state-file={}, fee={fee}, yes={yes})",
+             bitcoind-url={}, bitcoind-auth={}, state-file={}, fee={fee}, \
+             yes={yes})",
             esplora_url.as_deref().unwrap_or("<default>"),
             bitcoind_url.as_deref().unwrap_or("<unset>"),
             // Presence only, from EITHER source, and never the value. The file
@@ -909,7 +923,6 @@ fn describe(command: &Command) -> String {
                 (false, true) => "<set from file>",
                 (false, false) => "<unset>",
             },
-            key_file.display(),
             state_file.display(),
         ),
         Command::CasImport {
@@ -1667,7 +1680,7 @@ mod tests {
     }
 
     /// A path flag given without its value would take the next argument as
-    /// its path, and the session line prints every path. A value that starts
+    /// its path, and the session line prints most paths. A value that starts
     /// with `-` is refused naming only the flag, read on the raw bytes, so a
     /// value that is not UTF-8 is refused the same way.
     #[cfg(unix)]
@@ -3109,6 +3122,40 @@ mod tests {
             let debug = format!("{error:?}");
             assert!(!printed.contains("hunter2"), "{value}: {printed}");
             assert!(!debug.contains("hunter2"), "{value}: {debug}");
+        }
+    }
+
+    /// An operator may paste the minting key where `--key-file`'s path
+    /// belongs. The session line does not name the key file, whatever its
+    /// value, and still names the state file.
+    #[test]
+    fn the_key_file_path_is_never_described() {
+        const PASTED_KEY: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
+        for value in [PASTED_KEY, "keys/clean.hex"] {
+            let parsed = Args::parse(args_from_strings(&[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--key-file",
+                value,
+                "--state-file",
+                "s.json",
+            ]))
+            .expect("a path is not inspected while parsing");
+            assert!(
+                matches!(&parsed.command, Command::Mint { key_file, .. } if key_file == &PathBuf::from(value)),
+                "{value}: the path is kept for the session"
+            );
+            let described = describe(&parsed.command);
+            assert_eq!(
+                described,
+                "mint (scenario=clean, network=regtest, esplora-url=<default>, \
+                 bitcoind-url=<unset>, bitcoind-auth=<unset>, state-file=s.json, fee=1000, \
+                 yes=false)",
+                "{value}"
+            );
         }
     }
 

@@ -120,15 +120,17 @@ const KEY_DERIVATION_ATTEMPTS: u32 = 8;
 /// Minting-layer failures.
 ///
 /// No variant can carry key material: the one that talks about a key file
-/// carries the PATH plus a `&'static str` reason, and there is no variant with a
-/// field the loaded bytes could be placed in.
+/// carries only a `&'static str` reason, and there is no variant with a field
+/// the loaded bytes could be placed in.
 #[derive(Debug, Error)]
 pub enum MintError {
     /// The secret key file could not be used.
-    #[error("{path}: unusable secret key file: {reason}")]
+    ///
+    /// Names the flag, never the path: an operator may paste the key itself
+    /// where its path belongs, and the session line does not print the path
+    /// either.
+    #[error("--key-file names an unusable secret key file: {reason}")]
     KeyFile {
-        /// The file that was read. The path, never its contents.
-        path: String,
         /// One of the three fixed reasons above.
         reason: &'static str,
     },
@@ -475,17 +477,15 @@ impl MintStep {
 /// update is a separate, scrubbing newtype built one step at a time by
 /// [`update_secret`], because signing consumes it.
 ///
-/// A malformed file is rejected with the path and one of three fixed reasons —
-/// never the file's contents, and never a parse library's echo of the input.
+/// A malformed file is rejected with one of three fixed reasons, naming the
+/// flag — never the path (the key itself may have been typed in its place),
+/// the file's contents, or a parse library's echo of the input.
 ///
 /// Every buffer this function owns is overwritten before it is dropped: the
 /// file's bytes hold the key in hex and the decoded array holds it outright, and
 /// a heap allocation freed without being scrubbed leaves that copy behind.
 pub fn keys(key_file: &Path) -> Result<(secp256k1::SecretKey, PublicKey), MintError> {
-    let bad = |reason: &'static str| MintError::KeyFile {
-        path: key_file.display().to_string(),
-        reason,
-    };
+    let bad = |reason: &'static str| MintError::KeyFile { reason };
 
     // Read BYTES, not a `String`. `read_to_string` puts the hex-encoded secret
     // into an owned heap buffer that is dropped unscrubbed — which is the exact
@@ -520,11 +520,10 @@ pub fn keys(key_file: &Path) -> Result<(secp256k1::SecretKey, PublicKey), MintEr
 /// scrubbed as soon as its signature exists, rather than keeping one alive for
 /// the whole session.
 fn update_secret(seed: &secp256k1::SecretKey) -> Result<did_btcr2::key::SecretKey, MintError> {
+    // Unreachable in practice: the bytes came out of a secp key, so they are
+    // already a valid scalar. Typed rather than unwrapped so the impossible case
+    // still cannot panic in an operator's session.
     did_btcr2::key::SecretKey::try_from(seed.secret_bytes()).map_err(|_| MintError::KeyFile {
-        // Unreachable in practice: the bytes came out of a secp key, so they are
-        // already a valid scalar. Typed rather than unwrapped so the impossible
-        // case still cannot panic in an operator's session.
-        path: "<the key supplied on the command line>".to_string(),
         reason: REASON_SCALAR,
     })
 }
@@ -2992,7 +2991,7 @@ mod tests {
             let path = key_file(&dir, &contents);
             let error = keys(&path).expect_err("a malformed key file is rejected");
             match &error {
-                MintError::KeyFile { reason, .. } => assert_eq!(
+                MintError::KeyFile { reason } => assert_eq!(
                     *reason, expected,
                     "the reason names the fault for `{contents}`"
                 ),
@@ -3022,7 +3021,7 @@ mod tests {
 
         let error = keys(&path).expect_err("a trailing non-UTF-8 byte is not a key");
         match &error {
-            MintError::KeyFile { reason, .. } => assert_eq!(*reason, REASON_LENGTH),
+            MintError::KeyFile { reason } => assert_eq!(*reason, REASON_LENGTH),
             other => panic!("expected KeyFile, got {other:?}"),
         }
 
@@ -3049,10 +3048,7 @@ mod tests {
         }
         errors.push(keys(&dir.join("absent.hex")).expect_err("an absent key file is rejected"));
         for reason in [REASON_LENGTH, REASON_HEX, REASON_SCALAR] {
-            errors.push(MintError::KeyFile {
-                path: good.display().to_string(),
-                reason,
-            });
+            errors.push(MintError::KeyFile { reason });
         }
         errors.push(MintError::Declined);
         errors.push(MintError::NoDid);
@@ -3077,6 +3073,34 @@ mod tests {
             }
         }
 
+        std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    /// An operator may paste the key itself where `--key-file`'s path belongs.
+    /// A file by that name that is not a key, and no file by that name, are
+    /// refused without the path: the refusal names the flag and a fixed reason,
+    /// and the I/O error's text holds no path.
+    #[test]
+    fn a_key_typed_as_the_key_file_path_is_never_echoed() {
+        let dir = scratch_dir("key-as-path");
+        let named_by_the_key = dir.join(KEY_HEX);
+        std::fs::write(&named_by_the_key, "not a key").expect("the file is writable");
+        let error = keys(&named_by_the_key).expect_err("the file holds no key");
+        assert!(
+            matches!(error, MintError::KeyFile { reason } if reason == REASON_LENGTH),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "--key-file names an unusable secret key file: expected 64 hex characters"
+        );
+        let absent = keys(&dir.join(format!("{KEY_HEX}.absent"))).expect_err("no such file");
+        assert!(matches!(absent, MintError::Io(_)), "{absent:?}");
+        for error in [&error, &absent] {
+            let rendered = format!("{error} {error:?} {:?}", std::error::Error::source(error));
+            assert!(!rendered.contains(KEY_HEX), "{rendered}");
+            assert!(!rendered.contains("key-as-path"), "{rendered}");
+        }
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
     }
 
@@ -3879,7 +3903,7 @@ mod tests {
     /// below is raised by hand with each new sample, and
     /// `every_error_variant_has_an_explicit_message` (in main.rs) catches a
     /// variant with no `#[error]` whether or not it has a sample here. No
-    /// message carries key material: the key-file sample names a path and a
+    /// message carries key material: the key-file sample names the flag and a
     /// fixed reason, and no message holds the test key.
     #[test]
     fn every_mint_error_message_is_one_plain_line() {
@@ -3919,11 +3943,8 @@ mod tests {
         let unknown_network = || did_btcr2_client::Error::UnknownNetwork("bogus".to_string());
         let samples: Vec<(MintError, &str)> = vec![
             (
-                MintError::KeyFile {
-                    path: "/tmp/k".to_string(),
-                    reason: REASON_HEX,
-                },
-                "/tmp/k: unusable secret key file: not valid hex",
+                MintError::KeyFile { reason: REASON_HEX },
+                "--key-file names an unusable secret key file: not valid hex",
             ),
             (
                 MintError::StateMismatch {
