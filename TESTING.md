@@ -62,11 +62,11 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 975 lib + 35 conformance + 40 doctests |
-| `did-btcr2-client` | 192 + 5 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
-| `did-btcr2-cli` | 122 + 2 broken-pipe + 8 cas-resolve + 4 cas-write + 2 version-and-help |
+| `did-btcr2` | 976 lib + 35 conformance + 40 doctests |
+| `did-btcr2-client` | 192 + 7 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
+| `did-btcr2-cli` | 122 + 2 broken-pipe + 11 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 396 + 13 gateway-credentials |
-| `did-btcr2-resolver-http` | 89 lib + 19 bin + 13 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
+| `did-btcr2-resolver-http` | 89 lib + 19 bin + 17 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -80,10 +80,12 @@ answers the resolver's content rounds from the CAS objects committed under
 the binding's per-network gateways are tested against loopback fakes on
 127.0.0.1 (`crates/did-btcr2-client/tests/support/upstream.rs`, which the CLI,
 binding and chain-capture tests include); no test contacts a real gateway.
-The vector-oracle rows (`a_cas_beacon_did_resolves_through_a_gateway_with_no_sidecar`
-and its CLI and binding counterparts) read
-`test-suite/regtest/x1/<id>/resolve/output.json` at run time and skip without
-the submodule, failing instead under `BTCR2_REQUIRE_TEST_SUITE`.
+The vector-oracle rows (`a_cas_beacon_did_resolves_through_a_gateway_with_no_sidecar`,
+`an_smt_beacon_did_resolves_from_a_sidecar_of_smt_proofs_through_a_gateway`,
+and their CLI and binding counterparts) read
+`test-suite/regtest/x1/<id>/resolve/output.json`, and the SMT rows the sidecar
+in `resolve/input.json`, at run time; they skip without the submodule, failing
+instead under `BTCR2_REQUIRE_TEST_SUITE`.
 The CLI's `cas_write` tests drive `update` and `deactivate` through the
 built binary against the same fakes: the fake Esplora also answers the funding
 (`/address/<a>/utxo`) and broadcast (`POST /tx`) routes the test supplies, and
@@ -759,7 +761,7 @@ Tests worth grepping for:
 | `an_smt_beacon_is_requested_like_a_singleton_beacon` (`src/resolver.rs`) | an SMT beacon address is requested like a Singleton one, not refused as `UNSUPPORTED_BEACON` |
 | `an_smt_proof_*`, `an_smt_signal_*` (`src/resolver.rs`) | Process SMT Beacon: proof lookup, verification and what a proof announces, alone and end to end |
 
-`src/resolver.rs` holds 260 `#[test]` functions; `src/test_vectors.rs` holds 184.
+`src/resolver.rs` holds 261 `#[test]` functions; `src/test_vectors.rs` holds 184.
 
 ## 9. When `test-suite/` is absent
 
