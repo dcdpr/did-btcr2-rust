@@ -60,7 +60,10 @@ use std::rc::Rc;
 
 /// Subcommands. `capture` reads a chain into fixtures; `mint` writes a scenario
 /// onto a chain. Each variant is one match arm in [`run`].
-#[derive(Debug)]
+///
+/// `Debug` is written by hand: it reports `bitcoind_auth`,
+/// `bitcoind_auth_file` and `key_file` as `<set>` or `<unset>`, never their
+/// values (see the impl).
 enum Command {
     /// Record beacon-address transaction bodies and the chain tip into fixtures.
     Capture {
@@ -139,6 +142,90 @@ enum Command {
         /// `fixtures/cas/` when absent.
         out: Option<PathBuf>,
     },
+}
+
+/// Whether a field is set, shown by `Debug` as `<set>` or `<unset>` in place
+/// of a value it must not show.
+struct Presence(bool);
+
+impl std::fmt::Debug for Presence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0 { "<set>" } else { "<unset>" })
+    }
+}
+
+/// Every field but three is shown as derived `Debug` would show it. The inline
+/// node credential is a credential, and the credential file and the key file
+/// are paths where an operator may type the secret itself, so those three are
+/// reported by presence: a `{:?}` in a test, a log line or an `expect` never
+/// prints them. Each arm destructures every field, so a new one needs a
+/// decision here.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Capture {
+                network,
+                esplora_url,
+                vector,
+                suite_root,
+                out,
+            } => f
+                .debug_struct("Capture")
+                .field("network", network)
+                .field("esplora_url", esplora_url)
+                .field("vector", vector)
+                .field("suite_root", suite_root)
+                .field("out", out)
+                .finish(),
+            Self::Mint {
+                scenario,
+                network,
+                esplora_url,
+                bitcoind_url,
+                bitcoind_auth,
+                bitcoind_auth_file,
+                key_file: _,
+                state_file,
+                fee,
+                yes,
+            } => f
+                .debug_struct("Mint")
+                .field("scenario", scenario)
+                .field("network", network)
+                .field("esplora_url", esplora_url)
+                .field("bitcoind_url", bitcoind_url)
+                .field("bitcoind_auth", &Presence(bitcoind_auth.is_some()))
+                .field(
+                    "bitcoind_auth_file",
+                    &Presence(bitcoind_auth_file.is_some()),
+                )
+                .field("key_file", &Presence(true))
+                .field("state_file", state_file)
+                .field("fee", fee)
+                .field("yes", yes)
+                .finish(),
+            Self::CasImport {
+                network,
+                blocks,
+                out,
+            } => f
+                .debug_struct("CasImport")
+                .field("network", network)
+                .field("blocks", blocks)
+                .field("out", out)
+                .finish(),
+            Self::CasFetch {
+                network,
+                gateway,
+                out,
+            } => f
+                .debug_struct("CasFetch")
+                .field("network", network)
+                .field("gateway", gateway)
+                .field("out", out)
+                .finish(),
+        }
+    }
 }
 
 /// Parsed command-line arguments. Options are subcommand-scoped; there are no
@@ -3122,6 +3209,97 @@ mod tests {
             let debug = format!("{error:?}");
             assert!(!printed.contains("hunter2"), "{value}: {printed}");
             assert!(!debug.contains("hunter2"), "{value}: {debug}");
+        }
+    }
+
+    /// `Debug` on a parsed command reports the inline node credential, the
+    /// credential file and the key file by presence only, so a `{:?}` never
+    /// prints a secret typed into any of them; every other field shows as
+    /// derived `Debug` would show it.
+    #[test]
+    fn a_parsed_command_debugs_without_its_secrets() {
+        const PASTED_KEY: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--bitcoind-auth",
+            "rpcuser:hunter2",
+            "--bitcoind-auth-file",
+            "authfile-s3cret",
+            "--key-file",
+            PASTED_KEY,
+            "--state-file",
+            "s.json",
+        ]))
+        .expect("both credential sources parse; their ambiguity is refused later");
+        let debug = format!("{parsed:?}");
+        assert_eq!(
+            debug,
+            format!(
+                "Args {{ command: Mint {{ scenario: \"clean\", network: \"regtest\", \
+                 esplora_url: None, bitcoind_url: None, bitcoind_auth: <set>, \
+                 bitcoind_auth_file: <set>, key_file: <set>, state_file: \"s.json\", \
+                 fee: {DEFAULT_FEE_SATS}, yes: false }} }}"
+            )
+        );
+        for secret in ["rpcuser", "hunter2", "s3cret", &PASTED_KEY[..16]] {
+            assert!(!debug.contains(secret), "{secret}: {debug}");
+            assert!(
+                !format!("{:#?}", parsed.command).contains(secret),
+                "{secret}"
+            );
+        }
+
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "k.hex",
+            "--state-file",
+            "s.json",
+        ]))
+        .expect("a mint command parses");
+        let debug = format!("{:?}", parsed.command);
+        assert!(
+            debug.contains("bitcoind_auth: <unset>, bitcoind_auth_file: <unset>, key_file: <set>"),
+            "{debug}"
+        );
+
+        for (args, expected) in [
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--vector",
+                    "regtest/k1/x",
+                ][..],
+                "Capture { network: \"regtest\", esplora_url: None, vector: \
+                 Some(\"regtest/k1/x\"), suite_root: None, out: None }",
+            ),
+            (
+                &["cas-import", "--network", "regtest", "--blocks", "b"][..],
+                "CasImport { network: \"regtest\", blocks: \"b\", out: None }",
+            ),
+            (
+                &[
+                    "cas-fetch",
+                    "--network",
+                    "signet",
+                    "--gateway",
+                    "https://ipfs.example",
+                ][..],
+                "CasFetch { network: \"signet\", gateway: \"https://ipfs.example\", out: None }",
+            ),
+        ] {
+            let parsed = Args::parse(args_from_strings(args)).expect("the command parses");
+            assert_eq!(format!("{:?}", parsed.command), expected);
         }
     }
 
