@@ -343,7 +343,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   every Esplora endpoint).
 - `limits::text_depth_breach`, `TextDepthBreach`, `PATCH_TEXT_EXTRA_DEPTH`,
   `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
-  nesting scan run before parsing caller text.
+  nesting scan run before parsing caller text. `TextDepthBreach` reports the
+  member names above the breach and, through `element`, which element of the
+  first array on that path holds it.
 - `SidecarData::from_json_slice`: read sidecar data from bytes; the nesting
   scan runs before the UTF-8 check, so text nested past the document bound
   gets the depth code even when it is not UTF-8.
@@ -394,8 +396,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json
-  reports only the end of the array. An SMT Proof ignored for non-zero pad bits
-  in its `id` is still not an error.
+  reports only the end of the array. Sidecar text refused because an `updates`
+  entry nests past the document depth bound, which the nesting scan decides
+  before the parse, names the entry in its detail (`updates entry 2: the update
+  nests past the document depth bound`); so does the HTTP binding for a `POST`
+  body's sidecar. An SMT Proof ignored for non-zero pad bits in its `id` is
+  still not an error.
 - `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: the crate and
   `Resolver` documentation, `README.md`, the CLI's README and `resolve` help,
   and the HTTP binding's crate documentation and `DEPLOY.md` say SMT beacons
