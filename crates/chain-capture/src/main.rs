@@ -216,11 +216,10 @@ enum CaptureRunError {
     #[error("--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>")]
     SuiteRootWithoutVector,
 
-    /// A value the session report prints carries a credential: a userinfo
-    /// component or a query string (a `cas-fetch` value, or an endpoint URL of
-    /// `capture` or `mint`), or, in an endpoint URL, any `@` after the host.
-    /// It is refused while parsing, before the report would print it; the
-    /// value is not echoed.
+    /// A text value the session report prints carries a credential (an
+    /// endpoint URL, a `--network`, `--vector` or `--scenario` value, or a
+    /// `cas-fetch --out` path). It is refused while parsing, before the report
+    /// would print it; the value is not echoed.
     #[error(
         "{flag} carries {part}: the session report prints the value, so a credential in it would be published"
     )]
@@ -228,7 +227,7 @@ enum CaptureRunError {
         /// The flag whose value was refused.
         flag: String,
         /// Which part carries the credential: `a userinfo component`, `a query
-        /// string` or ``an `@` after the host``.
+        /// string`, ``an `@` after the host`` or `` an `@` ``.
         part: &'static str,
     },
 
@@ -573,10 +572,12 @@ fn require_network(network: Option<String>) -> Result<String, CliError> {
 
 /// Parse the `capture` subcommand.
 ///
-/// `run` prints [`describe`] right after parsing, and that line names the
-/// Esplora endpoint, so an `--esplora-url` carrying any `@` after its scheme
-/// or a query string is refused while parsing ([`screened_endpoint`]), naming
-/// the flag and the part, never the value.
+/// `run` prints [`describe`] right after parsing, so each text value is
+/// screened for a credential while parsing, naming the flag and the part,
+/// never the value: `--esplora-url` through [`screened_endpoint`] (any `@`
+/// after its scheme, or a query string), `--network` and `--vector` through
+/// [`screened_name`]. The path values `--suite-root` and `--out` get the
+/// dash-led screen only ([`screened_path`]).
 fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
@@ -585,11 +586,11 @@ fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--network") => network = Some(screened_name(p, sub_args.next())?),
             Some(p @ "--esplora-url") => {
                 esplora_url = Some(screened_endpoint(p, sub_args.next())?);
             }
-            Some(p @ "--vector") => vector = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--vector") => vector = Some(screened_name(p, sub_args.next())?),
             Some(p @ "--suite-root") => set_once(&mut suite_root, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
             // `chain-capture capture --help` is what an operator reaches for; the
@@ -642,7 +643,9 @@ fn store_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), Captu
 /// Parse the `cas-import` subcommand.
 ///
 /// A repeated flag is refused, `--network` included: the last one winning
-/// would capture another network's objects without a word.
+/// would capture another network's objects without a word. `--network` is
+/// read through [`screened_name`]; the paths `--blocks` and `--out` get the
+/// dash-led screen only ([`screened_path`]).
 fn parse_cas_import(
     mut sub_args: impl Iterator<Item = OsString>,
 ) -> Result<Command, CaptureRunError> {
@@ -652,7 +655,7 @@ fn parse_cas_import(
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => {
-                store_once(&mut network, p, screened_value(p, sub_args.next())?)?;
+                store_once(&mut network, p, screened_name(p, sub_args.next())?)?;
             }
             Some(p @ "--blocks") => set_once(&mut blocks, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
@@ -670,7 +673,10 @@ fn parse_cas_import(
 }
 
 /// Run `screen` on a text value the session report prints and refuse a
-/// credential it finds, naming the flag and the part, never the value.
+/// credential it finds, naming the flag and the part, never the value. The
+/// screens are [`targets::reject_credential_in_value`],
+/// [`targets::reject_credential_in_endpoint`] and
+/// [`targets::reject_credential_in_name`].
 fn refuse_credential(
     flag: &str,
     value: &str,
@@ -685,11 +691,13 @@ fn refuse_credential(
     Ok(())
 }
 
-/// A text value the session report prints: a [`screened_value`] that is also
-/// free of a credential, since only text can be screened for one.
-fn screened_text(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+/// A name value the session report prints (`--network`, `--vector`,
+/// `--scenario`): a [`screened_value`] refused for a credential, including any
+/// `@` ([`targets::reject_credential_in_name`]), naming the flag and the part,
+/// never the value.
+fn screened_name(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
     let text = screened_value(flag, value)?;
-    refuse_credential(flag, &text, targets::reject_credential_in_value)?;
+    refuse_credential(flag, &text, targets::reject_credential_in_name)?;
     Ok(text)
 }
 
@@ -725,8 +733,11 @@ fn screened_gateway(flag: &str, value: Option<OsString>) -> Result<String, Captu
 /// Every value is checked for a credential as soon as it is read: `run`
 /// prints [`describe`] right after parsing, and that line names the network,
 /// the gateway and the output root, so a check any later would print the
-/// credential first (an unknown network is also named in its refusal). A
-/// refusal names the flag and the part, never the value. For the same reason
+/// credential first (an unknown network is also named in its refusal).
+/// `--network` is refused for any `@` ([`screened_name`]), and `--out` gets
+/// the value screen ([`targets::reject_credential_in_value`]: a userinfo or a
+/// query), so an output path may hold an `@`. A refusal names the flag and
+/// the part, never the value. For the same reason
 /// the `--gateway` value must also pass the client's IPFS gateway URL rule
 /// ([`ipfs_gateway_base_url`]) while it is parsed; a refusal names the flag,
 /// with the rule's reason as its source, never the value. A `--network` or
@@ -744,22 +755,19 @@ fn parse_cas_fetch(
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => {
-                store_once(&mut network, p, screened_text(p, sub_args.next())?)?;
+                store_once(&mut network, p, screened_name(p, sub_args.next())?)?;
             }
             Some(p @ "--gateway") => {
                 store_once(&mut gateway, p, screened_gateway(p, sub_args.next())?)?;
             }
             Some(p @ "--out") => {
-                let value = sub_args.next();
-                if let Some(path) = &value {
-                    refuse_dash_led(p, path)?;
-                    refuse_credential(
-                        p,
-                        &path.to_string_lossy(),
-                        targets::reject_credential_in_value,
-                    )?;
-                }
-                set_once(&mut out, p, value)?;
+                let path = screened_path(p, sub_args.next())?;
+                refuse_credential(
+                    p,
+                    &path.to_string_lossy(),
+                    targets::reject_credential_in_value,
+                )?;
+                store_once(&mut out, p, path)?;
             }
             Some("--help") | Some("-h") => Args::help(),
             _ => return Err(unknown_argument(arg)),
@@ -797,12 +805,14 @@ fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError
 
 /// Parse the `mint` subcommand.
 ///
-/// `run` prints [`describe`] right after parsing, and that line names both
-/// endpoints, so an `--esplora-url` or `--bitcoind-url` carrying any `@` after
-/// its scheme or a query string is refused while parsing
-/// ([`screened_endpoint`]), naming the flag and the part, never the value.
-/// `--bitcoind-url` needs no userinfo: the node credential comes from
-/// `--bitcoind-auth-file` or `--bitcoind-auth`.
+/// `run` prints [`describe`] right after parsing, so each text value is
+/// screened for a credential while parsing, naming the flag and the part,
+/// never the value: `--esplora-url` and `--bitcoind-url` through
+/// [`screened_endpoint`] (any `@` after the scheme, or a query string),
+/// `--scenario` and `--network` through [`screened_name`]. The paths
+/// `--key-file` and `--state-file` get the dash-led screen only
+/// ([`screened_path`]). `--bitcoind-url` needs no userinfo: the node
+/// credential comes from `--bitcoind-auth-file` or `--bitcoind-auth`.
 fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut scenario: Option<String> = None;
     let mut network: Option<String> = None;
@@ -816,8 +826,8 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
     let mut yes = false;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--scenario") => scenario = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--scenario") => scenario = Some(screened_name(p, sub_args.next())?),
+            Some(p @ "--network") => network = Some(screened_name(p, sub_args.next())?),
             Some(p @ "--esplora-url") => {
                 esplora_url = Some(screened_endpoint(p, sub_args.next())?);
             }
@@ -1268,6 +1278,14 @@ mod tests {
                 },
                 "--esplora-url carries an `@` after the host: the session report prints the \
                  value, so a credential in it would be published",
+            ),
+            (
+                CaptureRunError::CredentialInValue {
+                    flag: "--vector".to_string(),
+                    part: "an `@`",
+                },
+                "--vector carries an `@`: the session report prints the value, so a credential \
+                 in it would be published",
             ),
             (
                 CaptureRunError::GatewayRefused {
@@ -1949,6 +1967,92 @@ mod tests {
         }
     }
 
+    /// `run` prints the network, the vector and the scenario in its session
+    /// line, so each is screened for a credential while parsing, in every
+    /// subcommand, naming the flag and the part, never the value. The value
+    /// screen ends a value's authority at its first `/`, so
+    /// `regtest/u:s3cret@host.example` would pass it; a name value never holds
+    /// an `@`, so any `@` is refused.
+    #[test]
+    fn capture_mint_and_cas_import_screen_network_vector_and_scenario_for_a_credential() {
+        for (prefix, flag) in [
+            (&["capture", "--network"][..], "--network"),
+            (
+                &["capture", "--network", "regtest", "--vector"][..],
+                "--vector",
+            ),
+            (&["cas-import", "--network"][..], "--network"),
+            (&["mint", "--scenario"][..], "--scenario"),
+            (
+                &["mint", "--scenario", "clean", "--network"][..],
+                "--network",
+            ),
+        ] {
+            for (value, part) in [
+                ("regtest/u:s3cret@host.example", targets::AT_IN_NAME),
+                ("u:s3cret@host.example", "a userinfo component"),
+                ("regtest?token=s3cret", "a query string"),
+            ] {
+                let mut args = prefix.to_vec();
+                args.push(value);
+                let (error, printed) = refusal(&args, &["s3cret", "host.example"]);
+                assert!(
+                    matches!(
+                        error,
+                        CaptureRunError::CredentialInValue { flag: ref f, part: p }
+                            if f == flag && p == part
+                    ),
+                    "{args:?}: {error:?}"
+                );
+                assert_eq!(
+                    printed,
+                    format!(
+                        "Error: {flag} carries {part}: the session report prints the value, so \
+                         a credential in it would be published\n"
+                    ),
+                    "{args:?}"
+                );
+            }
+        }
+
+        // A name value holding `/` and no `@` still parses.
+        let parsed = Args::parse(args_from_strings(&[
+            "capture",
+            "--network",
+            "regtest",
+            "--vector",
+            "regtest/k1/qgph7nre",
+        ]))
+        .expect("a vector id parses");
+        assert!(
+            matches!(
+                parsed.command,
+                Command::Capture { vector: Some(ref v), .. } if v == "regtest/k1/qgph7nre"
+            ),
+            "{parsed:?}"
+        );
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "k",
+            "--state-file",
+            "s",
+        ]))
+        .expect("a plain scenario and network parse");
+        assert!(
+            matches!(
+                parsed.command,
+                Command::Mint { ref scenario, ref network, .. }
+                    if scenario == "clean" && network == "regtest"
+            ),
+            "{parsed:?}"
+        );
+    }
+
     /// The subcommand and its arguments may follow a leading `--`; a `--`
     /// with nothing after it still reads as a missing command.
     #[test]
@@ -2490,6 +2594,12 @@ mod tests {
                 "--network",
                 "signet?token=s3cret",
                 "a query string",
+                "s3cret",
+            ),
+            (
+                "--network",
+                "signet/u:s3cret@host.example",
+                targets::AT_IN_NAME,
                 "s3cret",
             ),
             (
