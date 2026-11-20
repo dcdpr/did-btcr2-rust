@@ -605,9 +605,10 @@ pub fn asked_cids(gateway: &Upstream) -> BTreeSet<String> {
 /// A scratch directory under the system temporary directory, removed when
 /// dropped (on a panic too). Its name carries `tag`, the process id and a
 /// per-process counter, so two tests of one binary, which run on threads of
-/// one process, never share a directory, even with the same tag. Each test
-/// passes its own name as `tag`, so a directory left by a killed run says
-/// which test made it.
+/// one process, never share a directory, even with the same tag. `tag` is a
+/// label for the caller (the CLI tests pass their own name, the chain-capture
+/// tests a short label), so a directory left by a killed run can be traced to
+/// the test that made it.
 pub struct Scratch(PathBuf);
 
 impl Scratch {
