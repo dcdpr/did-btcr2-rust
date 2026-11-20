@@ -22,7 +22,8 @@ use did_btcr2_client::UreqTransport;
 use did_btcr2_resolver_http::{ClientResolver, Request, Response, handle};
 use serde_json::{Value, json};
 use upstream::{
-    Reply, Upstream, asked_cids, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did,
+    Reply, Upstream, asked_cids, chain_fixture, fake_esplora, fake_gateway, fixture_did,
+    singleton_cids_by_role,
 };
 
 const FULL: &str = "application/did-resolution";
@@ -138,7 +139,9 @@ fn deactivated_from_cas(network: &str) -> Value {
 }
 
 /// A GET with no sidecar resolves a DID whose update is only in CAS, through
-/// its network's gateway.
+/// its network's gateway, which is asked for exactly the updates the
+/// fixture's Singleton Beacon signals commit to (a k1 DID's initial document
+/// is built from its key, not fetched).
 #[test]
 fn a_get_with_no_sidecar_resolves_a_cas_delivered_did() {
     let fixture = regtest_update_from_cas();
@@ -154,13 +157,12 @@ fn a_get_with_no_sidecar_resolves_a_cas_delivered_did() {
         deactivated.is_null() || deactivated == &Value::Bool(false),
         "{deactivated}"
     );
-    let asked = asked_cids(&gateway);
-    assert!(!asked.is_empty(), "the gateway was asked for the update");
-    let held = cids_in("regtest");
-    assert!(asked.is_subset(&held), "{asked:?}");
+    assert_eq!(asked_cids(&gateway), singleton_cids_by_role(&fixture));
 }
 
-/// A DID deactivated by an update delivered only through CAS answers 410.
+/// A DID deactivated by an update delivered only through CAS answers 410,
+/// after asking the gateway for exactly its genesis document and the updates
+/// its Singleton Beacon signals commit to.
 #[test]
 fn a_cas_delivered_deactivated_did_answers_410() {
     let fixture = deactivated_from_cas("regtest");
@@ -175,11 +177,12 @@ fn a_cas_delivered_deactivated_did_answers_410() {
         body(&resp)["didDocumentMetadata"]["deactivated"],
         Value::Bool(true)
     );
-    assert!(!asked_cids(&gateway).is_empty(), "the gateway was asked");
+    assert_eq!(asked_cids(&gateway), singleton_cids_by_role(&fixture));
 }
 
 /// One resolver with a gateway per network: each DID's content is fetched
-/// only from its own network's gateway.
+/// only from its own network's gateway, which is asked for exactly that
+/// DID's genesis document and updates.
 #[test]
 fn each_network_fetches_only_from_its_own_gateway() {
     let regtest = deactivated_from_cas("regtest");
@@ -198,19 +201,14 @@ fn each_network_fetches_only_from_its_own_gateway() {
         assert_eq!(resp.status, 410, "{}", body_text(&resp));
     }
 
-    let asked_a = asked_cids(&gateway_a);
-    let asked_b = asked_cids(&gateway_b);
-    assert!(!asked_a.is_empty(), "the regtest gateway was asked");
-    assert!(!asked_b.is_empty(), "the signet gateway was asked");
-    let held_a = cids_in("regtest");
-    let held_b = cids_in("signet");
-    for cid in &asked_a {
-        assert!(held_a.contains(cid), "regtest gateway asked for {cid}");
-        assert!(!asked_b.contains(cid), "{cid} asked of both gateways");
-    }
-    for cid in &asked_b {
-        assert!(held_b.contains(cid), "signet gateway asked for {cid}");
-    }
+    let expected_a = singleton_cids_by_role(&regtest);
+    let expected_b = singleton_cids_by_role(&signet);
+    assert!(
+        expected_a.is_disjoint(&expected_b),
+        "the two DIDs share no content: {expected_a:?} {expected_b:?}"
+    );
+    assert_eq!(asked_cids(&gateway_a), expected_a, "the regtest gateway");
+    assert_eq!(asked_cids(&gateway_b), expected_b, "the signet gateway");
 }
 
 /// A network with an Esplora and no gateway has no CAS endpoint: a DID whose
