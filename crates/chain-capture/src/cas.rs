@@ -1294,40 +1294,13 @@ fn finish(report: CasReport) -> Result<CasReport, CasError> {
 mod tests {
     use super::*;
     use crate::targets::{test_suite_present, test_suite_root};
+    use crate::upstream::Scratch;
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use did_btcr2_client::DirectoryContentSource;
     use std::cell::RefCell;
     use std::collections::BTreeSet;
     use std::rc::Rc;
-
-    /// A scratch directory unique to one test, removed when dropped, so a
-    /// failing test leaves nothing behind.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(tag: &str) -> Self {
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "chain-capture-cas-{}-{tag}-{n}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&dir).expect("scratch directory is creatable");
-            Self(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn cid(text: &str) -> Cid {
         text.parse().expect("a canonical CID")

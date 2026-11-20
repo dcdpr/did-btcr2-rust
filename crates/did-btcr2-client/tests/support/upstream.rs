@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -526,4 +527,37 @@ pub fn asked_cids(gateway: &Upstream) -> BTreeSet<String> {
         assert!(asked.insert(cid.to_string()), "asked twice: {request:?}");
     }
     asked
+}
+
+/// A scratch directory under the system temporary directory, removed when
+/// dropped (on a panic too). Its name carries `tag`, the process id and a
+/// per-process counter, so two tests of one binary, which run on threads of
+/// one process, never share a directory, even with the same tag. Each test
+/// passes its own name as `tag`, so a directory left by a killed run says
+/// which test made it.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A fresh, empty directory: one left by an earlier process with the same
+    /// id is removed first.
+    pub fn new(tag: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("did-btcr2-test-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
+        Self(dir)
+    }
+
+    /// The directory.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
