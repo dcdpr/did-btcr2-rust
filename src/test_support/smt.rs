@@ -679,7 +679,8 @@ mod tests {
     /// The `updateId`-only rewrite of a valid proof verifies for the same DID
     /// under the same root and announces the honest leaf value as its update
     /// hash: for a leaf with `nonce` and `updateId` a different update, for a
-    /// nonce-only leaf an update where the honest proof announces none.
+    /// nonce-only leaf an update where the honest proof announces none, and
+    /// for an empty leaf `cachedZero[0]`, the hash of 64 zero bytes.
     #[test]
     fn an_update_id_only_rewrite_verifies_and_announces_the_leaf_value() {
         let did = member();
@@ -708,6 +709,17 @@ mod tests {
             Ok(Some(
                 Sha256Hash::try_from(leaf).expect("a 32-byte leaf value")
             ))
+        );
+
+        let empty = Tree::cohort(&did, None, None).smt_proof(&did);
+        assert_eq!((empty.nonce(), empty.update_id()), (None, None));
+        assert_eq!(empty.verify(&did), Ok(None));
+        let rewrite =
+            SmtProof::from_json_value(update_id_only_rewrite(&empty)).expect("the rewrite parses");
+        assert_eq!(rewrite.update_id(), Some(&cached_zero(0)[..]));
+        assert_eq!(
+            rewrite.verify(&did),
+            Ok(Some(Sha256Hash::from(*cached_zero(0))))
         );
     }
 }
