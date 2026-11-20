@@ -282,32 +282,26 @@ enum CaptureRunError {
     #[error("the CAS object capture failed")]
     Cas(#[from] cas::CasError),
 
-    /// The node credential was named twice, inline and in a file.
+    /// The node credential was named twice, inline and in a file. Names the
+    /// flags only: an operator may type the credential where the path belongs.
     #[error(
-        "--bitcoind-auth and --bitcoind-auth-file both name a credential ({path}) — pass one. Prefer the file: a value passed as an argument is readable in /proc/<pid>/cmdline by any user for the life of the process, lands in shell history, and appears in `ps`"
+        "--bitcoind-auth and --bitcoind-auth-file both name a credential — pass one. Prefer the file: a value passed as an argument is readable in /proc/<pid>/cmdline by any user for the life of the process, lands in shell history, and appears in `ps`"
     )]
-    AmbiguousBitcoindAuth {
-        /// The credential file that was also named.
-        path: String,
-    },
+    AmbiguousBitcoindAuth,
 
-    /// The credential file could not be read. Names the path, never a byte of
-    /// what it holds.
-    #[error("{path}: --bitcoind-auth-file could not be read")]
+    /// The credential file could not be read. Names the flag, never the path
+    /// (an operator may type the credential where the path belongs) nor a byte
+    /// of what the file holds.
+    #[error("--bitcoind-auth-file could not be read")]
     CredentialFileUnreadable {
-        /// The file that was named.
-        path: String,
-        /// Why it could not be read.
+        /// Why it could not be read; an I/O error's text does not hold the path.
         #[source]
         source: std::io::Error,
     },
 
-    /// The credential file held nothing usable.
-    #[error("{path}: --bitcoind-auth-file is empty — it must hold `user:password`")]
-    CredentialFileEmpty {
-        /// The file that was named.
-        path: String,
-    },
+    /// The credential file held nothing usable. Names the flag, never the path.
+    #[error("--bitcoind-auth-file names an empty file — it must hold `user:password`")]
+    CredentialFileEmpty,
 }
 
 /// The help text, as a value rather than a side effect, so a test can assert
@@ -871,7 +865,8 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
 ///
 /// `--bitcoind-auth` is reported as present/absent and NEVER echoed: the
 /// credential belongs in an `Authorization` header, not in this tool's output or
-/// in anything it persists.
+/// in anything it persists. `--bitcoind-auth-file` is reported as present, not
+/// named, since an operator may type the credential where its path belongs.
 fn describe(command: &Command) -> String {
     match command {
         Command::Capture {
@@ -905,20 +900,18 @@ fn describe(command: &Command) -> String {
             yes,
         } => format!(
             "mint (scenario={scenario}, network={network}, esplora-url={}, \
-             bitcoind-url={}, bitcoind-auth={}, bitcoind-auth-file={}, key-file={}, \
+             bitcoind-url={}, bitcoind-auth={}, key-file={}, \
              state-file={}, fee={fee}, yes={yes})",
             esplora_url.as_deref().unwrap_or("<default>"),
             bitcoind_url.as_deref().unwrap_or("<unset>"),
-            // Presence only, from EITHER source, and never the value. A path is
-            // not a credential, so the file is named; what is in it is not.
+            // Presence only, from EITHER source, and never the value. The file
+            // is not named either: an operator may type the credential where
+            // the path belongs.
             match (bitcoind_auth.is_some(), bitcoind_auth_file.is_some()) {
                 (true, _) => "<set on the command line>",
                 (false, true) => "<set from file>",
                 (false, false) => "<unset>",
             },
-            bitcoind_auth_file
-                .as_ref()
-                .map_or_else(|| "<unset>".to_string(), |path| path.display().to_string()),
             key_file.display(),
             state_file.display(),
         ),
@@ -972,20 +965,14 @@ fn resolve_bitcoind_auth(
         return Ok(inline.as_deref().map(Secret::from_exposed));
     };
     if inline.is_some() {
-        return Err(CaptureRunError::AmbiguousBitcoindAuth {
-            path: path.display().to_string(),
-        });
+        return Err(CaptureRunError::AmbiguousBitcoindAuth);
     }
-    // The path is reported on failure; not one byte of the contents is.
-    let secret =
-        Secret::from_file(&path).map_err(|source| CaptureRunError::CredentialFileUnreadable {
-            path: path.display().to_string(),
-            source,
-        })?;
+    // Neither the path nor a byte of the contents is reported: an operator may
+    // type the credential where the path belongs.
+    let secret = Secret::from_file(&path)
+        .map_err(|source| CaptureRunError::CredentialFileUnreadable { source })?;
     if secret.is_empty() {
-        return Err(CaptureRunError::CredentialFileEmpty {
-            path: path.display().to_string(),
-        });
+        return Err(CaptureRunError::CredentialFileEmpty);
     }
     Ok(Some(secret))
 }
@@ -1211,9 +1198,9 @@ mod tests {
                 CaptureRunError::Capture(_) => "Capture",
                 CaptureRunError::Mint(_) => "Mint",
                 CaptureRunError::Cas(_) => "Cas",
-                CaptureRunError::AmbiguousBitcoindAuth { .. } => "AmbiguousBitcoindAuth",
+                CaptureRunError::AmbiguousBitcoindAuth => "AmbiguousBitcoindAuth",
                 CaptureRunError::CredentialFileUnreadable { .. } => "CredentialFileUnreadable",
-                CaptureRunError::CredentialFileEmpty { .. } => "CredentialFileEmpty",
+                CaptureRunError::CredentialFileEmpty => "CredentialFileEmpty",
             }
         }
 
@@ -1335,26 +1322,21 @@ mod tests {
                 "the CAS object capture failed",
             ),
             (
-                CaptureRunError::AmbiguousBitcoindAuth {
-                    path: "/tmp/k".to_string(),
-                },
-                "--bitcoind-auth and --bitcoind-auth-file both name a credential (/tmp/k) — pass \
-                 one. Prefer the file: a value passed as an argument is readable in \
+                CaptureRunError::AmbiguousBitcoindAuth,
+                "--bitcoind-auth and --bitcoind-auth-file both name a credential — pass one. \
+                 Prefer the file: a value passed as an argument is readable in \
                  /proc/<pid>/cmdline by any user for the life of the process, lands in shell \
                  history, and appears in `ps`",
             ),
             (
                 CaptureRunError::CredentialFileUnreadable {
-                    path: "/tmp/k".to_string(),
                     source: std::io::Error::other("gone"),
                 },
-                "/tmp/k: --bitcoind-auth-file could not be read",
+                "--bitcoind-auth-file could not be read",
             ),
             (
-                CaptureRunError::CredentialFileEmpty {
-                    path: "/tmp/k".to_string(),
-                },
-                "/tmp/k: --bitcoind-auth-file is empty — it must hold `user:password`",
+                CaptureRunError::CredentialFileEmpty,
+                "--bitcoind-auth-file names an empty file — it must hold `user:password`",
             ),
         ];
 
@@ -2969,8 +2951,58 @@ mod tests {
             described.contains("bitcoind-auth=<set from file>"),
             "the summary says the credential came from a file: {described}"
         );
+        assert!(
+            !described.contains("rpc.auth") && !described.contains("bitcoind-auth-file="),
+            "the credential file is reported as present, never named: {described}"
+        );
 
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    #[test]
+    fn a_credential_typed_as_the_auth_file_path_is_never_described_or_echoed() {
+        // A bare password has no `:`, so no shape check on the path could tell
+        // it from a file name; the path is simply never printed.
+        for value in ["rpcuser:hunter2", "hunter2bare-pw"] {
+            assert!(
+                !std::path::Path::new(value).exists(),
+                "{value} must not exist in the working directory, or it is read"
+            );
+            let parsed = Args::parse(args_from_strings(&[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--key-file",
+                "k.hex",
+                "--state-file",
+                "s.json",
+                "--bitcoind-auth-file",
+                value,
+            ]))
+            .expect("a path is not inspected while parsing");
+            let described = describe(&parsed.command);
+            assert!(
+                !described.contains("rpcuser") && !described.contains("hunter2"),
+                "{value}: the credential must never be described: {described}"
+            );
+            assert!(
+                described.contains("bitcoind-auth=<set from file>"),
+                "{value}: presence is still reported: {described}"
+            );
+
+            let error = resolve_bitcoind_auth(None, Some(PathBuf::from(value)))
+                .expect_err("no file by that name exists");
+            assert!(
+                matches!(error, CaptureRunError::CredentialFileUnreadable { .. }),
+                "{value}: got {error:?}"
+            );
+            let printed = render(&error);
+            let debug = format!("{error:?}");
+            assert!(!printed.contains("hunter2"), "{value}: {printed}");
+            assert!(!debug.contains("hunter2"), "{value}: {debug}");
+        }
     }
 
     #[test]
@@ -2981,22 +3013,23 @@ mod tests {
 
         let error = resolve_bitcoind_auth(Some(CREDENTIAL.to_string()), Some(path.clone()))
             .expect_err("two credentials is an ambiguity, not a preference");
-        match &error {
-            CaptureRunError::AmbiguousBitcoindAuth { path: named } => {
-                assert!(named.ends_with("rpc.auth"), "{named}");
-            }
-            other => panic!("expected AmbiguousBitcoindAuth, got {other:?}"),
-        }
         assert!(
-            !error.to_string().contains(CREDENTIAL),
-            "not even the ambiguity report echoes it: {error}"
+            matches!(error, CaptureRunError::AmbiguousBitcoindAuth),
+            "expected AmbiguousBitcoindAuth, got {error:?}"
         );
+        // Names the flags only: neither the file nor either credential.
+        let printed = render(&error);
+        let debug = format!("{error:?}");
+        for leaked in ["rpc.auth", CREDENTIAL] {
+            assert!(!printed.contains(leaked), "{leaked}: {printed}");
+            assert!(!debug.contains(leaked), "{leaked}: {debug}");
+        }
 
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
     }
 
     #[test]
-    fn an_unusable_credential_file_names_the_path_and_never_its_contents() {
+    fn an_unusable_credential_file_is_refused_naming_only_the_flag() {
         let dir = scratch_dir("auth-bad");
         let empty = dir.join("empty.auth");
         std::fs::write(&empty, "   \n").expect("the file is writable");
@@ -3004,10 +3037,16 @@ mod tests {
         let error = resolve_bitcoind_auth(None, Some(empty.clone()))
             .expect_err("an empty credential file is not a credential");
         assert!(
-            matches!(error, CaptureRunError::CredentialFileEmpty { .. }),
+            matches!(error, CaptureRunError::CredentialFileEmpty),
             "got {error:?}"
         );
-        assert!(error.to_string().contains("empty.auth"), "{error}");
+        let printed = render(&error);
+        assert!(
+            printed.starts_with("Error: --bitcoind-auth-file "),
+            "{printed}"
+        );
+        assert!(!printed.contains("empty.auth"), "{printed}");
+        assert!(!format!("{error:?}").contains("empty.auth"), "{error:?}");
 
         let absent = dir.join("absent.auth");
         let error = resolve_bitcoind_auth(None, Some(absent.clone()))
@@ -3016,7 +3055,18 @@ mod tests {
             matches!(error, CaptureRunError::CredentialFileUnreadable { .. }),
             "got {error:?}"
         );
-        assert!(error.to_string().contains("absent.auth"), "{error}");
+        assert_eq!(error.to_string(), "--bitcoind-auth-file could not be read");
+        let printed = render(&error);
+        assert!(
+            printed.starts_with("Error: --bitcoind-auth-file "),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("  Caused by: "),
+            "the I/O cause is kept as the source: {printed}"
+        );
+        assert!(!printed.contains("absent.auth"), "{printed}");
+        assert!(!format!("{error:?}").contains("absent.auth"), "{error:?}");
 
         // With neither source, there is no credential and no failure: a chain
         // that mines itself needs none.
