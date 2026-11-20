@@ -2793,6 +2793,156 @@ mod tests {
         });
     }
 
+    /// `smt_announcement` is a copy of the resolver's SMT Beacon rule
+    /// (did-btcr2/src/operations/resolve.md:175-177), forced because the
+    /// resolver keeps its rule private. Over each named sidecar it must
+    /// decide as the resolver's own code does (`sidecar_smt_announcement`):
+    /// both announce the same thing, or both refuse.
+    ///
+    /// The one intended difference is the refusal's form: the copy refuses
+    /// with a sentence, where the resolver distinguishes `MISSING_UPDATE_DATA`
+    /// (no proof under the root) from `INVALID_SIGNAL_DATA` (none verifies,
+    /// or verifying proofs disagree); each row pins the resolver's code. A
+    /// failing proof beside a verifying one is skipped by both, and a proof
+    /// whose `id` has non-zero pad bits is ignored by both.
+    #[test]
+    fn smt_announcement_agrees_with_the_resolver() {
+        use did_btcr2::error::ErrorCode;
+        use did_btcr2::test_support::smt::{
+            COHORT_SEEDS, HONEST_UPDATE_ID, Injection, QGPAKAW4_DID, external_did, honest_cohort,
+            sidecar_smt_announcement, update_id_only_rewrite, with_id, with_pad_bit_id,
+        };
+        use serde_json::json;
+        let did: Did = QGPAKAW4_DID
+            .parse()
+            .expect("the regtest k1 qgpakaw4 DID parses");
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let root = tree.root_hash();
+        let other = external_did(COHORT_SEEDS[0]);
+        let bare = honest_cohort(&did, None);
+        let bare_root = bare.root_hash();
+        let elsewhere = honest_cohort(&did, Some(&[0x0c; 32]));
+        let proof = tree.proof(&did);
+        let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
+        let announced: Result<Option<Sha256Hash>, ErrorCode> =
+            Ok(Some(Sha256Hash::from(HONEST_UPDATE_ID)));
+        let rows = [
+            (
+                "a verifying proof with updateId",
+                json!({ "smtProofs": [proof.clone()] }),
+                root,
+                announced,
+            ),
+            (
+                "a verifying proof without updateId",
+                json!({ "smtProofs": [bare.proof(&did)] }),
+                bare_root,
+                Ok(None),
+            ),
+            (
+                "two agreeing verifying proofs",
+                json!({ "smtProofs": [proof.clone(), proof.clone()] }),
+                root,
+                announced,
+            ),
+            (
+                "another cohort member's proof only",
+                json!({ "smtProofs": [tree.proof(&other)] }),
+                root,
+                Err(ErrorCode::InvalidSignalData),
+            ),
+            (
+                "only failing proofs",
+                json!({ "smtProofs": [tree.injected_proof(&did, Injection::ExtraHash)] }),
+                root,
+                Err(ErrorCode::InvalidSignalData),
+            ),
+            (
+                "a failing proof before a verifying one",
+                json!({ "smtProofs": [tree.proof(&other), proof.clone()] }),
+                root,
+                announced,
+            ),
+            (
+                "a failing proof after a verifying one",
+                json!({ "smtProofs": [proof.clone(), tree.proof(&other)] }),
+                root,
+                announced,
+            ),
+            (
+                "verifying proofs that disagree, the honest one first",
+                json!({ "smtProofs": [proof.clone(), rewrite.clone()] }),
+                root,
+                Err(ErrorCode::InvalidSignalData),
+            ),
+            (
+                "verifying proofs that disagree, the rewrite first",
+                json!({ "smtProofs": [rewrite, proof.clone()] }),
+                root,
+                Err(ErrorCode::InvalidSignalData),
+            ),
+            (
+                "a pad-bit id only",
+                json!({ "smtProofs": [with_pad_bit_id(proof.clone())] }),
+                root,
+                Err(ErrorCode::MissingUpdateData),
+            ),
+            (
+                "a pad-bit id beside a verifying proof",
+                json!({ "smtProofs": [with_pad_bit_id(tree.proof(&other)), proof.clone()] }),
+                root,
+                announced,
+            ),
+            (
+                "no smtProofs member",
+                json!({}),
+                root,
+                Err(ErrorCode::MissingUpdateData),
+            ),
+            (
+                "an empty smtProofs",
+                json!({ "smtProofs": [] }),
+                root,
+                Err(ErrorCode::MissingUpdateData),
+            ),
+            (
+                "a proof under another root",
+                json!({ "smtProofs": [elsewhere.proof(&did)] }),
+                root,
+                Err(ErrorCode::MissingUpdateData),
+            ),
+            (
+                "an id that is not 32 bytes",
+                json!({ "smtProofs": [with_id(proof.clone(), &root.as_bytes()[..31])] }),
+                root,
+                Err(ErrorCode::MissingUpdateData),
+            ),
+            (
+                "a proof that does not parse",
+                json!({ "smtProofs": ["not a proof"] }),
+                root,
+                Err(ErrorCode::InvalidOptions),
+            ),
+            (
+                "smtProofs not an array",
+                json!({ "smtProofs": 5 }),
+                root,
+                Err(ErrorCode::InvalidOptions),
+            ),
+        ];
+        for (name, sidecar, signal_root, expected) in rows {
+            let core = sidecar_smt_announcement(&sidecar, signal_root, &did);
+            assert_eq!(core, expected, "{name}: the resolver");
+            match (smt_announcement(&sidecar, signal_root, &did), core) {
+                (Ok(copy), Ok(resolver)) => assert_eq!(copy, resolver, "{name}: the announcement"),
+                (Err(_), Err(_)) => {}
+                (copy, resolver) => {
+                    panic!("{name}: chain-capture decides {copy:?}, the resolver {resolver:?}")
+                }
+            }
+        }
+    }
+
     /// Asserts that `result` is the malformed-set refusal of `id`'s
     /// `signals.json` under `root` with `detail`, in one plain line.
     fn assert_malformed_entry(
