@@ -1044,6 +1044,19 @@ where
         .collect()
 }
 
+/// The detail of a sidecar refused for an `updates` entry nested past the
+/// document depth bound: `updates entry {index}: …`, as a malformed entry is
+/// named ([`deserialize_updates`]), when the scan found which entry holds the
+/// breach.
+fn sidecar_update_too_deep(entry: Option<usize>) -> String {
+    match entry {
+        Some(index) => {
+            format!("updates entry {index}: the update nests past the document depth bound")
+        }
+        None => "a sidecar update nests past the document depth bound".to_string(),
+    }
+}
+
 /// Serde adapter for [`SidecarData::cas_updates`].
 ///
 /// A CAS Announcement is parsed by [`CasAnnouncement::from_json_value`]
@@ -1450,7 +1463,8 @@ impl SidecarData {
     /// members: it is reported with the code of the member it sits under
     /// (`genesisDocument`: [`ErrorCode::InvalidDidDocument`]; `updates`:
     /// [`ErrorCode::InvalidDidUpdate`], the code an applied update that deep
-    /// gets; anywhere else: [`ErrorCode::InvalidOptions`]). Text nested past
+    /// gets, with the detail naming the entry, `updates entry 2: …`; anywhere
+    /// else: [`ErrorCode::InvalidOptions`]). Text nested past
     /// serde_json's own limit cannot be parsed to find its other faults, so
     /// the same order holds at every depth. A sidecar fault together with a
     /// too-deep `genesisDocument` is therefore
@@ -1487,9 +1501,9 @@ impl SidecarData {
                     "the sidecar genesis document nests past the document depth bound",
                 )
             } else if breach.is_under(&["updates"]) {
-                Btcr2Error::invalid_did_update(
-                    "a sidecar update nests past the document depth bound",
-                )
+                Btcr2Error::invalid_did_update(sidecar_update_too_deep(
+                    breach.element().filter(|_| breach.members().len() == 1),
+                ))
             } else {
                 Btcr2Error::invalid_options("the sidecar nests past the document depth bound")
             };
@@ -6371,7 +6385,11 @@ pub(crate) mod tests {
 
     const SIDECAR_GENESIS_TOO_DEEP: &str =
         "the sidecar genesis document nests past the document depth bound";
-    const SIDECAR_UPDATE_TOO_DEEP: &str = "a sidecar update nests past the document depth bound";
+    /// The detail of a sidecar refused for `updates` entry `index` nested
+    /// past the document depth bound.
+    fn sidecar_update_too_deep_at(index: usize) -> String {
+        format!("updates entry {index}: the update nests past the document depth bound")
+    }
     const SIDECAR_TOO_DEEP: &str = "the sidecar nests past the document depth bound";
 
     /// A sidecar `genesisDocument` nested past the sidecar envelope is
@@ -6401,7 +6419,7 @@ pub(crate) mod tests {
             assert_sidecar_depth_refusal(
                 &sidecar_with_update_at_depth(depth),
                 ErrorCode::InvalidDidUpdate,
-                SIDECAR_UPDATE_TOO_DEEP,
+                &sidecar_update_too_deep_at(0),
                 &format!("update replacing the root at depth {depth}"),
             );
         }
@@ -6483,7 +6501,7 @@ pub(crate) mod tests {
         assert_slice_depth_refusal(
             &deep_update,
             ErrorCode::InvalidDidUpdate,
-            SIDECAR_UPDATE_TOO_DEEP,
+            &sidecar_update_too_deep_at(0),
             "deep update with an invalid byte inside",
         );
         let deep_elsewhere = nested_bytes(br#"{"other":"#, 200, &invalid, b"}");
@@ -6559,7 +6577,7 @@ pub(crate) mod tests {
         assert_sidecar_depth_refusal(
             &escaped_updates,
             ErrorCode::InvalidDidUpdate,
-            SIDECAR_UPDATE_TOO_DEEP,
+            &sidecar_update_too_deep_at(0),
             "escaped updates",
         );
     }
@@ -6620,10 +6638,51 @@ pub(crate) mod tests {
             assert_sidecar_depth_refusal(
                 &text,
                 ErrorCode::InvalidDidUpdate,
-                SIDECAR_UPDATE_TOO_DEEP,
+                &sidecar_update_too_deep_at(1),
                 label,
             );
         }
+    }
+
+    /// The depth refusal names the `updates` entry that nests too deep, as a
+    /// malformed entry is named, counting entries the way the array does
+    /// (commas inside an earlier entry or a string do not count), through
+    /// both text entry points. When the scan cannot tell which entry it is
+    /// (`updates` is an object whose member name does not unescape), the
+    /// refusal names none.
+    #[test]
+    fn a_sidecar_update_past_the_bound_is_named_by_its_entry() {
+        let clean = serde_json::to_string(&fixture_update()).expect("serializes");
+        let deep = nested_objects_text(70);
+        for (text, index) in [
+            (format!(r#"{{"updates":[{clean},{clean},{deep}]}}"#), 2),
+            (format!(r#"{{"updates":["a,b",{deep},{clean}]}}"#), 1),
+            (
+                format!(r#"{{"casUpdates":[1,2,3],"updates":[{clean},{deep}]}}"#),
+                1,
+            ),
+        ] {
+            let expected = sidecar_update_too_deep_at(index);
+            assert_sidecar_depth_refusal(&text, ErrorCode::InvalidDidUpdate, &expected, &text);
+            assert_slice_depth_refusal(
+                text.as_bytes(),
+                ErrorCode::InvalidDidUpdate,
+                &expected,
+                &text,
+            );
+        }
+
+        let unnamed = format!(r#"{{"updates":{{"\ud800":[{deep}]}}}}"#);
+        assert!(
+            unnamed.contains(char::from(92)),
+            "the member name is escaped"
+        );
+        assert_sidecar_depth_refusal(
+            &unnamed,
+            ErrorCode::InvalidDidUpdate,
+            "a sidecar update nests past the document depth bound",
+            "an updates object whose member name does not unescape",
+        );
     }
 
     /// Sidecar text that is malformed and too deep: when the openers pass the
@@ -6642,7 +6701,7 @@ pub(crate) mod tests {
             (
                 format!(r#"{{"updates":[{}"#, "{".repeat(100)),
                 ErrorCode::InvalidDidUpdate,
-                SIDECAR_UPDATE_TOO_DEEP,
+                sidecar_update_too_deep_at(0).as_str(),
             ),
             (
                 format!(r#"{{"x":nul,"smtProofs":{openers}"#),

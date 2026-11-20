@@ -135,7 +135,8 @@ pub enum OptionsError {
     /// committed document content, not a malformed request.
     InvalidGenesisDocument(Btcr2Error),
     /// `INVALID_DID_UPDATE` — a sidecar update nests past the document depth
-    /// bound: the code an applied update that deep gets.
+    /// bound: the code an applied update that deep gets. The detail names the
+    /// entry as the core does (`updates entry 2: …`).
     InvalidUpdate(Btcr2Error),
 }
 
@@ -429,12 +430,16 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 .with_source(depth),
             )
         } else if breach.is_under(&["sidecar", "updates"]) {
-            OptionsError::InvalidUpdate(
-                Btcr2Error::invalid_did_update(
-                    "a sidecar update nests past the document depth bound",
-                )
-                .with_source(depth),
-            )
+            // The core's detail for the same sidecar read on its own
+            // (`SidecarData::from_json_slice`), entry index included; a test
+            // pins the two together.
+            let detail = match breach.element().filter(|_| breach.members().len() == 2) {
+                Some(index) => {
+                    format!("updates entry {index}: the update nests past the document depth bound")
+                }
+                None => "a sidecar update nests past the document depth bound".to_string(),
+            };
+            OptionsError::InvalidUpdate(Btcr2Error::invalid_did_update(detail).with_source(depth))
         } else {
             OptionsError::Invalid(
                 Btcr2Error::invalid_options("the request body nests past the document depth bound")
@@ -1564,6 +1569,37 @@ mod tests {
                     if e.code() == ErrorCode::InvalidDidUpdate),
                 "{err:?}"
             );
+        }
+    }
+
+    /// A body whose sidecar nests an update past the bound is refused with
+    /// the detail the core gives the same sidecar read on its own, so the
+    /// entry that nests too deep is named the same way; and with the core's
+    /// detail naming no entry when the scan cannot tell which one it is.
+    #[test]
+    fn a_body_depth_refusal_names_the_update_entry_as_the_core_does() {
+        let deep = deep_document(100);
+        for (sidecar, index) in [
+            (format!(r#"{{"updates":[{{}},{{}},{deep}]}}"#), Some(2)),
+            (format!(r#"{{"updates":["a,b",{deep}]}}"#), Some(1)),
+            (format!(r#"{{"updates":{{"\ud800":[{deep}]}}}}"#), None),
+        ] {
+            let body = format!(r#"{{"sidecar":{sidecar}}}"#);
+            let err = depth_refusal(&body);
+            let OptionsError::InvalidUpdate(e) = &err else {
+                panic!("{sidecar}: {err:?}");
+            };
+            let core = did_btcr2::document::SidecarData::from_json_slice(sidecar.as_bytes())
+                .expect_err("the core refuses the sidecar");
+            assert_eq!(e.detail(), core.detail(), "{sidecar}");
+            assert_eq!(e.code(), core.code(), "{sidecar}");
+            let expected = match index {
+                Some(index) => {
+                    format!("updates entry {index}: the update nests past the document depth bound")
+                }
+                None => "a sidecar update nests past the document depth bound".to_string(),
+            };
+            assert_eq!(e.detail(), expected, "{sidecar}");
         }
     }
 
