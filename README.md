@@ -15,13 +15,16 @@ itself not finalized; the on-wire format and API may change without a semver
 bump while the spec stabilizes (see [CHANGELOG.md](./CHANGELOG.md) for the
 held-version policy).
 
-Conformance is currently shown for the **Singleton beacon** and **CAS beacon**
-resolution paths, and for genesis documents and updates delivered through CAS:
-the test suite's CAS vectors are driven offline, their content answered from
-the CAS objects committed under `fixtures/cas/`. Sparse Merkle Tree beacons
-are not yet resolved, and multi-party aggregation is not yet implemented. See
-[CONFORMANCE.md](./CONFORMANCE.md) for the conformance matrix and the gap list
-mapping spec requirements to implementation status.
+Conformance is currently shown for the **Singleton beacon**, **CAS beacon**
+and **SMT beacon** resolution paths, and for genesis documents and updates
+delivered through CAS: the test suite's CAS and SMT vectors are driven
+offline, their content answered from the CAS objects committed under
+`fixtures/cas/`. A DID with an SMT beacon signal resolves only with that
+signal's SMT Proof in the sidecar (`smtProofs`); no endpoint serves proofs.
+Announcing on a CAS or SMT beacon needs an Aggregation Service, which is not
+yet implemented: `update` and `deactivate` announce on Singleton beacons only.
+See [CONFORMANCE.md](./CONFORMANCE.md) for the conformance matrix and the gap
+list mapping spec requirements to implementation status.
 
 ## Links
 
@@ -95,7 +98,9 @@ resolution result as JSON.
   None by default: without it a
   CAS-delivered DID fails `NOT_FOUND` (genesis) or `MISSING_UPDATE_DATA`
   (update) with a detail saying no CAS endpoint is configured.
-- `--sidecar <file>` — sidecar data JSON file.
+- `--sidecar <file>` — sidecar data JSON file. Required for a DID with an SMT
+  beacon signal: its SMT Proofs (`smtProofs`) come only from the sidecar, and a
+  signal whose proof is missing fails `MISSING_UPDATE_DATA`.
 - `--min-conf <n>` — confirmations a beacon signal needs before it is
   processed; default 6, at least 1.
 
@@ -120,10 +125,11 @@ transaction spent from one of the document's Singleton beacons.
 - `--beacon <type|id>` — the beacon to announce on. `P2PKH`, `P2WPKH` or
   `P2TR`, in any case, names the Singleton beacon whose address has that type;
   if the document has none, a CAS or SMT beacon with that address type is
-  selected and refused by its beacon type, naming the service. A service id
-  such as `#initialP2WPKH`, or the full DID URL, names that service. An
-  address type with two Singleton beacons, a service id declared twice, or a
-  request that matches no beacon is refused. Default `P2WPKH`.
+  selected and refused by its beacon type, naming the service (announcing on a
+  CAS or SMT beacon needs an Aggregation Service). A service id such as
+  `#initialP2WPKH`, or the full DID URL, names that service. An address type
+  with two Singleton beacons, a service id declared twice, or a request that
+  matches no beacon is refused. Default `P2WPKH`.
 - `--dry-run` — build and print the transaction without broadcasting it; it
   still queries the beacon's UTXOs.
 - `--yes` — broadcast without the confirmation prompt.
