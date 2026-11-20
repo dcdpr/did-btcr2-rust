@@ -20,39 +20,14 @@ use did_btcr2::error::ErrorCode;
 use esploda::bitcoin::blockdata::opcodes::all::{OP_PUSHBYTES_32, OP_RETURN};
 use serde_json::Value;
 use upstream::{
-    Reply, Seen, asked_cids, cas_cids_by_role, chain_fixture, fake_esplora, fake_esplora_with,
-    fake_gateway, fixture_did, loopback_command, test_suite_json_or_skip,
+    Reply, Scratch, Seen, asked_cids, cas_cids_by_role, chain_fixture, fake_esplora,
+    fake_esplora_with, fake_gateway, fixture_did, loopback_command, test_suite_json_or_skip,
 };
 
 /// The cause the binary prints when a resolve needs content from CAS and no
 /// gateway is configured for the DID's network.
 const MISSING_ENDPOINT: &str =
     "  Caused by: no CAS endpoint (IPFS gateway) is configured for network `regtest`";
-
-/// A scratch directory, removed when dropped (on a panic too).
-struct Scratch(PathBuf);
-
-impl Scratch {
-    /// A fresh directory under the system temporary directory, named by `tag`
-    /// and the process id. The tests of one binary run on threads of one
-    /// process and share its id, so each test passes its own function name as
-    /// `tag`: only the tag keeps their directories apart.
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "did-btcr2-cli-cas-write-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Run the built binary with `args`, with no key and no proxy variable in its
 /// environment and no stdin.
@@ -170,7 +145,7 @@ fn vector() -> Option<Vector> {
 
 /// Write the vector's secret key to a key file in `scratch`.
 fn key_file(scratch: &Scratch, v: &Vector) -> PathBuf {
-    let path = scratch.0.join("key.hex");
+    let path = scratch.path().join("key.hex");
     std::fs::write(&path, format!("{}\n", v.key_hex))
         .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     path
@@ -181,7 +156,7 @@ fn key_file(scratch: &Scratch, v: &Vector) -> PathBuf {
 /// entry of a verification relationship, which DID Core makes a set
 /// (appending `#initialKey` to one would repeat it).
 fn patch_file(scratch: &Scratch) -> PathBuf {
-    let path = scratch.0.join("patch.json");
+    let path = scratch.path().join("patch.json");
     let patch = serde_json::json!([{"op": "remove", "path": "/capabilityDelegation"}]);
     std::fs::write(&path, patch.to_string())
         .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
@@ -281,7 +256,7 @@ fn update_broadcast_on_loopback_writes_only_the_new_update_to_sidecar_out() {
         Scratch::new("update_broadcast_on_loopback_writes_only_the_new_update_to_sidecar_out");
     assert!(v.output["didDocument"]["capabilityDelegation"].is_array());
     let (key, patch) = (key_file(&scratch, &v), patch_file(&scratch));
-    let out_path = scratch.0.join("out.json");
+    let out_path = scratch.path().join("out.json");
     let esplora = fake_esplora_with(&v.fixture, write_routes);
     let gateway = fake_gateway("regtest");
     let (esplora_url, gateway_url) = (esplora.base_url(), gateway.base_url());
