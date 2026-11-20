@@ -306,7 +306,9 @@ enum CaptureRunError {
     /// A text value the session report prints carries a credential (an
     /// endpoint URL, a `--network`, `--vector` or `--scenario` value, or a
     /// `cas-fetch --out` path). It is refused while parsing, before the report
-    /// would print it; the value is not echoed.
+    /// would print it; the value is not echoed. Only a scheme at the start of
+    /// the value is skipped before it is screened, so a `://` later in it
+    /// hides nothing.
     #[error(
         "{flag} carries {part}: the session report prints the value, so a credential in it would be published"
     )]
@@ -664,8 +666,8 @@ fn require_network(network: Option<String>) -> Result<String, CliError> {
 ///
 /// `run` prints [`describe`] right after parsing, so each text value is
 /// screened for a credential while parsing, naming the flag and the part,
-/// never the value: `--esplora-url` through [`screened_endpoint`] (any `@`
-/// after its scheme, or a query string), `--network` and `--vector` through
+/// never the value: `--esplora-url` through [`screened_endpoint`] (any `@`,
+/// or a query string), `--network` and `--vector` through
 /// [`screened_name`]. The path values `--suite-root` and `--out` get the
 /// dash-led screen only ([`screened_path`]).
 fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
@@ -790,7 +792,7 @@ fn screened_name(flag: &str, value: Option<OsString>) -> Result<String, CaptureR
 }
 
 /// An endpoint URL the session report prints: a [`screened_value`] refused
-/// for any `@` after its scheme as well as a userinfo or a query
+/// for any `@` as well as a userinfo or a query
 /// ([`targets::reject_credential_in_endpoint`]), naming the flag and the
 /// part, never the value.
 fn screened_endpoint(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
@@ -805,8 +807,8 @@ fn screened_endpoint(flag: &str, value: Option<OsString>) -> Result<String, Capt
 /// The fetch applies the same rule, but `run` prints the gateway in its
 /// session report first, so a URL the rule refuses would be printed and then
 /// refused. The refusal names the flag, with the rule's reason as its source,
-/// which never holds the URL. The credential screen runs first, so any `@`
-/// after the scheme, or a query string, is refused with its own wording.
+/// which never holds the URL. The credential screen runs first, so any `@`,
+/// or a query string, is refused with its own wording.
 fn screened_gateway(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
     let text = screened_endpoint(flag, value)?;
     ipfs_gateway_base_url(&text).map_err(|source| CaptureRunError::GatewayRefused {
