@@ -169,7 +169,9 @@ impl std::error::Error for DriverError {}
 
 /// The resolution state machine: [`Document::resolve`](crate::Document::resolve)
 /// builds it, and the caller drives it with [`Resolver::resolve`], fetching
-/// the chain data and content each state asks for.
+/// the chain data and content each state asks for. It follows Singleton, CAS
+/// and SMT beacons; an SMT Beacon signal is read only through the SMT Proof
+/// the sidecar carries for its root.
 ///
 /// # Trust
 ///
@@ -187,7 +189,9 @@ impl std::error::Error for DriverError {}
 /// withhold content but cannot substitute it: every byte is checked against
 /// the requested SHA-256. Both learn which DIDs are resolved, from the beacon
 /// addresses and content hashes requested, an `x1` DID's genesis hash among
-/// them. See [the crate documentation](crate#trust-in-the-chain-data-and-content-sources).
+/// them. Whoever supplies the sidecar can withhold an SMT Proof, which fails
+/// the resolution with `MISSING_UPDATE_DATA`, but cannot make the resolver
+/// return another document. See [the crate documentation](crate#trust-in-the-chain-data-and-content-sources).
 #[derive(Debug)]
 pub struct Resolver<T = ()> {
     /// The genesis document as the walk's applied updates change it; read
