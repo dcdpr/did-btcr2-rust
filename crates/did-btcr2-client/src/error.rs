@@ -426,10 +426,13 @@ pub enum Error {
     /// The requested beacon is not a Singleton beacon. This
     /// client announces an update only as a Singleton beacon signal
     /// (did-btcr2/src/operations/update.md:138-140); a CAS or SMT beacon
-    /// announces through its aggregation protocol, and a Singleton-style
-    /// signal on its address is not an update any resolver reads. Refused
-    /// before any request.
-    #[error("beacon {id} is a {beacon_type}; only SingletonBeacon announcements are supported")]
+    /// announces through an Aggregation Service
+    /// (did-btcr2/src/terminology.md:26-30), and a Singleton-style signal on
+    /// its address is not an update any resolver reads. Refused before any
+    /// request.
+    #[error(
+        "beacon {id} is a {beacon_type}; only SingletonBeacon announcements are supported, since announcing on a CAS or SMT beacon needs an Aggregation Service"
+    )]
     UnsupportedBeacon {
         /// The beacon's service id.
         id: String,
@@ -1328,7 +1331,7 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 format!(
-                    "beacon {id} is a {name}; only SingletonBeacon announcements are supported"
+                    "beacon {id} is a {name}; only SingletonBeacon announcements are supported, since announcing on a CAS or SMT beacon needs an Aggregation Service"
                 )
             );
         }
