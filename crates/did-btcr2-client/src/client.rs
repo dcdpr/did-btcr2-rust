@@ -263,9 +263,9 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// through the injected transport, and fetching each content request (a
     /// genesis document, a CAS Announcement or an update the sidecar lacks)
     /// through the content source, when the client has one. A round's beacon
-    /// requests are made Singleton beacons first, then CAS beacons, each
-    /// group in document order, so the requests a resolve makes do not
-    /// depend on the order a hash map iterates in.
+    /// requests are made Singleton beacons first, then CAS beacons, then SMT
+    /// beacons, each group in document order, so the requests a resolve makes
+    /// do not depend on the order a hash map iterates in.
     ///
     /// Every upstream call it makes — the chain-tip fetch, each page of each
     /// beacon address's history, each block request, each content fetch —
@@ -5432,9 +5432,9 @@ mod tests {
     }
 
     /// A round's beacon requests are made in a fixed order, Singleton beacons
-    /// first and then CAS beacons, each group in document order, whatever
-    /// order the document declares the groups in and whatever order the
-    /// core's request map iterates in. The requests a resolve makes, and
+    /// first, then CAS beacons, then SMT beacons, each group in document
+    /// order, whatever order the document declares the groups in and whatever
+    /// order the core's request map iterates in. The requests a resolve makes, and
     /// where a request budget runs out, are then the same on every run.
     #[test]
     fn request_groups_are_fetched_singleton_first_whatever_the_map_order() {
@@ -5479,6 +5479,22 @@ mod tests {
                 path(X1_BEACON),
                 path(THIRD_REGTEST_BEACON),
                 path(SECOND_REGTEST_BEACON)
+            ]
+        );
+
+        // An SMT beacon declared first: its group comes after the Singleton
+        // and CAS groups.
+        let (did, genesis, _doc) = x1_with_beacons(&[
+            ("SMTBeacon", THIRD_REGTEST_BEACON),
+            ("CASBeacon", SECOND_REGTEST_BEACON),
+            ("SingletonBeacon", X1_BEACON),
+        ]);
+        assert_eq!(
+            history_paths(&did, &genesis),
+            vec![
+                path(X1_BEACON),
+                path(SECOND_REGTEST_BEACON),
+                path(THIRD_REGTEST_BEACON)
             ]
         );
     }
