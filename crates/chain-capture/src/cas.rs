@@ -1294,7 +1294,7 @@ fn finish(report: CasReport) -> Result<CasReport, CasError> {
 mod tests {
     use super::*;
     use crate::targets::{test_suite_present, test_suite_root};
-    use crate::upstream::Scratch;
+    use crate::upstream::{SMT_CAS_DELIVERED_IDS, Scratch};
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use did_btcr2_client::DirectoryContentSource;
@@ -3024,10 +3024,10 @@ mod tests {
         if !test_suite_present() {
             return;
         }
-        // test-suite/regtest/x1/qfgm2swr (cohort smt-11) carries neither its
-        // genesis document nor its update in the sidecar.
-        let real = "regtest/x1/qfgm2swr";
-        let cids: Vec<(String, &str)> = objects_for(&test_suite_root(), "regtest", real)
+        // The 11a set (cohort smt-11) carries neither its genesis document
+        // nor its update in the sidecar.
+        let real = format!("regtest/x1/{}", SMT_CAS_DELIVERED_IDS[0]);
+        let cids: Vec<(String, &str)> = objects_for(&test_suite_root(), "regtest", &real)
             .expect("the set derives")
             .iter()
             .map(|object| (object.cid.to_string(), role_name(&object.role)))
