@@ -683,7 +683,10 @@ does; the resolution options of a `POST` live in the body only.
 an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal →
 `400 MISSING_UPDATE_DATA`, because did-btcr2#393 declares that it refines `INVALID_OPTIONS`; an update
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
-`INVALID_DID_DOCUMENT` (also 500). Both type URIs are kept verbatim under `https://btcr2.dev/`.
+`INVALID_DID_DOCUMENT` (also 500); an SMT Proof missing for an SMT Beacon signal →
+`400 MISSING_UPDATE_DATA`; an SMT Proof that does not verify for the DID, or two for one root that
+announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`. The
+three did:btcr2 type URIs are kept verbatim under `https://btcr2.dev/`.
 DID Resolution's HTTP(S) binding table does not list these types, and since `w3c/did-resolution`
 #358 (merged as `a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to
 choose; this binding sends the status of the DID Resolution error each type refines
