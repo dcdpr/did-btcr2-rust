@@ -1334,17 +1334,12 @@ impl Resolver {
         smt_root: Sha256Hash,
         did: &Did,
     ) -> Result<Announced, Btcr2Error> {
-        // `smt_lookup_table` is keyed by each proof's decoded `id`
-        // (did-btcr2/src/operations/resolve.md:80), so every proof found under
-        // the root has a decoded `id` equal to it: the raise for a decoded `id`
-        // that is not `smt_root` (resolve.md:175) cannot occur. A proof whose
-        // `id` does not decode to 32 bytes sits under its own key and never
-        // matches a root, so its signal has no proof.
-        let candidates = self
-            .smt_lookup_table
-            .get(smt_root.as_bytes().as_slice())
-            .map_or(&[][..], Vec::as_slice);
-        smt_announced(smt_root, did, candidates, self.smt_ignored_proofs)
+        smt_root_announced(
+            &self.smt_lookup_table,
+            self.smt_ignored_proofs,
+            smt_root,
+            did,
+        )
     }
 
     /// The update whose JSON Document Hash is `update_hash`, from the update
@@ -1839,7 +1834,7 @@ enum Tuples {
 /// What a Beacon Signal announces for the DID being resolved
 /// (did-btcr2/src/operations/resolve.md:151-155).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Announced {
+pub(crate) enum Announced {
     /// The JSON Document Hash of the update the signal announces.
     Update(Sha256Hash),
     /// No update for the DID: a CAS Announcement with no entry for it
@@ -2193,6 +2188,32 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
         )));
     }
     Update::from_json_value(value).map(Some)
+}
+
+/// What an SMT Beacon Signal carrying `smt_root` announces for `did`, given
+/// the sidecar's SMT table (`smt_lookup_table`, keyed by decoded `id`) and the
+/// count of proofs it left out for non-zero pad bits (`ignored`).
+///
+/// This is the one place the SMT Beacon arm decides: the resolver calls it
+/// for every SMT signal, and the hidden test-support comparison calls it too,
+/// so a copy of the rule outside the core is checked against this code rather
+/// than against a restatement.
+pub(crate) fn smt_root_announced(
+    smt_lookup_table: &HashMap<Vec<u8>, Vec<SmtProof>>,
+    ignored: usize,
+    smt_root: Sha256Hash,
+    did: &Did,
+) -> Result<Announced, Btcr2Error> {
+    // `smt_lookup_table` is keyed by each proof's decoded `id`
+    // (did-btcr2/src/operations/resolve.md:80), so every proof found under
+    // the root has a decoded `id` equal to it: the raise for a decoded `id`
+    // that is not `smt_root` (resolve.md:175) cannot occur. A proof whose
+    // `id` does not decode to 32 bytes sits under its own key and never
+    // matches a root, so its signal has no proof.
+    let candidates = smt_lookup_table
+        .get(smt_root.as_bytes().as_slice())
+        .map_or(&[][..], Vec::as_slice);
+    smt_announced(smt_root, did, candidates, ignored)
 }
 
 /// Process SMT Beacon (did-btcr2/src/operations/resolve.md:175-177) over the
@@ -10275,6 +10296,58 @@ mod tests {
             smt_outcome(&mut resolver, tree.root_hash()),
             Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID)))
         );
+    }
+
+    /// The test-support helper that judges a sidecar's SMT Proofs for a root
+    /// decides as the resolver does when it meets an SMT signal for that root
+    /// (`announced_update`, not only the shared lookup): a verifying proof,
+    /// no proof, a pad-bit `id` only, only a failing proof, and verifying
+    /// proofs that disagree.
+    #[test]
+    fn the_test_support_smt_shim_decides_as_the_resolver_does() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let root = tree.root_hash();
+        let proof = tree.proof(&did);
+        let announced = Ok(Some(Sha256Hash::from(HONEST_UPDATE_ID)));
+        let cases: [(&str, Vec<serde_json::Value>, Result<_, ErrorCode>); 5] = [
+            (
+                "a verifying proof with updateId",
+                vec![proof.clone()],
+                announced,
+            ),
+            ("no proof", vec![], Err(ErrorCode::MissingUpdateData)),
+            (
+                "a pad-bit id only",
+                vec![with_pad_bit_id(proof.clone())],
+                Err(ErrorCode::MissingUpdateData),
+            ),
+            (
+                "only a failing proof",
+                vec![tree.injected_proof(&did, Injection::ExtraHash)],
+                Err(ErrorCode::InvalidSignalData),
+            ),
+            (
+                "verifying proofs that disagree",
+                vec![proof, update_id_only_rewrite(&tree.smt_proof(&did))],
+                Err(ErrorCode::InvalidSignalData),
+            ),
+        ];
+        for (name, proofs, expected) in cases {
+            let shim = crate::test_support::smt::sidecar_smt_announcement(
+                &serde_json::json!({ "smtProofs": proofs }),
+                root,
+                &did,
+            );
+            let resolver = smt_outcome(&mut resolver_with_smt_proofs(proofs), root)
+                .map(|announced| match announced {
+                    Announced::Update(update_hash) => Some(update_hash),
+                    Announced::Nothing => None,
+                })
+                .map_err(|(code, _)| code);
+            assert_eq!(resolver, expected, "{name}: the resolver");
+            assert_eq!(shim, resolver, "{name}: the shim");
+        }
     }
 
     /// Several SMT Proofs under a root, none verifying for the DID, are
