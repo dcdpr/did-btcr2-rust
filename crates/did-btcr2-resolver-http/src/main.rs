@@ -7,7 +7,9 @@
 //! cached in memory for 60 s per DID and option set, and every request is
 //! logged as one JSON object on stderr; TLS belongs to a fronting proxy.
 //! `/health` (GET or HEAD) is a liveness route for the supervisor, the proxy
-//! and uptime pollers: it answers without touching Esplora. The process aborts
+//! and uptime pollers: it answers without touching Esplora. `/demo` (GET or
+//! HEAD) serves a static page whose Resolve buttons send test-suite vectors to
+//! the resolver path as `POST`s on the same origin. The process aborts
 //! on a panic outside a request handler and exits nonzero if its workers stop,
 //! so a supervisor restarts it instead of leaving a listener that answers
 //! nothing.
@@ -88,6 +90,7 @@ const HELP_TEXT: &str = concat!(
     "          versionId/minConf as a JSON number or a digit string; body <= 1 MiB, Content-Type absent or JSON;\n",
     "          a POST is never served from or written to the cache\n",
     "Health:   GET|HEAD /health -> 200 {\"status\":\"ok\"} (liveness only; no Esplora probe)\n",
+    "Demo:     GET|HEAD /demo -> 200 text/html (a page that resolves test-suite vectors through POST)\n",
     "Cache:    successful results for 60 s, keyed by DID + versionId/versionTime/minConf (not Accept);\n",
     "          errors are never cached; noCache=false (the default) is accepted, noCache=true answers 501 FEATURE_NOT_SUPPORTED\n",
     "Log:      one JSON object per request on stderr: method, path, did, accept, status, latency_ms, cache, network, body_bytes, sidecar_updates\n",
@@ -1042,6 +1045,7 @@ mod tests {
         assert!(HELP_TEXT.contains("--request-budget"));
         assert!(HELP_TEXT.contains("503 RESOURCE_LIMIT_EXCEEDED"));
         assert!(HELP_TEXT.contains("Health:   GET|HEAD /health -> 200"));
+        assert!(HELP_TEXT.contains("Demo:     GET|HEAD /demo -> 200 text/html"));
         for network in NETWORK_NAMES {
             assert!(HELP_TEXT.contains(network), "help names {network}");
         }
