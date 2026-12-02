@@ -199,7 +199,12 @@ Exactly this, and nothing more:
   `Content-Security-Policy` allows only inline script and style and requests to its own origin.
   Other methods → `405` with `Allow: GET, HEAD`; `/demo/` and `/` → `404`. A press is a `POST`,
   so it bypasses the cache and costs a full resolution against the network's Esplora (see the
-  rate-limit note above).
+  rate-limit note above). It lists nine mutinynet vectors. The four whose data comes from CAS
+  (`05`, `06`, `09a`, `11a`) resolve only on a host started with
+  `--ipfs-gateway mutinynet=https://ipfs.jintek.co`; without it they fail `NOT_FOUND` or
+  `MISSING_UPDATE_DATA`. `n18` and `n31` are negative vectors, expected to fail with
+  `INVALID_DID_UPDATE` and `MISSING_UPDATE_DATA`: for them, "Matches the expected result" means
+  the resolver rejected them correctly.
 - **Logs:** one JSON object per request on stderr, fields in this order: `method`, `path` (the
   raw request-target), `did` (the decoded DID when the path parsed as one, else `null`),
   `accept`, `status`, `latency_ms`, `cache`, `network`, `body_bytes` (bytes of request body the
@@ -638,8 +643,10 @@ curl -sI "https://$HOST/demo"   # 200, content-type: text/html; charset=utf-8, a
 ```
 Then open `https://$HOST/demo` in a browser and press Resolve on `01-k1-base`. Expected: `HTTP 200`,
 `versionId` `"1"` in `didDocumentMetadata`, and "Matches the expected result". That vector needs only
-the built-in mutinynet Esplora default. CAS vectors on the page resolve only on a host started with
-`--ipfs-gateway mutinynet=<url>` (§1).
+the built-in mutinynet Esplora default. The page lists nine mutinynet vectors; the CAS ones (`05`,
+`06`, `09a`, `11a`) need `--ipfs-gateway mutinynet=https://ipfs.jintek.co` on the host and otherwise
+fail `NOT_FOUND` / `MISSING_UPDATE_DATA`, and `n18` and `n31` match when they fail with their
+expected codes (§1).
 
 ## 10. POST with sidecar: show an updated and a deactivated DID
 

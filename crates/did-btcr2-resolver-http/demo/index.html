@@ -9,12 +9,16 @@ body { font-family: system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; 
 section { border-top: 1px solid #ccc; padding: 1rem 0; }
 pre { background: #f4f4f4; padding: 0.5rem; white-space: pre-wrap; word-break: break-all; }
 .match { color: #060; } .mismatch { color: #a00; }
+.delivery { margin-left: 0.75rem; font-size: 0.6em; font-weight: normal; color: #555; }
 </style>
 </head>
 <body>
 <h1>did:btcr2 resolver demo</h1>
 <p>Each entry is a vector from the did:btcr2 test suite. Resolve sends the vector's resolution options to this
 server's DID Resolution endpoint as a POST and compares the answer with the vector's expected result.</p>
+<p>The label beside each name says what reaches the resolver through the request's sidecar and what it fetches from
+CAS (IPFS). A vector with cas in its label resolves only if this server was started with an IPFS gateway for the
+network. Some vectors are expected to fail: for them, a match means the resolver returned the expected error.</p>
 <main id="list"></main>
 <script type="application/json" id="vectors">
 [
@@ -22,9 +26,91 @@ server's DID Resolution endpoint as a POST and compares the answer with the vect
     "name": "01-k1-base",
     "network": "mutinynet",
     "path": "mutinynet/k1/q5pp6jm6",
+    "delivery": "no update",
+    "description": "A k1 DID with no updates. The resolver builds the document from the public key in the identifier, finds no signal at its three beacon addresses, and returns version 1.",
     "did": "did:btcr2:k1q5pp6jm68c6nd0kjd2vpnyq78tw0nyz65ae925zvjun587dpemghe4shg7ra5",
     "resolutionOptions": {},
-    "expected": { "versionId": 1, "deactivated": false }
+    "expected": {"versionId": 1, "deactivated": false}
+  },
+  {
+    "name": "02-k1-sidecar-update",
+    "network": "mutinynet",
+    "path": "mutinynet/k1/q5pqhkks",
+    "delivery": "1 update sidecar",
+    "description": "A k1 DID with one update, announced at a singleton beacon, that adds a DIDCommMessaging service. The signed update travels in the sidecar.",
+    "did": "did:btcr2:k1q5pqhkks8486gcw8fv4aj2wmmxzw252ys6csmzmtxr86tr8uljl60ps5yth0w",
+    "resolutionOptions": {"sidecar": {"updates": [{"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "patch": [{"op": "add", "path": "/service/3", "value": {"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "http://example.com/didcomm/"}}], "targetHash": "NLQagL4xsjU_c2N3W0QLNpkI-0JMhccrLuX8mys5TvM", "targetVersionId": 2, "sourceHash": "On04ZQyUxNUZs8XJfokI8k2fMR9CXyOeS3nHptFOoF0", "proof": {"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "cryptosuite": "bip340-jcs-2025", "type": "DataIntegrityProof", "verificationMethod": "did:btcr2:k1q5pqhkks8486gcw8fv4aj2wmmxzw252ys6csmzmtxr86tr8uljl60ps5yth0w#initialKey", "proofPurpose": "capabilityInvocation", "capability": "urn:zcap:root:did%3Abtcr2%3Ak1q5pqhkks8486gcw8fv4aj2wmmxzw252ys6csmzmtxr86tr8uljl60ps5yth0w", "capabilityAction": "Write", "proofValue": "z4JCaftET1oB5nF1GkH3DpYbcgCwNrJyG9CirRkELk27eTdggBfi8Ps5GoJmAXsXTdZaPgcLSwLztL7x8db9a1yBe"}}]}},
+    "expected": {"versionId": 2, "deactivated": false}
+  },
+  {
+    "name": "05-x1-no-beacon",
+    "network": "mutinynet",
+    "path": "mutinynet/x1/q5rlsadq",
+    "delivery": "genesis cas",
+    "description": "An x1 DID whose Genesis Document declares no beacon services and exists only in CAS (IPFS). The resolver fetches it by hash; with no beacon there is no address to scan for updates, so the result is version 1.",
+    "did": "did:btcr2:x1q5rlsadqkdafrsmpp67y5uvpw277ydjj4sujj8g2489m7dp3n7y0s2nwxlz",
+    "resolutionOptions": {},
+    "expected": {"versionId": 1, "deactivated": false}
+  },
+  {
+    "name": "06-x1-cas-3-updates",
+    "network": "mutinynet",
+    "path": "mutinynet/x1/q5mp6cxq",
+    "delivery": "genesis cas, 3 updates cas",
+    "description": "An x1 DID with three updates announced at one singleton beacon: add a DIDCommMessaging service, add a DecentralizedWebNode service, then deactivate. The Genesis Document and all three updates come from CAS; the request carries no sidecar.",
+    "did": "did:btcr2:x1q5mp6cxq4avt6mapnutxyelfuvyg2gxt46hxpkfq236kxskp9ss7c3sz6gg",
+    "resolutionOptions": {},
+    "expected": {"versionId": 4, "deactivated": true}
+  },
+  {
+    "name": "09a-x1-cas-update-announcement",
+    "network": "mutinynet",
+    "path": "mutinynet/x1/q5kssq8u",
+    "delivery": "genesis cas, 1 update cas, announcement cas",
+    "description": "An x1 DID with a CAS Beacon and one update that adds a DIDCommMessaging service. The signal commits to a CAS Announcement; the resolver fetches the Genesis Document, the announcement and the update from CAS.",
+    "did": "did:btcr2:x1q5kssq8u30w5eual99ss69cknd0y2qesdeythl5tgackgy87nulzq0l5lh4",
+    "resolutionOptions": {},
+    "expected": {"versionId": 2, "deactivated": false}
+  },
+  {
+    "name": "11a-x1-cas-update-smt-proof",
+    "network": "mutinynet",
+    "path": "mutinynet/x1/q4as9ul0",
+    "delivery": "genesis cas, 1 update cas, SMT proof sidecar",
+    "description": "An x1 DID with an SMT Beacon and one update that adds a DIDCommMessaging service. The sidecar carries only the SMT proof; the resolver fetches the Genesis Document and the update from CAS.",
+    "did": "did:btcr2:x1q4as9ul0mh4p6r49gk8lghyw4xp4zgtc03ap79d5cpuqk6m3dqyx6e9s8cv",
+    "resolutionOptions": {"sidecar": {"smtProofs": [{"id": "sLzZtg4jgEbA3nirDZsztGIrXpEMhcfOFLTPZgebJb4", "collapsed": "f_________________________________________8", "hashes": ["uGJY9kWqxbrJ9OAucOVsusTqrDXb4ZF1gH5XhY57tY0"], "nonce": "ViALhGRiYXzy3kcyFInnNOsryhMDq0hXg8mDC49_h1s", "updateId": "ZRQwT12Y86QXxtu7foAWYvYYNbRNfAY-FzRXdaSXuhc"}]}},
+    "expected": {"versionId": 2, "deactivated": false}
+  },
+  {
+    "name": "12a-x1-sidecar-update-smt-proof",
+    "network": "mutinynet",
+    "path": "mutinynet/x1/q4zfcvh0",
+    "delivery": "genesis sidecar, 1 update sidecar, SMT proof sidecar",
+    "description": "An x1 DID with an SMT Beacon and one update that adds a DIDCommMessaging service. The Genesis Document, the update and its SMT proof all travel in the sidecar.",
+    "did": "did:btcr2:x1q4zfcvh0p2nq54nu0p7xzalha3l9c8f9zhtzzus7zrt8fa9ap4ttuacumxn",
+    "resolutionOptions": {"sidecar": {"genesisDocument": {"id": "did:btcr2:_", "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"], "verificationMethod": [{"id": "did:btcr2:_#initialKey", "type": "Multikey", "controller": "did:btcr2:_", "publicKeyMultibase": "zQ3shYShbXdg8TKv7ZnX37WPySukch4cGgdcLk3msfBKMwuSq"}], "authentication": ["did:btcr2:_#initialKey"], "assertionMethod": ["did:btcr2:_#initialKey"], "capabilityInvocation": ["did:btcr2:_#initialKey"], "capabilityDelegation": ["did:btcr2:_#initialKey"], "service": [{"id": "did:btcr2:_#initialP2PKH", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:my7yuzgG4VPZvqJgYQgRt1ezCt1mCww85c"}, {"id": "did:btcr2:_#initialP2WPKH", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:tb1qcydqerx7lapgn8afzqfcgrjl8t48yp8tlsvp8c"}, {"id": "did:btcr2:_#initialP2TR", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:tb1p09k3jhp63mv55lnfpjfpj8uds2t3guhqrde83e2xz8dnj6z9vjfq3m8f20"}, {"id": "did:btcr2:_#cohortBeacon", "type": "SMTBeacon", "serviceEndpoint": "bitcoin:tb1qtwtl8wja847rajwvz9vxsagalkwc3hfsnsqmdd"}]}, "updates": [{"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "patch": [{"op": "add", "path": "/service/4", "value": {"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "http://example.com/didcomm"}}], "targetHash": "Ws1xzK_s5z7RHVPY6oJPqXcudH6FB1D4k45lUlWKXnA", "targetVersionId": 2, "sourceHash": "FflVRc8KD0cwgolmSqEvCRONjHtcOO6-w-FaavGCuCw", "proof": {"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "cryptosuite": "bip340-jcs-2025", "type": "DataIntegrityProof", "verificationMethod": "did:btcr2:x1q4zfcvh0p2nq54nu0p7xzalha3l9c8f9zhtzzus7zrt8fa9ap4ttuacumxn#initialKey", "proofPurpose": "capabilityInvocation", "capability": "urn:zcap:root:did%3Abtcr2%3Ax1q4zfcvh0p2nq54nu0p7xzalha3l9c8f9zhtzzus7zrt8fa9ap4ttuacumxn", "capabilityAction": "Write", "proofValue": "z2An3fffdUXXV6y7nqLWVzqSAuaU68GTeQuKBuSMiRjHuKNFZznJK6bStRtbN6ZpJXmXu9dqoPyYj8TL2XSmGkawR"}}], "smtProofs": [{"id": "gdgXKjwEiiAUK7CZIHN8_nrQwUvkNJI0en4QWP24PMQ", "collapsed": "v_________________________________________8", "hashes": ["Raw14RAAi7YPfjf-i2x0bLVhYdqqgv6ErdC8AA0G19Y"], "nonce": "u6oUGxfAmQAg7S_W-QN-Maf10bBYy7GOKAkSRJX5wdM", "updateId": "LVFqP6UsbgQhEPN-AmuDvU4EoEPILAxNM-Gie8jGFuI"}]}},
+    "expected": {"versionId": 2, "deactivated": false}
+  },
+  {
+    "name": "n18-k1-invalid-update-proof-value",
+    "network": "mutinynet",
+    "path": "mutinynet/k1/q5pduhpu",
+    "delivery": "1 update sidecar",
+    "description": "A k1 DID with one announced update, carried in the sidecar, whose proofValue was altered so the signature does not verify. The resolver rejects the update.",
+    "did": "did:btcr2:k1q5pduhpu3juz2zuqf3r7wpjv5wqs0wa3q07htczmlczyy762kv9epgcvscp97",
+    "resolutionOptions": {"sidecar": {"updates": [{"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "patch": [{"op": "add", "path": "/service/3", "value": {"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "http://example.com/didcomm"}}], "targetHash": "Zd1AynaAaJoK-DkuqMoLID8Q-UlIUkKnU_MILTdyzGc", "targetVersionId": 2, "sourceHash": "eNUXgHOqxpo4jrxLl6qbC6W0No83nyInImKKJCwF7Xs", "proof": {"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "cryptosuite": "bip340-jcs-2025", "type": "DataIntegrityProof", "verificationMethod": "did:btcr2:k1q5pduhpu3juz2zuqf3r7wpjv5wqs0wa3q07htczmlczyy762kv9epgcvscp97#initialKey", "proofPurpose": "capabilityInvocation", "capability": "urn:zcap:root:did%3Abtcr2%3Ak1q5pduhpu3juz2zuqf3r7wpjv5wqs0wa3q07htczmlczyy762kv9epgcvscp97", "capabilityAction": "Write", "proofValue": "z3FXnvPLDZYbG31XCRvoszNuBmUqM8qRDLtSriP1PsHxZQxiwXyFdsajBiBaUWk4Qg7161CW5Kq8ZyFbXWvydHs11"}}]}},
+    "expected": {"error": "INVALID_DID_UPDATE"}
+  },
+  {
+    "name": "n31-x1-smt-proof-withheld",
+    "network": "mutinynet",
+    "path": "mutinynet/x1/q5x8n94l",
+    "delivery": "genesis sidecar, 1 update sidecar, no SMT proof",
+    "description": "An x1 DID with an SMT Beacon and one announced update. The sidecar carries the Genesis Document and the update but not the SMT proof, so the resolver cannot tie the update to the signal and reports the update data missing.",
+    "did": "did:btcr2:x1q5x8n94l7ygjc7rmz2hd5y76ln4eq5mra6fuxyc7z5gsy57fj7kewka4sga",
+    "resolutionOptions": {"sidecar": {"genesisDocument": {"id": "did:btcr2:_", "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"], "verificationMethod": [{"id": "did:btcr2:_#initialKey", "type": "Multikey", "controller": "did:btcr2:_", "publicKeyMultibase": "zQ3shTdDwHn5bWHdxvLPKwcZdY67eSQU84oYCSBr74qqvYB7q"}], "authentication": ["did:btcr2:_#initialKey"], "assertionMethod": ["did:btcr2:_#initialKey"], "capabilityInvocation": ["did:btcr2:_#initialKey"], "capabilityDelegation": ["did:btcr2:_#initialKey"], "service": [{"id": "did:btcr2:_#initialP2PKH", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:mrkM6P649Yy7xWeB6MFZVvcvpmraLwixnf"}, {"id": "did:btcr2:_#initialP2WPKH", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:tb1q0vca9yu4jl98q6ampa58nqp5p44lfa5nt6mt4t"}, {"id": "did:btcr2:_#initialP2TR", "type": "SingletonBeacon", "serviceEndpoint": "bitcoin:tb1psg2ju0ynryr8upq8wm0dw5qgjrfcqdpkk6ygz6cks82aemstqf6qu4vc74"}, {"id": "did:btcr2:_#cohortBeacon", "type": "SMTBeacon", "serviceEndpoint": "bitcoin:tb1qvmfyta8vyxs4gadxu5pqqwlztsp6df44rpqk5h"}]}, "updates": [{"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "patch": [{"op": "add", "path": "/service/4", "value": {"id": "#dwn", "type": "DecentralizedWebNode", "serviceEndpoint": "http://example.com/dwn"}}], "targetHash": "PqiJW6Eu6wEedPJw-WROVdf8xOdecnRKHjlkhrGRMPw", "targetVersionId": 2, "sourceHash": "Ly0uWN_LNTXMJYbTYacY9OH9yVQ4YuE47iNMYoUGAoU", "proof": {"@context": ["https://w3id.org/json-ld-patch/v1", "https://w3id.org/zcap/v1", "https://w3id.org/security/data-integrity/v2", "https://btcr2.dev/context/v1"], "cryptosuite": "bip340-jcs-2025", "type": "DataIntegrityProof", "verificationMethod": "did:btcr2:x1q5x8n94l7ygjc7rmz2hd5y76ln4eq5mra6fuxyc7z5gsy57fj7kewka4sga#initialKey", "proofPurpose": "capabilityInvocation", "capability": "urn:zcap:root:did%3Abtcr2%3Ax1q5x8n94l7ygjc7rmz2hd5y76ln4eq5mra6fuxyc7z5gsy57fj7kewka4sga", "capabilityAction": "Write", "proofValue": "zpfdAaYaGDihgDhENYA9ZpFzb9UjHXNcNFceBEPq6VvdVE14t71Wqco7yGZt3qpjstVh76fPcmd91SsboAg5612u"}}]}},
+    "expected": {"error": "MISSING_UPDATE_DATA"}
   }
 ]
 </script>
@@ -47,16 +133,24 @@ const matches = (x, body) => {
 const list = document.getElementById("list");
 for (const v of JSON.parse(document.getElementById("vectors").textContent)) {
   const row = add(list, "section");
-  add(row, "h2", v.name);
+  const title = add(row, "h2", v.name);
+  add(title, "span", v.delivery).className = "delivery";
+  add(row, "p", v.description);
   add(add(row, "p"), "code", v.did);
   add(row, "p", v.network + " · " + v.path + " · expected " + describe(v.expected));
   const request = add(row, "details");
   add(request, "summary", "Request body");
   add(request, "pre", show(v.resolutionOptions));
   const button = add(row, "button", "Resolve");
-  const out = add(row, "div");
+  const result = add(row, "details");
+  result.open = true;
+  result.hidden = true;
+  add(result, "summary", "Result");
+  const out = add(result, "div");
   button.addEventListener("click", async () => {
     out.replaceChildren();
+    result.hidden = false;
+    result.open = true;
     button.disabled = true;
     try {
       const resp = await fetch("1.0/identifiers/" + encodeURIComponent(v.did), {

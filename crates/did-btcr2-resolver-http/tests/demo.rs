@@ -105,12 +105,38 @@ fn text<'a>(entry: &'a Map<String, Value>, key: &str) -> &'a str {
     value
 }
 
+/// The cells of the scenario table row for `name` in a network README
+/// (Scenario, Type, Delivery, Expected, Path), each trimmed. Exactly one row
+/// names the scenario, and it has the five cells.
+fn scenario_row<'a>(readme: &'a str, network: &str, name: &str) -> Vec<&'a str> {
+    let rows: Vec<Vec<&str>> = readme
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('|')?.strip_suffix('|'))
+        .map(|inner| inner.split('|').map(str::trim).collect::<Vec<_>>())
+        .filter(|cells| cells.first() == Some(&name))
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "{name}: exactly one scenario row in {network}/README.md"
+    );
+    let row = rows.into_iter().next().expect("one row");
+    assert_eq!(
+        row.len(),
+        5,
+        "{name}: the {network}/README.md row has five cells: {row:?}"
+    );
+    row
+}
+
 #[test]
 fn the_vectors_block_parses_with_the_entry_shape() {
     let keys: BTreeSet<&str> = [
         "name",
         "network",
         "path",
+        "delivery",
+        "description",
         "did",
         "resolutionOptions",
         "expected",
@@ -125,6 +151,8 @@ fn the_vectors_block_parses_with_the_entry_shape() {
         let network = text(entry, "network");
         let path = text(entry, "path");
         let did = text(entry, "did");
+        text(entry, "delivery");
+        text(entry, "description");
         assert!(names.insert(name.to_string()), "{name}: the name is unique");
         assert!(
             path.starts_with(&format!("{network}/")),
@@ -169,6 +197,22 @@ fn the_vectors_block_parses_with_the_entry_shape() {
     }
 }
 
+/// An HTML parser ends a script element at `</script` in any letter case,
+/// and `<!--` in script text changes how it looks for that end tag, so
+/// neither may occur in the vectors block: a sidecar or description holding
+/// one would cut the JSON short or swallow the page's script.
+#[test]
+fn the_vectors_block_cannot_end_the_script_early() {
+    let (json, _) = split_vectors(&served_page());
+    let lower = json.to_ascii_lowercase();
+    for token in ["</script", "<!--"] {
+        assert!(
+            !lower.contains(token),
+            "the vectors block contains {token:?}"
+        );
+    }
+}
+
 #[test]
 fn the_page_loads_nothing_and_writes_no_markup() {
     let (_, rest) = split_vectors(&served_page());
@@ -181,8 +225,9 @@ fn the_page_loads_nothing_and_writes_no_markup() {
 }
 
 /// Each vector agrees with the files it names: the DID and options of
-/// `resolve/input.json`, the result of `resolve/output.json`, and a row of the
-/// network README's scenario table. Skips without the test-suite submodule;
+/// `resolve/input.json`, the result of `resolve/output.json`, and its row of
+/// the network README's scenario table: the Delivery cell and the path link.
+/// Skips without the test-suite submodule;
 /// fails instead under `BTCR2_REQUIRE_TEST_SUITE`.
 #[test]
 fn every_vector_agrees_with_its_test_suite_files() {
@@ -191,6 +236,7 @@ fn every_vector_agrees_with_its_test_suite_files() {
         let name = text(entry, "name");
         let network = text(entry, "network");
         let path = text(entry, "path");
+        let delivery = text(entry, "delivery");
         let expected = &entry["expected"];
 
         let Some(input) = test_suite_json_or_skip(&format!("{path}/resolve/input.json")) else {
@@ -237,12 +283,14 @@ fn every_vector_agrees_with_its_test_suite_files() {
             .strip_prefix(&format!("{network}/"))
             .unwrap_or_else(|| panic!("{name}: path {path} lies under {network}"));
         let link = format!("(./{within}/)");
-        let row_start = format!("| {name} |");
+        let row = scenario_row(&readme, network, name);
+        assert_eq!(
+            row[2], delivery,
+            "{name}: delivery agrees with the Delivery cell of its {network}/README.md row"
+        );
         assert!(
-            readme
-                .lines()
-                .any(|line| line.starts_with(&row_start) && line.contains(&link)),
-            "{name}: name has a row in {network}/README.md linking {link}"
+            row[4].contains(&link),
+            "{name}: the {network}/README.md row links {link}"
         );
     }
 }
