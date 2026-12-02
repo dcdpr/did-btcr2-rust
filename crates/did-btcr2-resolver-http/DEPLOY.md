@@ -192,13 +192,21 @@ Exactly this, and nothing more:
 - **Liveness:** `GET /health` or `HEAD /health` → `200`, body `{"status":"ok"}` (`HEAD` returns the
   headers only), without touching Esplora. Point an uptime poller or `curl -I` at
   `https://<host>/health`; the proxy's own upstream health checks are unnecessary.
+- **Demo page:** `GET /demo` or `HEAD /demo` → `200` `text/html`: one static page compiled into
+  the binary that lists test-suite vectors, each with a Resolve button. The button `POST`s the
+  vector's resolution options to `/1.0/identifiers/{did}` on the same origin and compares the
+  answer with the vector's expected result. The page loads nothing else: its
+  `Content-Security-Policy` allows only inline script and style and requests to its own origin.
+  Other methods → `405` with `Allow: GET, HEAD`; `/demo/` and `/` → `404`. A press is a `POST`,
+  so it bypasses the cache and costs a full resolution against the network's Esplora (see the
+  rate-limit note above).
 - **Logs:** one JSON object per request on stderr, fields in this order: `method`, `path` (the
   raw request-target), `did` (the decoded DID when the path parsed as one, else `null`),
   `accept`, `status`, `latency_ms`, `cache`, `network`, `body_bytes` (bytes of request body the
   shell read; `0` for a bodiless request, for every method but `POST`, and for a `POST` refused
   on its `Content-Type`), `sidecar_updates`
   (the length of the sidecar's `updates` array when a `POST` carried one and reached the
-  resolver, else `null`). `/health` requests are logged in the
+  resolver, else `null`). `/health` and `/demo` requests are logged in the
   same shape (`did` and `network` `null`, `cache` `n/a`); the error chain behind a 500 or a
   503 follows on its own line. Under systemd that is `journalctl -u did-btcr2-resolver-http`; the
   encoded-target pass-through check above reads the `path` field.
@@ -212,7 +220,7 @@ Exactly this, and nothing more:
     field reads as sent.
   - `cache` is `hit`, `miss`, `bypass`, or `n/a`. `bypass` is every `POST` that reached the
     resolver: neither read from nor written to the cache. `n/a` has two readings: the request never reached the
-    resolver (a rejected request, `/health`, a handler panic), or the resolver that served it
+    resolver (a rejected request, `/health`, `/demo`, a handler panic), or the resolver that served it
     has no cache. The shipped binary always wraps the resolver in its cache, so in this
     deployment `n/a` means the former; only a build that serves the bare resolver would give
     the latter, and it would then show `n/a` on every request.
@@ -621,6 +629,17 @@ is the gate. Mocha prints no colour on the runner, but `gh run view --log` prefi
 gh workflow run mocha --repo danpape/btcr2-shakedown
 gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-shakedown --log
 ```
+
+The demo page (§1) is not a row of the W3C suite: the config names only the resolver endpoint.
+Check it on a deployment by hand:
+```sh
+# laptop
+curl -sI "https://$HOST/demo"   # 200, content-type: text/html; charset=utf-8, a content-security-policy header
+```
+Then open `https://$HOST/demo` in a browser and press Resolve on `01-k1-base`. Expected: `HTTP 200`,
+`versionId` `"1"` in `didDocumentMetadata`, and "Matches the expected result". That vector needs only
+the built-in mutinynet Esplora default. CAS vectors on the page resolve only on a host started with
+`--ipfs-gateway mutinynet=<url>` (§1).
 
 ## 10. POST with sidecar: show an updated and a deactivated DID
 

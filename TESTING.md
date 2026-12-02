@@ -14,7 +14,7 @@ Run everything from the workspace root `did-btcr2-rust/`.
 ```bash
 BTCR2_REQUIRE_TEST_SUITE=1 cargo test --workspace --locked
 DIDBTCR2_EXPECT_ARBITRARY_PRECISION=1 cargo test -p did-btcr2 --locked -F serde_json/arbitrary_precision
-cargo test -p did-btcr2-resolver-http --test conformance --test post --test guard --test schema --test smoke --test fixtures
+cargo test -p did-btcr2-resolver-http --test conformance --test post --test guard --test schema --test smoke --test fixtures --test demo
 cargo test -p did-btcr2 --lib op_vectors -- --nocapture     # prints the coverage ledger
 cargo test -p did-btcr2 --lib minted_chain -- --nocapture   # minted clean chain
 cargo test -p did-btcr2 --lib minted_fork -- --nocapture    # minted fork
@@ -57,6 +57,10 @@ and the pinned suite issues GET only, so they claim no `CONFORMANCE.md` row
 See §10 for the vendored W3C suite that `guard` and `schema` read. `fixtures`
 reads the committed `w3c/localConfig.cjs`, `FIXTURES.md`, the demo sidecar,
 the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
+`demo` drives `/demo` through `handle` and checks the page's vectors block
+against `test-suite/<path>/resolve/{input,output}.json` and the network README
+at run time, skipping without the submodule and failing instead under
+`BTCR2_REQUIRE_TEST_SUITE`.
 
 ## 2. What ships
 
@@ -66,7 +70,7 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 | `did-btcr2-client` | 192 + 10 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
 | `did-btcr2-cli` | 122 + 2 broken-pipe + 12 cas-resolve + 4 cas-write + 2 version-and-help |
 | `chain-capture` | 407 + 18 gateway-credentials |
-| `did-btcr2-resolver-http` | 90 lib + 19 bin + 17 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
+| `did-btcr2-resolver-http` | 94 lib + 19 bin + 17 cas + 51 conformance + 3 demo + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 7 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 

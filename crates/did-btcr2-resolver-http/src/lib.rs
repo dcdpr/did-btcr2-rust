@@ -24,7 +24,10 @@
 //!
 //! `/health` is a liveness route beside the resolver path: `GET` and `HEAD`
 //! answer without reaching the resolver, so a supervisor, a proxy or an
-//! uptime poller can hit it without cost.
+//! uptime poller can hit it without cost. `/demo` is a static HTML page,
+//! compiled into the binary, that lists test-suite vectors and resolves each
+//! one through a `POST` to the resolver path on the same origin; serving it
+//! reaches no resolver either.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -53,7 +56,7 @@ use serde_json::{Value, json};
 
 pub use accept::{Mode, negotiate};
 pub use options::{BodyOptions, OptionsError, parse_body_options, parse_options};
-pub use path::{DecodeError, HEALTH_PATH, Route, percent_decode, route};
+pub use path::{DEMO_PATH, DecodeError, HEALTH_PATH, Route, percent_decode, route};
 pub use problem::{RESOLUTION_RESULT, error_body, map_client_error, problem_response, status_for};
 pub use resolve::{
     CACHE_CAPACITY, CACHE_TTL, CacheOutcome, CachingResolver, ClientResolver, Clock,
@@ -211,8 +214,8 @@ fn undecodable_did(err: DecodeError) -> Btcr2Error {
 }
 
 /// Serve one request. Pure: no I/O, no clock, no logging — the shell owns
-/// those. Steps, in order: route (the liveness route answers here, for GET
-/// and HEAD), method (`GET` or `POST`; a `POST` with a non-JSON
+/// those. Steps, in order: route (the liveness route and the demo page answer
+/// here, for GET and HEAD), method (`GET` or `POST`; a `POST` with a non-JSON
 /// `Content-Type` ends here, 415), decode once, empty, parse the DID (a DID
 /// URL is an unsupported feature, another method is unsupported, anything
 /// else is an invalid DID), options (the query string for `GET`; the JSON
@@ -300,6 +303,8 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         Route::NotFound => return Err(plain(404, vec![])),
         Route::Health if matches!(req.method, Method::Get | Method::Head) => return Err(health()),
         Route::Health => return Err(plain(405, vec![("Allow", "GET, HEAD".to_string())])),
+        Route::Demo if matches!(req.method, Method::Get | Method::Head) => return Err(demo()),
+        Route::Demo => return Err(plain(405, vec![("Allow", "GET, HEAD".to_string())])),
         Route::Resolve { encoded_did } => encoded_did,
     };
     if !matches!(req.method, Method::Get | Method::Post) {
@@ -800,6 +805,34 @@ fn health() -> Response {
     }
 }
 
+/// The demo page, compiled in: nothing is read from disk or the request.
+const DEMO_PAGE: &str = include_str!("../demo/index.html");
+
+/// The demo page's `Content-Security-Policy`: inline script and style only,
+/// requests to its own origin only, no `<base>`, no form submission, and no
+/// framing by another site.
+const DEMO_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// The demo page response. Built literally, like [`health`], with no `Vary`:
+/// nothing about it is negotiated. The policy ([`DEMO_CSP`]) lets the page run
+/// its own inline script and style and send requests to its own origin, and
+/// nothing else: no external resource, no framing. `no-cache` makes a client
+/// revalidate, so a redeploy with new vectors shows at once. The same value
+/// serves `HEAD`: the shell drops the body for that method.
+fn demo() -> Response {
+    Response {
+        status: 200,
+        headers: vec![
+            ("Content-Type", "text/html; charset=utf-8".to_string()),
+            ("Content-Security-Policy", DEMO_CSP.to_string()),
+            ("X-Content-Type-Options", "nosniff".to_string()),
+            ("Cache-Control", "no-cache".to_string()),
+        ],
+        body: DEMO_PAGE.as_bytes().to_vec(),
+        diagnostic: None,
+    }
+}
+
 fn plain(status: u16, headers: Vec<(&'static str, String)>) -> Response {
     Response {
         status,
@@ -833,7 +866,7 @@ fn refuses_post_body(headers: &[(String, String)]) -> bool {
 /// whose `Content-Type` does not refuse it ([`refuses_post_body`]). The route
 /// is known from the request line as the media type is from the headers, and
 /// [`prepare`] answers a `POST` to any other route (404, or 405 on the
-/// liveness route) from the path alone, so a body there is never looked at:
+/// liveness route and the demo page) from the path alone, so a body there is never looked at:
 /// reading it would cost a bounded read for a request the route rejects, and
 /// past [`BODY_LIMIT`] would answer 413 where the route answers 404 / 405.
 fn reads_body(method: &Method, path: &str, headers: &[(String, String)]) -> bool {
@@ -936,6 +969,70 @@ mod tests {
     #[test]
     fn health_lookalikes_are_404() {
         for path in ["/health/", "/healthz", "/health/x", "/Health"] {
+            let resp = handle(&request("GET", path, None), &Untouchable);
+            assert_eq!(resp.status, 404, "{path}");
+            assert!(resp.headers.is_empty(), "{path}");
+            assert!(resp.body.is_empty(), "{path}");
+        }
+    }
+
+    /// The demo page is the compiled-in HTML with a policy that keeps it to
+    /// its own origin. Like liveness it is not negotiated: the query string
+    /// and an unsatisfiable `Accept` change nothing, and the resolver is never
+    /// consulted.
+    #[test]
+    fn demo_get_is_200_html_with_csp() {
+        let resp = handle(&request("GET", DEMO_PATH, None), &Untouchable);
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            resp.headers,
+            vec![
+                ("Content-Type", "text/html; charset=utf-8".to_string()),
+                ("Content-Security-Policy", DEMO_CSP.to_string()),
+                ("X-Content-Type-Options", "nosniff".to_string()),
+                ("Cache-Control", "no-cache".to_string()),
+            ]
+        );
+        assert_eq!(resp.body, DEMO_PAGE.as_bytes());
+        assert!(resp.diagnostic.is_none());
+        let with_query = handle(&request("GET", DEMO_PATH, Some("x=1")), &Untouchable);
+        assert_eq!(with_query, resp, "the query string is ignored");
+        let mut with_accept = request("GET", DEMO_PATH, None);
+        with_accept
+            .headers
+            .push(("Accept".to_string(), "application/json".to_string()));
+        assert_eq!(
+            handle(&with_accept, &Untouchable),
+            resp,
+            "the page is not negotiated: no 406 for an unsatisfiable Accept"
+        );
+    }
+
+    /// `HEAD` is answered by the same arm; the shell drops the body.
+    #[test]
+    fn demo_head_is_the_get_response() {
+        let get = handle(&request("GET", DEMO_PATH, None), &Untouchable);
+        let head = handle(&request("HEAD", DEMO_PATH, None), &Untouchable);
+        assert_eq!(head, get);
+    }
+
+    #[test]
+    fn demo_non_get_is_405_with_allow_get_head() {
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            let resp = handle(&request(method, DEMO_PATH, None), &Untouchable);
+            assert_eq!(resp.status, 405, "{method}");
+            assert_eq!(
+                resp.headers,
+                vec![("Allow", "GET, HEAD".to_string())],
+                "{method}"
+            );
+            assert!(resp.body.is_empty(), "{method}");
+        }
+    }
+
+    #[test]
+    fn demo_lookalikes_and_root_are_404() {
+        for path in ["/demo/", "/demox", "/demo/x", "/Demo", "/"] {
             let resp = handle(&request("GET", path, None), &Untouchable);
             assert_eq!(resp.status, 404, "{path}");
             assert!(resp.headers.is_empty(), "{path}");
@@ -1334,6 +1431,7 @@ mod tests {
             ("post", resolver, &json),
             ("POST", HEALTH_PATH, &json),
             ("POST", HEALTH_PATH, &none),
+            ("POST", DEMO_PATH, &json),
             ("POST", "/nope", &json),
             ("POST", "/1.0/identifiers", &json),
             ("POST", resolver, &text),

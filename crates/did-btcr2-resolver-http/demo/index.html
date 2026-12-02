@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>did:btcr2 resolver demo</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+section { border-top: 1px solid #ccc; padding: 1rem 0; }
+pre { background: #f4f4f4; padding: 0.5rem; white-space: pre-wrap; word-break: break-all; }
+.match { color: #060; } .mismatch { color: #a00; }
+</style>
+</head>
+<body>
+<h1>did:btcr2 resolver demo</h1>
+<p>Each entry is a vector from the did:btcr2 test suite. Resolve sends the vector's resolution options to this
+server's DID Resolution endpoint as a POST and compares the answer with the vector's expected result.</p>
+<main id="list"></main>
+<script type="application/json" id="vectors">
+[
+  {
+    "name": "01-k1-base",
+    "network": "mutinynet",
+    "path": "mutinynet/k1/q5pp6jm6",
+    "did": "did:btcr2:k1q5pp6jm68c6nd0kjd2vpnyq78tw0nyz65ae925zvjun587dpemghe4shg7ra5",
+    "resolutionOptions": {},
+    "expected": { "versionId": 1, "deactivated": false }
+  }
+]
+</script>
+<script>
+const show = (v) => JSON.stringify(v, null, 2) ?? "(absent)";
+const add = (parent, tag, text) => {
+  const e = parent.appendChild(document.createElement(tag));
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const describe = (x) => x.error !== undefined ? "error " + x.error : "versionId " + x.versionId + ", deactivated " + x.deactivated;
+// The binding answers an error as an RFC 9457 object whose type URI ends in #CODE; a vector records the bare code.
+const errorCode = (e) => typeof e === "string" ? e : e && typeof e.type === "string" ? e.type.slice(e.type.lastIndexOf("#") + 1) : undefined;
+// versionId is a JSON string on the wire; a vector records it as a number.
+const matches = (x, body) => {
+  const meta = body.didDocumentMetadata || {};
+  if (x.error !== undefined) return errorCode((body.didResolutionMetadata || {}).error) === x.error;
+  return meta.versionId === String(x.versionId) && Boolean(meta.deactivated) === x.deactivated;
+};
+const list = document.getElementById("list");
+for (const v of JSON.parse(document.getElementById("vectors").textContent)) {
+  const row = add(list, "section");
+  add(row, "h2", v.name);
+  add(add(row, "p"), "code", v.did);
+  add(row, "p", v.network + " · " + v.path + " · expected " + describe(v.expected));
+  const request = add(row, "details");
+  add(request, "summary", "Request body");
+  add(request, "pre", show(v.resolutionOptions));
+  const button = add(row, "button", "Resolve");
+  const out = add(row, "div");
+  button.addEventListener("click", async () => {
+    out.replaceChildren();
+    button.disabled = true;
+    try {
+      const resp = await fetch("1.0/identifiers/" + encodeURIComponent(v.did), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/did-resolution" },
+        body: JSON.stringify(v.resolutionOptions),
+      });
+      const text = await resp.text();
+      add(out, "p", "HTTP " + resp.status);
+      let body;
+      try { body = JSON.parse(text); } catch { body = undefined; }
+      if (body === null || typeof body !== "object") { add(out, "pre", text); return; }
+      for (const key of ["didResolutionMetadata", "didDocument", "didDocumentMetadata"]) {
+        add(out, "h3", key);
+        add(out, "pre", show(body[key]));
+      }
+      const ok = matches(v.expected, body);
+      add(out, "p", ok ? "Matches the expected result" : "Does not match: expected " + describe(v.expected)).className = ok ? "match" : "mismatch";
+    } catch (e) {
+      add(out, "p", "Request failed: " + e);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+</script>
+</body>
+</html>
