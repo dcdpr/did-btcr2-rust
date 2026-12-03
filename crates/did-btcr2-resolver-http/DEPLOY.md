@@ -240,8 +240,9 @@ as root. Capture the values once:
 
 ```sh
 # laptop
-IP=<droplet IPv4>
-HOST=$(printf '%s' "$IP" | tr . -).sslip.io      # or .nip.io if sslip.io is down
+IP=<the reserved IP, §4>
+HOST=<DNS name with an A record for $IP — the shakedown: rust.resolver.btcr2.dev>
+# before a record exists: HOST=$(printf '%s' "$IP" | tr . -).sslip.io   # or .nip.io if sslip.io is down
 DID=<a never-anchored mutinynet k1 DID — mint one, see §7>
 ```
 
@@ -283,10 +284,23 @@ gives the key id):
 ```sh
 # laptop
 doctl compute droplet create btcr2-shakedown --region sfo3 --size s-1vcpu-1gb --image ubuntu-24-04-x64 --ssh-keys <key id> --tag-name btcr2-shakedown --wait
-doctl compute droplet get btcr2-shakedown --format PublicIPv4 --no-header    # this is $IP
+doctl compute droplet get btcr2-shakedown --format PublicIPv4 --no-header    # the droplet's own address, not $IP
 ```
 `s-1vcpu-1gb` is the smallest slug and is ample: the binary idles in a few MB and one
 resolution is four outbound HTTP calls. sshd answered about a minute after `--wait` returned.
+
+Give the droplet a reserved IP:
+```sh
+# laptop
+doctl compute reserved-ip create --droplet-id "$(doctl compute droplet get btcr2-shakedown --format ID --no-header)"
+doctl compute reserved-ip list        # the new address is $IP
+```
+The reserved IP is what `$HOST` points at, so a replacement droplet takes over the name with
+`doctl compute reserved-ip-action assign "$IP" <droplet-id>` and no DNS or file edit. Whoever
+holds the zone then adds the A record `$HOST. A $IP`. The shakedown's values: reserved IP
+`209.38.173.121` (sfo3), assigned 2026-09-22; A record `rust.resolver.btcr2.dev`, live
+2026-12-03. The droplet keeps its own address, `143.198.140.182`, and answers on both.
+
 Then the base system:
 
 ```sh
@@ -302,6 +316,10 @@ DigitalOcean's first-boot `unattended-upgrades` holds the dpkg lock for about 20
 comes up; if the first `apt-get install` exits 100, wait and re-run it.
 
 Verification line: `ufw status verbose` shows 22, 80, 443 and `Default: deny (incoming)`.
+
+Verification line: `dig +short "$HOST"` prints `$IP`. This must hold before §6's reload: Caddy
+starts ACME at once, validation against a name that does not yet resolve to the droplet fails,
+and Let's Encrypt allows five authorization failures per name per account per hour.
 
 ## 5. Install the binary and the unit
 
@@ -529,6 +547,10 @@ workers need a higher `TasksMax` or a lower cap. The lasting fix is a server in 
 bounds its own connections and refuses the excess; until then the cap lives in the proxy, and a
 host without it restarts under load instead of shedding it.
 
+During a hostname move the site address may list both names,
+`rust.resolver.btcr2.dev, 143-198-140-182.sslip.io {`, with nothing else changed. The
+shakedown's live file does so until the W3C suite's `resolvers/dcd.json` names the new host.
+
 ```sh
 # droplet
 caddy validate --config /etc/caddy/Caddyfile
@@ -752,15 +774,21 @@ systemctl reload caddy
 ## Cleanup
 
 The droplet is left running as the development endpoint; `doctl compute droplet delete
-btcr2-shakedown` (or the console) removes it, and the sslip.io name needs no un-pointing.
+btcr2-shakedown` (or the console) removes it. With a reserved IP, destroying the droplet does
+not free the address `$HOST` points at: the reserved IP stays on the account and is billed while
+unassigned. Either assign it to the replacement droplet
+(`doctl compute reserved-ip-action assign "$IP" <droplet-id>`; the name follows, no DNS or file
+edit) or delete it (`doctl compute reserved-ip delete "$IP"`, irreversible) and have the A record
+removed. The sslip.io name points at the droplet's own address, which DigitalOcean hands to
+someone else on destroy; that matters only while the sslip.io name is still served or
+registered anywhere.
 
 **Two tracked files name the host** — `w3c/localConfig.cjs` (`id` and `endpoint`) and
-`FIXTURES.md` (the two `curl` lines). This is deliberate: the config is what the §9 run copies
-into the suite, and `tests/fixtures.rs` compiles it in to guard the fixture identifiers, so the
-address is in that test binary too. When the droplet is destroyed, DigitalOcean reassigns its IP
-and the sslip.io name resolves to whoever gets it next; nothing local fails. **Destroying the
-droplet therefore includes editing both files** in the same change: point them at the
-replacement host, or remove the URLs if there is none (`tests/fixtures.rs` only asserts the
-endpoint's shape, so it needs no edit for a host move). The scratch repo `danpape/btcr2-shakedown`
-holds its own copy of `localConfig.cjs` for the `mocha.yml` job and needs the same update.
-`DEPLOY.md` §10 and `FIXTURES.md` §7 use `$HOST`; only the two files already listed name it.
+`FIXTURES.md` (the two `curl` lines), both `rust.resolver.btcr2.dev`. This is deliberate: the
+config is what the §9 run copies into the suite, and `tests/fixtures.rs` compiles it in to guard
+the fixture identifiers, so the address is in that test binary too. They need an edit only if
+that name goes away: point them at the replacement host, or remove the URLs if there is none
+(`tests/fixtures.rs` only asserts the endpoint's shape, so it needs no edit for a host move).
+The scratch repo `danpape/btcr2-shakedown` holds its own copy of `localConfig.cjs` for the
+`mocha.yml` job and needs the same update. `DEPLOY.md` §10 and `FIXTURES.md` §7 use `$HOST`;
+only the two files already listed name it.

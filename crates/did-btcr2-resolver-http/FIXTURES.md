@@ -61,7 +61,7 @@ cargo run -q -p did-btcr2-cli -- create --generate --network mainnet
 ```sh
 # laptop
 H='Accept: application/did-resolution'
-curl -sS -i -H "$H" "https://143-198-140-182.sslip.io/1.0/identifiers/did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv"   # 200
+curl -sS -i -H "$H" "https://rust.resolver.btcr2.dev/1.0/identifiers/did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv"   # 200
 ```
 Expected body fragments:
 `"id":"did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv"`,
@@ -103,7 +103,7 @@ cargo run -q -p did-btcr2-cli -- create --intermediate-document <file> --network
 ```sh
 # laptop
 H='Accept: application/did-resolution'
-curl -sS -i -H "$H" "https://143-198-140-182.sslip.io/1.0/identifiers/did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq"   # 404
+curl -sS -i -H "$H" "https://rust.resolver.btcr2.dev/1.0/identifiers/did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq"   # 404
 ```
 Expected body: `"didDocument":null`, `"didDocumentMetadata":{}`, and under
 `didResolutionMetadata.error` the exact URI `"type":"https://www.w3.org/ns/did#NOT_FOUND"` —

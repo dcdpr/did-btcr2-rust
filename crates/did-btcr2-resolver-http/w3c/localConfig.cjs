@@ -25,8 +25,8 @@ module.exports = {
     "name": "DCD did-btcr2-rust",
     "implementation": "did-btcr2-resolver-http",
     "didResolvers": [{
-      "id": "https://143-198-140-182.sslip.io",
-      "endpoint": "https://143-198-140-182.sslip.io/1.0/identifiers",
+      "id": "https://rust.resolver.btcr2.dev",
+      "endpoint": "https://rust.resolver.btcr2.dev/1.0/identifiers",
       "tags": ["did-resolution"],
       "supportedDids": {
         "valid": [
