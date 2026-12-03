@@ -193,18 +193,21 @@ Exactly this, and nothing more:
   headers only), without touching Esplora. Point an uptime poller or `curl -I` at
   `https://<host>/health`; the proxy's own upstream health checks are unnecessary.
 - **Demo page:** `GET /demo` or `HEAD /demo` → `200` `text/html`: one static page compiled into
-  the binary that lists test-suite vectors, each with a Resolve button. The button `POST`s the
+  the binary that lists test-suite vectors and one DID this implementation minted, each with a
+  Resolve button. The button `POST`s the
   vector's resolution options to `/1.0/identifiers/{did}` on the same origin and compares the
   answer with the vector's expected result. The page loads nothing else: its
   `Content-Security-Policy` allows only inline script and style and requests to its own origin.
   Other methods → `405` with `Allow: GET, HEAD`; `/demo/` and `/` → `404`. A press is a `POST`,
   so it bypasses the cache and costs a full resolution against the network's Esplora (see the
-  rate-limit note above). It lists nine mutinynet vectors. The four whose data comes from CAS
+  rate-limit note above). It lists ten mutinynet vectors. The four whose data comes from CAS
   (`05`, `06`, `09a`, `11a`) resolve only on a host started with
   `--ipfs-gateway mutinynet=https://ipfs.jintek.co`; without it they fail `NOT_FOUND` or
   `MISSING_UPDATE_DATA`. `n18` and `n31` are negative vectors, expected to fail with
   `INVALID_DID_UPDATE` and `MISSING_UPDATE_DATA`: for them, "Matches the expected result" means
-  the resolver rejected them correctly.
+  the resolver rejected them correctly. `clean-rotating-beacons` is the DID `chain-capture` minted
+  (`FIXTURES.md` §7.2): its three updates travel in the sidecar, so it needs no gateway, and it
+  answers `410` with `deactivated: true`, which matches.
 - **Logs:** one JSON object per request on stderr, fields in this order: `method`, `path` (the
   raw request-target), `did` (the decoded DID when the path parsed as one, else `null`),
   `accept`, `status`, `latency_ms`, `cache`, `network`, `body_bytes` (bytes of request body the
@@ -643,10 +646,11 @@ curl -sI "https://$HOST/demo"   # 200, content-type: text/html; charset=utf-8, a
 ```
 Then open `https://$HOST/demo` in a browser and press Resolve on `01-k1-base`. Expected: `HTTP 200`,
 `versionId` `"1"` in `didDocumentMetadata`, and "Matches the expected result". That vector needs only
-the built-in mutinynet Esplora default. The page lists nine mutinynet vectors; the CAS ones (`05`,
+the built-in mutinynet Esplora default. The page lists ten mutinynet vectors; the CAS ones (`05`,
 `06`, `09a`, `11a`) need `--ipfs-gateway mutinynet=https://ipfs.jintek.co` on the host and otherwise
 fail `NOT_FOUND` / `MISSING_UPDATE_DATA`, and `n18` and `n31` match when they fail with their
-expected codes (§1).
+expected codes (§1). `clean-rotating-beacons` needs only the Esplora default (its updates travel in
+the sidecar; no gateway) and matches on its `410`.
 
 ## 10. POST with sidecar: show an updated and a deactivated DID
 
