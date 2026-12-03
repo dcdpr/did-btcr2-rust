@@ -268,7 +268,9 @@ re-emits the fixture without broadcasting, but a reset chain has no signals to r
 re-mint with the same command under a fresh key and state file, commit the new capture, and update
 this record in place — heading DID, mint date, tool commit, public key, funding and signal txids,
 block heights, capture tip — to describe the new capture; `tests/fixtures.rs` fails the build until
-the record matches the committed fixture. The superseded capture is gone from the file at that
-path, so its record goes with it; git history keeps both. Append a dated new record only for a new
-scenario or a new fixture file. The replay tests read the DID and heights from the file and need
-no edit.
+the record matches the committed fixture. Update the demo page's `clean-rotating-beacons` vector
+too: its `did` and `resolutionOptions.sidecar` in `demo/index.html` take the new fixture's `did` and
+`sidecar`, and `tests/demo.rs` fails until they match. The superseded capture is gone from the file
+at that path, so its record goes with it; git history keeps both. Append a dated new record only
+for a new scenario or a new fixture file. The replay tests read the DID and heights from the file
+and need no edit.

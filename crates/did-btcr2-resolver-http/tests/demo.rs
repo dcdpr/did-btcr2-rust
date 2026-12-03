@@ -1,9 +1,10 @@
 //! The demo page's own rows: the shape of the page's vectors block, what the
 //! page may and may not do, and the agreement of each vector it lists with the
-//! test-suite files it names. The page is taken from `handle` on a `GET` of
-//! `/demo`, so these rows test the bytes the binding serves. They are binding
-//! rows, not rows of the W3C suite, which `guard.rs` scans `conformance.rs`
-//! and `schema.rs` for.
+//! test-suite files it names or, for a vector this implementation minted, with
+//! its chain fixture under `fixtures/chain/`. The page is taken from `handle`
+//! on a `GET` of `/demo`, so these rows test the bytes the binding serves.
+//! They are binding rows, not rows of the W3C suite, which `guard.rs` scans
+//! `conformance.rs` and `schema.rs` for.
 
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
@@ -15,10 +16,15 @@ use did_btcr2::identifier::Did;
 use did_btcr2_client::network_name;
 use did_btcr2_resolver_http::{DEMO_PATH, Method, Request, Resolve, handle};
 use serde_json::{Map, Value};
-use upstream::{read_test_suite_or_skip, test_suite_json_or_skip};
+use upstream::{fixtures_root, read_test_suite_or_skip, test_suite_json_or_skip};
 
 /// The tag that opens the page's vectors block.
 const VECTORS_OPEN: &str = r#"<script type="application/json" id="vectors">"#;
+
+/// The path prefix of a vector this implementation's chain-capture minted: its
+/// path names a committed chain fixture, `fixtures/chain/<path>.json`, not a
+/// test-suite directory.
+const MINTED_PREFIX: &str = "minted/";
 
 /// What a script may not do or load: write markup, run strings as code, or
 /// reach any resource but its own origin's resolver path.
@@ -129,6 +135,53 @@ fn scenario_row<'a>(readme: &'a str, network: &str, name: &str) -> Vec<&'a str> 
     row
 }
 
+/// The chain fixture a minted vector names, `fixtures/chain/<path>.json`. It
+/// is a committed file, so a missing or unparsable one fails rather than
+/// skips.
+fn minted_fixture(path: &str) -> Value {
+    let file = fixtures_root().join("chain").join(format!("{path}.json"));
+    let text =
+        std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", file.display()))
+}
+
+/// The first way a minted vector disagrees with its chain fixture, or `None`
+/// when it agrees: the DID, the network, the path the fixture records as its
+/// vector, the resolution options (exactly the fixture's sidecar), and the
+/// expected `versionId` and `deactivated` of the fixture's
+/// `didDocumentMetadata`.
+fn minted_disagreement(entry: &Map<String, Value>, fixture: &Value) -> Option<String> {
+    let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
+    let source = format!("fixtures/chain/{path}.json");
+    if entry.get("did") != fixture.get("did") {
+        return Some(format!("did agrees with {source}"));
+    }
+    if entry.get("network") != fixture.get("network") {
+        return Some(format!("network agrees with {source}"));
+    }
+    if fixture.get("vector") != entry.get("path") {
+        return Some(format!("path agrees with the vector {source} records"));
+    }
+    let options = serde_json::json!({ "sidecar": fixture["sidecar"] });
+    if entry.get("resolutionOptions") != Some(&options) {
+        return Some(format!(
+            "resolutionOptions agree with {source} (exactly its sidecar)"
+        ));
+    }
+    let meta = &fixture["expected"]["didDocumentMetadata"];
+    let expected = entry.get("expected").unwrap_or(&Value::Null);
+    let version = expected["versionId"].as_u64().map(|v| v.to_string());
+    if version.is_none() || version.as_deref() != meta["versionId"].as_str() {
+        return Some(format!(
+            "versionId agrees with {source} (a JSON string there)"
+        ));
+    }
+    if expected["deactivated"].as_bool() != Some(meta["deactivated"].as_bool().unwrap_or(false)) {
+        return Some(format!("deactivated agrees with {source}"));
+    }
+    None
+}
+
 #[test]
 fn the_vectors_block_parses_with_the_entry_shape() {
     let keys: BTreeSet<&str> = [
@@ -155,8 +208,8 @@ fn the_vectors_block_parses_with_the_entry_shape() {
         text(entry, "description");
         assert!(names.insert(name.to_string()), "{name}: the name is unique");
         assert!(
-            path.starts_with(&format!("{network}/")),
-            "{name}: path {path} lies under network {network}"
+            path.starts_with(&format!("{network}/")) || path.starts_with(MINTED_PREFIX),
+            "{name}: path {path} lies under network {network} or under {MINTED_PREFIX}"
         );
         let parsed: Did = did
             .parse()
@@ -224,14 +277,36 @@ fn the_page_loads_nothing_and_writes_no_markup() {
     }
 }
 
-/// Each vector agrees with the files it names: the DID and options of
-/// `resolve/input.json`, the result of `resolve/output.json`, and its row of
-/// the network README's scenario table: the Delivery cell and the path link.
-/// Skips without the test-suite submodule;
-/// fails instead under `BTCR2_REQUIRE_TEST_SUITE`.
+/// Each vector agrees with the files it names. A minted vector agrees with
+/// its committed chain fixture and is never skipped. A test-suite vector
+/// agrees with the DID and options of `resolve/input.json`, the result of
+/// `resolve/output.json`, and its row of the network README's scenario table:
+/// the Delivery cell and the path link. The test-suite part skips without the
+/// test-suite submodule; it fails instead under `BTCR2_REQUIRE_TEST_SUITE`.
 #[test]
-fn every_vector_agrees_with_its_test_suite_files() {
-    for entry in vectors() {
+fn every_vector_agrees_with_the_files_it_names() {
+    let entries = vectors();
+    let (minted, suite): (Vec<&Value>, Vec<&Value>) = entries.iter().partition(|entry| {
+        entry["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with(MINTED_PREFIX))
+    });
+    assert!(
+        !minted.is_empty(),
+        "the page lists a vector minted by chain-capture"
+    );
+    assert!(!suite.is_empty(), "the page lists a test-suite vector");
+
+    for entry in minted {
+        let entry = entry.as_object().expect("an entry is an object");
+        let name = text(entry, "name");
+        let path = text(entry, "path");
+        if let Some(why) = minted_disagreement(entry, &minted_fixture(path)) {
+            panic!("{name}: {why}");
+        }
+    }
+
+    for entry in suite {
         let entry = entry.as_object().expect("an entry is an object");
         let name = text(entry, "name");
         let network = text(entry, "network");
@@ -291,6 +366,68 @@ fn every_vector_agrees_with_its_test_suite_files() {
         assert!(
             row[4].contains(&link),
             "{name}: the {network}/README.md row links {link}"
+        );
+    }
+}
+
+/// The minted comparison rejects a vector that differs from its fixture in any
+/// member it checks: one update fewer in the sidecar, another DID, path or
+/// network, another expected result, or an extra resolution option.
+#[test]
+fn a_minted_vector_that_differs_from_its_fixture_disagrees() {
+    let entries = vectors();
+    let minted: Vec<&Map<String, Value>> = entries
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|entry| text(entry, "path").starts_with(MINTED_PREFIX))
+        .collect();
+    assert_eq!(minted.len(), 1, "the page lists one minted vector");
+    let entry = minted[0];
+    let fixture = minted_fixture(text(entry, "path"));
+    assert_eq!(
+        minted_disagreement(entry, &fixture),
+        None,
+        "the page's minted vector agrees with its fixture"
+    );
+
+    type Mutation = fn(&mut Map<String, Value>);
+    let mutations: [(&str, Mutation); 7] = [
+        ("one update removed from the sidecar", |e| {
+            let updates = e["resolutionOptions"]["sidecar"]["updates"]
+                .as_array_mut()
+                .expect("the sidecar's updates are an array");
+            assert_eq!(updates.len(), 3, "the sidecar carries three updates");
+            updates.pop();
+        }),
+        ("another did", |e| {
+            let did = format!("{}x", e["did"].as_str().expect("did is a string"));
+            e.insert("did".into(), Value::String(did));
+        }),
+        ("another path", |e| {
+            e.insert("path".into(), "minted/other".into());
+        }),
+        ("another network", |e| {
+            e.insert("network".into(), "regtest".into());
+        }),
+        ("another versionId", |e| {
+            e["expected"]["versionId"] = 3.into();
+        }),
+        ("another deactivated", |e| {
+            e["expected"]["deactivated"] = false.into();
+        }),
+        ("an extra resolution option", |e| {
+            e["resolutionOptions"]
+                .as_object_mut()
+                .expect("resolutionOptions is an object")
+                .insert("versionId".into(), 1.into());
+        }),
+    ];
+    for (what, mutate) in mutations {
+        let mut changed = entry.clone();
+        mutate(&mut changed);
+        assert!(
+            minted_disagreement(&changed, &fixture).is_some(),
+            "a minted vector with {what} disagrees with its fixture"
         );
     }
 }
