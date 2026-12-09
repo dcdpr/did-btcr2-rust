@@ -549,7 +549,8 @@ host without it restarts under load instead of shedding it.
 
 During a hostname move the site address may list both names,
 `rust.resolver.btcr2.dev, 143-198-140-182.sslip.io {`, with nothing else changed. The
-shakedown's live file does so until the W3C suite's `resolvers/dcd.json` names the new host.
+shakedown's live file listed both from 2026-12-03 until the W3C suite's `resolvers/dcd.json`
+moved to the new host on 2026-12-09, and now lists only `rust.resolver.btcr2.dev`.
 
 ```sh
 # droplet
@@ -779,9 +780,7 @@ not free the address `$HOST` points at: the reserved IP stays on the account and
 unassigned. Either assign it to the replacement droplet
 (`doctl compute reserved-ip-action assign "$IP" <droplet-id>`; the name follows, no DNS or file
 edit) or delete it (`doctl compute reserved-ip delete "$IP"`, irreversible) and have the A record
-removed. The sslip.io name points at the droplet's own address, which DigitalOcean hands to
-someone else on destroy; that matters only while the sslip.io name is still served or
-registered anywhere.
+removed.
 
 **Two tracked files name the host** — `w3c/localConfig.cjs` (`id` and `endpoint`) and
 `FIXTURES.md` (the two `curl` lines), both `rust.resolver.btcr2.dev`. This is deliberate: the
