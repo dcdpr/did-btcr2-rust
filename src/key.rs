@@ -91,12 +91,19 @@ impl PublicKeyExt for PublicKey {
     }
 }
 
-/// A secp256k1 secret key that zeroizes its bytes on drop.
+/// A secp256k1 secret key that scrubs its owned bytes on drop.
 ///
 /// Wraps [`secp256k1::SecretKey`]; the inner key is exposed only at the final
-/// point of use (the sign boundary) via the crate-private `as_inner`. The owned
-/// bytes are scrubbed to `[1u8; 32]` when the value drops, so a used-and-dropped
-/// secret key does not linger in process memory.
+/// point of use (the sign boundary) via the crate-private `as_inner`. The
+/// owned scalar is overwritten with `[1u8; 32]` when the value drops, the
+/// `Vec<u8>` a key is built from is overwritten after the parse, and the
+/// signing keypair derived at the sign boundary is overwritten after use.
+///
+/// This is a best-effort scrub of the copies this crate owns, not a
+/// guarantee that no copy of the scalar remains in process memory: the
+/// erase is secp256k1's own `non_secure_erase`, which the compiler may
+/// optimise around and which cannot reach copies the compiler made when
+/// moving the value (stack spills, registers, the caller's own array).
 pub struct SecretKey(Secp256k1SecretKey);
 
 // Do NOT derive `Copy`/`Debug`: `Drop` forbids `Copy`, and a derived `Debug`
@@ -115,11 +122,28 @@ impl std::fmt::Debug for SecretKey {
     }
 }
 
-impl Drop for SecretKey {
-    fn drop(&mut self) {
+#[cfg(test)]
+thread_local! {
+    /// How many times `SecretKey::scrub` ran on this thread. Test-only
+    /// evidence that `Drop` routes through the scrub.
+    static SCRUBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl SecretKey {
+    /// Overwrite the secret scalar in place. `Drop` calls this; it is a
+    /// separate method so the scrub can be observed on live storage.
+    fn scrub(&mut self) {
         // secp256k1 0.27 overwrites the inner 32 bytes with `[1u8; 32]` in place
         // (all-zero is an invalid key, so it scrubs to all-ones).
         self.0.non_secure_erase();
+        #[cfg(test)]
+        SCRUBS.with(|count| count.set(count.get() + 1));
+    }
+}
+
+impl Drop for SecretKey {
+    fn drop(&mut self) {
+        self.scrub();
     }
 }
 
@@ -131,11 +155,26 @@ impl Drop for SecretKey {
 // fallible `TryFrom` — every path stays panic-free on untrusted input.
 impl TryFrom<Vec<u8>> for SecretKey {
     type Error = Error;
-    fn try_from(v: Vec<u8>) -> Result<Self, Error> {
-        Secp256k1SecretKey::from_slice(&v)
+    fn try_from(mut v: Vec<u8>) -> Result<Self, Error> {
+        let parsed = Secp256k1SecretKey::from_slice(&v)
             .map(SecretKey)
-            .map_err(Error::InvalidBytesForSecretKey)
+            .map_err(Error::InvalidBytesForSecretKey);
+        // The caller's buffer holds the scalar too, and `Vec`'s destructor
+        // frees it without touching the bytes. Overwrite it here, whether
+        // the parse succeeded or not — an invalid scalar is still a secret
+        // the caller handed over.
+        scrub_bytes(&mut v);
+        parsed
     }
+}
+
+/// Overwrite every byte of `bytes` with zero. The buffer is then passed
+/// through `std::hint::black_box`, the safe-Rust way to keep the compiler
+/// from treating a store to memory that is about to be freed as dead
+/// (`ptr::write_volatile` is `unsafe`, which this crate forbids).
+pub(crate) fn scrub_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
 }
 
 impl TryFrom<[u8; 32]> for SecretKey {
@@ -211,22 +250,41 @@ mod tests {
     }
 
     #[test]
-    fn test_drop_scrubs_secret_key() {
-        // Evidence (b): running SecretKey::drop scrubs the owned bytes to
-        // [1u8;32]. ManuallyDrop keeps the storage VALID after drop_in_place, so the
-        // post-drop read is on live memory — NOT a freed-memory / stale-pointer read.
-        use core::mem::ManuallyDrop;
-        let mut key = ManuallyDrop::new(
-            SecretKey::try_from([7u8; 32]).expect("[7u8;32] is a valid secp scalar"),
-        );
-        // SAFETY: `key` is a live ManuallyDrop; drop_in_place runs SecretKey::drop
-        // (invoking non_secure_erase) but leaves the storage owned by ManuallyDrop,
-        // so reading it immediately afterward is defined behavior. We never touch
-        // `key` again after this read, so no double-drop occurs.
-        unsafe {
-            core::ptr::drop_in_place(&mut *key as *mut SecretKey);
-        }
+    fn test_scrub_overwrites_the_secret_in_place() {
+        // Evidence (b): the scrub `Drop` routes through overwrites the owned
+        // bytes to [1u8;32]. The read is on live storage — the key is still
+        // owned here — so no post-drop memory is touched.
+        let mut key = SecretKey::try_from([7u8; 32]).expect("[7u8;32] is a valid secp scalar");
+        key.scrub();
         assert_eq!(key.as_inner().secret_bytes(), [1u8; 32]);
+    }
+
+    #[test]
+    fn test_drop_runs_the_scrub() {
+        // Evidence (c): `Drop` invokes the scrub. The counter is thread-local,
+        // so tests running in parallel on other threads cannot interfere, and a
+        // test on this thread cannot interleave with this one.
+        let before = SCRUBS.with(|count| count.get());
+        drop(SecretKey::try_from([7u8; 32]).expect("[7u8;32] is a valid secp scalar"));
+        assert_eq!(SCRUBS.with(|count| count.get()), before + 1);
+    }
+
+    /// The scrub primitive the `Vec<u8>` constructor runs on the caller's
+    /// buffer zeroes every byte; the constructor reads the scalar before it
+    /// scrubs (the key is intact) and scrubs on the failure path too (an
+    /// invalid scalar is an error, not a panic on a zeroed buffer). The
+    /// buffer itself is moved into the constructor, so its final state is
+    /// observed on the primitive.
+    #[test]
+    fn test_try_from_vec_scrubs_the_callers_buffer() {
+        let mut buffer = vec![7u8; 32];
+        scrub_bytes(&mut buffer);
+        assert_eq!(buffer, [0u8; 32], "the primitive zeroes every byte");
+
+        let key = SecretKey::try_from(vec![7u8; 32]).expect("[7u8;32] is a valid secp scalar");
+        assert_eq!(key.as_inner().secret_bytes(), [7u8; 32]);
+        let err = SecretKey::try_from(vec![0u8; 32]).expect_err("all-zero is an invalid scalar");
+        assert!(matches!(err, Error::InvalidBytesForSecretKey(_)));
     }
 
     #[test]

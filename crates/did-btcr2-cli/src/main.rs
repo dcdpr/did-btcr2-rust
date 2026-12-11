@@ -8,6 +8,8 @@
 //! announce/broadcast logic of its own; the sans-I/O core (`did-btcr2`) makes no
 //! network calls, and all HTTP lives behind the facade's transport seam.
 
+#![forbid(unsafe_code)]
+
 use did_btcr2::{
     ResolutionResult,
     document::{IntermediateDocument, SidecarData},
@@ -19,6 +21,7 @@ use onlyerror::Error;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write as _;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -49,6 +52,9 @@ enum Command {
         network: Option<String>,
         esplora_url: Option<String>,
         sidecar: Option<PathBuf>,
+        /// `--min-conf <n>`: confirmations a beacon signal needs before the
+        /// resolver processes it (the resolver's default of six when absent).
+        min_conf: Option<NonZeroU32>,
     },
     Update {
         did: String,
@@ -70,6 +76,8 @@ enum Command {
         /// newly-signed update) to this path AFTER a successful broadcast, so a
         /// later `resolve --sidecar` completes the round-trip.
         sidecar_out: Option<PathBuf>,
+        /// `--min-conf <n>` for the resolve the update is built against.
+        min_conf: Option<NonZeroU32>,
     },
     Deactivate {
         did: String,
@@ -90,6 +98,8 @@ enum Command {
         /// newly-signed deactivation update) to this path AFTER a successful
         /// broadcast, so a later `resolve --sidecar` completes the round-trip.
         sidecar_out: Option<PathBuf>,
+        /// `--min-conf <n>` for the resolve the deactivation is built against.
+        min_conf: Option<NonZeroU32>,
     },
 }
 
@@ -220,10 +230,13 @@ impl OnlyArgs for Args {
             "\n",
             "  resolve <did>                Resolve a did:btcr2 identifier and print the\n",
             "                               DID resolution result as JSON.\n",
-            "    --network <net>             Network: testnet (default), signet, mainnet,\n",
-            "                                or mutinynet.\n",
+            "    --network <net>             Network: mainnet, signet, testnet, or mutinynet.\n",
+            "                                Defaults to the network the DID is anchored\n",
+            "                                to; a flag naming another chain is an error.\n",
             "    --esplora-url <url>         Esplora base URL override (no trailing slash).\n",
             "    --sidecar <file>            Path to a sidecar data JSON file.\n",
+            "    --min-conf <n>              Confirmations a beacon signal needs before it\n",
+            "                                is processed (default 6; must be at least 1).\n",
             "\n",
             "  update <did>                 Update a did:btcr2 document via a beacon signal.\n",
             "    --patch <file.json>         REQUIRED. RFC-6902 JSON Patch to apply.\n",
@@ -241,7 +254,7 @@ impl OnlyArgs for Args {
             "    --beacon <type>             Beacon to fund: P2PKH, P2WPKH (default), P2TR.\n",
             "    --dry-run                   Build and print the tx without broadcasting.\n",
             "    --yes                       Skip the broadcast confirm prompt.\n",
-            "    --network / --esplora-url / --sidecar   As for resolve.\n",
+            "    --network / --esplora-url / --sidecar / --min-conf   As for resolve.\n",
             "\n",
             "  deactivate <did>             Deactivate a did:btcr2 document via a beacon\n",
             "                               signal. Same key/fee/broadcast flags as update.\n",
@@ -342,24 +355,18 @@ fn parse_create(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command,
     })
 }
 
-/// Map a `--network` string to a [`did_btcr2::identifier::Network`].
+/// Map a `--network` string to a [`did_btcr2::identifier::Network`] for
+/// `create`, which has no DID to derive the network from.
 ///
-/// `None` and `"testnet"` both map to `TestnetV3` (the CLI default); `"signet"`,
-/// `"mainnet"`, `"mutinynet"`, and `"regtest"` map to their variants. Anything else is a
-/// typed [`did_btcr2_client::Error::UnknownNetwork`] (surfaced via
-/// `CliRunError::Client`), mirroring how [`beacon_index`] handles an unknown
-/// beacon type — the unknown string is NOT laundered through another variant.
+/// `None` is the `create` default (testnet, `TestnetV3`). The name table lives
+/// in the client ([`did_btcr2_client::network_from_name`]) so the CLI and the
+/// facade cannot drift; an unrecognized name is its typed
+/// [`did_btcr2_client::Error::UnknownNetwork`] (surfaced via
+/// `CliRunError::Client`), never laundered through another variant.
 fn network_from_str(network: Option<&str>) -> Result<did_btcr2::identifier::Network, CliRunError> {
-    use did_btcr2::identifier::Network;
     match network {
-        None | Some("testnet") => Ok(Network::TestnetV3),
-        Some("signet") => Ok(Network::Signet),
-        Some("mainnet") => Ok(Network::Mainnet),
-        Some("mutinynet") => Ok(Network::Mutinynet),
-        Some("regtest") => Ok(Network::Regtest),
-        Some(other) => Err(CliRunError::Client(
-            did_btcr2_client::Error::UnknownNetwork(other.to_string()),
-        )),
+        None => Ok(did_btcr2::identifier::Network::TestnetV3),
+        Some(name) => did_btcr2_client::network_from_name(name).map_err(CliRunError::Client),
     }
 }
 
@@ -402,11 +409,18 @@ fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
     let mut sidecar: Option<PathBuf> = None;
+    let mut min_conf: Option<NonZeroU32> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
             Some(p @ "--esplora-url") => esplora_url = Some(sub_args.next().parse_str(p)?),
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
+            // `NonZeroU32`'s parser rejects `0` as an integer parse error, so a
+            // zero — which would let an unconfirmed-by-any-block signal count —
+            // is refused at the flag rather than laundered into "unset".
+            Some(p @ "--min-conf") => {
+                min_conf = Some(sub_args.next().parse_int::<NonZeroU32, _>(p)?)
+            }
             Some(s) if !s.starts_with('-') => {
                 if did.is_some() {
                     return Err(CliError::Unknown(arg));
@@ -421,6 +435,7 @@ fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
         network,
         esplora_url,
         sidecar,
+        min_conf,
     })
 }
 
@@ -453,6 +468,7 @@ fn parse_write(
     let mut esplora_url: Option<String> = None;
     let mut sidecar: Option<PathBuf> = None;
     let mut sidecar_out: Option<PathBuf> = None;
+    let mut min_conf: Option<NonZeroU32> = None;
 
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
@@ -472,6 +488,9 @@ fn parse_write(
             Some(p @ "--esplora-url") => esplora_url = Some(sub_args.next().parse_str(p)?),
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--sidecar-out") => sidecar_out = Some(sub_args.next().parse_path(p)?),
+            Some(p @ "--min-conf") => {
+                min_conf = Some(sub_args.next().parse_int::<NonZeroU32, _>(p)?)
+            }
             Some(s) if !s.starts_with('-') => {
                 if did.is_some() {
                     return Err(CliError::Unknown(arg));
@@ -503,6 +522,7 @@ fn parse_write(
                 esplora_url,
                 sidecar,
                 sidecar_out,
+                min_conf,
             })
         }
         WriteKind::Deactivate => Ok(Command::Deactivate {
@@ -521,6 +541,7 @@ fn parse_write(
             esplora_url,
             sidecar,
             sidecar_out,
+            min_conf,
         }),
     }
 }
@@ -552,8 +573,12 @@ fn beacon_index(beacon: Option<&str>) -> Result<usize, CliRunError> {
     }
 }
 
-/// Build a sidecar resolution options bundle from the optional sidecar file.
-fn load_sidecar(sidecar: Option<PathBuf>) -> Result<ResolutionOptions, CliRunError> {
+/// Build the resolution options from the optional sidecar file and the
+/// `--min-conf` flag.
+fn load_sidecar(
+    sidecar: Option<PathBuf>,
+    min_conf: Option<NonZeroU32>,
+) -> Result<ResolutionOptions, CliRunError> {
     let sidecar_data = match sidecar {
         Some(path) => {
             let file = File::open(path)?;
@@ -563,6 +588,7 @@ fn load_sidecar(sidecar: Option<PathBuf>) -> Result<ResolutionOptions, CliRunErr
     };
     Ok(ResolutionOptions {
         sidecar_data,
+        min_conf,
         ..Default::default()
     })
 }
@@ -574,14 +600,11 @@ fn run_resolve(
     network: Option<&str>,
     esplora_url: Option<String>,
     sidecar: Option<PathBuf>,
+    min_conf: Option<NonZeroU32>,
 ) -> Result<(), CliRunError> {
     let did: did_btcr2::identifier::Did = did_str.parse()?;
-    let opts = load_sidecar(sidecar)?;
-    let client = Client::with_network(
-        network.unwrap_or("testnet"),
-        esplora_url,
-        UreqTransport::new(),
-    )?;
+    let opts = load_sidecar(sidecar, min_conf)?;
+    let client = Client::for_did(&did, network, esplora_url, UreqTransport::new())?;
     let result = client.resolve(&did, opts)?;
     let out = build_resolution_json(&result);
     writeln!(
@@ -779,6 +802,7 @@ struct WriteDispatch {
     esplora_url: Option<String>,
     sidecar: Option<PathBuf>,
     sidecar_out: Option<PathBuf>,
+    min_conf: Option<NonZeroU32>,
 }
 
 /// Run a write operation (`update` or `deactivate`) through the facade.
@@ -847,8 +871,9 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
         None => None,
     };
 
-    let client = Client::with_network(
-        d.network.as_deref().unwrap_or("testnet"),
+    let client = Client::for_did(
+        &did,
+        d.network.as_deref(),
         d.esplora_url,
         UreqTransport::new(),
     )?;
@@ -868,7 +893,9 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
             yes: d.yes,
             sidecar: d.sidecar,
             sidecar_out: d.sidecar_out,
+            min_conf: d.min_conf,
         },
+        confirm_broadcast,
     )
 }
 
@@ -889,17 +916,24 @@ struct WriteParams {
     yes: bool,
     sidecar: Option<PathBuf>,
     sidecar_out: Option<PathBuf>,
+    /// `--min-conf` for the resolve the update is built against.
+    min_conf: Option<NonZeroU32>,
 }
 
 /// Dispatch a write operation into the facade. Generic over the transport so a
-/// fake can assert that a `--dry-run` issues zero `POST /tx`.
+/// fake can assert that a `--dry-run` issues zero `POST /tx`, and over the
+/// broadcast confirm so a test never reads the process's real stdin.
 ///
 /// This is orchestration only: it resolves the current document for
 /// its `version_id`, constructs the signed update for the
 /// `--dry-run` preview/print, and otherwise hands everything to
 /// `client.update` / `client.deactivate`. No FSM pump, UTXO/fee math, or
 /// broadcast logic lives here — those are the facade's.
-fn execute_write<T: BtcTransport>(client: &Client<T>, p: WriteParams) -> Result<(), CliRunError> {
+fn execute_write<T: BtcTransport>(
+    client: &Client<T>,
+    p: WriteParams,
+    mut confirm: impl FnMut() -> Result<bool, CliRunError>,
+) -> Result<(), CliRunError> {
     // Read the --sidecar INPUT file exactly once into an in-memory buffer, then
     // parse those same bytes twice: once for the resolve options, once (later, on
     // the broadcast success path) as the merge base for the --sidecar-out emit.
@@ -925,6 +959,7 @@ fn execute_write<T: BtcTransport>(client: &Client<T>, p: WriteParams) -> Result<
     };
     let opts = ResolutionOptions {
         sidecar_data: resolve_sidecar,
+        min_conf: p.min_conf,
         ..Default::default()
     };
     let current = client.resolve(&p.did, opts)?;
@@ -986,7 +1021,7 @@ fn execute_write<T: BtcTransport>(client: &Client<T>, p: WriteParams) -> Result<
     )?;
     print_tx_summary(&preview)?;
 
-    if !p.yes && !confirm_broadcast()? {
+    if !p.yes && !confirm()? {
         writeln!(std::io::stdout().lock(), "aborted: not broadcast")
             .map_err(CliRunError::StdoutClosed)?;
         return Ok(());
@@ -1126,7 +1161,8 @@ fn run() -> Result<(), CliRunError> {
             network,
             esplora_url,
             sidecar,
-        } => run_resolve(&did, network.as_deref(), esplora_url, sidecar),
+            min_conf,
+        } => run_resolve(&did, network.as_deref(), esplora_url, sidecar, min_conf),
         Command::Update {
             did,
             patch,
@@ -1144,6 +1180,7 @@ fn run() -> Result<(), CliRunError> {
             esplora_url,
             sidecar,
             sidecar_out,
+            min_conf,
         } => run_write(WriteDispatch {
             did,
             patch: Some(patch),
@@ -1164,6 +1201,7 @@ fn run() -> Result<(), CliRunError> {
             esplora_url,
             sidecar,
             sidecar_out,
+            min_conf,
         }),
         Command::Deactivate {
             did,
@@ -1181,6 +1219,7 @@ fn run() -> Result<(), CliRunError> {
             esplora_url,
             sidecar,
             sidecar_out,
+            min_conf,
         } => run_write(WriteDispatch {
             did,
             patch: None,
@@ -1201,6 +1240,7 @@ fn run() -> Result<(), CliRunError> {
             esplora_url,
             sidecar,
             sidecar_out,
+            min_conf,
         }),
     };
     // Surface a subcommand error first, then flush any residual buffered stdout so
@@ -1285,6 +1325,58 @@ mod tests {
             panic!("expected Resolve");
         };
         assert_eq!(esplora_url, Some("https://node.example/api".to_string()));
+    }
+
+    #[test]
+    fn test_parse_min_conf() {
+        let parsed = Args::parse(args_from_strings(&[
+            "resolve",
+            "--min-conf",
+            "1",
+            SAMPLE_DID,
+        ]))
+        .unwrap();
+        let Command::Resolve { min_conf, .. } = parsed.command else {
+            panic!("expected Resolve");
+        };
+        assert_eq!(min_conf, Some(NonZeroU32::MIN));
+
+        // Absent: the resolver's default applies, the CLI pins nothing.
+        let parsed = Args::parse(args_from_strings(&["resolve", SAMPLE_DID])).unwrap();
+        let Command::Resolve { min_conf, .. } = parsed.command else {
+            panic!("expected Resolve");
+        };
+        assert_eq!(min_conf, None);
+
+        // Zero and non-numbers are refused at the flag.
+        for bad in ["0", "six", "-1"] {
+            let err = Args::parse(args_from_strings(&[
+                "resolve",
+                "--min-conf",
+                bad,
+                SAMPLE_DID,
+            ]))
+            .expect_err("a minConf that is not a positive integer is refused");
+            assert!(
+                matches!(err, CliError::ParseIntError(ref flag, ..) if flag == "--min-conf"),
+                "`{bad}`: got {err:?}"
+            );
+        }
+
+        // The write subcommands take it for the resolve they build against.
+        let parsed = Args::parse(args_from_strings(&[
+            "deactivate",
+            "--min-conf",
+            "2",
+            "--key-stdin",
+            "--yes",
+            SAMPLE_DID,
+        ]))
+        .unwrap();
+        let Command::Deactivate { min_conf, .. } = parsed.command else {
+            panic!("expected Deactivate");
+        };
+        assert_eq!(min_conf, NonZeroU32::new(2));
     }
 
     #[test]
@@ -1777,7 +1869,9 @@ mod tests {
                 yes: true,
                 sidecar: None,
                 sidecar_out: Some(sc_path.clone()),
+                min_conf: None,
             },
+            || unreachable!("--yes skips the broadcast confirm"),
         );
 
         let _ = std::fs::remove_file(&patch_path);
@@ -1850,7 +1944,9 @@ mod tests {
                 yes: true, // skip the interactive confirm
                 sidecar: None,
                 sidecar_out: None,
+                min_conf: None,
             },
+            || unreachable!("--yes skips the broadcast confirm"),
         );
 
         let _ = std::fs::remove_file(&patch_path);
@@ -1926,7 +2022,9 @@ mod tests {
                 yes: true,
                 sidecar: None,
                 sidecar_out: Some(v2_path.clone()),
+                min_conf: None,
             },
+            || unreachable!("--yes skips the broadcast confirm"),
         )
         .expect("the update write broadcasts and emits v2.json");
 
@@ -1934,7 +2032,7 @@ mod tests {
         let r2 = client
             .resolve(
                 &did,
-                load_sidecar(Some(v2_path.clone())).expect("v2 sidecar loads"),
+                load_sidecar(Some(v2_path.clone()), None).expect("v2 sidecar loads"),
             )
             .expect("the v2 sidecar resolves (no MISSING_UPDATE_DATA)");
         assert_eq!(
@@ -1965,7 +2063,9 @@ mod tests {
                 yes: true,
                 sidecar: Some(v2_path.clone()),
                 sidecar_out: Some(v3_path.clone()),
+                min_conf: None,
             },
+            || unreachable!("--yes skips the broadcast confirm"),
         )
         .expect("the deactivate write broadcasts and emits v3.json");
 
@@ -1973,7 +2073,7 @@ mod tests {
         let r3 = client
             .resolve(
                 &did,
-                load_sidecar(Some(v3_path.clone())).expect("v3 sidecar loads"),
+                load_sidecar(Some(v3_path.clone()), None).expect("v3 sidecar loads"),
             )
             .expect("the v3 sidecar resolves");
         assert_eq!(
@@ -2028,10 +2128,12 @@ mod tests {
                 fee: Fee::Absolute(1_000),
                 change: None,
                 dry_run: false,
-                yes: false, // decline: cargo-test stdin is EOF → confirm returns false
+                yes: false, // the injected confirm below declines; real stdin is never read
                 sidecar: None,
                 sidecar_out: Some(sc_path.clone()),
+                min_conf: None,
             },
+            || Ok(false),
         );
 
         drop(client);
@@ -2083,12 +2185,14 @@ mod tests {
                 yes: true,
                 sidecar: None,
                 sidecar_out: Some(p.clone()),
+                min_conf: None,
             },
+            || unreachable!("--yes skips the broadcast confirm"),
         )
         .expect("the update write emits v2 at p");
 
         let r2 = client
-            .resolve(&did, load_sidecar(Some(p.clone())).expect("p loads"))
+            .resolve(&did, load_sidecar(Some(p.clone()), None).expect("p loads"))
             .expect("p resolves to v2");
         assert_eq!(r2.document_metadata.version_id.get(), 2, "p is at v2");
 
@@ -2109,12 +2213,14 @@ mod tests {
                 yes: true,
                 sidecar: Some(p.clone()),
                 sidecar_out: Some(p.clone()),
+                min_conf: None,
             },
+            || unreachable!("--yes skips the broadcast confirm"),
         )
         .expect("the same-path deactivate write succeeds");
 
         let r3 = client
-            .resolve(&did, load_sidecar(Some(p.clone())).expect("p loads"))
+            .resolve(&did, load_sidecar(Some(p.clone()), None).expect("p loads"))
             .expect("p resolves to v3");
         assert_eq!(
             r3.document_metadata.version_id.get(),
@@ -2242,6 +2348,39 @@ mod tests {
             }
             other => panic!("expected UnknownNetwork, got {other:?}"),
         }
+    }
+
+    /// `resolve` derives its endpoint from the DID; a `--network` naming
+    /// another chain is refused before any request, and the error chain
+    /// `main` prints (`Error:` plus its `Caused by:` lines) names both chains
+    /// so the user can see which flag to drop.
+    #[test]
+    fn resolve_refuses_a_network_flag_that_contradicts_the_did() {
+        use did_btcr2::identifier::{Did, Network};
+        let did: Did = SAMPLE_DID.parse().expect("the sample DID parses");
+        assert_eq!(
+            did.components().network(),
+            Network::Mainnet,
+            "the sample DID is anchored to mainnet"
+        );
+
+        let err = run_resolve(SAMPLE_DID, Some("signet"), None, None, None)
+            .expect_err("signet contradicts a mainnet DID");
+        assert!(
+            matches!(
+                err,
+                CliRunError::Client(did_btcr2_client::Error::NetworkMismatch { .. })
+            ),
+            "got {err:?}"
+        );
+        let mut printed = format!("Error: {err}\n");
+        for source in err.sources().skip(1) {
+            printed.push_str(&format!("  Caused by: {source}\n"));
+        }
+        assert!(
+            printed.contains("--network signet") && printed.contains("anchored to mainnet"),
+            "the printed chain names the flag and the DID's network: {printed}"
+        );
     }
 
     #[test]
@@ -2527,7 +2666,15 @@ mod tests {
         // 2. Feed the written sidecar back through load_sidecar + the facade's
         //    resolve (offline, empty /txs → genesis version 1). This exercises the
         //    REAL serde/CLI path and the resolve-side genesis→initial bridge.
-        let opts = load_sidecar(Some(sidecar_path.clone())).expect("load_sidecar");
+        let opts = load_sidecar(Some(sidecar_path.clone()), None).expect("load_sidecar");
+        assert_eq!(opts.min_conf, None, "no --min-conf pins nothing");
+        assert_eq!(
+            load_sidecar(None, NonZeroU32::new(3))
+                .expect("load_sidecar")
+                .min_conf,
+            NonZeroU32::new(3),
+            "--min-conf reaches the resolution options"
+        );
         let result = client
             .resolve(&did, opts)
             .expect("x1 resolve via genesisDocument sidecar succeeds");

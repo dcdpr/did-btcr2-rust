@@ -17,11 +17,13 @@ use did_btcr2_client::{Client, UreqTransport};
 use error_iter::ErrorIter as _;
 use onlyerror::Error;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::fixture::{self, ChainFixture};
-use crate::record::RecordingTransport;
+use crate::record::{self, Recording, RecordingTransport};
 use crate::targets::{self, VectorTarget};
 use crate::validate;
 
@@ -221,6 +223,7 @@ pub fn emit(
     endpoint: &str,
     tip_height: u32,
     addresses: &BTreeMap<String, Vec<Value>>,
+    blocks: &BTreeMap<String, Value>,
     observed_confirmations: Option<u32>,
 ) -> Result<CaptureOutcome, CaptureError> {
     emit_to(
@@ -229,6 +232,7 @@ pub fn emit(
         endpoint,
         tip_height,
         addresses,
+        blocks,
         observed_confirmations,
     )
 }
@@ -247,6 +251,7 @@ pub fn emit_to(
     endpoint: &str,
     tip_height: u32,
     addresses: &BTreeMap<String, Vec<Value>>,
+    blocks: &BTreeMap<String, Value>,
     observed_confirmations: Option<u32>,
 ) -> Result<CaptureOutcome, CaptureError> {
     let signals = validate::validate(target, tip_height, addresses)?;
@@ -259,6 +264,7 @@ pub fn emit_to(
         tip_height,
         signals,
         addresses: addresses.clone(),
+        blocks: blocks.clone(),
         // A vendor vector reads its sidecar and its expectations from the
         // test-suite tree; only a minted scenario carries its own.
         sidecar: None,
@@ -298,11 +304,15 @@ fn capture_one(target: &VectorTarget, base_url: &str) -> Result<CaptureOutcome, 
         });
     }
 
-    // Clone the recording handle BEFORE the transport is moved into the client:
-    // the client consumes the transport by value and never gives it back.
-    let transport = RecordingTransport::new(UreqTransport::new());
-    let recording = transport.recording();
-    let client = Client::new(base_url.to_string(), transport);
+    // One recording, one agent, two handles over both: the client consumes
+    // its transport by value and never gives it back, and the announcements'
+    // blocks are fetched after the resolve through the second handle.
+    let recording = Rc::new(RefCell::new(Recording::default()));
+    let transport = UreqTransport::new();
+    let client = Client::new(
+        base_url.to_string(),
+        RecordingTransport::sharing(transport.clone(), Rc::clone(&recording)),
+    );
 
     // `chain_tip_height` is None on purpose: the client fetches
     // `/blocks/tip/height` and defaults it, and the recorder captures that value
@@ -347,7 +357,7 @@ fn capture_one(target: &VectorTarget, base_url: &str) -> Result<CaptureOutcome, 
             result.document_metadata.deactivated.to_string(),
         ));
     }
-    // A vector that states confirmations states them against a frozen tip, so the
+    // A vector that states confirmations states them against one tip, so the
     // resolver's own report is checked too. A vector that states none is not
     // checked here — the tip moves on a live chain and the vector never claimed
     // otherwise.
@@ -362,6 +372,18 @@ fn capture_one(target: &VectorTarget, base_url: &str) -> Result<CaptureOutcome, 
         }
     }
 
+    // The confirming block of every announcement, whether or not the resolve
+    // asked for it: a replay under a `versionTime` bound reads its
+    // `mediantime`, and a capture without it cannot host that probe.
+    let addresses = recording.borrow().addresses.clone();
+    let blocks_transport = RecordingTransport::sharing(transport, Rc::clone(&recording));
+    record::capture_announcement_blocks(&blocks_transport, base_url, &addresses).map_err(
+        |source| CaptureError::ResolveFailed {
+            vector: target.id.clone(),
+            source: source.into(),
+        },
+    )?;
+
     let recorded = recording.borrow();
     let tip = recorded.tip.ok_or_else(|| CaptureError::NoTip {
         vector: target.id.clone(),
@@ -371,6 +393,7 @@ fn capture_one(target: &VectorTarget, base_url: &str) -> Result<CaptureOutcome, 
         base_url,
         tip,
         &recorded.addresses,
+        &recorded.blocks,
         result.document_metadata.confirmations,
     )
 }
@@ -467,8 +490,8 @@ fn error_line(error: &CaptureError) -> String {
 }
 
 /// The operator-facing session summary: which vectors are now drivable, which
-/// failed and why, and — on a chain whose vectors pin a frozen tip — what that
-/// tip is and why it must not move.
+/// failed and why, and — on a chain whose vectors state `confirmations` — the
+/// tip those counts were measured against.
 ///
 /// Capture-time validation is this tool's operator-facing artifact. A session
 /// must end with the operator knowing exactly what is now drivable, without
@@ -504,19 +527,20 @@ fn render_summary(
     }
 
     // A chain whose vectors state `confirmations` measures every one of them
-    // against a single tip, so that tip is session state the operator has to
-    // know about before doing anything else with the chain.
-    let frozen_tip = rows
+    // against a single tip. The fixtures written above replay from their files
+    // whatever the chain does next; the tip is stated so the operator knows
+    // what a later re-capture has to be taken against.
+    let shared_tip = rows
         .iter()
         .filter_map(|(_, row)| row.as_ref().ok())
         .find(|outcome| outcome.confirmations.expected.is_some())
         .map(|outcome| outcome.tip_height);
-    if let Some(tip) = frozen_tip {
+    if let Some(tip) = shared_tip {
         out.push_str(&format!(
-            "  frozen tip {tip}: every confirmations expectation captured above is measured \
-             against this tip. DO NOT MINE on this chain until every vector filed under \
-             `{network_dir}` has been captured — one new block invalidates all of them at \
-             once, and they cannot be re-derived.\n"
+            "  tip {tip}: every confirmations expectation captured above is measured \
+             against this tip. The fixtures replay from their files regardless; to \
+             re-capture a `{network_dir}` vector after this chain has been mined on, \
+             start from a fresh unpack of the export.\n"
         ));
     }
     out
@@ -594,17 +618,13 @@ mod tests {
     /// A minimal signed update the core crate accepts, targeting `version`.
     fn update(version: u64, salt: &str) -> Value {
         json!({
+            "@context": did_btcr2::UPDATE_CONTEXT,
             "targetVersionId": version,
             "sourceHash": "AHcGbJ3OGSIrjVTIHFbIc2OEA25EDtMOM1uXBlw2qDQ",
             "targetHash": "hduKs2Pj2VpUueLkvWLSR5MeSjTYgKPO02H9zrqjUKw",
             "patch": [{ "op": "replace", "path": "/service/0/serviceEndpoint", "value": salt }],
             "proof": {
-                "@context": [
-                    "https://w3id.org/security/v2",
-                    "https://w3id.org/zcap/v1",
-                    "https://w3id.org/json-ld-patch/v1",
-                    "https://btcr2.dev/context/v1",
-                ],
+                "@context": did_btcr2::UPDATE_CONTEXT,
                 "type": "DataIntegrityProof",
                 "cryptosuite": "bip340-jcs-2025",
                 "verificationMethod": format!("{REGTEST_DID}#initialKey"),
@@ -804,6 +824,7 @@ mod tests {
             "http://localhost:3000",
             212,
             &addresses,
+            &BTreeMap::new(),
             Some(93),
         )
         .expect("a validated capture is written");
@@ -870,6 +891,7 @@ mod tests {
             "http://localhost:3000",
             212,
             &addresses,
+            &BTreeMap::new(),
             Some(93),
         )
         .expect_err("an unannounced update must not be written");
@@ -1048,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_regtest_session_footer_carries_the_frozen_tip_and_the_do_not_mine_reminder() {
+    fn a_regtest_session_footer_states_the_tip_the_confirmations_were_measured_against() {
         let rows = vec![
             (
                 "regtest/k1/qgppexmy".to_string(),
@@ -1078,18 +1100,22 @@ mod tests {
             "the session names each failure: {summary}"
         );
         assert!(
-            summary.contains("frozen tip 212"),
+            summary.contains("tip 212"),
             "a regtest session states the tip its confirmations are measured against: \
              {summary}"
         );
         assert!(
-            summary.to_lowercase().contains("do not mine"),
-            "a regtest session warns that mining invalidates the captures: {summary}"
+            summary.contains("fresh unpack"),
+            "a regtest session says how to re-capture once the chain has moved: {summary}"
+        );
+        assert!(
+            !summary.to_lowercase().contains("do not mine"),
+            "mining is not forbidden: the fixtures replay from their files: {summary}"
         );
     }
 
     #[test]
-    fn a_session_with_no_frozen_tip_omits_the_mining_reminder() {
+    fn a_session_with_no_stated_confirmations_omits_the_tip_footer() {
         let rows = vec![(
             "mutinynet/k1/q5p6w9su".to_string(),
             Ok(sample_outcome(
@@ -1104,8 +1130,8 @@ mod tests {
 
         assert!(summary.contains("drivable now: mutinynet/k1/q5p6w9su"));
         assert!(
-            !summary.to_lowercase().contains("do not mine"),
-            "a chain whose vectors pin no confirmations has no frozen tip to protect: \
+            !summary.contains("measured against this tip"),
+            "a chain whose vectors state no confirmations has no shared tip to report: \
              {summary}"
         );
     }

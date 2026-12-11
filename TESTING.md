@@ -29,10 +29,12 @@ above. Always name crates with `-p`.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 268 lib + 4 conformance + 1 doctest |
-| `did-btcr2-client` | 36 + 1 e2e |
-| `did-btcr2-cli` | 42 + 2 broken-pipe |
-| `chain-capture` | 170 |
+| `did-btcr2` | 353 lib + 9 conformance + 1 doctest |
+| `did-btcr2-client` | 64 + 1 e2e |
+| `did-btcr2-cli` | 44 + 2 broken-pipe |
+| `chain-capture` | 185 |
+
+Counts are copied from `cargo test` output; re-measure before editing them.
 
 No live-network test ships. There is no HTTP client anywhere in `src/` —
 `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing. Everything
@@ -64,20 +66,23 @@ operation-vector coverage: 22 vectors, 100 rows
   kind            driven  skipped
   derivation          22        0
   genesis-key         22        0
-  resolve             11       11
+  resolve              4       18
   update-crypto       17        0
   end-state           17        0
   skipped rows by reason (a row may carry several):
-    unanchored (pending.json)                                                         6
-    CAS-aggregated delivery not implemented                                           9
-    SMT-aggregated delivery not implemented                                           4
-    resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)    8
+    unanchored (pending.json)                                                                       6
+    CAS-aggregated delivery not implemented                                                         9
+    SMT-aggregated delivery not implemented                                                         4
+    resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)                  8
+    update @context predates the spec pin; regenerated upstream, absorbed at the test-suite bump   17
   fixture defects: 16 vector(s) encode versionId as a JSON number (the specification requires an ASCII string): mutinynet
+  stale update @context: 17 vector(s) predate the spec's pinned update @context (regenerated upstream; Resolve rows skipped under StaleContext until the bump): mutinynet, regtest
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
   minted/clean-rotating-beacons (minted on regtest)
     driven by minted_chain_sequences_updates_across_rotating_beacons
     covers: multi-update sequencing across rotating beacons
+    covers: an update announced from a beacon an earlier update added, scanned mid-walk
     covers: on-chain deactivation short-circuit
     covers: mid-walk version bounds on a four-version chain
   minted/late-publishing-fork (minted on regtest)
@@ -90,12 +95,13 @@ minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counte
 are genesis-only and so have no `update-crypto` and no `end-state` row. That is
 also why those two kinds show 17 driven rows rather than 22.
 
-### The four skip reasons
+### The five skip reasons
 
 Defined by `SkipReason` (`src/test_vectors.rs`) and derived from each vector's
-own files by `derived_resolve_skip_reasons`. They are **additive**: a skipped row
-carries every applicable reason, not the first match, which is why the four
-counts above sum to more than the 11 skipped rows.
+own files — four by `derived_resolve_skip_reasons`, the fifth in
+`Vector::skip_reasons_with`. They are **additive**: a skipped row carries every
+applicable reason, not the first match, which is why the five counts above sum
+to more than the 18 skipped rows.
 
 - **`Unanchored`** — `pending.json` present: the vector's own generator recorded
   update steps that were never delivered on chain.
@@ -107,6 +113,17 @@ counts above sum to more than the 11 skipped rows.
   beacon, so building the next round of requests returns `Unsupported` before any
   transaction is read. Distinct from the delivery reasons: different problem,
   different code. Both are recorded when both apply.
+- **`StaleContext`** — at least one of the vector's own update files
+  (`update/**/output.json` `signedUpdate` and its `proof`, or the
+  `resolve/input.json` sidecar `updates[*]` and their proofs) carries an
+  `@context` that is not the spec's pinned four-URL array
+  (`did_btcr2::UPDATE_CONTEXT`). The vector predates the pin and is being
+  regenerated upstream. **Resolve kind only**: the `update-crypto` and
+  `end-state` drivers rebuild the update from `input.json` and compare document
+  hashes, never reading the vector's `@context`, so those rows stay driven.
+  Self-clearing — a regenerated vector stops matching the rule and its row is
+  driven again — and pinned at exactly 17 vectors by `STALE_UPDATE_CONTEXT`,
+  asserted in both directions (see below).
 - **`Override(&str)`** — a hand-written one-off. `SKIP_OVERRIDES` is currently
   **empty by design**, so every skip on disk today comes from a derived rule.
 
@@ -118,11 +135,22 @@ chain snapshot under `fixtures/chain/`.
 `DRIVEN_FLOOR` (`src/test_vectors.rs`) records the minimum driven rows per kind:
 
 ```
-Derivation 22, GenesisKey 22, Resolve 11, UpdateCrypto 17, EndState 17
+Derivation 22, GenesisKey 22, Resolve 4, UpdateCrypto 17, EndState 17
 ```
 
 It is compared with `>=`, so upstream adding vectors raises coverage without
 failing the build. Only a silent coverage **loss** fails.
+
+Resolve is 4, not 11, while the stale update `@context` population is parked:
+the four genesis-era rows (`mutinynet/k1/q5puld7y`, `mutinynet/x1/q5g3smvu`,
+`regtest/k1/qgpakaw4`, `regtest/x1/q2fz9mz6`) are driven, and the seven anchored
+past-genesis rows that `fixtures/chain/` fed are skipped under `StaleContext`.
+`resolve_driven_set_is_the_expected_four_ids` pins those four by id. UpdateCrypto
+and EndState stay at 17 because their drivers do not read the vector's
+`@context`; every update-bearing vector is stale and every one of those 34 rows
+is still driven. When the regenerated suite is absorbed, Resolve is re-raised to
+11 or more by hand — the floor is a minimum, so nothing re-raises it
+automatically.
 
 ### The versionId fixture defect
 
@@ -137,18 +165,51 @@ listed fails by name rather than being absorbed by the encoding-tolerant read,
 and a listed vector that has since been fixed upstream also fails, telling the
 reader to delete the entry.
 
+### The stale update @context population
+
+`STALE_UPDATE_CONTEXT` (`src/test_vectors.rs`) pins the 17 vectors — every
+vector with an `update/` directory in the vendor suite as checked out — whose
+update files carry an `@context` that predates the spec's pinned array. The
+five without an `update/` directory (`mutinynet/k1/q5puld7y`,
+`mutinynet/x1/q5g3smvu`, `mutinynet/x1/qh66uy2s`, `regtest/k1/qgpakaw4`,
+`regtest/x1/q2fz9mz6`) carry no update and are not stale.
+
+`live_vectors_record_their_update_context` asserts the pin in both directions
+and asserts the count is exactly 17: a stale vector that is not listed fails by
+name rather than being absorbed by the derived skip; a listed vector that is now
+clean fails, telling the reader to delete the entry and re-raise
+`DRIVEN_FLOOR`'s Resolve entry; a partial regeneration trips the count. At the
+test-suite bump this list empties, the count pin drops, and the Resolve floor
+goes back up — the regeneration cannot be absorbed silently. A regenerated
+vector that still carries the old array stays honestly skipped rather than
+failing.
+
+Until the resolver rejects a non-pinned update `@context`, the seven anchored
+Resolve rows parked here would still pass; the skip lands before the reject so
+that no commit is red, and the label becomes literally true once the reject
+lands.
+
+While those rows are parked,
+`cryptosuite::tests::stale_vectors_foreign_proofs_verify_under_this_cryptosuite`
+verifies every update-step `proofValue` of the 17 vectors as shipped in
+`output.json` (the key read from `sourceDocument`), so at least 17 proofs
+produced by another implementation are still checked by this crate's BIP340
+path; a flipped-byte control proves the assertion bites.
+
 ## 4. The 22 upstream vectors
 
 Measured from each vector's own files: `ver` / `conf` / `deact` from
 `resolve/output.json.didDocumentMetadata`; `services` from the resolved
 document; `pending` = `pending.json` present; `sidecar` = `resolve/input.json`
 carries `resolutionOptions.sidecar.genesisDocument`; `delivery` from
-`scenario.json`. `resolve` is whether the resolve row is driven.
+`scenario.json`. `resolve` is whether the resolve row is driven; `parked
+(StaleContext)` marks a row that was driven from `fixtures/chain/` and is
+skipped only until the regenerated suite is absorbed.
 
 | Vector | ver | conf | deact | services | pending | sidecar | delivery | resolve |
 |---|---|---|---|---|---|---|---|---|
-| mutinynet/k1/q5p6w9su | 2 | - | true | 3× Singleton | no | - | - | DRIVEN |
-| mutinynet/k1/q5pgeu9z | 2 | - | - | 3× Singleton + DIDCommMessaging | no | - | - | DRIVEN |
+| mutinynet/k1/q5p6w9su | 2 | - | true | 3× Singleton | no | - | - | parked (StaleContext) |
+| mutinynet/k1/q5pgeu9z | 2 | - | - | 3× Singleton + DIDCommMessaging | no | - | - | parked (StaleContext) |
 | mutinynet/k1/q5puld7y | 1 | - | - | 3× Singleton | no | - | - | DRIVEN |
 | mutinynet/x1/q425c5wf | 2 | - | - | 3× Singleton + SMT + DWN | no | yes | - | skipped |
 | mutinynet/x1/q4lqu6gr | 2 | - | - | 3× Singleton + SMT + DIDComm | YES | - | genesis=cas | skipped |
@@ -159,26 +220,27 @@ carries `resolutionOptions.sidecar.genesisDocument`; `delivery` from
 | mutinynet/x1/q5cfewep | 2 | - | - | 3× Singleton + SMT + DIDComm | no | yes | - | skipped |
 | mutinynet/x1/q5g3smvu | 1 | - | - | 3× Singleton | no | yes | - | DRIVEN |
 | mutinynet/x1/q5m2fh36 | 3 | - | true | 3× Singleton + DIDComm | YES | - | genesis=cas | skipped |
-| mutinynet/x1/q5ugrf3w | 2 | - | - | 3× Singleton + DWN | no | yes | - | DRIVEN |
+| mutinynet/x1/q5ugrf3w | 2 | - | - | 3× Singleton + DWN | no | yes | - | parked (StaleContext) |
 | mutinynet/x1/qh66uy2s | 1 | - | - | (none) | no | - | genesis=cas | skipped |
 | mutinynet/x1/qkrrp544 | 2 | - | - | 3× Singleton + CAS + DIDComm | no | yes | - | skipped |
 | mutinynet/x1/qky9e7qz | 4 | - | true | 3× Singleton + DIDComm + DWN | YES | - | genesis=cas | skipped |
 | regtest/k1/qgpakaw4 | 1 | - | - | 3× Singleton | no | - | - | DRIVEN |
-| regtest/k1/qgppexmy | 2 | 93 | - | 3× Singleton | no | - | - | DRIVEN |
-| regtest/k1/qgpy0hmm | 2 | 78 | - | 4× Singleton | no | - | - | DRIVEN |
-| regtest/x1/q26jeds9 | 2 | 65 | - | 2× Singleton | no | yes | - | DRIVEN |
+| regtest/k1/qgppexmy | 2 | 93 | - | 3× Singleton | no | - | - | parked (StaleContext) |
+| regtest/k1/qgpy0hmm | 2 | 78 | - | 4× Singleton | no | - | - | parked (StaleContext) |
+| regtest/x1/q26jeds9 | 2 | 65 | - | 2× Singleton | no | yes | - | parked (StaleContext) |
 | regtest/x1/q2fz9mz6 | 1 | - | - | 1× Singleton | no | yes | - | DRIVEN |
-| regtest/x1/qfl7se8f | 2 | 53 | - | 1× Singleton | no | yes | - | DRIVEN |
+| regtest/x1/qfl7se8f | 2 | 53 | - | 1× Singleton | no | yes | - | parked (StaleContext) |
 
 ### What distinguishes each vector
 
 Skip reasons below are the derived ones, in the rule's own terms.
 
-- **mutinynet/k1/q5p6w9su** — the only *driven* vector that ends deactivated;
-  exercises the deactivation short-circuit against a captured chain.
-- **mutinynet/k1/q5pgeu9z** — the only driven vector whose resolved document
-  adds a DIDComm endpoint alongside its beacons: a non-beacon service does not
-  disturb the beacon walk.
+- **mutinynet/k1/q5p6w9su** — the only vector that ends deactivated (parked
+  under `StaleContext` until the regeneration lands); its deactivation
+  short-circuit is exercised against a captured chain once driven.
+- **mutinynet/k1/q5pgeu9z** — the only vector whose resolved document adds a
+  DIDComm endpoint alongside its beacons (parked under `StaleContext` until the
+  regeneration lands): a non-beacon service does not disturb the beacon walk.
 - **mutinynet/k1/q5puld7y** — the only key-based mutinynet vector that stays at
   version 1; genesis derived from the key, no update step, no sidecar.
 - **mutinynet/x1/q425c5wf** — SMT beacon plus a web-node service, sidecar
@@ -206,9 +268,10 @@ Skip reasons below are the derived ones, in the rule's own terms.
 - **mutinynet/x1/q5m2fh36** — reaches version 3 through two numbered update steps
   and ends deactivated; one of only three skipped rows with no unsupported beacon
   type — it is skipped for pending updates and a CAS-delivered genesis only.
-- **mutinynet/x1/q5ugrf3w** — the only driven vector whose resolved document
-  carries a web-node service, and the only driven mutinynet vector that combines
-  a sidecar genesis with an on-chain update.
+- **mutinynet/x1/q5ugrf3w** — the only vector whose resolved document carries a
+  web-node service, and the only mutinynet vector that combines a sidecar
+  genesis with an on-chain update (parked under `StaleContext` until the
+  regeneration lands).
 - **mutinynet/x1/qh66uy2s** — the only vector whose resolved document declares no
   services at all, and the only row with exactly one skip reason: its genesis is
   CAS-delivered by recipe, with no beacon in the document to say so.
@@ -222,7 +285,7 @@ Skip reasons below are the derived ones, in the rule's own terms.
 - **regtest/k1/qgppexmy** — the earliest-anchored regtest signal (height 666) and
   therefore the largest stated confirmation count in the suite, 93.
 - **regtest/k1/qgpy0hmm** — the only vector with four Singleton beacons; its 78
-  confirmations pin the frozen regtest tip.
+  confirmations were captured against the export's tip, 758.
 - **regtest/x1/q26jeds9** — the only vector with exactly two Singleton beacons;
   external DID resolved from a sidecar genesis, signal at height 694 for 65
   confirmations.
@@ -234,16 +297,23 @@ Skip reasons below are the derived ones, in the rule's own terms.
 
 ### Driven versus skipped
 
-All 6 regtest vectors are resolve-driven. The 16 mutinynet vectors split:
+Four resolve rows are driven: `mutinynet/k1/q5puld7y`, `mutinynet/x1/q5g3smvu`,
+`regtest/k1/qgpakaw4`, `regtest/x1/q2fz9mz6` — the genesis-era vectors, which
+carry no update and so cannot be stale. The other 18 are skipped:
 
-- **5 driven** — `q5p6w9su`, `q5pgeu9z`, `q5puld7y`, `q5g3smvu`, `q5ugrf3w`:
-  plain Singleton beacons, nothing aggregated, nothing pending.
-- **11 skipped** — a CAS or SMT beacon in the document, and/or an aggregated
-  delivery recipe, and/or a `pending.json`.
+- **11** — a CAS or SMT beacon in the document, and/or an aggregated delivery
+  recipe, and/or a `pending.json` (all mutinynet; these carry `StaleContext`
+  too, since every one has an `update/` directory).
+- **7 newly parked** — plain Singleton beacons, nothing aggregated, nothing
+  pending, formerly driven from `fixtures/chain/`: `q5p6w9su`, `q5pgeu9z`,
+  `q5ugrf3w` on mutinynet and `qgppexmy`, `qgpy0hmm`, `q26jeds9`, `qfl7se8f` on
+  regtest. Skipped under `StaleContext` alone until the regenerated suite is
+  absorbed.
 
-Every skipped resolve row is mutinynet.
+The four regtest rows `qgppexmy`, `qgpy0hmm`, `q26jeds9`, `qfl7se8f` are the
+only skipped resolve rows that are not mutinynet.
 
-The four skip-reason counts attribute to rows exactly:
+The five skip-reason counts attribute to rows exactly:
 
 | Reason | Count | Rows |
 |---|---|---|
@@ -251,8 +321,11 @@ The four skip-reason counts attribute to rows exactly:
 | `SmtDelivery` | 4 | the 4 rows with an SMT beacon (`q425c5wf`, `q4lqu6gr`, `q4rnhfhv`, `q5cfewep`); no vector declares an `smt` delivery recipe |
 | `CasDelivery` | 9 | the 4 rows with a CAS beacon ∪ the 7 rows with a `cas` delivery recipe (`q4x4pxl2` and `q59jnwfs` are in both) |
 | `UnsupportedBeaconType` | 8 | the 4 SMT-beacon rows + the 4 CAS-beacon rows |
+| `StaleContext` | 17 | every vector with an `update/` directory |
 
-Their union is the 11 skipped rows.
+Their union is the 18 skipped rows: the 11 the first four reasons cover (each
+of which also carries `StaleContext`), plus the 7 that `StaleContext` alone
+parks.
 
 ### `k1` versus `x1`
 
@@ -282,13 +355,14 @@ submodule is not checked out.
 
 | Scenario | Driver test | Covers | Expected |
 |---|---|---|---|
-| `minted/clean-rotating-beacons` | `minted_chain_sequences_updates_across_rotating_beacons` | multi-update sequencing across rotating beacons; on-chain deactivation short-circuit; mid-walk version bounds on a four-version chain | `didDocumentMetadata` `{versionId: "4", deactivated: true}` |
+| `minted/clean-rotating-beacons` | `minted_chain_sequences_updates_across_rotating_beacons` | multi-update sequencing across rotating beacons; an update announced from a beacon an earlier update added, scanned mid-walk; on-chain deactivation short-circuit; mid-walk version bounds on a four-version chain | `didDocumentMetadata` `{versionId: "4", deactivated: true}` |
 | `minted/late-publishing-fork` | `minted_fork_raises_late_publishing` | late publishing detected against a real on-chain fork | `{"error": "LATE_PUBLISHING"}` |
 
 ## 6. Chain fixtures
 
-`fixtures/chain/` holds 9 captures: 7 vendor captures, one per past-genesis
-driven vector, plus the 2 minted scenarios. `addrs` is the number of beacon
+`fixtures/chain/` holds 9 captures: 7 vendor captures,
+one per anchored past-genesis vector (all seven parked under `StaleContext`
+until the regeneration lands), plus the 2 minted scenarios. `addrs` is the number of beacon
 addresses captured; `signals` is the number of OP_RETURN announcements found.
 
 | Fixture | network | endpoint | tip | addrs | signals | signal heights |
@@ -300,27 +374,62 @@ addresses captured; `signals` is the number of OP_RETURN announcements found.
 | regtest/k1/qgpy0hmm.json | regtest | http://localhost:3000 | 758 | 4 | 1 | 681 |
 | regtest/x1/q26jeds9.json | regtest | http://localhost:3000 | 758 | 2 | 1 | 694 |
 | regtest/x1/qfl7se8f.json | regtest | http://localhost:3000 | 758 | 1 | 1 | 706 |
-| minted/clean-rotating-beacons.json | regtest | http://localhost:3000 | 764 | 3 | 3 | 760, 762, 764 |
-| minted/late-publishing-fork.json | regtest | http://localhost:3000 | 768 | 3 | 2 | 766, 768 |
+| minted/clean-rotating-beacons.json | regtest | http://localhost:3000 | 769 | 4 | 3 | 760, 762, 764 |
+| minted/late-publishing-fork.json | regtest | http://localhost:3000 | 778 | 3 | 2 | 771, 773 |
 
 The other 4 driven vectors (`q5puld7y`, `q5g3smvu`, `qgpakaw4`, `q2fz9mz6`) are
 genesis-only and need no capture.
 
-### The regtest tip is frozen — do not mine
+### The vendor regtest captures share one tip
 
-The four regtest vendor captures share one tip, 758, and that is exactly what
-makes the vectors' stated confirmations reproduce. `tip - signal_height + 1`
-gives 758−666+1 = 93, 758−681+1 = 78, 758−694+1 = 65 and 758−706+1 = 53,
-matching the 93 / 78 / 65 / 53 in the vector table.
+The four regtest vendor captures share one tip, 758 — the Polar export's tip as
+shipped — and that is exactly what makes the vectors' stated confirmations agree.
+`tip - signal_height + 1` gives 758−666+1 = 93, 758−681+1 = 78, 758−694+1 = 65
+and 758−706+1 = 53, matching the 93 / 78 / 65 / 53 in the vector table.
 
-**The regtest chain behind these captures must not be mined further.** The "mine
-6 blocks" step in `test-suite/regtest/README.md` would move the tip and break all
-four captures at once.
+Mining on a fresh unpack of that export is how the minted scenarios below are
+produced; the vendor rows replay from their files regardless of what any live
+chain does. Re-capturing a vendor regtest vector needs a fresh unpack, since its
+`confirmations` only reproduce from the untouched tip.
 
 The three mutinynet captures share tip 3307267 and all announce at height
 3190760. Mutinynet vector outputs state no `confirmations`, so those rows assert
 confirmations by provenance — derived from the most-recently-applied update's
 captured block — rather than against a stated number.
+
+### `versionTime` probes need the announcements' blocks
+
+A `versionTime` bound is compared against the announcing block's `mediantime`
+(resolve.md "Process Next Update" step 4, footnote 5), which only a
+`/block/{hash}` body carries. The capture tool records that body for every
+announcement it finds, whether or not the resolve asked for it. The two minted
+captures carry their blocks, so their versionTime probes run. The seven vendor
+captures predate that and hold no `blocks`, so the replay tests' versionTime
+probe skips on each of them — printing `SKIP: … no /block/{hash} body` — and
+the set is pinned in `test_vectors::FIXTURES_WITHOUT_SIGNAL_BLOCKS`, checked in
+both directions by `chain_fixture_signal_block_ledger_is_exact`. Those seven
+cannot be re-captured until the upstream regeneration lands: they are in
+`STALE_UPDATE_CONTEXT`, and a live capture rejects their pre-pin update
+`@context`. Once re-captured, the blocks fill in and the ledger test fails by
+name; delete the id from the list and the probe runs again. The versionTime
+rule itself is covered by the in-memory resolver tests (`version_time_*`) and
+the client's `resolve_evaluates_version_time_against_the_fetched_mediantime`.
+
+### `minConf` and the minted captures
+
+The resolver processes a beacon signal only once it has
+`resolutionOptions.minConf` confirmations — six by default — measured as
+`tip - signal_height + 1` against the tip the fixture pins. Every vendor capture
+clears that by a wide margin. The two minted captures are settled: the mint
+tool mines `SETTLEMENT_BLOCKS` (5) past the last announcement before it
+captures, so the committed tips (769 for the clean chain, whose last
+announcement is at 764; 778 for the fork, whose last announcement is at 773)
+give the last signal exactly six confirmations, and
+`minted_chain_sequences_updates_across_rotating_beacons` and
+`minted_fork_raises_late_publishing` run under the default. A re-mint that
+skipped the settling step would stop the walk short under the default and fail
+those replays. Re-mint with the Part 3 commands in
+[crates/chain-capture/RUNBOOK.md](./crates/chain-capture/RUNBOOK.md).
 
 To re-capture, see [crates/chain-capture/README.md](./crates/chain-capture/README.md)
 and [crates/chain-capture/RUNBOOK.md](./crates/chain-capture/RUNBOOK.md).
@@ -334,25 +443,19 @@ build fails rather than a test failing.
 
 `golden-signed-update.json` is the exception that proves the rule. It is
 `include_str!`'d at three assertion sites, but `bless_or_assert` also opens it
-at runtime through `CARGO_MANIFEST_DIR` (`src/document.rs:3426`), because a
-blessed file has to be read back the same way it was written for `BLESS=1` to
-round-trip. That constraint is spelled out at `tests/conformance.rs:770`.
+at runtime through `CARGO_MANIFEST_DIR` (`bless_or_assert` in `src/document.rs`),
+because a blessed file has to be read back the same way it was written for
+`BLESS=1` to round-trip. That constraint is spelled out in the `bless_or_assert`
+doc comment in `tests/conformance.rs`.
 
 | Fixture | Shape | What it pins |
 |---|---|---|
 | `golden-signed-update.json` | a signed update | The blessed update vector. Re-blessed by `BLESS=1`, never hand-edited; construction derives it from `source_documents()`. |
-| `sidecar-two-updates.json` | 2 updates | The ordinary chained case, used for lookup-table build, apply order, and version walking. |
+| `sidecar-two-updates.json` | 2 updates | The ordinary chained case, used for lookup-table build, apply order, and version walking. Its `@context` arrays were hand-edited to the pinned array; its proofs are not verified by any test (parse / lookup / ordering only) and were not re-signed. |
 | `sidecar-empty.json` | 0 updates | A sidecar carrying no updates at all. |
 | `sidecar-missing-update.json` | 0 updates | A beacon signal whose hash is absent from the lookup table, raising `MISSING_UPDATE_DATA`. |
 | `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | Not-yet-implemented sidecar members must parse and be ignored, not rejected. |
 | `sidecar-empty-service-genesis.json` | `genesisDocument` only | A hostile external genesis whose `service` array is empty must return a typed error, not panic. |
-| `sidecar-deactivated.json` | 2 updates | Currently referenced by no test. See below. |
-
-`sidecar-deactivated.json` is **unused**. It was added alongside the other
-spec-form sidecars when the resolver converged on the spec wire shape, but the
-deactivation tests build their state in memory instead, so nothing reads it.
-It is kept rather than deleted only because that is a call for a human to make;
-it is not evidence of coverage.
 
 ### Unit fixtures
 
@@ -360,9 +463,9 @@ Three files sit at `fixtures/` directly.
 
 | Fixture | Read by | How |
 |---|---|---|
-| `singleton-beacon-signal-txs.json` | `src/resolver.rs:1791`, as `UNCONFIRMED_FIXTURE` | `include_str!` |
-| `k1qypa5t...l0mgs4-transactions.json` | `src/document.rs:1873`, in `test_document_from_did_components` | `include_str!`, and the test is gated behind the `old-spec-fixtures` feature |
-| `initialDidDoc-missing-verificationMethod-id.json` | `src/document.rs:1809` | runtime `InitialDocument::from_file`, so a missing file fails the test rather than the build |
+| `singleton-beacon-signal-txs.json` | `src/resolver.rs`, as `UNCONFIRMED_FIXTURE` | `include_str!` |
+| `k1qypa5t...l0mgs4-transactions.json` | `src/document.rs`, in `test_document_from_did_components` | `include_str!`, and the test is gated behind the `old-spec-fixtures` feature |
+| `initialDidDoc-missing-verificationMethod-id.json` | `src/document.rs`, in `test_document_validation_missing_elements` | runtime `InitialDocument::from_file`, so a missing file fails the test rather than the build |
 
 The first two are compile-time inputs like the spec-form set. The third is the
 only fixture in the crate opened at runtime by path; it pins that a verification
@@ -392,6 +495,13 @@ Lives in `src/test_vectors.rs` and the test module of `src/resolver.rs`.
 - **No HTTP client is in the loop.**
   `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing.
 
+A resolver step may also return `ResolverState::BlockRequests` — one
+`GET /block/{hash}` per block whose `mediantime` a proof's `expires` check
+needs. The harness serves those from the fixture's optional `blocks` map (key:
+the hash; value: the `/block/{hash}` body) and fails by name with a re-capture
+hint if the map lacks the block. No committed fixture carries the key today: no
+vector or minted proof carries `created` or `expires`.
+
 Tests worth grepping for:
 
 | Test | What it guards |
@@ -400,9 +510,10 @@ Tests worth grepping for:
 | `a_live_skip_override_keeps_every_driver_green` | a hand-written `SKIP_OVERRIDES` entry does not break the drivers |
 | `ledger_summary_never_mentions_a_minted_scenario` | minted scenarios stay out of the upstream ledger |
 | `capture_pump_*` (`src/resolver.rs`) | replay routing and its fail-loud behaviour |
+| `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
 | `*_returns_unsupported` (`src/resolver.rs`, `src/document.rs`) | CAS and SMT beacons return `Unsupported` |
 
-`src/resolver.rs` holds 42 `#[test]` functions; `src/test_vectors.rs` holds 57.
+`src/resolver.rs` holds 71 `#[test]` functions; `src/test_vectors.rs` holds 62.
 
 ## 8. When `test-suite/` is absent
 

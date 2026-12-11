@@ -1,10 +1,12 @@
 //! Error types for the `did-btcr2-client` facade.
 //!
 //! Two layers, mirroring the CLI's `CliRunError` shape: [`TransportError`] for
-//! the HTTP seam (a genuine network failure, an I/O read error, or a typed
-//! non-2xx status), and [`Error`] for the facade as a whole (transport, JSON
-//! parsing, the sans-I/O core's resolver/document errors, and an
-//! unknown-network rejection).
+//! the HTTP seam (a genuine network failure, an I/O read error, a typed
+//! non-2xx status, or a well-formed response whose body has the wrong shape),
+//! and [`Error`] for the facade as a whole (transport, JSON parsing, the
+//! sans-I/O core's resolver/document errors, and the endpoint-selection
+//! rejections: an unknown network name, a network with no hosted endpoint,
+//! or a `--network` that contradicts the DID).
 
 use onlyerror::Error;
 
@@ -22,6 +24,16 @@ pub enum TransportError {
 
     /// An I/O error reading the response body.
     Io(#[from] std::io::Error),
+
+    /// A well-formed HTTP response whose body does not have the shape the
+    /// client requires: JSON that parsed but carries a field that is not what
+    /// it claims to be (a block `id` that is not a hex block hash, a
+    /// `mediantime` outside the representable range), or a body that
+    /// contradicts the request it answers. Nothing I/O-related happened, which
+    /// is why this is not [`TransportError::Io`]; a body that is not JSON at
+    /// all is the facade's `Error::Json`.
+    #[error("malformed response body: {0}")]
+    Malformed(String),
 
     /// A non-2xx HTTP response, carrying the status code and body for
     /// deterministic inspection by the caller.
@@ -61,9 +73,23 @@ pub enum Error {
 
     /// A recognized network that has no hosted Esplora endpoint (regtest), used
     /// without an `--esplora-url` override. Regtest is a known network, so this is
-    /// deliberately distinct from `UnknownNetwork`.
+    /// deliberately distinct from `UnknownNetwork`. Also raised for a DID
+    /// anchored to testnet4 or a custom network when the endpoint is derived
+    /// from the DID and no URL was given.
     #[error("{0} has no default Esplora endpoint; pass --esplora-url")]
     NoDefaultEndpoint(&'static str),
+
+    /// `--network` named a chain other than the one the DID is anchored to.
+    /// The DID's network is authoritative; the flag may only confirm it.
+    #[error(
+        "--network {flag} contradicts the DID, which is anchored to {did_network}; drop the flag or name the DID's network"
+    )]
+    NetworkMismatch {
+        /// The chain the flag named.
+        flag: String,
+        /// The chain encoded in the DID.
+        did_network: String,
+    },
 
     /// An unrecognized `--beacon` type name.
     #[error("unknown beacon type '{0}'; expected P2PKH, P2WPKH, or P2TR")]
@@ -93,6 +119,17 @@ pub enum Error {
 
     /// The resolved document has no beacon at the requested index.
     NoBeacon,
+
+    /// The core issued a beacon-signal request whose path is not
+    /// `/address/{address}/txs`, so the client cannot tell which beacon
+    /// address the history it fetches belongs to — and the core requires each
+    /// history fed back under that address. A mismatch between the two crates,
+    /// not a network fault.
+    #[error(
+        "the resolver requested `{0}`, which is not an /address/<address>/txs endpoint; the \
+         client keys each history by the address in that path"
+    )]
+    UnroutableRequest(String),
 
     /// Building or signing the beacon announcement transaction failed.
     Announce(#[from] did_btcr2::beacon::AnnounceError),

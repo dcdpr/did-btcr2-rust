@@ -22,10 +22,26 @@ pub enum Error {
     InvalidTargetVersionId,
 }
 
+/// The `@context` every BTCR2 Unsigned Update carries, in this exact order
+/// (did-btcr2/src/data-structures.md, "BTCR2 Unsigned Update"). A resolver
+/// rejects an update, or a proof, whose `@context` differs in membership or
+/// order. The array sits inside the JCS-canonicalized bytes, so changing it
+/// changes every update hash and every proof.
+pub const UPDATE_CONTEXT: [&str; 4] = [
+    "https://w3id.org/json-ld-patch/v1",
+    "https://w3id.org/zcap/v1",
+    "https://w3id.org/security/data-integrity/v2",
+    "https://btcr2.dev/context/v1",
+];
+
 /// A signed DID update: the source/target JSON Document Hashes, the target
 /// version, the BIP340 Data Integrity proof, and the JSON Patch to apply.
 #[derive(Clone, Debug)]
 pub struct Update {
+    /// JSON Document Hash of the document this update applies to. For an
+    /// external DID's first update this is the hash of the initial document
+    /// after `did:btcr2:_` placeholder substitution — see
+    /// `IntermediateDocument::into_initial`.
     pub(crate) source_hash: Sha256Hash,
     pub(crate) target_hash: Sha256Hash,
     pub(crate) target_version_id: NonZeroU64,
@@ -63,7 +79,7 @@ impl Update {
         // (did-btcr2/src/data-structures.md:105-106,
         // did-btcr2/src/example-data/btcr2-signed-update.json:29) and does integer
         // arithmetic/comparison on it during resolve
-        // (did-btcr2/src/operations/resolve.md:160-176: `targetVersionId - 2`,
+        // (did-btcr2/src/operations/resolve.md:182-200: `targetVersionId - 2`,
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
@@ -83,6 +99,30 @@ impl Update {
             patch,
             json,
         })
+    }
+
+    /// The update's `@context`, and its proof's, must be the pinned BTCR2
+    /// Unsigned Update context array — same URLs, same order
+    /// (did-btcr2/src/operations/resolve.md, "Check update.proof"). Any other
+    /// value is an invalid DID update.
+    ///
+    /// Both arrays are compared as JSON values against [`UPDATE_CONTEXT`]; a
+    /// missing key indexes to `Null`, which is not the pinned array, so a
+    /// malformed update is rejected the same way with no panic path.
+    pub(crate) fn ensure_pinned_context(&self) -> Result<(), Btcr2Error> {
+        let pinned = serde_json::json!(UPDATE_CONTEXT);
+        if self.json["@context"] != pinned {
+            return Err(Btcr2Error::InvalidDidUpdate(
+                "update @context is not the pinned BTCR2 Unsigned Update context array".into(),
+            ));
+        }
+        if self.json["proof"]["@context"] != pinned {
+            return Err(Btcr2Error::InvalidDidUpdate(
+                "update proof @context is not the pinned BTCR2 Unsigned Update context array"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     // Spec section 7.2.2.4
@@ -334,12 +374,7 @@ impl UnsecuredUpdate {
         target_version_id: NonZeroU64,
     ) -> Self {
         let json = serde_json::json!({
-            "@context": [
-                "https://w3id.org/security/v2",
-                "https://w3id.org/zcap/v1",
-                "https://w3id.org/json-ld-patch/v1",
-                "https://btcr2.dev/context/v1"
-            ],
+            "@context": UPDATE_CONTEXT,
             "patch": patch,
             "sourceHash": source_hash,
             "targetHash": target_hash,
@@ -406,7 +441,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:169 (`LATE_PUBLISHING` MUST): when the duplicate-check index is
+    /// resolve.md:191 (`LATE_PUBLISHING` MUST): when the duplicate-check index is
     /// IN RANGE but the historical update hash at that index differs from this
     /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
     /// previously-published, conflicting update at the same version height is the
@@ -450,9 +485,13 @@ mod tests {
     }
 
     /// a constructed unsigned update carries exactly the four
-    /// required `@context` URLs, in spec order. The verify path requires an
-    /// exact `@context` match, so a wrong or short set would break interop
-    /// This pins the canonical set at construction time.
+    /// required `@context` URLs, in spec order
+    /// (did-btcr2/src/data-structures.md, "BTCR2 Unsigned Update"). The
+    /// verify path requires an exact `@context` match, so a wrong or short
+    /// set would break interop. The first assertion is against the literal
+    /// spec strings — not `UPDATE_CONTEXT` — so a typo in the const cannot be
+    /// self-consistent with its own test; the second pins the const to the
+    /// emitted value.
     #[test]
     fn unsigned_update_has_four_contexts() {
         let patch = sample_patch();
@@ -465,12 +504,109 @@ mod tests {
         assert_eq!(
             u.as_ref()["@context"],
             serde_json::json!([
-                "https://w3id.org/security/v2",
-                "https://w3id.org/zcap/v1",
                 "https://w3id.org/json-ld-patch/v1",
+                "https://w3id.org/zcap/v1",
+                "https://w3id.org/security/data-integrity/v2",
                 "https://btcr2.dev/context/v1"
             ])
         );
+        assert_eq!(u.as_ref()["@context"], serde_json::json!(UPDATE_CONTEXT));
+    }
+
+    /// The golden signed update, parsed from its bytes.
+    fn golden_update_json() -> Value {
+        serde_json::from_str(include_str!(
+            "../fixtures/spec-form/golden-signed-update.json"
+        ))
+        .expect("golden signed update is valid JSON")
+    }
+
+    /// The array the emitter carried before the spec pinned the update
+    /// `@context`: wrong first URL, wrong order. Kept only as the negative case.
+    fn pre_pin_context() -> Value {
+        serde_json::json!([
+            "https://w3id.org/security/v2",
+            "https://w3id.org/zcap/v1",
+            "https://w3id.org/json-ld-patch/v1",
+            "https://btcr2.dev/context/v1"
+        ])
+    }
+
+    /// resolve.md "Check update.proof": the golden signed update carries the
+    /// pinned array on both the update and its proof, so the check accepts it.
+    #[test]
+    fn ensure_pinned_context_accepts_the_pinned_array() {
+        let update = Update::from_json_value(golden_update_json()).expect("golden update parses");
+        assert_eq!(
+            update.as_ref()["@context"],
+            serde_json::json!(UPDATE_CONTEXT)
+        );
+        assert_eq!(
+            update.as_ref()["proof"]["@context"],
+            serde_json::json!(UPDATE_CONTEXT)
+        );
+        update
+            .ensure_pinned_context()
+            .expect("the pinned array on update and proof is accepted");
+    }
+
+    /// resolve.md "Check update.proof": an update `@context` that is the old
+    /// array, the pinned URLs reordered, or a strict prefix of them is an
+    /// `INVALID_DID_UPDATE`; so is a proof `@context` that differs from the
+    /// pinned array while the update's own is correct. Membership and order
+    /// both matter.
+    #[test]
+    fn ensure_pinned_context_rejects_old_reordered_short_and_proof_mismatch() {
+        let mut reversed: Vec<&str> = UPDATE_CONTEXT.to_vec();
+        reversed.reverse();
+        let short = &UPDATE_CONTEXT[..3];
+
+        let update_level: [(&str, Value); 3] = [
+            ("old array", pre_pin_context()),
+            ("reversed", serde_json::json!(reversed)),
+            ("three elements", serde_json::json!(short)),
+        ];
+        for (label, context) in update_level {
+            let mut json = golden_update_json();
+            json["@context"] = context;
+            let update = Update::from_json_value(json).expect("a context swap still parses");
+            let err = update
+                .ensure_pinned_context()
+                .expect_err("a non-pinned update @context must be rejected");
+            match err {
+                Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                    msg.contains("update @context") && !msg.contains("proof @context"),
+                    "{label}: message must name the update @context, got: {msg}"
+                ),
+                other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
+            }
+        }
+
+        let mut json = golden_update_json();
+        json["proof"]["@context"] = pre_pin_context();
+        let update = Update::from_json_value(json).expect("a proof context swap still parses");
+        let err = update
+            .ensure_pinned_context()
+            .expect_err("a proof @context that is not the pinned array must be rejected");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("proof @context"),
+                "message must name the proof @context, got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+
+        // A missing key indexes to Null and is rejected the same way, not by a
+        // panic.
+        let mut json = golden_update_json();
+        json.as_object_mut()
+            .expect("golden update is an object")
+            .remove("@context");
+        let update = Update::from_json_value(json).expect("an update without @context parses");
+        assert!(matches!(
+            update.ensure_pinned_context(),
+            Err(Btcr2Error::InvalidDidUpdate(_))
+        ));
     }
 
     /// the constructed unsigned update carries the expected field

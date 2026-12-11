@@ -16,6 +16,7 @@
 //!
 //! Key entry points: [`Document`] for DID documents, [`identifier::Did`] for
 //! parsed identifiers, and [`Resolver`](resolver::Resolver) for resolution.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod beacon;
@@ -47,4 +48,4 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
-pub use update::Update;
+pub use update::{UPDATE_CONTEXT, Update};

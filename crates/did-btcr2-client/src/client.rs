@@ -26,7 +26,7 @@ use crate::esplora;
 use crate::funding::{self, Fee};
 use crate::signing::sign_beacon_tx;
 use crate::transport::BtcTransport;
-use crate::url::resolve_base_url;
+use crate::url::{network_base_url, network_from_name, network_name, resolve_base_url};
 
 /// The `did:btcr2` client facade.
 ///
@@ -57,6 +57,43 @@ impl<T: BtcTransport> Client<T> {
     ) -> Result<Self, Error> {
         let base_url = resolve_base_url(Some(network), esplora_url)?;
         Ok(Self::new(base_url, transport))
+    }
+
+    /// Create a client for operating on `did`.
+    ///
+    /// The Esplora endpoint follows the network the DID is anchored to
+    /// (`did.components().network()`); `network_override` (the CLI's
+    /// `--network`) may only confirm that network — a different name is
+    /// [`Error::NetworkMismatch`], an unrecognized one [`Error::UnknownNetwork`].
+    /// An explicit `esplora_url` is used verbatim (trailing slash trimmed) and
+    /// is NOT checked against the DID: a URL does not name a chain. Without
+    /// one, a DID on testnet4, regtest, or a custom network is
+    /// [`Error::NoDefaultEndpoint`].
+    pub fn for_did(
+        did: &Did,
+        network_override: Option<&str>,
+        esplora_url: Option<String>,
+        transport: T,
+    ) -> Result<Self, Error> {
+        let did_network = did.components().network();
+        if let Some(flag) = network_override
+            && network_from_name(flag)? != did_network
+        {
+            return Err(Error::NetworkMismatch {
+                flag: flag.to_string(),
+                did_network: network_name(did_network).to_string(),
+            });
+        }
+        if esplora_url.is_some() {
+            // `resolve_base_url` with no network only trims the URL; the
+            // network default it would otherwise apply is never reached.
+            return Ok(Self::new(resolve_base_url(None, esplora_url)?, transport));
+        }
+        let name = network_name(did_network);
+        match network_base_url(name) {
+            Some(url) => Ok(Self::new(url.to_string(), transport)),
+            None => Err(Error::NoDefaultEndpoint(name)),
+        }
     }
 
     /// Create a key-based singleton DID document from a public key.
@@ -105,20 +142,24 @@ impl<T: BtcTransport> Client<T> {
 
     /// Resolve a `did:btcr2` identifier to the spec resolution triple.
     ///
-    /// Fetches the chain-tip height (a hard, propagated fetch — a None tip
-    /// silently weakens confirmation reporting), then drives the sans-I/O
-    /// resolver FSM to completion, issuing each beacon request through the
-    /// injected transport.
+    /// Fetches the chain-tip height unless the caller pinned one (a hard,
+    /// propagated fetch — a None tip would stop the resolver at the first
+    /// confirmed signal and weaken confirmation reporting), then drives the
+    /// sans-I/O resolver FSM to completion, issuing each beacon request —
+    /// and, when an update's proof carries `expires`, each block request —
+    /// through the injected transport.
     pub fn resolve(
         &self,
         did: &Did,
         mut opts: ResolutionOptions,
     ) -> Result<ResolutionResult, Error> {
-        // Chain-tip GET — confirmations depend on a reliable tip, so this is a
-        // hard `?`-propagated fetch (CLI main.rs:255-260 precedent).
-        let tip = esplora::chain_tip_height(&self.transport, &self.base_url)?;
+        // Chain-tip GET, only when the caller did not pin one: a pinned tip is
+        // what makes a capture's `confirmations` reproducible, and fetching a
+        // value that would then be discarded would still fail the whole
+        // resolve on an endpoint that cannot answer it.
         if opts.chain_tip_height.is_none() {
-            opts.chain_tip_height = Some(tip);
+            opts.chain_tip_height =
+                Some(esplora::chain_tip_height(&self.transport, &self.base_url)?);
         }
         if opts.esplora_url.is_none() {
             opts.esplora_url = Some(self.base_url.clone());
@@ -131,24 +172,50 @@ impl<T: BtcTransport> Client<T> {
         let result = loop {
             match fsm.resolve()? {
                 ResolverState::Requests(next_state, beacons) => {
-                    let mut responses = HashMap::new();
-                    for (beacon_type, requests) in beacons {
-                        for req in requests {
-                            let resp = self.transport.execute(req.map(|()| Vec::new()))?;
-                            let status = resp.status().as_u16();
-                            if !(200..300).contains(&status) {
-                                return Err(Error::Transport(TransportError::Status {
-                                    status,
-                                    body: String::from_utf8_lossy(resp.body()).into_owned(),
-                                }));
-                            }
-                            let txs: Vec<Transaction> = serde_json::from_slice(resp.body())?;
-                            let entry: &mut Vec<Transaction> =
-                                responses.entry(beacon_type).or_default();
-                            entry.extend(txs);
-                        }
+                    // Each request is one beacon address; the core expects the
+                    // address's COMPLETE confirmed history back, which Esplora
+                    // serves a page at a time. Paging is the facade's job
+                    // because the page size is Esplora's, not the spec's.
+                    // Each history is fed back under the address the request
+                    // path names: the core attributes every signal to the
+                    // beacon whose history it was found in, and only the
+                    // driver knows which history answered which request.
+                    let mut responses: HashMap<String, Vec<Transaction>> = HashMap::new();
+                    for req in beacons.into_values().flatten() {
+                        let address = address_segment(req.uri().path())?.to_string();
+                        let txs =
+                            esplora::address_history(&self.transport, req.map(|()| Vec::new()))?;
+                        responses.entry(address).or_default().extend(txs);
                     }
                     fsm = next_state.process_responses(responses);
+                }
+                ResolverState::BlockRequests(next_state, requests) => {
+                    // The body's `id` must be the block that was requested. A
+                    // mismatch is the transport misbehaving (an Esplora that
+                    // answers `/block/A` with block B) and is reported as a
+                    // malformed response here; the core's fail-closed
+                    // missing-mediantime path remains the backstop for
+                    // anything that slips through.
+                    let mut mediantimes = HashMap::new();
+                    for req in requests {
+                        let requested = block_hash_segment(req.uri().path()).to_string();
+                        let resp = self.transport.execute(req.map(|()| Vec::new()))?;
+                        let status = resp.status().as_u16();
+                        if !(200..300).contains(&status) {
+                            return Err(Error::Transport(TransportError::Status {
+                                status,
+                                body: String::from_utf8_lossy(resp.body()).into_owned(),
+                            }));
+                        }
+                        let (hash, mediantime) = esplora::block_mediantime_from_body(resp.body())?;
+                        if hash.to_string() != requested {
+                            return Err(Error::Transport(TransportError::Malformed(format!(
+                                "block body id `{hash}` does not match the requested block `{requested}`"
+                            ))));
+                        }
+                        mediantimes.insert(hash, mediantime);
+                    }
+                    fsm = next_state.process_block_times(mediantimes);
                 }
                 ResolverState::Resolved(result) => break result,
             }
@@ -388,6 +455,29 @@ impl<T: BtcTransport> Client<T> {
     }
 }
 
+/// The block hash a `GET {base}/block/{hash}` request path names: its last
+/// segment. The core builds the path from a `BlockHash`'s `Display`, so the
+/// segment is the exact lowercase-hex text a served body's `id` must equal.
+fn block_hash_segment(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+/// The beacon address a `GET {base}/address/{address}/txs` request path names:
+/// the segment between a trailing `txs` and the `address` before it. The core
+/// keys the history the driver feeds back by this exact text, so it is read
+/// off the path the core built rather than re-derived from the document. Any
+/// other shape is a request the core does not issue today, so it is
+/// [`Error::UnroutableRequest`] rather than a guess.
+fn address_segment(path: &str) -> Result<&str, Error> {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let n = segments.len();
+    if n >= 3 && segments[n - 1] == "txs" && segments[n - 3] == "address" {
+        Ok(segments[n - 2])
+    } else {
+        Err(Error::UnroutableRequest(path.to_string()))
+    }
+}
+
 /// Lowercase-hex encode a byte slice (the `POST /tx` body is raw tx hex). Kept
 /// local so the facade carries no extra hex dependency for this single use.
 fn hex_encode(bytes: &[u8]) -> String {
@@ -403,6 +493,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 mod tests {
     use std::cell::RefCell;
 
+    use did_btcr2::document::{Error as DocumentError, SidecarData};
+    use did_btcr2::error::{Btcr2Error, ProblemDetails as _};
     use did_btcr2::identifier::Network;
     use did_btcr2::key::PublicKey;
     use secp256k1::{Secp256k1, SecretKey};
@@ -417,9 +509,24 @@ mod tests {
     struct FakeTransport {
         calls: RefCell<usize>,
         post_tx_calls: std::cell::Cell<usize>,
+        /// Every request path seen by `execute`, in order.
+        seen_paths: RefCell<Vec<String>>,
+        /// Every full request URI seen by `execute`, in order (scheme and host
+        /// included, so a test can check which endpoint was addressed).
+        seen_uris: RefCell<Vec<String>>,
         /// Body served for `GET /address/{a}/txs` (a JSON tx array).
         txs_body: Vec<u8>,
-        /// Chain-tip height served as a bare integer.
+        /// Bodies served for `GET /address/{a}/txs/chain/{last_seen_txid}`,
+        /// keyed by `last_seen_txid`. Absent keys serve an empty page, unless
+        /// `synthesize_full_pages` is set.
+        chain_pages: HashMap<String, Vec<u8>>,
+        /// If set, a `/txs/chain/{key}` request with no `chain_pages` entry is
+        /// answered with a fresh full page of distinct confirmed transactions
+        /// (a server whose history never ends), instead of an empty page.
+        synthesize_full_pages: bool,
+        /// Chain-tip height served as a bare integer. Two hundred: every
+        /// served announcement sits at height 100, so under the resolver's
+        /// default `minConf` of six it is long settled.
         tip: u32,
         /// A funding UTXO value (sats) served for `GET /address/{a}/utxo` when
         /// `utxo_values` is empty (the single-UTXO default).
@@ -437,6 +544,12 @@ mod tests {
         /// If set, `POST /tx` returns 200 with a txid that does NOT match the
         /// posted transaction (exercises the broadcast txid cross-check).
         echo_wrong_txid: bool,
+        /// Body served for `GET /block/{hash}` (an Esplora block header JSON).
+        block_body: Vec<u8>,
+        /// If set, `GET /blocks/tip/height` returns this HTTP status instead of
+        /// the tip (exercises a pinned tip against an endpoint that cannot
+        /// answer for it).
+        tip_status: Option<u16>,
     }
 
     impl FakeTransport {
@@ -444,13 +557,19 @@ mod tests {
             Self {
                 calls: RefCell::new(0),
                 post_tx_calls: std::cell::Cell::new(0),
+                seen_paths: RefCell::new(Vec::new()),
+                seen_uris: RefCell::new(Vec::new()),
                 txs_body: txs_body.as_bytes().to_vec(),
-                tip: 100,
+                chain_pages: HashMap::new(),
+                synthesize_full_pages: false,
+                tip: 200,
                 utxo_value: 100_000,
                 utxo_values: Vec::new(),
                 broadcast_status: 200,
                 force_status: None,
                 echo_wrong_txid: false,
+                block_body: crate::esplora::BLOCK_BODY.as_bytes().to_vec(),
+                tip_status: None,
             }
         }
 
@@ -502,6 +621,14 @@ mod tests {
             self.post_tx_calls.get()
         }
 
+        fn seen_paths(&self) -> Vec<String> {
+            self.seen_paths.borrow().clone()
+        }
+
+        fn seen_uris(&self) -> Vec<String> {
+            self.seen_uris.borrow().clone()
+        }
+
         /// A synthetic confirmed `/utxo` array funding the announce. Serves the
         /// entries of `utxo_values` (each at a distinct outpoint) when set,
         /// otherwise the single `utxo_value`.
@@ -533,6 +660,10 @@ mod tests {
             req: http::Request<Vec<u8>>,
         ) -> Result<http::Response<Vec<u8>>, TransportError> {
             *self.calls.borrow_mut() += 1;
+            self.seen_paths
+                .borrow_mut()
+                .push(req.uri().path().to_string());
+            self.seen_uris.borrow_mut().push(req.uri().to_string());
 
             if let Some(status) = self.force_status {
                 return Ok(http::Response::builder()
@@ -572,14 +703,42 @@ mod tests {
                     .expect("static status is valid"));
             }
 
+            if let Some(status) = self.tip_status
+                && path.ends_with("/blocks/tip/height")
+            {
+                return Ok(http::Response::builder()
+                    .status(status)
+                    .body(b"tip unavailable".to_vec())
+                    .expect("static status is valid"));
+            }
+
             let body: Vec<u8> = if path.ends_with("/blocks/tip/height") {
                 self.tip.to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/txs") {
                 self.txs_body.clone()
+            } else if let Some((_, last_seen)) = path
+                .split_once("/txs/chain/")
+                .filter(|(head, _)| head.contains("/address/"))
+            {
+                match self.chain_pages.get(last_seen) {
+                    Some(body) => body.clone(),
+                    None if self.synthesize_full_pages => {
+                        // Seed from the request ordinal so every synthesized
+                        // page carries txids distinct from every other page's.
+                        let calls = *self.calls.borrow() as u32;
+                        let page: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+                            .map(|i| filler_tx_json(0x10_0000 + calls * 0x100 + i, 100))
+                            .collect();
+                        serde_json::Value::Array(page).to_string().into_bytes()
+                    }
+                    None => b"[]".to_vec(),
+                }
             } else if path.contains("/address/") && path.ends_with("/utxo") {
                 self.utxo_body()
             } else if path.ends_with("/fee-estimates") {
                 br#"{"6":1.0}"#.to_vec()
+            } else if path.contains("/block/") && !path.ends_with("/txs") {
+                self.block_body.clone()
             } else {
                 // Unknown route: an empty array is a safe default for any other
                 // tx-list endpoint the FSM might probe.
@@ -769,6 +928,148 @@ mod tests {
         assert!(!result.document_metadata.deactivated);
     }
 
+    /// A key-based DID anchored to `network`, built from its components and
+    /// re-parsed from its string form, exactly as a CLI user would hand it to
+    /// `resolve`. Built directly rather than through `create`, which also
+    /// derives beacon addresses and so cannot mint a DID on testnet4 (no
+    /// `esploda::bitcoin::Network` for it); the DID itself encodes every
+    /// network nibble.
+    fn did_on(network: Network) -> Did {
+        let components =
+            DidComponents::new(DidVersion::One, network, IdType::from(test_public_key()))
+                .expect("the components are valid");
+        Did::try_from(components)
+            .expect("the DID encodes")
+            .encode()
+            .parse()
+            .expect("the encoded DID parses back")
+    }
+
+    /// With no `--network` and no `--esplora-url`, the endpoint follows the
+    /// network encoded in the DID: a mainnet DID is resolved against the
+    /// mainnet Esplora, and every request the resolve issues goes there.
+    #[test]
+    fn for_did_derives_the_endpoint_from_a_mainnet_did() {
+        let did = did_on(Network::Mainnet);
+        let client = Client::for_did(&did, None, None, FakeTransport::new("[]"))
+            .expect("a mainnet DID has a hosted endpoint");
+        assert_eq!(client.base_url, "https://blockstream.info/api");
+
+        client
+            .resolve(&did, ResolutionOptions::default())
+            .expect("a fresh DID resolves to its genesis document");
+        let uris = client.transport.seen_uris();
+        assert!(!uris.is_empty(), "resolve issued requests");
+        assert!(
+            uris.iter()
+                .all(|u| u.starts_with("https://blockstream.info/api/")),
+            "every request goes to the DID's endpoint: {uris:?}"
+        );
+    }
+
+    /// A `--network` naming a chain other than the DID's is refused before
+    /// any request: the DID is authoritative, the flag may only confirm it.
+    /// An unrecognized name is still `UnknownNetwork`.
+    #[test]
+    fn for_did_rejects_an_override_naming_another_chain() {
+        let did = did_on(Network::Mainnet);
+        let transport = FakeTransport::new("[]");
+        let err = Client::for_did(&did, Some("signet"), None, transport)
+            .err()
+            .expect("signet contradicts a mainnet DID");
+        match &err {
+            Error::NetworkMismatch { flag, did_network } => {
+                assert_eq!(flag, "signet");
+                assert_eq!(did_network, "mainnet");
+            }
+            other => panic!("expected NetworkMismatch, got {other:?}"),
+        }
+        let msg = err.to_string();
+        assert!(
+            msg.contains("signet") && msg.contains("mainnet"),
+            "the message names both chains: {msg}"
+        );
+
+        let err = Client::for_did(&did, Some("bogus"), None, FakeTransport::new("[]"))
+            .err()
+            .expect("an unrecognized name is refused");
+        match err {
+            Error::UnknownNetwork(n) => assert_eq!(n, "bogus"),
+            other => panic!("expected UnknownNetwork, got {other:?}"),
+        }
+    }
+
+    /// The fake is consumed by `for_did`, so "zero I/O" is shown structurally
+    /// here: a mismatch is decided from the DID and the flag alone, with the
+    /// transport never called.
+    #[test]
+    fn for_did_mismatch_makes_no_request() {
+        struct Untouchable;
+        impl BtcTransport for Untouchable {
+            fn execute(
+                &self,
+                req: http::Request<Vec<u8>>,
+            ) -> Result<http::Response<Vec<u8>>, TransportError> {
+                panic!(
+                    "no request may be issued for a mismatched network: {}",
+                    req.uri()
+                );
+            }
+        }
+        let did = did_on(Network::Mainnet);
+        assert!(matches!(
+            Client::for_did(&did, Some("mutinynet"), None, Untouchable),
+            Err(Error::NetworkMismatch { .. })
+        ));
+    }
+
+    /// A `--network` equal to the DID's network is accepted and selects the
+    /// same endpoint the DID alone would.
+    #[test]
+    fn for_did_accepts_an_override_equal_to_the_dids_network() {
+        let did = did_on(Network::Signet);
+        let client = Client::for_did(&did, Some("signet"), None, FakeTransport::new("[]"))
+            .expect("signet confirms a signet DID");
+        assert_eq!(client.base_url, "https://blockstream.info/signet/api");
+
+        let did = did_on(Network::TestnetV3);
+        let client = Client::for_did(&did, Some("testnet"), None, FakeTransport::new("[]"))
+            .expect("testnet confirms a testnet DID");
+        assert_eq!(client.base_url, "https://blockstream.info/testnet/api");
+    }
+
+    /// A DID on a network with no hosted Esplora needs an explicit URL; the
+    /// URL is taken verbatim (trailing slash trimmed) and is not checked
+    /// against the DID, because a URL does not name a chain.
+    #[test]
+    fn for_did_without_a_url_has_no_default_endpoint_for_testnet4() {
+        let did = did_on(Network::TestnetV4);
+        let err = Client::for_did(&did, None, None, FakeTransport::new("[]"))
+            .err()
+            .expect("testnet4 has no hosted endpoint");
+        match err {
+            Error::NoDefaultEndpoint(net) => assert_eq!(net, "testnet4"),
+            other => panic!("expected NoDefaultEndpoint, got {other:?}"),
+        }
+        let client = Client::for_did(
+            &did,
+            None,
+            Some("http://localhost:3000/api/".to_string()),
+            FakeTransport::new("[]"),
+        )
+        .expect("an explicit URL serves any network");
+        assert_eq!(client.base_url, "http://localhost:3000/api");
+
+        let did = did_on(Network::Regtest);
+        let err = Client::for_did(&did, None, None, FakeTransport::new("[]"))
+            .err()
+            .expect("regtest has no hosted endpoint");
+        match err {
+            Error::NoDefaultEndpoint(net) => assert_eq!(net, "regtest"),
+            other => panic!("expected NoDefaultEndpoint, got {other:?}"),
+        }
+    }
+
     #[test]
     fn resolve_returns_triple() {
         // A freshly created DID has announced NO updates, so the beacon /txs
@@ -799,6 +1100,725 @@ mod tests {
             !result.document_metadata.deactivated,
             "genesis is not deactivated",
         );
+    }
+
+    /// Pins the fake's `GET {base}/block/{hash}` route and the
+    /// `block_mediantime_from_body` contract that the end-to-end drives below
+    /// rely on: the default block body parses to the all-zero hash (the
+    /// `status.block_hash` the served announcement tx carries) and to
+    /// mediantime 1_699_996_400. See
+    /// `resolve_fetches_the_block_and_applies_an_update_whose_proof_expires`,
+    /// `resolve_rejects_an_update_that_expired_before_the_fetched_mediantime`,
+    /// and `resolve_rejects_a_block_body_for_a_different_block` for the
+    /// `BlockRequests` arm driven from `Client::resolve`.
+    #[test]
+    fn fake_transport_serves_a_block_body_on_the_block_route() {
+        let transport = FakeTransport::new("[]");
+        let zero_hash: esploda::bitcoin::BlockHash = "00"
+            .repeat(32)
+            .parse()
+            .expect("64 hex zeros parse as a block hash");
+        let req = http::Request::get(format!("http://fake/block/{zero_hash}"))
+            .body(Vec::new())
+            .expect("static URI is valid");
+
+        let resp = transport
+            .execute(req)
+            .expect("the fake serves block bodies");
+        assert_eq!(resp.status().as_u16(), 200);
+        let (hash, mediantime) =
+            esplora::block_mediantime_from_body(resp.body()).expect("the served block body parses");
+        assert_eq!(hash, zero_hash, "the body's id is the requested block");
+        assert_eq!(mediantime.timestamp(), 1_699_996_400);
+        assert_eq!(transport.call_count(), 1);
+    }
+
+    // ── resolve: the block-fetch path, driven end to end ─────────────────────
+
+    /// The core crate's second deterministic golden: a signed v2 update over
+    /// the `[0x07; 32]` Mutinynet DID whose proof carries `expires` (and no
+    /// `created`). Only a proof with `expires` makes the resolver ask for the
+    /// announcing block's header, so this is the fixture that drives the
+    /// `BlockRequests` arm.
+    const SIGNED_UPDATE_WITH_EXPIRES: &str =
+        include_str!("../../../fixtures/spec-form/signed-update-with-expires.json");
+
+    /// Build the served Esplora JSON-API transaction from a recovered
+    /// `bitcoin::Transaction`. The resolver reads only the LAST output's
+    /// scriptPubKey, the status, and the txid, so only those carry real data;
+    /// `status.confirmed` must be true or the beacon signal is rejected as
+    /// unconfirmed. `status.block_hash` is the all-zero hash the fake's
+    /// default block body answers to.
+    fn esplora_tx_json(
+        tx: &esploda::bitcoin::Transaction,
+        block_height: u32,
+        block_time: i64,
+    ) -> serde_json::Value {
+        let vout: Vec<serde_json::Value> = tx
+            .output
+            .iter()
+            .map(|o| {
+                serde_json::json!({
+                    "scriptpubkey": o.script_pubkey.to_hex_string(),
+                    "value": o.value,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "txid": tx.txid().to_string(),
+            "version": tx.version,
+            "locktime": 0,
+            "vin": [],
+            "vout": vout,
+            "size": 0,
+            "weight": 0,
+            "fee": 0,
+            "status": {
+                "confirmed": true,
+                "block_height": block_height,
+                "block_hash": "00".repeat(32),
+                "block_time": block_time,
+            },
+        })
+    }
+
+    /// The fixture update, its DID, and a `/txs` body carrying one confirmed
+    /// announcement of it. The client cannot compute the update hash itself
+    /// (the hashing trait is crate-private in the core), so the announce
+    /// path is the public route to the OP_RETURN signal: `build_update_tx`
+    /// yields the beacon tx whose last output commits to the update, and that
+    /// tx is served back as the beacon's history.
+    fn announced_expiring_update() -> (Did, Update, String) {
+        let update = Update::from_json_string(SIGNED_UPDATE_WITH_EXPIRES)
+            .expect("the committed fixture parses as an Update");
+
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let (doc, did, _vm_id) = created_doc(&client);
+        let patched_value = update.as_ref()["patch"][0]["value"]
+            .as_str()
+            .expect("the fixture patch adds a string value");
+        assert!(
+            patched_value.starts_with(did.encode()),
+            "the fixture was minted for a different DID: {patched_value} vs {}",
+            did.encode()
+        );
+
+        let tx = client
+            .build_update_tx(
+                &doc,
+                update.clone(),
+                1,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect("the announce tx builds against the genesis document");
+        let txs = serde_json::Value::Array(vec![esplora_tx_json(tx.as_tx(), 100, 1_700_000_000)])
+            .to_string();
+        (did, update, txs)
+    }
+
+    /// The proof's `expires` as the fixture spells it, parsed rather than
+    /// hard-coded so a re-blessed fixture keeps the tests honest.
+    fn fixture_expires(update: &Update) -> chrono::DateTime<chrono::Utc> {
+        let expires = update.as_ref()["proof"]["expires"]
+            .as_str()
+            .expect("the fixture proof carries a string `expires`");
+        chrono::DateTime::parse_from_rfc3339(expires)
+            .expect("`expires` is RFC 3339")
+            .with_timezone(&chrono::Utc)
+    }
+
+    /// An Esplora block body with the given `id` and `mediantime`; only those
+    /// two fields are read by `block_mediantime_from_body`.
+    fn block_body(id: &str, mediantime: i64) -> Vec<u8> {
+        serde_json::json!({
+            "id": id,
+            "height": 100,
+            "timestamp": 1_700_000_000,
+            "mediantime": mediantime,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// The happy path through the `BlockRequests` arm: the sidecar update's
+    /// proof carries `expires`, the resolver asks for the announcing block,
+    /// the fake serves a body whose mediantime is before `expires`, and the
+    /// update is applied.
+    #[test]
+    fn resolve_fetches_the_block_and_applies_an_update_whose_proof_expires() {
+        let (did, update, txs) = announced_expiring_update();
+        let client = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
+        assert!(
+            fixture_expires(&update).timestamp() > 1_699_996_400,
+            "the default block body's mediantime must precede the fixture's expires"
+        );
+
+        let result = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    ..Default::default()
+                },
+            )
+            .expect("the expiring update applies against a block that precedes expires");
+
+        assert_eq!(
+            result.document_metadata.version_id,
+            NonZeroU64::new(2).expect("2 is non-zero"),
+            "the update advances the document to version 2"
+        );
+        assert!(!result.document_metadata.deactivated);
+        let block_path = format!("/block/{}", "00".repeat(32));
+        assert!(
+            client
+                .transport
+                .seen_paths()
+                .iter()
+                .any(|p| p.ends_with(&block_path)),
+            "the resolver fetched the announcing block through the transport: {:?}",
+            client.transport.seen_paths()
+        );
+    }
+
+    /// A confirmed transaction paying `address_spk` that announces nothing:
+    /// its last output is not an `OP_RETURN`, so the resolver skips it. Filler
+    /// for an address history longer than one Esplora page.
+    fn filler_tx_json(seed: u32, block_height: u32) -> serde_json::Value {
+        serde_json::json!({
+            "txid": format!("{seed:08x}").repeat(8),
+            "version": 2,
+            "locktime": 0,
+            "vin": [],
+            "vout": [{ "scriptpubkey": "0014".to_string() + &"ab".repeat(20), "value": 546 }],
+            "size": 0,
+            "weight": 0,
+            "fee": 0,
+            "status": {
+                "confirmed": true,
+                "block_height": block_height,
+                "block_hash": "00".repeat(32),
+                "block_time": 1_700_000_000 + i64::from(block_height),
+            },
+        })
+    }
+
+    /// The facade reads a beacon address's COMPLETE confirmed history, not
+    /// Esplora's first page. The announcement of v2 is the OLDEST of 26
+    /// confirmed transactions: 25 newer non-announcing transactions fill the
+    /// first page exactly, and the announcement sits alone on the
+    /// `/txs/chain/{last_seen_txid}` continuation. A resolver that stopped at
+    /// the first page would resolve to version 1 with no error.
+    #[test]
+    fn resolve_pages_through_the_address_history() {
+        let (did, update, txs) = announced_expiring_update();
+        let announcement: serde_json::Value = serde_json::from_str::<serde_json::Value>(&txs)
+            .expect("the served body is JSON")[0]
+            .clone();
+
+        // Newest first, as Esplora orders them; all at heights above the
+        // announcement's (100), all settled against the fake's tip of 200.
+        let first_page: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+            .map(|i| filler_tx_json(0x1000 + i, 150 - i))
+            .collect();
+        let last_seen = first_page
+            .last()
+            .and_then(|tx| tx["txid"].as_str())
+            .expect("the page's oldest transaction has a txid")
+            .to_string();
+        // A continuation page of exactly one: the page is short, so paging
+        // stops after it rather than asking for a third.
+        let second_page = serde_json::Value::Array(vec![announcement]);
+
+        let transport = FakeTransport {
+            chain_pages: HashMap::from([(last_seen.clone(), second_page.to_string().into_bytes())]),
+            ..FakeTransport::new(&serde_json::Value::Array(first_page).to_string())
+        };
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let result = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    ..Default::default()
+                },
+            )
+            .expect("the announcement on the second page applies");
+
+        assert_eq!(
+            result.document_metadata.version_id.get(),
+            2,
+            "the oldest announcement, beyond the first Esplora page, is applied"
+        );
+        // The fake serves the same history for every beacon address, so each
+        // of the three is paged the same way: one first page, one
+        // continuation keyed on that page's oldest confirmed txid, and — the
+        // continuation being short — no third page.
+        let paths = client.transport.seen_paths();
+        let first_pages = paths.iter().filter(|p| p.ends_with("/txs")).count();
+        let continuations: Vec<&String> =
+            paths.iter().filter(|p| p.contains("/txs/chain/")).collect();
+        assert_eq!(first_pages, 3, "one first page per beacon: {paths:?}");
+        assert_eq!(
+            continuations.len(),
+            first_pages,
+            "exactly one continuation per beacon; a short page ends the walk: {paths:?}"
+        );
+        assert!(
+            continuations
+                .iter()
+                .all(|p| p.ends_with(&format!("/txs/chain/{last_seen}"))),
+            "each continuation is keyed on its first page's oldest confirmed txid: {paths:?}"
+        );
+    }
+
+    /// A continuation page that repeats the page it was keyed on is a
+    /// malformed history, not more history. The pager keys each continuation
+    /// on the previous page's oldest confirmed txid; a server that re-serves
+    /// the same full page for that key would otherwise be asked for it
+    /// forever. The walk stops after exactly two requests with a typed
+    /// `Malformed` transport error naming the repeated txid.
+    #[test]
+    fn address_history_rejects_a_repeated_continuation_page() {
+        let first_page: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+            .map(|i| filler_tx_json(0x3000 + i, 150 - i))
+            .collect();
+        let last_seen = first_page
+            .last()
+            .and_then(|tx| tx["txid"].as_str())
+            .expect("the page's oldest transaction has a txid")
+            .to_string();
+        let body = serde_json::Value::Array(first_page).to_string();
+
+        let transport = FakeTransport {
+            chain_pages: HashMap::from([(last_seen.clone(), body.clone().into_bytes())]),
+            ..FakeTransport::new(&body)
+        };
+        let req = http::Request::get("http://fake/address/tb1qtest/txs")
+            .body(Vec::new())
+            .expect("a static URI builds");
+
+        let err = esplora::address_history(&transport, req)
+            .expect_err("a continuation that repeats its own page is malformed");
+        assert!(
+            matches!(&err, Error::Transport(TransportError::Malformed(msg)) if msg.contains(&last_seen)),
+            "got {err:?}"
+        );
+
+        let paths = transport.seen_paths();
+        assert_eq!(
+            paths.len(),
+            2,
+            "the walk stops after the repeated page: {paths:?}"
+        );
+        assert!(paths[0].ends_with("/txs"), "first page: {paths:?}");
+        assert!(
+            paths[1].ends_with(&format!("/txs/chain/{last_seen}")),
+            "one continuation keyed on the first page's oldest confirmed txid: {paths:?}"
+        );
+    }
+
+    /// A continuation that leads back to an EARLIER page — not the one it was
+    /// keyed on — is a cycle of length two: A's oldest txid keys B, B's oldest
+    /// txid keys A again. The pager remembers every continuation key it has
+    /// used, so the walk stops on the third request with a `Malformed` error
+    /// naming the txid that came around again, instead of alternating forever.
+    #[test]
+    fn address_history_rejects_a_continuation_cycle() {
+        let page_a: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+            .map(|i| filler_tx_json(0x4000 + i, 150 - i))
+            .collect();
+        let page_b: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+            .map(|i| filler_tx_json(0x5000 + i, 120 - i))
+            .collect();
+        let oldest = |page: &[serde_json::Value]| {
+            page.last()
+                .and_then(|tx| tx["txid"].as_str())
+                .expect("the page's oldest transaction has a txid")
+                .to_string()
+        };
+        let (a, b) = (oldest(&page_a), oldest(&page_b));
+        assert_ne!(a, b, "the two pages carry distinct txids");
+        let body_a = serde_json::Value::Array(page_a).to_string();
+        let body_b = serde_json::Value::Array(page_b).to_string();
+
+        let transport = FakeTransport {
+            chain_pages: HashMap::from([
+                (a.clone(), body_b.into_bytes()),
+                (b.clone(), body_a.clone().into_bytes()),
+            ]),
+            ..FakeTransport::new(&body_a)
+        };
+        let req = http::Request::get("http://fake/address/tb1qtest/txs")
+            .body(Vec::new())
+            .expect("a static URI builds");
+
+        let err = esplora::address_history(&transport, req)
+            .expect_err("a continuation that revisits an earlier page is malformed");
+        assert!(
+            matches!(&err, Error::Transport(TransportError::Malformed(msg)) if msg.contains(&a)),
+            "the error names the continuation key that came around again: {err:?}"
+        );
+
+        let paths = transport.seen_paths();
+        assert_eq!(
+            paths.len(),
+            3,
+            "the walk stops when page A is served a second time: {paths:?}"
+        );
+        assert!(paths[0].ends_with("/txs"), "first page: {paths:?}");
+        assert!(
+            paths[1].ends_with(&format!("/txs/chain/{a}")),
+            "second request keyed on A's oldest txid: {paths:?}"
+        );
+        assert!(
+            paths[2].ends_with(&format!("/txs/chain/{b}")),
+            "third request keyed on B's oldest txid: {paths:?}"
+        );
+    }
+
+    /// A server that answers every continuation with another full page of
+    /// never-before-seen transactions defeats the cycle guard. The walk is
+    /// bounded by [`esplora::MAX_ADDRESS_PAGES`]: having fetched that many
+    /// pages it refuses to ask for one more and reports the history as
+    /// malformed, naming the cap.
+    #[test]
+    fn address_history_stops_at_the_page_cap() {
+        let first_page: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+            .map(|i| filler_tx_json(0x6000 + i, 150 - i))
+            .collect();
+        let transport = FakeTransport {
+            synthesize_full_pages: true,
+            ..FakeTransport::new(&serde_json::Value::Array(first_page).to_string())
+        };
+        let req = http::Request::get("http://fake/address/tb1qtest/txs")
+            .body(Vec::new())
+            .expect("a static URI builds");
+
+        let err =
+            esplora::address_history(&transport, req).expect_err("an endless history is malformed");
+        assert!(
+            matches!(
+                &err,
+                Error::Transport(TransportError::Malformed(msg))
+                    if msg.contains(&esplora::MAX_ADDRESS_PAGES.to_string())
+            ),
+            "the error names the page cap: {err:?}"
+        );
+        assert_eq!(
+            transport.call_count(),
+            esplora::MAX_ADDRESS_PAGES,
+            "the first page plus {} continuations were fetched; the next was refused",
+            esplora::MAX_ADDRESS_PAGES - 1
+        );
+    }
+
+    /// A first page short of [`esplora::ESPLORA_PAGE_SIZE`] confirmed
+    /// transactions is the whole history: no continuation is requested, and
+    /// mempool entries on that page do not count toward the page size.
+    #[test]
+    fn resolve_does_not_page_past_a_short_first_page() {
+        let (did, update, txs) = announced_expiring_update();
+        let mut page: Vec<serde_json::Value> =
+            serde_json::from_str(&txs).expect("the served body is JSON");
+        // Mempool traffic on the same address: carried through, not counted.
+        let mut pending = filler_tx_json(0x2000, 0);
+        pending["status"] = serde_json::json!({ "confirmed": false });
+        page.insert(0, pending);
+
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&serde_json::Value::Array(page).to_string()),
+        );
+        let result = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    ..Default::default()
+                },
+            )
+            .expect("a one-page history resolves");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert!(
+            !client
+                .transport
+                .seen_paths()
+                .iter()
+                .any(|p| p.contains("/txs/chain/")),
+            "a short first page is the whole history: {:?}",
+            client.transport.seen_paths()
+        );
+    }
+
+    /// A `versionTime` bound is evaluated against the announcing block's
+    /// `mediantime`, which the facade fetches through the block route: one
+    /// second after the served mediantime (1_699_996_400) the update applies,
+    /// one second before it the DID resolves to version 1. The header time
+    /// the announcement carries (1_700_000_000) is an hour later and plays
+    /// no part.
+    #[test]
+    fn resolve_evaluates_version_time_against_the_fetched_mediantime() {
+        let (did, update, txs) = announced_expiring_update();
+        for (version_time, expected_version) in [(1_699_996_401i64, 2u64), (1_699_996_399, 1)] {
+            let client = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
+            let result = client
+                .resolve(
+                    &did,
+                    ResolutionOptions {
+                        sidecar_data: Some(SidecarData::new(
+                            None,
+                            vec![update.clone()],
+                            None,
+                            None,
+                        )),
+                        version_time: chrono::DateTime::from_timestamp(version_time, 0),
+                        ..Default::default()
+                    },
+                )
+                .expect("a versionTime bound resolves");
+            assert_eq!(
+                result.document_metadata.version_id.get(),
+                expected_version,
+                "versionTime {version_time} against mediantime 1699996400"
+            );
+            assert!(
+                client
+                    .transport
+                    .seen_paths()
+                    .iter()
+                    .any(|p| p.contains("/block/")),
+                "the block was fetched for the bound: {:?}",
+                client.transport.seen_paths()
+            );
+        }
+    }
+
+    /// A caller-pinned `chain_tip_height` is used as given: the facade issues
+    /// no `/blocks/tip/height` request, and an endpoint that cannot answer
+    /// one does not fail the resolve. The pinned tip is what confirmations
+    /// and the `minConf` gate are measured against.
+    #[test]
+    fn resolve_uses_a_pinned_tip_without_fetching_one() {
+        let (did, update, txs) = announced_expiring_update();
+        let transport = FakeTransport {
+            tip_status: Some(500),
+            ..FakeTransport::new(&txs)
+        };
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let result = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    // Announcement at height 100: ten confirmations against
+                    // this tip.
+                    chain_tip_height: Some(109),
+                    ..Default::default()
+                },
+            )
+            .expect("a pinned tip resolves without the tip endpoint");
+
+        assert!(
+            !client
+                .transport
+                .seen_paths()
+                .iter()
+                .any(|p| p.ends_with("/blocks/tip/height")),
+            "no tip request was issued: {:?}",
+            client.transport.seen_paths()
+        );
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(
+            result.document_metadata.confirmations,
+            Some(10),
+            "confirmations are measured against the pinned tip"
+        );
+
+        // Without a pin the same endpoint fault fails the resolve: the tip is
+        // required, not optional.
+        let transport = FakeTransport {
+            tip_status: Some(500),
+            ..FakeTransport::new(&txs)
+        };
+        let client = Client::new("http://fake".to_string(), transport);
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("an unpinned tip must be fetched, and the fetch failed");
+        assert!(
+            matches!(
+                err,
+                Error::Transport(TransportError::Status { status: 500, .. })
+            ),
+            "got {err:?}"
+        );
+    }
+
+    /// `ResolutionOptions::min_conf` reaches the core unchanged: with the tip
+    /// in the announcement's own block (one confirmation) the default of six
+    /// skips the update and the DID resolves to version 1, and `minConf: 1`
+    /// applies it. The tip the facade fetched is what the count is measured
+    /// against.
+    #[test]
+    fn resolve_honours_min_conf_against_the_fetched_tip() {
+        let (did, update, txs) = announced_expiring_update();
+        for (min_conf, expected_version) in [(None, 1u64), (Some(std::num::NonZeroU32::MIN), 2u64)]
+        {
+            let transport = FakeTransport {
+                tip: 100,
+                ..FakeTransport::new(&txs)
+            };
+            let client = Client::new("http://fake".to_string(), transport);
+            let result = client
+                .resolve(
+                    &did,
+                    ResolutionOptions {
+                        sidecar_data: Some(SidecarData::new(
+                            None,
+                            vec![update.clone()],
+                            None,
+                            None,
+                        )),
+                        min_conf,
+                        ..Default::default()
+                    },
+                )
+                .expect("a signal short of minConf is skipped, not an error");
+            assert_eq!(
+                result.document_metadata.version_id.get(),
+                expected_version,
+                "minConf {min_conf:?} against a one-confirmation announcement"
+            );
+        }
+    }
+
+    /// The served block's mediantime is one second after the proof's
+    /// `expires`: the core rejects the update as `INVALID_DID_UPDATE` and the
+    /// client surfaces it unchanged inside the resolver error.
+    #[test]
+    fn resolve_rejects_an_update_that_expired_before_the_fetched_mediantime() {
+        let (did, update, txs) = announced_expiring_update();
+        let transport = FakeTransport {
+            block_body: block_body(&"00".repeat(32), fixture_expires(&update).timestamp() + 1),
+            ..FakeTransport::new(&txs)
+        };
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let err = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    ..Default::default()
+                },
+            )
+            .expect_err("an update that expired before its announcing block is rejected");
+
+        match err {
+            Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
+                Btcr2Error::InvalidDidUpdate(msg),
+            )) => assert!(
+                msg.contains("expires is before the announcing block"),
+                "message must name the expires check, got: {msg}"
+            ),
+            other => panic!("expected Resolver(Btcr2Error(InvalidDidUpdate)), got {other:?}"),
+        }
+    }
+
+    /// The fake answers `GET /block/{zeros}` with a body whose `id` is a
+    /// different block. That is the transport misbehaving, not the DID's
+    /// update being invalid: the client reports a malformed response naming
+    /// both hashes and applies nothing.
+    #[test]
+    fn resolve_rejects_a_block_body_for_a_different_block() {
+        let (did, update, txs) = announced_expiring_update();
+        let transport = FakeTransport {
+            block_body: block_body(&"11".repeat(32), 1_699_996_400),
+            ..FakeTransport::new(&txs)
+        };
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let err = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    ..Default::default()
+                },
+            )
+            .expect_err("a block body for the wrong block is rejected");
+
+        match err {
+            Error::Transport(TransportError::Malformed(msg)) => assert!(
+                msg.contains(&"11".repeat(32)) && msg.contains(&"00".repeat(32)),
+                "message must name both the served and the requested block, got: {msg}"
+            ),
+            other => panic!("expected Transport(Malformed), got {other:?}"),
+        }
+    }
+
+    /// The history the client feeds back is keyed by the address segment of
+    /// the request path, read off the path itself — host and base prefix
+    /// ignored, the address text untouched.
+    #[test]
+    fn address_segment_reads_the_address_from_a_txs_path() {
+        assert_eq!(
+            address_segment("/api/address/tb1q7mss0haz2pjzh6kry4ythrat3mpk4rj5hhgy4l/txs")
+                .expect("a /txs path is routable"),
+            "tb1q7mss0haz2pjzh6kry4ythrat3mpk4rj5hhgy4l"
+        );
+        assert_eq!(
+            address_segment("/address/mtA1SshFsJtD2Di1KBSTmyuD23eBqUekQ3/txs")
+                .expect("a base-less /txs path is routable"),
+            "mtA1SshFsJtD2Di1KBSTmyuD23eBqUekQ3"
+        );
+    }
+
+    /// A request shape the client cannot key by address is a typed error that
+    /// names the path, not a guessed key and not a panic.
+    #[test]
+    fn address_segment_rejects_another_endpoint_shape() {
+        for path in [
+            "/address/tb1qexample/utxo",
+            "/block/0000000000000000000000000000000000000000000000000000000000000000",
+            "/txs",
+            "",
+        ] {
+            match address_segment(path) {
+                Err(Error::UnroutableRequest(reported)) => assert_eq!(reported, path),
+                other => panic!("expected UnroutableRequest for `{path}`, got {other:?}"),
+            }
+        }
+    }
+
+    /// An externally-created (`x1`) DID whose genesis document is supplied
+    /// neither in the sidecar nor by a CAS fetcher cannot be resolved: the
+    /// core raises the standard DID Resolution `NOT_FOUND` while constructing
+    /// the resolver, and the client surfaces it unchanged inside `Error::Core`
+    /// (the resolver-construction error, which delegates its problem details
+    /// to the spec error it wraps). The check happens before any beacon
+    /// request is issued, so the transport body is never consulted.
+    #[test]
+    fn resolve_external_without_genesis_is_not_found() {
+        let transport = FakeTransport::new("[]");
+        let client = Client::new("http://fake".to_string(), transport);
+        let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
+            .parse()
+            .expect("a well-formed external DID parses");
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no genesis source");
+
+        let Error::Core(core @ DocumentError::Btcr2Error(Btcr2Error::NotFound(_))) = &err else {
+            panic!("expected Error::Core(Btcr2Error(NotFound)), got {err:?}");
+        };
+        let details = core.details().expect("NotFound yields problem details");
+        assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
     }
 
     #[test]
@@ -902,6 +1922,35 @@ mod tests {
             "update broadcasts once"
         );
         assert!(!txid.to_string().is_empty(), "a txid is returned");
+    }
+
+    /// The signed update the client announces carries the spec's pinned
+    /// `@context` on both the update and its proof — the array a conforming
+    /// resolver requires (did-btcr2/src/operations/resolve.md, "Check
+    /// update.proof"). Observed here, at the layer callers use, so the
+    /// core's emitter cannot drift without a client-visible failure.
+    #[test]
+    fn update_emits_pinned_context() {
+        let transport = FakeTransport::new("[]");
+        let client = Client::new("http://fake".to_string(), transport);
+        let (doc, _did, vm_id) = created_doc(&client);
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let update = doc
+            .construct_signed_update(benign_patch(&vm_id), v2, &vm_id, test_update_sk())
+            .expect("a signed update constructs against the genesis document");
+
+        let pinned = serde_json::json!(did_btcr2::UPDATE_CONTEXT);
+        assert_eq!(
+            update.as_ref()["@context"],
+            pinned,
+            "the emitted update @context is the pinned array"
+        );
+        assert_eq!(
+            update.as_ref()["proof"]["@context"],
+            pinned,
+            "the emitted proof @context is the pinned array"
+        );
     }
 
     /// A `current_version_id` of `NonZeroU64::MAX` makes `checked_add(1)`

@@ -39,31 +39,29 @@ of free disk for the unpacked regtest chain.
 
 ---
 
-## Session order (do not reorder)
+## Session order
 
 1. **Part 1** — stand the Polar chain up and capture the **four** vendor regtest
-   vectors. **Do not mine.** Leave the stack **running**.
+   vectors. Leave the stack **running**.
 2. **Part 2** — capture the **three** vendor mutinynet vectors. Independent of
    Polar, but do it in the same sitting.
 3. **Part 3** — mint the **two** scenarios on the same running Polar chain.
-   Mining is allowed from here, and only from here.
 4. **Part 4** — tear the stack down, delete the unpacked chain, check what
    landed.
 
-The reason is arithmetic, not preference. The four vendor regtest vectors state
-`confirmations` **93**, **78**, **65** and **53**, and all four are measured
-against **one frozen chain tip**. The Polar export ships `"autoMineMode": 0`
-precisely so that chain does not drift on its own. Minting raises the tip, and
-raising the tip breaks all four expectations at once.
-
-`chain-capture` refuses to produce a block while any of those four fixtures is
-missing, and names the ones that are outstanding, so getting this backwards
-fails loudly rather than silently. But the refusal costs you a restart of the
-whole session, so do it in order.
+The four vendor regtest captures were taken against the export's untouched tip
+(758), and every committed capture replays from its own file — nothing in the
+test suite reads a live chain. Part 1 comes before Part 3 when both are done in
+one sitting only because re-capturing those four vectors after mining needs a
+fresh unpack of the export: their stated `confirmations` (93, 78, 65, 53) are
+measured against 758 and stop reproducing once the tip has moved. Those four
+vectors are being regenerated upstream; when that regeneration is absorbed,
+their captures are replaced, and Part 1 is re-run against whatever chain they
+were minted on.
 
 ---
 
-## Part 1 — regtest vendor vectors (frozen chain)
+## Part 1 — regtest vendor vectors
 
 Captures four vectors:
 
@@ -106,8 +104,8 @@ grep -q 'maxtipage' /tmp/btcr2-polar/docker-compose.yml && echo 'maxtipage set: 
 
 Bitcoin Core reports `initialblockdownload: true` for any chain whose tip is
 older than `-maxtipage` (default 86400 seconds — one day), *regardless of whether
-the chain is fully synced*. This chain's tip is frozen at a fixed date in the
-past and recedes further every day, so on any machine it is permanently in
+the chain is fully synced*. This chain's tip carries a fixed date in the past
+that recedes further every day, so on any machine it is permanently in
 "initial block download" as far as the flag is concerned. electrs's startup loop
 gates on exactly that flag: it logs
 
@@ -122,8 +120,8 @@ resets it.
 `-maxtipage` changes no chain state whatsoever: same tip, same block hash, same
 heights, same `confirmations`. It only stops bitcoind from calling a
 legitimately-old chain "syncing". Mining would also clear the flag, by giving the
-tip a current timestamp — and would destroy all four vendor expectations. Do not
-be tempted; see the warning at the end of this Part.
+tip a current timestamp, but it moves the tip; use `-maxtipage` so the vendor
+captures stay reproducible from the untouched export.
 
 ### 3. Start the containers
 
@@ -162,16 +160,10 @@ curl -s --user polaruser:polarpass -H 'content-type: application/json' \
   on all interfaces, not just loopback; see the caution at the top of this
   document.
 
-**Both must report 758.** That is the frozen tip the four `confirmations`
-expectations are measured against, and it is a property of the export, not of
-your session — an unpacked-and-untouched chain reads 758 on every machine, every
-time.
-
-Any other number means this chain has been advanced since the vectors were
-generated, and the four expectations below will not reproduce. Stop and find out
-why rather than capturing against it: a captured fixture records the tip it saw,
-so capturing from a moved chain files four fixtures that silently disagree with
-the vendor vectors they claim to reproduce.
+An untouched export reports 758 on both. A higher number means this copy has
+been mined on (a previous Part 3, for instance); that is harmless for minting,
+but the four vendor `confirmations` expectations will not reproduce from it —
+unpack fresh before capturing them.
 
 ### 5. Capture
 
@@ -193,15 +185,20 @@ transport and then refuses to write unless every one of these holds:
 - every matching announcement is confirmed, not sitting in the mempool;
 - the captured tip reproduces the vector's stated `confirmations`.
 
-Only then does it write `fixtures/chain/regtest/<k1|x1>/<short-id>.json`.
+Only then does it write `fixtures/chain/regtest/<k1|x1>/<short-id>.json`. The
+fixture also carries the `/block/{hash}` header of every block an announcement
+confirmed in, fetched after the resolve, so a replay under a `versionTime`
+bound can read the block's `mediantime`. Every committed capture predates this
+and holds no blocks; re-capturing fills them in (see `TESTING.md`,
+"`versionTime` probes need the announcements' blocks").
 
 ### 6. Read the summary
 
 The session table goes to stderr, one row per vector: addresses captured, how
 many of them came back empty (a captured state, not a failure), signals proved,
 the confirmations check, and the fixture path. Below it: which vectors are
-drivable now, each failure with its full cause chain, the frozen tip, and the
-do-not-mine reminder.
+drivable now, each failure with its full cause chain, and the tip the
+`confirmations` were measured against.
 
 A row reading `FAILED, nothing written` means exactly that — nothing was written
 for that vector, and the other rows are unaffected.
@@ -219,21 +216,6 @@ equivalent file.
 ### 8. Leave the stack running
 
 Part 3 mints on this same chain. Teardown is Part 4, not now.
-
----
-
-> ### ⚠ Do not mine during Part 1
->
-> The upstream `test-suite/regtest/README.md` tells you to mine six blocks if
-> electrs will not serve. **Do not do that here.** The four regtest vectors state
-> `confirmations` 93 / 78 / 65 / 53 against one frozen tip; mining moves the tip
-> and breaks every one of them simultaneously, and the vectors cannot be
-> re-minted — nobody holds the keys that produced them.
->
-> If electrs will not serve: tear the stack down, delete the unpacked directory,
-> and unpack the zip again. Never advance the chain before Part 1's four
-> fixtures exist. `chain-capture mint` refuses to produce a block until all four
-> are written.
 
 ---
 
@@ -265,8 +247,9 @@ It must read `false`. While it reads `true`, electrs will never serve.
 *If the log shows index or compaction activity* — that is the genuine cold
 start. Wait and retry the smoke test; it can take a minute or two.
 
-**Do not mine to fix either one.** That is the upstream README's advice, it does
-clear the flag, and it destroys all four vendor expectations in the process.
+Prefer `-maxtipage` over mining to fix either one. The upstream README's advice
+to mine six blocks does clear the flag, but mining moves the tip and the vendor
+`confirmations` expectations stop reproducing from this copy of the export.
 
 **Port 3000 or 18443 is already in use.**
 Stop the conflicting service and start the stack again. Do not remap the ports:
@@ -288,9 +271,9 @@ then retry step 3.
 **A row fails with a confirmations mismatch.**
 The message names the vector, the expected value, what the capture yields, the
 tip and the announcement's block height. Report all four vectors' numbers and
-the tip. If all four are off by the **same** constant, the frozen chain has been
-advanced relative to when the vectors were generated — that is an upstream
-mismatch to raise, not something to work around. Do **not** pin a fabricated tip
+the tip. If all four are off by the **same** constant, this copy of the export
+has been mined on — unpack fresh and retry. If a fresh unpack still disagrees,
+that is an upstream mismatch to raise, not something to work around. Do **not** pin a fabricated tip
 to make the arithmetic come out: the tip is read from the chain, and a
 back-derived tip would make the assertion circular and unable to fail.
 
@@ -357,10 +340,6 @@ wrong the whole chain can be thrown away and re-unpacked. That is what makes
 this the first rung: the same commands run against a public chain later, and the
 differences are spelled out at the end of this part.
 
-**Precondition: Part 1's four fixtures must already exist.** `chain-capture`
-refuses to produce a block otherwise, names the vector ids that are still
-outstanding, and refuses **before** any request reaches the node.
-
 Two DIDs are minted, from **two separate keys**. A real on-chain fork aborts
 resolution, so one DID cannot carry both a clean multi-update history and the
 anomaly; the tool refuses to mint the fork on a DID a clean session already
@@ -368,11 +347,14 @@ claims.
 
 ### Scenario A — `clean-rotating-beacons`
 
-Three updates, announced from three different derived beacons (P2WPKH, then
-P2TR, then P2PKH), each confirmed in its own block, ending with the DID
-deactivated on chain. Its version 2 update also adds a **fourth** beacon that is
-never funded and never announces, so a replayed resolve issues a second round of
-requests naming an address the first round did not.
+Three updates, announced from three different beacons — the genesis P2WPKH,
+then the P2WPKH beacon that the version 2 update **added**, then the genesis
+P2PKH — each confirmed in its own block, ending with the DID deactivated on
+chain. Announcing version 3 from a beacon that version 2 introduced, between
+two announcements from genesis beacons, is the history a resolver only
+sequences correctly if it scans the added beacon before it judges the next
+tuple: a replayed resolve issues a second round of requests naming that
+address, and the round carries a real announcement.
 
 #### 1. Generate a throwaway key, outside both repositories
 
@@ -413,11 +395,12 @@ cargo run -q -p chain-capture -- \
   --state-file ~/.btcr2-mint/clean-state.json --fee 1000
 ```
 
-The first invocation prints the DID it derived from the key, its three beacon
-addresses in document order (P2PKH, P2WPKH, P2TR), the funding plan for the ones
-that will announce, and the address of the fourth beacon its version 2 update
-adds — which is never funded and never announces. Then it funds, signs,
-broadcasts, mines and waits, step by step.
+The first invocation prints the DID it derived from the key, its three genesis
+beacon addresses in document order (P2PKH, P2WPKH, P2TR), and the funding plan
+for the three that will announce — beacon 1, then beacon 3 (the P2WPKH address
+the version 2 update adds, derived from the same key), then beacon 0. Then it
+funds, signs, broadcasts, mines and waits, step by step; the version 3
+announcement is signed with the added beacon's own derived key.
 
 The `--bitcoind-*` flags are what let it produce a block: the export ships
 `"autoMineMode": 0`, so nothing else on this chain will. They are flags rather
@@ -430,8 +413,7 @@ confirmation prompt.
 
 On regtest the tool sends each announcing beacon its funding from the node's own
 wallet and mines the transfer, so there is nothing to do by hand. If the wallet
-reports no spendable balance it first mines 101 blocks to mature a coinbase —
-which is allowed only because Part 1 is already done.
+reports no spendable balance it first mines 101 blocks to mature a coinbase.
 
 #### 4. Cadence
 
@@ -441,7 +423,17 @@ three announcements therefore land at three heights the tool **chose** rather
 than raced for, and the two height gaps are what give the replay something to
 sequence. Expect the whole scenario to take seconds, not minutes.
 
-#### 5. Resuming
+#### 5. Settling
+
+After the last step confirms, the tool brings the tip five blocks past it
+(`SETTLEMENT_BLOCKS`), so the last announcement has six confirmations — the
+resolver's default `minConf` — by the time the fixture is captured. On this
+chain that is five blocks mined on demand; a re-run of a completed session
+finds the tip already there and mines nothing. A fixture captured without this
+step replays only with `minConf` lowered to one; both committed fixtures were
+minted with it and replay under the default.
+
+#### 6. Resuming
 
 Re-running the same command with the same `--state-file` continues where it
 stopped. It never mints a second DID: a step already confirmed is skipped, and a
@@ -482,6 +474,10 @@ same key they derive the same DID, and the tool refuses — publishing a
 conflicting announcement on the clean DID would abort its resolution and destroy
 that scenario's coverage permanently.
 
+The session settles the chain five blocks past the second branch before it
+proves the fork, exactly as scenario A does, and the proof runs under the
+resolver's default `minConf`: what is proved is what the fixture's replay sees.
+
 The two announcements must land in **different blocks**: the resolver orders
 signals by `(targetVersionId, block height)`, and two version 2 announcements in
 one block have no defined order. On this chain the tool guarantees the
@@ -493,8 +489,10 @@ announcement.
 
 ### Fixture emission
 
-Each scenario finishes by resolving its own DID through a recording transport
-and writing a self-contained fixture:
+Each scenario finishes by resolving its own DID through a recording transport,
+fetching the `/block/{hash}` header of every block its announcements confirmed
+in (a replay under a `versionTime` bound compares against the block's
+`mediantime`), and writing a self-contained fixture:
 
 - `fixtures/chain/minted/clean-rotating-beacons.json`
 - `fixtures/chain/minted/late-publishing-fork.json`
@@ -518,13 +516,19 @@ Record them here after the session, so anyone who encounters them knows what
 they are:
 
 - `clean-rotating-beacons`:
-  `did:btcr2:k1qgpgek8c4hlam42zfrec303pmz38u8l6vtg24039r3w6qaeej92stxshy4wrf`
+  `did:btcr2:k1qgp74wu5cs4lq3vzxsgez4hjl9g23kf88gzl4lu2wpttv4y225zzk5sz2xa24`
   — minted on the disposable Polar regtest chain at blocks 760 / 762 / 764,
-  resolves to version 4 and is deactivated.
+  captured at tip 769, resolves to version 4 and is deactivated. The version 3
+  announcement (block 762) is on the P2WPKH beacon the version 2 update added.
 - `late-publishing-fork`:
-  `did:btcr2:k1qgps3vxl9qffsj5z6u8a7m9dg5mgygucxwcfavty763wmme6p2jzf0gat27sv`
-  — minted on the same chain at blocks 766 / 768, two conflicting version 2
-  announcements from one beacon.
+  `did:btcr2:k1qgph42l3n43ktt53mp7tnaty6wkddyy34caxkmgzkrw7zt0ee7pmp8sxx05pd`
+  — minted on the same chain at blocks 771 / 773, captured at tip 778, two
+  conflicting version 2 announcements from one beacon.
+
+Both were minted with the settling step, so each tip sits five blocks past the
+last announcement and the replay tests run under the default `minConf`. The
+fork's heights follow from where the clean session left the tip: minting it
+second on the same chain starts from 769.
 
 The second one is a **deliberately malformed DID history, published for
 testing**. Resolving it raises the spec's late-publishing error, which is the
@@ -548,7 +552,9 @@ What changes:
 - **Funding.** The tool prints the addresses to fund and the faucet URL where it
   knows one, then polls instead of mining. Fund every listed beacon in one visit;
   the plan is printed before anything is broadcast for exactly that reason.
-- **Cadence.** A confirmation takes a block interval instead of a moment.
+- **Cadence.** A confirmation takes a block interval instead of a moment, and
+  settling five blocks past the last announcement is a wait of five intervals
+  (the tool allows about an hour) rather than five blocks mined on demand.
 - **Permanence.** The broadcast prompt says so: on any chain but regtest a
   broadcast cannot be recalled.
 - **Endpoints.** `mutinynet` has a default Esplora endpoint; `testnet4` does not,
@@ -587,9 +593,9 @@ working inside the tree instead of `~/.btcr2-mint`; both `.gitignore` files
 already cover those names, so it should be invisible — if it is not, move the
 file out of the tree rather than adding another ignore rule.
 
-### One-way door
+### Re-capturing after Part 3
 
-Re-capturing the vendor **regtest** vectors after Part 3 will FAIL the
-confirmations check, because Part 3 moved the tip. That is the guard working, not
-a bug. The remedy is to unpack the zip again into a clean directory and redo
-Part 1 from step 1 on a fresh copy of the frozen chain.
+Re-capturing the vendor **regtest** vectors after Part 3 fails the confirmations
+check, because Part 3 moved the tip the vectors' `confirmations` were measured
+against. Unpack the zip again into a clean directory and redo Part 1 from step 1
+on the untouched export.

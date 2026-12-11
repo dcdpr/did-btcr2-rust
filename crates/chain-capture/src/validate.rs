@@ -334,10 +334,10 @@ pub fn validate(
     //
     //    The tip is whatever the chain reported; it is never back-derived from
     //    the expected value, which would make this assertion circular and unable
-    //    to fail. The four regtest vectors all measure against one frozen chain
+    //    to fail. The four regtest vectors all measure against one shared chain
     //    tip, so a single captured number has to reproduce four independent
     //    expectations — the strongest check available that a capture is sound,
-    //    and the reason the minting path must not mine between those captures.
+    //    and the reason a re-capture starts from a fresh unpack of the export.
     if let Some(expected) = target.expected_confirmations {
         let applied =
             applied_signal(&updates, &scanned).ok_or_else(|| ValidateError::MissingSignal {
@@ -402,17 +402,13 @@ mod tests {
     /// hash computed without canonicalization would differ.
     fn update(version: u64, salt: &str) -> Value {
         json!({
+            "@context": did_btcr2::UPDATE_CONTEXT,
             "targetVersionId": version,
             "sourceHash": "AHcGbJ3OGSIrjVTIHFbIc2OEA25EDtMOM1uXBlw2qDQ",
             "targetHash": "hduKs2Pj2VpUueLkvWLSR5MeSjTYgKPO02H9zrqjUKw",
             "patch": [{ "op": "replace", "path": "/service/0/serviceEndpoint", "value": salt }],
             "proof": {
-                "@context": [
-                    "https://w3id.org/security/v2",
-                    "https://w3id.org/zcap/v1",
-                    "https://w3id.org/json-ld-patch/v1",
-                    "https://btcr2.dev/context/v1",
-                ],
+                "@context": did_btcr2::UPDATE_CONTEXT,
                 "type": "DataIntegrityProof",
                 "cryptosuite": "bip340-jcs-2025",
                 "verificationMethod": format!("{REGTEST_DID}#initialKey"),
@@ -497,11 +493,16 @@ mod tests {
 
         // Independently: canonicalize, then digest. `serde_jcs` reorders the
         // object's keys, so this also pins that the hash is over the CANONICAL
-        // form and not over the sidecar's own byte order.
+        // form and not over the sidecar's own byte order: `@context` sorts
+        // first, and `patch` follows it directly, ahead of the `targetVersionId`
+        // and `sourceHash` the helper wrote before it.
         let jcs = serde_jcs::to_string(&one).expect("a JSON value has a JCS form");
+        let context = serde_json::to_string(&did_btcr2::UPDATE_CONTEXT)
+            .expect("the pinned context array serializes");
+        let sorted_prefix = format!(r#"{{"@context":{context},"patch":"#);
         assert!(
-            jcs.starts_with(r#"{"patch":"#),
-            "JCS sorts keys, so `patch` comes first: {jcs}"
+            jcs.starts_with(&sorted_prefix),
+            "JCS sorts keys, so `@context` then `patch` come first: {jcs}"
         );
         let expected: [u8; 32] = Sha256::digest(jcs.as_bytes()).into();
         assert_eq!(hashes[0], expected);

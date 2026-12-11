@@ -9,9 +9,11 @@ use crate::cryptosuite::CryptoSuite;
 use crate::error::{Btcr2Error, ProblemDetails};
 use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network, Sha256Hash};
 use crate::key::{PublicKey, PublicKeyExt as _};
-use crate::verification::{VerificationMethod, VerificationMethodId};
+use crate::verification::{
+    EmbeddedVerificationMethod, VerificationMethod, VerificationMethodId, VerificationRelationship,
+};
 use crate::zcap::proof::{CryptoSuiteName, ProofInner, ProofType};
-use crate::zcap::{dereference_root_capability, derive_root_capability, proof::ProofPurpose};
+use crate::zcap::{derive_root_capability, proof::ProofPurpose};
 use crate::{
     identifier::TryNetworkExt,
     json_tools,
@@ -25,7 +27,13 @@ use nonempty::NonEmpty;
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, num::NonZeroU64, path::Path, str::FromStr};
+use std::{
+    collections::HashMap,
+    fs,
+    num::{NonZeroU32, NonZeroU64},
+    path::Path,
+    str::FromStr,
+};
 
 const DID_CORE_V1_1_CONTEXT: &str = "https://www.w3.org/ns/did/v1.1";
 const DID_BTC1_CONTEXT: &str = "https://btcr2.dev/context/v1";
@@ -133,7 +141,13 @@ mod document_mode {
 /// `NonEmpty<U>` — compile-time non-emptiness. For `T = String`
 /// (intermediate / placeholder-DID variant), `Sequence<U>` resolves to
 /// `Vec<U>` — unconstrained.
-pub(crate) trait DocumentMode: document_mode::Sealed {
+///
+/// The supertraits are what `Sequence<U>` demands of its element type, so a
+/// relationship entry (`VerificationRelationship`) can itself be a sequence
+/// element.
+pub(crate) trait DocumentMode:
+    document_mode::Sealed + Clone + std::fmt::Debug + PartialEq + Eq
+{
     type Sequence<U>: Clone + std::fmt::Debug + PartialEq + Eq
     where
         U: Clone + std::fmt::Debug + PartialEq + Eq;
@@ -209,15 +223,22 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     /// Document context
     pub(crate) context: Vec<String>,
 
-    /// Document controller
-    controller: Vec<T>,
+    /// Document controller (DID Core 1.1 §5.1.2): a string or a set of
+    /// strings, each a DID of any method — not only `did:btcr2` — kept as
+    /// text because nothing in resolution reads it. Parsed by
+    /// `json_tools::controllers_from_object`.
+    controller: Vec<String>,
 
-    pub(crate) verification_method: Vec<VerificationMethod<T>>,
+    pub(crate) verification_method: Vec<VerificationMethod>,
 
-    authentication: Vec<VerificationMethodId>,
-    assertion_method: Vec<VerificationMethodId>,
-    capability_invocation: <T as DocumentMode>::Sequence<VerificationMethodId>,
-    capability_delegation: Vec<VerificationMethodId>,
+    // The four verification-relationship arrays. Each entry is either a
+    // reference into `verification_method` or an embedded verification method
+    // (DID Core 1.1 §5.3.1); only `capability_invocation` is consulted when an
+    // update proof is checked, see `DocumentFields<Did>::invoking_public_key`.
+    authentication: Vec<VerificationRelationship>,
+    assertion_method: Vec<VerificationRelationship>,
+    capability_invocation: <T as DocumentMode>::Sequence<VerificationRelationship>,
+    capability_delegation: Vec<VerificationRelationship>,
 
     pub(crate) service: <T as DocumentMode>::Sequence<Beacon>,
 
@@ -240,9 +261,8 @@ where
     T: FromStr
         + TryNetworkExt
         + DocumentMode
-        + SequenceFromVec<VerificationMethodId>
+        + SequenceFromVec<VerificationRelationship>
         + SequenceFromVec<Beacon>,
-    VerificationMethodId: FromStr,
     Error: From<<T as FromStr>::Err>,
     json_tools::JsonError: From<<T as FromStr>::Err> + From<<VerificationMethodId as FromStr>::Err>,
 {
@@ -264,26 +284,22 @@ where
             string_from_value(id).map(ToString::to_string)
         })?;
 
-        // TODO: All of these are optional. Only `vec_from_value` has been fixed
-        let controller = vec_from_value(value, "controller")?;
-        // Lenient envelope: carry the method's declared `type` verbatim rather
-        // than hard-coding "Multikey". A present, well-formed publicKeyMultibase
-        // is retained regardless of the declared type; strictness is deferred to
-        // VerificationMethod::public_key (which rejects non-Multikey at the
-        // crypto-trust boundary). D-09b.
-        let verification_method = vec_from_object(value, "verificationMethod", |method| {
-            Ok(VerificationMethod::with_type(
-                string_from_object(method, "id")?.parse()?,
-                string_from_object(method, "controller")?.parse()?,
-                PublicKey::from_multikey(string_from_object(method, "publicKeyMultibase")?)?,
-                string_from_object(method, "type")?.to_string(),
-            ))
+        let controller = controllers_from_object(value)?;
+        // A verification method's declared `type` is carried verbatim.
+        let verification_method =
+            vec_from_object(value, "verificationMethod", verification_method_from_value)?;
+        let authentication = vec_from_object(value, "authentication", |entry| {
+            relationship_from_value(entry, "authentication")
         })?;
-        let authentication = vec_from_value(value, "authentication")?;
-        let assertion_method = vec_from_value(value, "assertionMethod")?;
-        let capability_invocation_vec: Vec<VerificationMethodId> =
-            vec_from_value(value, "capabilityInvocation")?;
-        let capability_delegation = vec_from_value(value, "capabilityDelegation")?;
+        let assertion_method = vec_from_object(value, "assertionMethod", |entry| {
+            relationship_from_value(entry, "assertionMethod")
+        })?;
+        let capability_invocation_vec = vec_from_object(value, "capabilityInvocation", |entry| {
+            relationship_from_value(entry, "capabilityInvocation")
+        })?;
+        let capability_delegation = vec_from_object(value, "capabilityDelegation", |entry| {
+            relationship_from_value(entry, "capabilityDelegation")
+        })?;
         // Two-tier leniency, pulls in upstream fix for
         // https://github.com/dcdpr/did-btcr2/issues/170:
         // a service whose `type` does not name a beacon type (e.g.
@@ -322,7 +338,7 @@ where
         // NonEmpty (returning Btcr2Error::InvalidDidDocument on empty);
         // for T = String this is a no-op pass-through.
         let capability_invocation =
-            <T as SequenceFromVec<VerificationMethodId>>::sequence_from_vec(
+            <T as SequenceFromVec<VerificationRelationship>>::sequence_from_vec(
                 capability_invocation_vec,
                 "capabilityInvocation",
             )?;
@@ -361,6 +377,97 @@ where
     }
 }
 
+/// Parse one entry of the top-level `verificationMethod` array (`id`, `type`,
+/// `controller`, `publicKeyMultibase`).
+///
+/// Entries are retained opaque: DID Core 1.1 §5.2 allows any registered
+/// verification method type there — an Ed25519 key with a `did:key`
+/// controller, a JWK with no `publicKeyMultibase` — and
+/// did-btcr2/src/operations/resolve.md ("Check `update.proof`") reads
+/// `publicKeyMultibase` only from the entry a proof invokes. So `id`, `type`
+/// and `controller` must be strings, `publicKeyMultibase` is kept verbatim
+/// when present (a present value must be a JSON string), and nothing is
+/// decoded until `DocumentFields<Did>::invoking_public_key` reads the invoked
+/// entry. The declared `type` is carried verbatim and does not gate key use.
+fn verification_method_from_value(
+    method: &Value,
+) -> Result<VerificationMethod, json_tools::JsonError> {
+    use json_tools::string_from_object;
+
+    Ok(VerificationMethod::with_type(
+        string_from_object(method, "id")?.parse()?,
+        string_from_object(method, "controller")?.to_string(),
+        optional_multibase_from_object(method, "verificationMethod")?,
+        string_from_object(method, "type")?.to_string(),
+    ))
+}
+
+/// Read an entry's `publicKeyMultibase` verbatim: absent or `null` is
+/// `None`, a string is `Some`, anything else is a typed error naming
+/// `{field}.publicKeyMultibase`.
+fn optional_multibase_from_object(
+    entry: &Value,
+    field: &str,
+) -> Result<Option<String>, json_tools::JsonError> {
+    use json_tools::{ExpectedType, JsonError};
+
+    match entry.get("publicKeyMultibase") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(JsonError::UnexpectedJsonType(
+            format!("{field}.publicKeyMultibase"),
+            ExpectedType::String,
+        )),
+    }
+}
+
+/// Parse one entry of a verification-relationship array: a JSON string is a
+/// reference (possibly a relative DID URL), a JSON object is an embedded
+/// verification method (DID Core 1.1 §5.3.1). Any other JSON type is a typed
+/// error naming `field`, never a panic.
+///
+/// An embedded object is retained by its `id` and its raw `publicKeyMultibase`
+/// only: DID Core allows any verification method type there (an Ed25519 key,
+/// a `publicKeyJwk` with no multibase form, a foreign controller), and none
+/// of that is inspected unless a proof invokes the entry — see
+/// `DocumentFields<Did>::invoking_public_key`. The `id` must be a JSON
+/// string and a present `publicKeyMultibase` must be one too; both errors
+/// name the array (`{field}.id`, `{field}.publicKeyMultibase`).
+fn relationship_from_value(
+    entry: &Value,
+    field: &str,
+) -> Result<VerificationRelationship, json_tools::JsonError> {
+    use json_tools::{ExpectedType, JsonError};
+
+    match entry {
+        Value::String(reference) => Ok(VerificationRelationship::Reference(reference.parse()?)),
+        Value::Object(_) => {
+            let id = match entry.get("id") {
+                None | Some(Value::Null) => {
+                    return Err(JsonError::JsonMissingKey(format!("{field}.id")));
+                }
+                Some(Value::String(s)) => s.parse()?,
+                Some(_) => {
+                    return Err(JsonError::UnexpectedJsonType(
+                        format!("{field}.id"),
+                        ExpectedType::String,
+                    ));
+                }
+            };
+            Ok(VerificationRelationship::Embedded(
+                EmbeddedVerificationMethod {
+                    id,
+                    public_key_multibase: optional_multibase_from_object(entry, field)?,
+                },
+            ))
+        }
+        _ => Err(JsonError::UnexpectedJsonType(
+            field.into(),
+            ExpectedType::StringOrObject,
+        )),
+    }
+}
+
 /// DID document resolution options.
 #[derive(Debug, Default)]
 pub struct ResolutionOptions {
@@ -379,20 +486,52 @@ pub struct ResolutionOptions {
     /// Data necessary for resolving a DID such as DID Update Payloads and SMT proofs
     pub sidecar_data: Option<SidecarData>,
 
-    /// Chain tip height for computing `confirmations` in `DocumentMetadata`.
-    /// `None` means the caller did not supply the tip and
-    /// `DocumentMetadata.confirmations` will be `None` (fail-closed rather
-    /// than misleadingly returning 0).
+    /// Chain tip height, the basis for every confirmation count: the
+    /// `minConf` gate on each beacon signal (`tip - height + 1` against
+    /// [`ResolutionOptions::min_conf`]) and `DocumentMetadata.confirmations`.
+    /// `None` means the caller did not supply the tip: a walk that meets no
+    /// confirmed signal still resolves (with `confirmations: None`, fail-closed
+    /// rather than misleadingly `0`), but the first confirmed signal is a
+    /// typed [`resolver::Error::MissingChainTip`](crate::resolver::Error::MissingChainTip),
+    /// because its confirmations cannot be counted.
     ///
     /// Sans-I/O: the resolver does NOT fetch the tip. The
-    /// did-btcr2-cli client crate owns the `/blocks/tip/height` call.
+    /// did-btcr2-client crate owns the `/blocks/tip/height` call.
     pub chain_tip_height: Option<u32>,
 
-    /// Esplora base URL override (network selector). `None` => resolver falls
-    /// back to `DEFAULT_RPC_BASE_URL` (testnet). Sans-I/O caller-injected config
-    /// same category as `chain_tip_height`. NO trailing slash: the
-    /// resolver appends `/address/{descriptor}/txs`.
+    /// `resolutionOptions.minConf`: the confirmations a beacon signal's
+    /// transaction must have before the resolver processes it; `6` when not
+    /// provided ([`ResolutionOptions::DEFAULT_MIN_CONF`]). A signal with fewer
+    /// is skipped, whether or not the sidecar holds its update — the same
+    /// rule as an unconfirmed transaction. Lowering it trades reorganisation
+    /// exposure for latency; the returned `confirmations` lets a consumer
+    /// judge the result.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals" and
+    /// data-structures.md (resolution options).
+    pub min_conf: Option<NonZeroU32>,
+
+    /// Esplora base URL the resolver formats every request from
+    /// (`{base}/address/{descriptor}/txs`, `{base}/block/{hash}`). REQUIRED
+    /// for resolution: `None` is `INVALID_OPTIONS` from [`Document::resolve`],
+    /// because the resolver has no default endpoint — the right one depends
+    /// on the DID's network, and a silent fallback would resolve a DID of
+    /// another chain to its genesis document with no error. Must be an
+    /// absolute HTTP(S) URI with no query string; a trailing slash is
+    /// dropped. Sans-I/O caller-injected config, same category as
+    /// `chain_tip_height`; the `did-btcr2-client` crate fills it from the
+    /// network name.
     pub esplora_url: Option<String>,
+}
+
+impl ResolutionOptions {
+    /// The `minConf` in force when the option is not provided: six, the
+    /// industry threshold for treating a Bitcoin transaction as settled
+    /// (resolve.md "Find Beacon Signals", footnote 3).
+    pub const DEFAULT_MIN_CONF: NonZeroU32 = match NonZeroU32::new(6) {
+        Some(n) => n,
+        None => unreachable!(),
+    };
 }
 
 /// Spec triple per did-btcr2/src/operations/resolve.md:16-17:
@@ -411,7 +550,7 @@ pub struct ResolutionResult {
     pub document_metadata: DocumentMetadata,
 }
 
-/// `didResolutionMetadata` per resolve.md:43 ("MAY be empty"). Empty in
+/// `didResolutionMetadata` per resolve.md:50 ("MAY be empty"). Empty in
 /// empty for now; `#[non_exhaustive]` lets later work add
 /// `contentType` and error JSON-LD fields without a breaking change.
 #[non_exhaustive]
@@ -420,11 +559,12 @@ pub struct ResolutionMetadata {}
 
 /// `didDocumentMetadata` per adrs/0004-did-document-metadata-shape.md
 /// UNION resolution:
-/// - `version_id`: REQUIRED per resolve.md:45-50; OPTIONAL per
+/// - `version_id`: REQUIRED per resolve.md:52-57; OPTIONAL per
 ///   data-structures.md:333-341. Always emitted as a UNION.
-/// - `confirmations`: REQUIRED per resolve.md:47; ABSENT in
-///   data-structures.md. None when caller did not supply chain_tip_height
-///   (fail-closed).
+/// - `confirmations`: REQUIRED per resolve.md:54; ABSENT in
+///   data-structures.md. `0` when the tip is known and no update was
+///   applied (the spec's starting value); `None` only when the caller did
+///   not supply `chain_tip_height` (fail-closed).
 /// - `deactivated`: REQUIRED per both sources.
 /// - `updated`: OPTIONAL per data-structures.md; ABSENT in resolve.md.
 ///   Always emitted as a UNION.
@@ -435,13 +575,15 @@ pub struct DocumentMetadata {
     #[serde(rename = "versionId", with = "version_id_serde")]
     pub version_id: std::num::NonZeroU64,
 
-    /// `None` when caller did not supply `ResolutionOptions::chain_tip_height`.
+    /// Confirmations of the block holding the most recently applied unique
+    /// update; `0` when none was applied. `None` (omitted on the wire) only
+    /// when the caller did not supply `ResolutionOptions::chain_tip_height`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub confirmations: Option<u32>,
 
     /// Sourced from `contemporary_doc.fields.deactivated` after the
     /// resolver's final apply_update.
-    // Always emitted (no skip_serializing_if): REQUIRED by both resolve.md:48 and data-structures.md.
+    // Always emitted (no skip_serializing_if): REQUIRED by both resolve.md:55 and data-structures.md.
     pub deactivated: bool,
 
     /// ISO-8601 timestamp of the most recent applied update (UNION).
@@ -655,34 +797,100 @@ impl SidecarData {
 }
 
 impl DocumentFields<Did> {
-    /// The single definition of the capabilityInvocation-membership rule, shared
-    /// by both the construction primitive (`Document::construct_signed_update`)
-    /// and the resolve path (`InitialDocument::apply_update`) so the spec rule has
-    /// one home and cannot drift between the two sides.
+    /// The single definition of the capabilityInvocation lookup, shared by both
+    /// the construction primitive (`Document::construct_signed_update`) and the
+    /// resolve path (`InitialDocument::apply_update`) so the spec rule has one
+    /// home and cannot drift between the two sides.
     ///
-    /// A proof's `verificationMethod` id MUST appear in this document's
-    /// `capabilityInvocation` set — only a key the document authorized to invoke
-    /// its root capability may sign an update. A non-member is rejected with the
-    /// spec-literal INVALID_DID_UPDATE (`Btcr2Error::InvalidDidUpdate`), matching
+    /// Finds the entry of this document's `capabilityInvocation` set that
+    /// identifies `verification_method` (a proof's `verificationMethod`, or the
+    /// id a caller wants to sign with) and returns the public key that entry
+    /// carries — only a key the document authorized to invoke its root
+    /// capability may sign an update. A reference entry identifies it when the
+    /// two DID URLs are equal; an embedded verification method object
+    /// identifies it when the object's `id` is equal. Every DID URL is resolved
+    /// against the document `id` (`absolutize_did_url`) before comparison, so
+    /// a relative reference such as `#key-0` on either side compares equal to
+    /// its absolute form. The first entry in `capabilityInvocation` order that
+    /// identifies the id wins, and the key is read from that entry only.
+    ///
+    /// The key is decoded from the invoking entry's `publicKeyMultibase`
+    /// here, at the point of use (`decode_invoking_multikey`): for an
+    /// embedded object from the object itself, for a reference from the
+    /// `verificationMethod` entry whose (absolutized) `id` equals the
+    /// reference. So a method of another key type — or with no
+    /// `publicKeyMultibase` — anywhere in the document never blocks parsing
+    /// and is rejected as `INVALID_DID_UPDATE` only when a proof invokes it.
+    /// The declared `type` is not consulted (resolve.md reads
+    /// `publicKeyMultibase`).
+    ///
+    /// Rejected with the spec-literal INVALID_DID_UPDATE
+    /// (`Btcr2Error::InvalidDidUpdate`) when no entry identifies the id, or
+    /// when the referenced verification method does not exist — matching
     /// did-btcr2/src/operations/update.md (construction) and
-    /// did-btcr2/src/operations/resolve.md:198 (resolution) — the same code on
-    /// both sides, so no interop-visible divergence ships.
-    fn ensure_capability_invocation_member(
+    /// did-btcr2/src/operations/resolve.md (resolution), the same code on both
+    /// sides, so no interop-visible divergence ships.
+    pub(crate) fn invoking_public_key(
         &self,
-        verification_method_id: &str,
-    ) -> Result<(), Btcr2Error> {
-        if self
+        verification_method: &str,
+    ) -> Result<PublicKey, Btcr2Error> {
+        let target = absolutize_did_url(verification_method, &self.id);
+
+        let entry = self
             .capability_invocation
             .iter()
-            .any(|id| id.0 == verification_method_id)
-        {
-            Ok(())
-        } else {
-            Err(Btcr2Error::InvalidDidUpdate(
-                "verificationMethod id not present in the capabilityInvocation set".into(),
-            ))
+            .find(|entry| {
+                let id = match entry {
+                    VerificationRelationship::Reference(reference) => &reference.0,
+                    VerificationRelationship::Embedded(method) => &method.id.0,
+                };
+                absolutize_did_url(id, &self.id) == target
+            })
+            .ok_or_else(|| {
+                Btcr2Error::InvalidDidUpdate(
+                    "verificationMethod id not present in the capabilityInvocation set".into(),
+                )
+            })?;
+
+        match entry {
+            VerificationRelationship::Embedded(method) => {
+                decode_invoking_multikey(method.public_key_multibase.as_deref())
+            }
+            VerificationRelationship::Reference(_) => self
+                .verification_method
+                .iter()
+                .find(|method| absolutize_did_url(&method.id.0, &self.id) == target)
+                .ok_or_else(|| {
+                    Btcr2Error::InvalidDidUpdate(
+                        "capabilityInvocation references a verificationMethod id that is not \
+                         present in the document"
+                            .into(),
+                    )
+                })
+                .and_then(|method| {
+                    decode_invoking_multikey(method.public_key_multibase.as_deref())
+                }),
         }
     }
+}
+
+/// Decode the `publicKeyMultibase` of the verification method a proof
+/// invokes as a secp256k1 Multikey — the one place a document's key material
+/// is read (resolve.md "Check `update.proof`": "Read `publicKeyMultibase`
+/// from that verification method"). An absent value, or one that is not a
+/// secp256k1 Multikey, is INVALID_DID_UPDATE.
+fn decode_invoking_multikey(public_key_multibase: Option<&str>) -> Result<PublicKey, Btcr2Error> {
+    let multikey = public_key_multibase.ok_or_else(|| {
+        Btcr2Error::InvalidDidUpdate(
+            "the invoking verification method has no publicKeyMultibase".into(),
+        )
+    })?;
+    PublicKey::from_multikey(multikey).map_err(|e| {
+        Btcr2Error::InvalidDidUpdate(format!(
+            "the invoking verification method's publicKeyMultibase is not a secp256k1 \
+             Multikey: {e}"
+        ))
+    })
 }
 
 /// Represents a JSON or JSON-LD document
@@ -722,7 +930,7 @@ impl Document {
     pub fn resolve(did: &Did, resolution_options: ResolutionOptions) -> Result<Resolver, Error> {
         let initial_document = InitialDocument::from_did(did, &resolution_options)?;
 
-        Ok(Resolver::new(initial_document, resolution_options))
+        Ok(Resolver::new(initial_document, resolution_options)?)
     }
 
     /// Build the unsigned BTCR2 update for `patch` against this document,
@@ -737,7 +945,7 @@ impl Document {
     ///
     /// Spec: did-btcr2/src/operations/update.md — "Construct BTCR2 Unsigned
     /// Update" and the identifier-immutability requirement.
-    fn construct_unsigned_update(
+    pub(crate) fn construct_unsigned_update(
         &self,
         patch: &Patch,
         target_version_id: NonZeroU64,
@@ -776,21 +984,27 @@ impl Document {
     /// announcing the update on a beacon. It does not mutate `self`; it
     /// returns the signed [`Update`] for the caller (or a beacon) to announce.
     ///
-    /// Before any signing, three guards run:
-    ///   1. `verification_method_id` must name a method in this document's
-    ///      verification method set,
-    ///   2. that same id must appear in the document's capabilityInvocation
-    ///      set, and
-    ///   3. the public key derived from `secret_key` must equal the matched
-    ///      method's public key.
+    /// Before any signing, two guards run:
+    ///   1. an entry of this document's capabilityInvocation set must identify
+    ///      `verification_method_id` — a reference equal to it, or an embedded
+    ///      verification method whose `id` equals it — and, for a reference,
+    ///      the referenced verification method must exist (relative DID URLs
+    ///      are resolved against the document `id` first), and
+    ///   2. the public key derived from `secret_key` must equal the public key
+    ///      that entry carries.
     ///
-    /// The first two checks are spec requirements (raising `INVALID_DID_UPDATE`
-    /// on failure); the third is a project correctness guard that prevents
-    /// emitting a signed update nobody could verify (see adrs/0006).
+    /// The first is a spec requirement (raising `INVALID_DID_UPDATE` on
+    /// failure, via the lookup shared with the resolve path); the second is a
+    /// project correctness guard that prevents emitting a signed update nobody
+    /// could verify (see adrs/0006).
     ///
-    /// Spec: did-btcr2/src/operations/update.md — the verificationMethod and
-    /// capabilityInvocation membership requirements and the Data Integrity
-    /// Config shape.
+    /// The proof's `verificationMethod` is the id resolved against the
+    /// document `id` (an absolute DID URL), whatever form the caller passed,
+    /// so any verifier — literal-comparing or resolving — identifies the same
+    /// entry.
+    ///
+    /// Spec: did-btcr2/src/operations/update.md — the capabilityInvocation
+    /// lookup and the Data Integrity Config shape.
     pub fn construct_signed_update(
         &self,
         patch: Patch,
@@ -808,30 +1022,17 @@ impl Document {
             ));
         }
 
-        // Guard 1: the id must name a method in the verificationMethod set.
-        let method = self
-            .fields
-            .verification_method
-            .iter()
-            .find(|m| m.id.0 == verification_method_id)
-            .ok_or_else(|| {
-                Btcr2Error::InvalidDidUpdate(
-                    "verificationMethod id not present in the document verificationMethod set"
-                        .into(),
-                )
-            })?;
+        // Guard 1: an entry of the capabilityInvocation set must identify the id
+        // and yield its public key (shared with apply_update via the single
+        // lookup helper).
+        let public_key = self.fields.invoking_public_key(verification_method_id)?;
 
-        // Guard 2: the id must also appear in the capabilityInvocation set
-        // (shared with apply_update via the single membership helper).
-        self.fields
-            .ensure_capability_invocation_member(verification_method_id)?;
-
-        // Guard 3: the caller key must match the matched method's public key,
-        // so the produced signature will verify against this document.
+        // Guard 2: the caller key must match that public key, so the produced
+        // signature will verify against this document.
         let derived = secret_key
             .as_inner()
             .public_key(&secp256k1::Secp256k1::new());
-        if derived != method.public_key {
+        if derived != public_key {
             return Err(Btcr2Error::InvalidDidUpdate(
                 "secret key does not match the verificationMethod public key".into(),
             ));
@@ -849,7 +1050,7 @@ impl Document {
             id: None,
             proof_type: ProofType::DataIntegrityProof,
             proof_purpose: ProofPurpose::CapabilityInvocation,
-            verification_method: verification_method_id.to_string(),
+            verification_method: absolutize_did_url(verification_method_id, &self.fields.id),
             cryptosuite: CryptoSuiteName::Jcs,
             created: None,
             expires: None,
@@ -980,6 +1181,31 @@ pub struct InitialDocument {
     json_data: Value,
 }
 
+/// The Bitcoin block that confirmed the beacon signal announcing an update.
+/// The resolve path checks a proof's `created` against the header
+/// `timestamp` and its `expires` against the block `mediantime`
+/// (did-btcr2/src/operations/resolve.md, "Check update.proof").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnnouncingBlock {
+    /// `time` from the block header (Esplora `status.block_time`).
+    pub(crate) timestamp: DateTime<Utc>,
+    /// The block's `mediantime`; `None` when the caller has not obtained it.
+    /// A proof carrying `expires` cannot be checked without it and is rejected.
+    pub(crate) mediantime: Option<DateTime<Utc>>,
+}
+
+#[cfg(test)]
+impl AnnouncingBlock {
+    /// A fixed block for tests: header time 1_700_000_000, mediantime one
+    /// hour earlier (the mainnet-typical gap the spec footnote describes).
+    pub(crate) fn fixed() -> Self {
+        Self {
+            timestamp: DateTime::from_timestamp(1_700_000_000, 0).expect("in range"),
+            mediantime: Some(DateTime::from_timestamp(1_699_996_400, 0).expect("in range")),
+        }
+    }
+}
+
 impl InitialDocument {
     /// Load an initial document from a file
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
@@ -1093,23 +1319,39 @@ impl InitialDocument {
         //      External `genesisBytes`. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
         //      `genesis_document: Some(..)`).
-        // If neither is present (no sidecar, or both fields None) the genesis-CAS
-        // retrieval path is not yet implemented — preserve the typed error.
+        // If neither is present (no sidecar, or both fields None) the Genesis
+        // Document cannot be retrieved: this crate has no CAS fetcher, and the
+        // resolve algorithm names that outcome NOT_FOUND
+        // (did-btcr2/src/operations/resolve.md, Process Sidecar Data).
         let initial_document = if let Some(doc) =
             sidecar.and_then(|data| data.initial_document.as_ref())
         {
             doc.sidecar_initial_validation(hash)?
         } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // Build the initial document from the genesis (intermediate) document
-            // using this DID's own network — NOT a hardcoded network. Structural
-            // errors in the genesis document propagate as typed errors (no unwrap).
+            // resolve.md "Process Sidecar Data": hash `sidecar.genesisDocument`
+            // AS SHIPPED and compare it to `genesis_bytes` — before any
+            // substitution, so a genesis document that legitimately spells
+            // its own full DID somewhere is judged on the bytes the
+            // identifier committed to, not on a reverse-substituted copy.
+            // Structural errors in the genesis document propagate as typed
+            // errors (no unwrap); the network is this DID's own.
             let intermediate =
                 IntermediateDocument::from_json_value(genesis.clone(), did.components().network())?;
-            let initial = intermediate.into_initial(did)?;
-            initial.sidecar_initial_validation(hash)?
+            if intermediate.hash() != hash {
+                return Err(Btcr2Error::InvalidDid(
+                    "sidecar genesisDocument does not match the DID's genesis hash: the \
+                     document's JCS SHA-256 differs from the hash committed in the identifier"
+                        .to_string(),
+                ))?;
+            }
+            // Then "Establish current_document": the placeholder replaced
+            // with the DID by a simple string replacement.
+            intermediate.into_initial(did)?
         } else {
-            return Err(Btcr2Error::Unsupported(
-                "genesis-CAS retrieval is not yet implemented".into(),
+            return Err(Btcr2Error::NotFound(
+                "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher; \
+                 the Genesis Document cannot be retrieved"
+                    .into(),
             ))?;
         };
 
@@ -1120,9 +1362,12 @@ impl InitialDocument {
         Ok(initial_document)
     }
 
-    // Spec section 7.2.1.2.1
+    /// The in-memory `initial_document` sidecar shortcut's check: recover the
+    /// genesis document by reversing the placeholder substitution and require
+    /// its hash to be the DID's genesis bytes. The spec-form `genesisDocument`
+    /// path hashes the shipped document itself in `resolve_external`.
     fn sidecar_initial_validation(&self, hash: Sha256Hash) -> Result<Self, Error> {
-        let intermediate_doc = IntermediateDocument::from_initial(self);
+        let intermediate_doc = IntermediateDocument::from_initial(self)?;
 
         // Canonicalize the JSON doc to get a hash
         let hash_bytes = intermediate_doc.hash();
@@ -1139,8 +1384,26 @@ impl InitialDocument {
         }
     }
 
-    // Spec Section 7.2.2.5
-    pub(crate) fn apply_update(&mut self, update: &Update) -> Result<(), Btcr2Error> {
+    /// Apply a signed update to this document on the resolve path
+    /// (did-btcr2/src/operations/resolve.md, "Check update.proof" and
+    /// "Apply update"). In order: refuse if deactivated; require the update's
+    /// and its proof's `@context` to be the pinned array; the proof's
+    /// `proofPurpose` must be `capabilityInvocation`, its `capabilityAction`
+    /// must be `Write`, and its `capability` must equal this DID's root
+    /// capability URN; the proof's `verificationMethod` must be identified by
+    /// a `capabilityInvocation` entry; the proof's `created` must not be after
+    /// the announcing block's header timestamp, its `expires` must not be
+    /// before the block's `mediantime`, and `expires` must not be before
+    /// `created`; the entry's key must verify the proof; apply the patch to a
+    /// clone; re-parse; the id must be unchanged and the result must hash to
+    /// `targetHash`. Every rejection is `INVALID_DID_UPDATE`. The document is
+    /// replaced only after every check passes; a rejected update leaves it
+    /// unchanged.
+    pub(crate) fn apply_update(
+        &mut self,
+        update: &Update,
+        announcing_block: &AnnouncingBlock,
+    ) -> Result<(), Btcr2Error> {
         // A deactivated DID is terminal and MUST NOT accept further updates
         // (spec: did-btcr2/src/operations/deactivate.md). The resolver FSM
         // short-circuits on deactivation, but the application primitive must also
@@ -1151,84 +1414,122 @@ impl InitialDocument {
             ));
         }
 
-        let capability_id = &update.proof.inner.capability;
-        let did = dereference_root_capability(capability_id)?;
+        // The update's @context, and its proof's, must be the spec's pinned
+        // array before any proof work (resolve.md, "Check update.proof").
+        // verify_proof's proof-equals-update comparison below is the second
+        // line; this one fixes what both must equal.
+        update.ensure_pinned_context()?;
 
-        if self.fields.id != did {
+        // The three Data Integrity Config equalities (resolve.md, "Check
+        // update.proof"), checked before any signature work. The capability
+        // is compared by string equality against the URN derived for this
+        // DID: the spec says the value equals the URN the config specifies.
+        let proof = &update.proof.inner;
+        if proof.proof_purpose != ProofPurpose::CapabilityInvocation {
             return Err(Btcr2Error::InvalidDidUpdate(
-                "Proof root capability is not for this DID document".into(),
+                "proof proofPurpose is not capabilityInvocation".into(),
+            ));
+        }
+        if proof.capability_action != "Write" {
+            return Err(Btcr2Error::InvalidDidUpdate(
+                "proof capabilityAction is not \"Write\"".into(),
+            ));
+        }
+        let expected_capability = derive_root_capability(self.fields.id.clone());
+        if proof.capability != expected_capability {
+            return Err(Btcr2Error::InvalidDidUpdate(
+                "proof capability is not the root capability URN of this DID".into(),
             ));
         }
 
-        let crypto_suite = CryptoSuite;
-
-        // Extract public key from the document
-        let verification_method = &update.proof.inner.verification_method;
+        // The proof's verificationMethod MUST be identified by an entry of this
+        // document's capabilityInvocation set, and the key is read from that
+        // entry (resolve.md, "Check update.proof"). Shared with
+        // construct_signed_update via the single lookup helper; a missing entry
+        // or a dangling reference is the spec-literal INVALID_DID_UPDATE.
         let public_key = self
             .fields
-            .verification_method
-            .iter()
-            .find_map(|method| (&method.id.0 == verification_method).then_some(method.public_key))
-            .ok_or_else(|| {
-                Btcr2Error::ProofVerification(format!(
-                    "verificationMethod `{verification_method}` not found in document "
-                ))
-            })?;
+            .invoking_public_key(&proof.verification_method)?;
 
-        // The proof's verificationMethod MUST be an authorized invoker — a member
-        // of this document's capabilityInvocation set (resolve.md:198). Shared with
-        // construct_signed_update via the single membership helper, mapped to the
-        // spec-literal INVALID_DID_UPDATE.
-        self.fields
-            .ensure_capability_invocation_member(verification_method)?;
-
-        // NOTE (resolve-path proof checks, O-1/O-2): proof.expires and
-        // proof.capabilityAction are NOT enforced here — they appear nowhere in
-        // resolve.md or any migrated resolve vector (the spec is silent on them on
-        // the resolve path). Enforcing one now would bake an interop divergence in
-        // before the Rust/JS/Java implementations agree (a T7-class hazard), so the
-        // open question is escalated to QUESTIONS.txt rather than invented here.
-        // capabilityAction == "Write" remains a CONSTRUCTION must (data-structures.md);
-        // only its resolve-path enforcement is deferred.
+        // Proof time bounds against the block that confirmed the announcing
+        // beacon signal (resolve.md, "Check update.proof", footnote 6):
+        // `created` against the header timestamp, `expires` against
+        // `mediantime`. Strict comparisons: an equal timestamp passes. A proof
+        // carrying `expires` is rejected when the mediantime is unavailable —
+        // the spec makes the check unconditional, so it cannot be skipped.
+        if let Some(created) = proof.created
+            && created > announcing_block.timestamp
+        {
+            return Err(Btcr2Error::InvalidDidUpdate(
+                "proof created is after the announcing block's header timestamp".into(),
+            ));
+        }
+        if let Some(expires) = proof.expires {
+            match announcing_block.mediantime {
+                Some(mediantime) if expires < mediantime => {
+                    return Err(Btcr2Error::InvalidDidUpdate(
+                        "proof expires is before the announcing block's mediantime".into(),
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    return Err(Btcr2Error::InvalidDidUpdate(
+                        "proof expires cannot be checked: the announcing block's mediantime is not available".into(),
+                    ));
+                }
+            }
+        }
+        if let (Some(created), Some(expires)) = (proof.created, proof.expires)
+            && expires < created
+        {
+            return Err(Btcr2Error::InvalidDidUpdate(
+                "proof expires is before proof created".into(),
+            ));
+        }
 
         // Resolve-path apply site: a proof-verification failure MUST surface as
-        // INVALID_DID_UPDATE (resolve.md:200), not the granular ProofVerification
+        // INVALID_DID_UPDATE (resolve.md:244), not the granular ProofVerification
         // code. Every other error apply_update raises is already InvalidDidUpdate,
         // so the whole apply step is spec-uniform. Find-refs confirms apply_update
         // has one production caller — the resolver resolve path — so this collapse
         // is resolve-path-only (no construction caller loses a granular variant).
-        crypto_suite
+        CryptoSuite
             .data_integrity_verify_proof(public_key, update, &ProofPurpose::CapabilityInvocation)
             .map_err(|e| {
                 Btcr2Error::InvalidDidUpdate(format!("update proof failed verification: {e}"))
             })?;
 
-        // Step 11
-        json_patch::patch(&mut self.json_data, &update.patch)
+        // Apply the patch to a clone and commit only after every check below
+        // passes, so a rejected update never leaves a half-mutated document
+        // behind for the resolver to keep iterating with.
+        let mut patched = self.json_data.clone();
+        json_patch::patch(&mut patched, &update.patch)
             .map_err(|_| Btcr2Error::InvalidDidUpdate("Unable to apply JSON Patch".into()))?;
 
-        // Step 12
-        self.fields = DocumentFields::try_from((&self.json_data, None)).map_err(|_| {
+        let fields = DocumentFields::try_from((&patched, None)).map_err(|_| {
             Btcr2Error::InvalidDidUpdate("Updated DID document is non-conformant".into())
         })?;
 
         // The document identifier is immutable across an update: the post-patch
-        // document id MUST still equal this DID (resolve.md:187). `did` is the DID
-        // decoded from the proof's root capability above; rejecting a mismatch
-        // stops a patch from re-pointing the document identity. Spec-literal
-        // INVALID_DID_UPDATE, matching the pre-patch capability check above.
-        if self.fields.id != did {
+        // document id MUST still equal this DID (resolve.md:211). Rejecting a
+        // mismatch stops a patch from re-pointing the document identity.
+        if fields.id != self.fields.id {
             return Err(Btcr2Error::InvalidDidUpdate(
                 "post-patch document id does not equal the DID".into(),
             ));
         }
 
-        if self.hash() != update.target_hash {
+        let candidate = InitialDocument {
+            fields,
+            json_data: patched,
+        };
+        if candidate.hash() != update.target_hash {
             return Err(Btcr2Error::InvalidDidUpdate(
                 "Hash of updated document does not match target hash".into(),
             ));
         }
 
+        *self = candidate;
         Ok(())
     }
 }
@@ -1282,10 +1583,31 @@ impl IntermediateDocument {
         })
     }
 
+    /// Build the Initial DID Document from this genesis (intermediate)
+    /// document by replacing every `did:btcr2:_` placeholder with `did`
+    /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document":
+    /// "A simple string replacement is sufficient").
+    ///
+    /// Literal, on the serialized document: every occurrence of the
+    /// placeholder text is replaced — as a whole value, as a `#fragment`
+    /// prefix, inside a longer string such as a service endpoint URL, and in
+    /// an object key alike — because that is what every other implementation
+    /// does, and the first update's `sourceHash` is the hash of the result.
+    /// A narrower substitution would yield a different initial document, a
+    /// different `sourceHash`, and an `INVALID_DID_UPDATE` here for an update
+    /// that applies everywhere else.
+    ///
+    /// This substitution is where an external DID's `sourceHash` is anchored.
+    /// The first update's `sourceHash` is the JCS-then-SHA-256 hash of the
+    /// document AFTER this substitution — never of the sidecar
+    /// `genesisDocument` bytes as shipped. The as-shipped bytes hash to the
+    /// DID's genesis bytes (the `x1` identifier payload) instead, so a reader
+    /// who hashes the sidecar genesis document directly and compares it to
+    /// `sourceHash` will see a mismatch that is not a defect. Pinned over every
+    /// external vector with updates by
+    /// `external_source_hash_is_the_initial_document_after_placeholder_substitution`.
     pub(crate) fn into_initial(self, did: &Did) -> Result<InitialDocument, Btcr2Error> {
-        // Find and replace all DID placeholder strings with the DID.
-        let mut json_data = self.json_data.clone();
-        find_and_replace(&mut json_data, DID_PLACEHOLDER, did.encode());
+        let json_data = replace_text(&self.json_data, DID_PLACEHOLDER, did.encode())?;
 
         // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
         // x1 sidecar) is structurally invalid as an initial document — surface a
@@ -1294,49 +1616,132 @@ impl IntermediateDocument {
             .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))
     }
 
-    pub(crate) fn from_initial(initial_doc: &InitialDocument) -> Self {
-        // Find and replace all DIDs with the DID placeholder string.
+    /// The inverse of [`IntermediateDocument::into_initial`]: every occurrence
+    /// of the document's DID replaced with the `did:btcr2:_` placeholder, by
+    /// the same literal text replacement. Used by the in-memory
+    /// `initial_document` sidecar shortcut to recover the genesis document it
+    /// was bound from; the spec-form `genesisDocument` path hashes the
+    /// shipped document directly and never needs this.
+    pub(crate) fn from_initial(initial_doc: &InitialDocument) -> Result<Self, Btcr2Error> {
         let did = &initial_doc.fields.id;
-        let mut json_data = initial_doc.json_data.clone();
-        find_and_replace(&mut json_data, did.encode(), DID_PLACEHOLDER);
+        let json_data = replace_text(&initial_doc.json_data, did.encode(), DID_PLACEHOLDER)?;
 
         // `DocumentFields<Did>::service` is `NonEmpty<Beacon>`; the
         // intermediate-document field stays `Vec<Beacon>`.
         let service: Vec<Beacon> = initial_doc.fields.service.iter().cloned().collect();
 
-        Self { service, json_data }
+        Ok(Self { service, json_data })
     }
 }
 
-fn find_and_replace(value: &mut Value, from: &str, to: &str) {
-    match value {
-        Value::String(s) => {
-            // replace only whole DID strings (`s == from`) or DID-fragment
-            // strings (`from` followed by `#…`, e.g. a verification-method or
-            // service id `did:btcr2:…#key-0`). This rewrites every legitimate DID
-            // occurrence — `id`, `controller`, verification-method/service ids —
-            // while removing the substring-collision risk of the old
-            // unconditional substring substitution (a `from` that merely appeared
-            // inside an unrelated field value would no longer be rewritten).
-            if s == from {
-                *s = to.to_owned();
-            } else if let Some(fragment) = s.strip_prefix(from)
-                && fragment.starts_with('#')
-            {
-                *s = format!("{to}{fragment}");
-            }
+/// The spec's "simple string replacement": serialize `value`, replace every
+/// occurrence of `from` with `to` in the text, and parse the result back.
+/// Neither a DID nor the placeholder contains a character JSON escapes, so
+/// the text form is the document itself and the result re-parses; a failure
+/// to would mean the replacement produced a document that is not JSON, which
+/// is reported rather than assumed away.
+fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error> {
+    let text = serde_json::to_string(value)
+        .map_err(|e| Btcr2Error::InvalidDidDocument(format!("document does not serialize: {e}")))?;
+    serde_json::from_str(&text.replace(from, to)).map_err(|e| {
+        Btcr2Error::InvalidDidDocument(format!(
+            "document is not JSON after replacing `{from}` with `{to}`: {e}"
+        ))
+    })
+}
+
+/// Resolve a DID URL reference against the document's DID.
+///
+/// DID Core 1.1 §3.2.1 applies RFC 3986 §5.2 with the DID as the base URI:
+/// scheme `did`, authority `method:method-specific-id`, empty path. An
+/// absolute reference (one starting with `did:`) is returned unchanged. A
+/// relative one is re-composed onto the DID: `#f` and `?q` append; a path
+/// merges as `/` + path (§5.2.3, base has an authority and an empty path)
+/// and is dot-normalised (§5.2.4), so `key-1`, `./key-1` and `../key-1`
+/// all resolve to `<did>/key-1` and no reference can climb above the DID.
+/// Implementations MUST resolve a relative DID URL against the document
+/// id before they compare (did-btcr2/src/data-structures.md).
+///
+/// The base is always the document's own `id`, never a DID taken from the
+/// proof or the capability, so an update cannot choose what a relative
+/// reference resolves against.
+pub(crate) fn absolutize_did_url(reference: &str, base: &Did) -> String {
+    if reference.starts_with("did:") {
+        return reference.to_owned();
+    }
+    let (before_fragment, fragment) = match reference.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (reference, None),
+    };
+    let (path, query) = match before_fragment.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (before_fragment, None),
+    };
+    let mut target = base.encode().to_owned();
+    if !path.is_empty() {
+        let merged = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("/{path}")
+        };
+        target.push_str(&remove_dot_segments(&merged));
+    }
+    if let Some(query) = query {
+        target.push('?');
+        target.push_str(query);
+    }
+    if let Some(fragment) = fragment {
+        target.push('#');
+        target.push_str(fragment);
+    }
+    target
+}
+
+/// RFC 3986 §5.2.4 `remove_dot_segments`, rule for rule (A–E).
+pub(crate) fn remove_dot_segments(path: &str) -> String {
+    let mut input = path.to_owned();
+    let mut output = String::new();
+    while !input.is_empty() {
+        if let Some(rest) = input
+            .strip_prefix("../")
+            .or_else(|| input.strip_prefix("./"))
+        {
+            // A: a leading "../" or "./" is dropped
+            input = rest.to_owned();
+        } else if let Some(rest) = input.strip_prefix("/./") {
+            // B: "/./" becomes "/"
+            input = format!("/{rest}");
+        } else if input == "/." {
+            // B: a trailing "/." becomes "/"
+            input = "/".to_owned();
+        } else if let Some(rest) = input.strip_prefix("/../") {
+            // C: "/../" becomes "/" and the last output segment goes
+            input = format!("/{rest}");
+            pop_last_segment(&mut output);
+        } else if input == "/.." {
+            // C: a trailing "/.." becomes "/" and the last output segment goes
+            input = "/".to_owned();
+            pop_last_segment(&mut output);
+        } else if input == "." || input == ".." {
+            // D: a bare "." or ".." is dropped
+            input.clear();
+        } else {
+            // E: move the first path segment (with its leading "/", if any,
+            // up to but not including the next "/") from input to output
+            let start = usize::from(input.starts_with('/'));
+            let end = input[start..].find('/').map_or(input.len(), |i| i + start);
+            output.push_str(&input[..end]);
+            input = input[end..].to_owned();
         }
-        Value::Array(array) => {
-            for item in array {
-                find_and_replace(item, from, to);
-            }
-        }
-        Value::Object(obj) => {
-            for (_, value) in obj {
-                find_and_replace(value, from, to);
-            }
-        }
-        _ => (),
+    }
+    output
+}
+
+/// Drop the last `/segment` of `output` (RFC 3986 §5.2.4 rule C).
+fn pop_last_segment(output: &mut String) {
+    match output.rfind('/') {
+        Some(i) => output.truncate(i),
+        None => output.clear(),
     }
 }
 
@@ -1370,6 +1775,7 @@ fn generate_beacons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zcap::dereference_root_capability;
     // ResolverState is only used by test_document_from_did_components, which is
     // feature-gated under `old-spec-fixtures`. Gate the import to match.
     #[cfg(feature = "old-spec-fixtures")]
@@ -1385,31 +1791,85 @@ mod tests {
         }
     }
 
-    /// `find_and_replace` rewrites a whole-DID string and a `did#fragment`
-    /// string, but leaves the DID untouched when it merely appears mid-text or
-    /// is immediately followed by a non-`#` character — the substring-collision
-    /// guard the function was written to add. The `list` field exercises the
-    /// `Value::Array` recursion arm (document.rs Array branch), not just
-    /// top-level object fields.
+    /// The spec's "simple string replacement": every occurrence of the
+    /// placeholder text is rewritten — a whole value, a `#fragment` id, a
+    /// `/path` or `?query` DID URL, text inside a longer string such as a
+    /// service endpoint URL, an array element, and an object key — and the
+    /// result is a document again. Nothing is left for a narrower rule to
+    /// miss, because the first update's `sourceHash` is the hash of exactly
+    /// this document.
     #[test]
-    fn find_and_replace_only_touches_whole_did_and_fragment_ids() {
-        let mut v = json!({
-            "id": "did:btcr2:x1abc",                   // whole DID  -> replaced
-            "vm": "did:btcr2:x1abc#key-0",             // DID#frag   -> replaced
-            "note": "see did:btcr2:x1abc in the log",  // mid-text   -> untouched
-            "sibling": "did:btcr2:x1abcXYZ",           // prefix+non-'#' -> untouched
-            "list": [
-                "did:btcr2:x1abc",                     // array elem, whole DID -> replaced
-                "did:btcr2:x1abc#svc"                  // array elem, DID#frag  -> replaced
-            ]
+    fn replace_text_rewrites_every_occurrence_of_the_placeholder() {
+        let v = json!({
+            "id": "did:btcr2:_",
+            "vm": "did:btcr2:_#key-0",
+            "path": "did:btcr2:_/path",
+            "query": "did:btcr2:_?service=x",
+            "endpoint": "https://hub.example/did:btcr2:_",
+            "note": "see did:btcr2:_ in the log",
+            "list": ["did:btcr2:_", "did:btcr2:_#svc"],
+            "did:btcr2:_": "a key",
+            "untouched": "did:btcr2:x1other",
         });
-        find_and_replace(&mut v, "did:btcr2:x1abc", "did:btcr2:_");
-        assert_eq!(v["id"], "did:btcr2:_");
-        assert_eq!(v["vm"], "did:btcr2:_#key-0");
-        assert_eq!(v["note"], "see did:btcr2:x1abc in the log");
-        assert_eq!(v["sibling"], "did:btcr2:x1abcXYZ");
-        assert_eq!(v["list"][0], "did:btcr2:_"); // exercises Array recursion arm
-        assert_eq!(v["list"][1], "did:btcr2:_#svc");
+        let out = replace_text(&v, "did:btcr2:_", "did:btcr2:x1abc").expect("replaces");
+        assert_eq!(out["id"], "did:btcr2:x1abc");
+        assert_eq!(out["vm"], "did:btcr2:x1abc#key-0");
+        assert_eq!(out["path"], "did:btcr2:x1abc/path");
+        assert_eq!(out["query"], "did:btcr2:x1abc?service=x");
+        assert_eq!(out["endpoint"], "https://hub.example/did:btcr2:x1abc");
+        assert_eq!(out["note"], "see did:btcr2:x1abc in the log");
+        assert_eq!(out["list"][0], "did:btcr2:x1abc");
+        assert_eq!(out["list"][1], "did:btcr2:x1abc#svc");
+        assert_eq!(out["did:btcr2:x1abc"], "a key");
+        assert_eq!(out["untouched"], "did:btcr2:x1other");
+
+        // And the reverse replacement is the exact inverse on this document.
+        let back = replace_text(&out, "did:btcr2:x1abc", "did:btcr2:_").expect("replaces");
+        assert_eq!(back, v);
+    }
+
+    /// DID Core 1.1 §3.2.1 / RFC 3986 §5.2 with the DID as the base: fragment
+    /// and query references append; path references (with or without a
+    /// leading `/`, `./` or `../`) become `<did>/` + the dot-normalised path,
+    /// so no reference can climb above the DID; an absolute `did:` reference
+    /// is returned unchanged (and is never parsed, so a foreign DID passes
+    /// through as-is).
+    #[test]
+    fn absolutize_did_url_resolves_relative_references_against_the_document_id() {
+        let (base, _vm_id, _initial, _document) = source_documents();
+        let did = base.encode().to_owned();
+        let foreign = "did:btcr2:x1qother#key-0".to_owned();
+        let table: Vec<(String, String)> = vec![
+            ("#key-0".into(), format!("{did}#key-0")),
+            ("?versionId=2".into(), format!("{did}?versionId=2")),
+            ("/path".into(), format!("{did}/path")),
+            ("key-1".into(), format!("{did}/key-1")),
+            ("./key-1".into(), format!("{did}/key-1")),
+            ("../key-1".into(), format!("{did}/key-1")),
+            ("../../key-1".into(), format!("{did}/key-1")),
+            ("a/./b/../c?x=1#f".into(), format!("{did}/a/c?x=1#f")),
+            ("".into(), did.clone()),
+            (format!("{did}#key-0"), format!("{did}#key-0")),
+            (foreign.clone(), foreign),
+        ];
+        for (reference, expected) in table {
+            assert_eq!(
+                absolutize_did_url(&reference, &base),
+                expected,
+                "{reference:?}"
+            );
+        }
+    }
+
+    /// RFC 3986 §5.4.2's two worked examples for `remove_dot_segments`, plus
+    /// the two shapes that matter for a DID base: a leading `/../` cannot pop
+    /// below the root, and a trailing `/..` leaves the trailing slash.
+    #[test]
+    fn remove_dot_segments_matches_rfc_3986_examples() {
+        assert_eq!(remove_dot_segments("/a/b/c/./../../g"), "/a/g");
+        assert_eq!(remove_dot_segments("mid/content=5/../6"), "mid/6");
+        assert_eq!(remove_dot_segments("/../key-1"), "/key-1");
+        assert_eq!(remove_dot_segments("/a/b/.."), "/a/");
     }
 
     // This helper reads the legacy fixture `resolutionOptions.json`, which keys
@@ -1465,7 +1925,7 @@ mod tests {
         assert_eq!(doc.fields.verification_method.len(), 1);
     }
 
-    /// D-09a (#170): a document carrying a non-beacon `service`
+    /// A document carrying a non-beacon `service`
     /// (`LinkedDomains`) alongside its beacons parses successfully — the
     /// non-beacon service is retain-and-ignored (excluded from the typed beacon
     /// vec / `beacons()`, but retained in `json_data`) rather than failing the
@@ -1513,30 +1973,6 @@ mod tests {
         service.as_object_mut().unwrap().remove("type");
 
         assert!(Document::from_json_value(did_document).is_err());
-    }
-
-    /// D-09b: a verification method whose `type` is not `"Multikey"` is retained
-    /// in the parsed document (lenient envelope), but its key cannot be
-    /// extracted for proof verification (strict crypto-trust boundary).
-    #[test]
-    fn non_multikey_vm_is_retained_but_key_extraction_fails() {
-        let Some(resolve_output) = read_fixture_or_skip("regtest/k1/qgpakaw4/resolve/output.json")
-        else {
-            return;
-        };
-        let resolve_output: Value = serde_json::from_str(&resolve_output).unwrap();
-        let mut did_document = resolve_output["didDocument"].clone();
-
-        did_document["verificationMethod"].as_array_mut().unwrap()[0]["type"] =
-            json!("Ed25519VerificationKey2020");
-
-        let doc = Document::from_json_value(did_document).expect("parse must succeed");
-        let vm = &doc.fields.verification_method[0];
-        assert_eq!(vm.type_, "Ed25519VerificationKey2020");
-        assert!(matches!(
-            vm.public_key(),
-            Err(crate::verification::Error::UnsupportedVerificationMethod)
-        ));
     }
 
     // Drives the EXTERNAL x1 q26jeds9 vector. The vector's
@@ -1620,6 +2056,132 @@ mod tests {
         assert_eq!(initial_doc.fields.id, did);
     }
 
+    /// A self-contained external (placeholder-DID) genesis document with the
+    /// placeholder in every position the literal replacement must reach: the
+    /// id, a `#fragment` id, a controller, and INSIDE a non-beacon service's
+    /// endpoint URL.
+    fn genesis_with_placeholder_in_an_endpoint() -> Value {
+        json!({
+            "id": "did:btcr2:_",
+            "@context": [
+                "https://www.w3.org/ns/did/v1.1",
+                "https://btcr2.dev/context/v1"
+            ],
+            "verificationMethod": [{
+                "id": "did:btcr2:_#key-0",
+                "type": "Multikey",
+                "controller": "did:btcr2:_",
+                "publicKeyMultibase": "zQ3shTHn9hZ1BHtoZayz4VmPAZT97p2v8swmuPEUwBKHCanTL"
+            }],
+            "authentication": ["did:btcr2:_#key-0"],
+            "assertionMethod": ["did:btcr2:_#key-0"],
+            "capabilityInvocation": ["did:btcr2:_#key-0"],
+            "capabilityDelegation": ["did:btcr2:_#key-0"],
+            "service": [
+                {
+                    "id": "did:btcr2:_#service-0",
+                    "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF",
+                    "type": "SingletonBeacon"
+                },
+                {
+                    "id": "did:btcr2:_#hub",
+                    "type": "LinkedDomains",
+                    "serviceEndpoint": "https://hub.example/did:btcr2:_"
+                }
+            ]
+        })
+    }
+
+    /// The spec-form path judges `sidecar.genesisDocument` AS SHIPPED — its
+    /// hash is the DID's genesis bytes — and then builds the initial document
+    /// by the literal replacement, so a placeholder INSIDE a service endpoint
+    /// URL is rewritten too. The create path (`from_external_intermediate`)
+    /// and the resolve path (`resolve_external`) produce the same initial
+    /// document, which is what anchors the first update's `sourceHash`.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Sidecar Data" and
+    /// "Establish current_document" ("A simple string replacement is
+    /// sufficient").
+    #[test]
+    fn resolve_external_hashes_the_shipped_genesis_and_replaces_every_placeholder() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let shipped_hash = intermediate.hash();
+        let (did, created) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+        assert_eq!(
+            did.hash_unchecked(),
+            shipped_hash,
+            "the DID commits to the hash of the genesis document as shipped"
+        );
+
+        let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": genesis }))
+            .expect("the sidecar deserializes");
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..Default::default()
+        };
+        let resolved =
+            InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options)
+                .expect("the shipped genesis document hashes to the DID's genesis bytes");
+
+        assert_eq!(resolved.fields.id, did);
+        assert_eq!(
+            resolved.as_ref()["service"][1]["serviceEndpoint"],
+            format!("https://hub.example/{}", did.encode()),
+            "the placeholder inside the endpoint URL is replaced too"
+        );
+        assert_eq!(
+            resolved.as_ref()["service"][1]["id"],
+            format!("{}#hub", did.encode())
+        );
+        assert_eq!(
+            resolved, created,
+            "create and resolve build the same initial document from one genesis document"
+        );
+        assert_ne!(
+            resolved.hash(),
+            shipped_hash,
+            "the initial document is not the genesis document: its hash is what the first \
+             update's sourceHash names"
+        );
+    }
+
+    /// A `genesisDocument` whose content is not what the DID committed to is
+    /// `INVALID_DID`, judged before any substitution: here the endpoint URL
+    /// differs by one character.
+    #[test]
+    fn resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, _) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+
+        let mut tampered = genesis;
+        tampered["service"][1]["serviceEndpoint"] = json!("https://hub.example/did:btcr2:_/x");
+        let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": tampered }))
+            .expect("the sidecar deserializes");
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..Default::default()
+        };
+        let result =
+            InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options);
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
+            panic!(
+                "a genesis document the DID did not commit to must be InvalidDid, got {result:?}"
+            );
+        };
+        assert!(
+            detail.contains("genesisDocument"),
+            "the detail names the sidecar field: {detail}"
+        );
+    }
+
     // `sidecar_initial_validation` recomputes the intermediate-document hash from
     // the supplied initial document and rejects it when that hash does not equal
     // the External `genesisBytes`. Here the bound initial document is correct; the
@@ -1671,6 +2233,7 @@ mod tests {
         // The genuine intermediate hash of `initial`; flip one byte so the only
         // divergence is the hash argument and the mismatch branch is exercised.
         let mut wrong_bytes = *IntermediateDocument::from_initial(&initial)
+            .expect("the initial document reverses to its genesis document")
             .hash()
             .as_bytes();
         wrong_bytes[0] ^= 0xff;
@@ -1690,25 +2253,93 @@ mod tests {
         );
     }
 
-    // when `resolve_external` is given no sidecar initial document, the
-    // genesis-CAS retrieval fallback is not yet implemented. It must return the
-    // typed `Btcr2Error::Unsupported` rather than panicking — a remote-published
+    /// An external vector's first-update `sourceHash` is the hash of the
+    /// initial document after `did:btcr2:_` placeholder substitution, not of
+    /// the sidecar genesis document as shipped. Both halves are asserted: the
+    /// as-shipped genesis hashes to the DID's genesis bytes, and the
+    /// substituted initial document hashes to the vector's `sourceHash`.
+    /// Iterates every external vector in the suite that carries an update, so
+    /// a regenerated vector that breaks the recipe fails here by name.
+    #[test]
+    fn external_source_hash_is_the_initial_document_after_placeholder_substitution() {
+        if !crate::test_vectors::test_suite_checked_out() {
+            eprintln!(
+                "SKIP: test-suite submodule absent; \
+                 run `git submodule update --init --recursive` to enable"
+            );
+            return;
+        }
+        const EXTERNAL_WITH_UPDATES: &[&str] = &[
+            "mutinynet/x1/q425c5wf",
+            "mutinynet/x1/q550pp4e",
+            "mutinynet/x1/q5cfewep",
+            "mutinynet/x1/q5ugrf3w",
+            "mutinynet/x1/qkrrp544",
+            "regtest/x1/q26jeds9",
+            "regtest/x1/qfl7se8f",
+        ];
+        for id in EXTERNAL_WITH_UPDATES {
+            let input = crate::test_vectors::read_fixture_json(&format!("{id}/resolve/input.json"))
+                .unwrap_or_else(|| panic!("{id}: resolve/input.json must be readable"));
+            let did: Did = input["did"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id}: `did` is a string"))
+                .parse()
+                .unwrap_or_else(|e| panic!("{id}: `did` parses: {e}"));
+            let sidecar = &input["resolutionOptions"]["sidecar"];
+            let genesis = sidecar["genesisDocument"].clone();
+            assert!(
+                genesis.is_object(),
+                "{id}: sidecar carries a genesisDocument object"
+            );
+            let first_update = Update::from_json_value(sidecar["updates"][0].clone())
+                .unwrap_or_else(|e| panic!("{id}: first sidecar update parses: {e}"));
+
+            let intermediate =
+                IntermediateDocument::from_json_value(genesis, did.components().network())
+                    .unwrap_or_else(|e| panic!("{id}: genesisDocument parses: {e}"));
+            assert_eq!(
+                intermediate.hash(),
+                did.hash_unchecked(),
+                "{id}: as-shipped genesis hashes to the DID's genesis bytes"
+            );
+            assert_ne!(
+                intermediate.hash(),
+                first_update.source_hash,
+                "{id}: sourceHash is NOT the hash of the as-shipped genesis document"
+            );
+
+            let initial = intermediate
+                .into_initial(&did)
+                .unwrap_or_else(|e| panic!("{id}: into_initial succeeds: {e}"));
+            assert_eq!(
+                initial.hash(),
+                first_update.source_hash,
+                "{id}: sourceHash is the hash AFTER did:btcr2:_ -> DID substitution"
+            );
+        }
+    }
+
+    // When `resolve_external` is given no sidecar genesis source at all, the
+    // Genesis Document cannot be retrieved (this crate has no CAS fetcher) and
+    // the resolve algorithm names that outcome NOT_FOUND. It must return the
+    // typed `Btcr2Error::NotFound` rather than panicking — a remote-published
     // External DID with no sidecar genesis cannot crash the resolver.
     #[test]
-    fn external_genesis_cas_fallback_returns_unsupported() {
+    fn external_genesis_without_sidecar_is_not_found() {
         let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
             .parse()
             .unwrap();
 
         // No sidecar genesis document supplied → the `.and_then` chain yields
-        // None and the genesis-CAS fallback fires.
+        // None and the not-found branch fires.
         let resolution_options = ResolutionOptions::default();
 
         let hash = did.hash_unchecked();
         let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
         assert!(
-            matches!(result, Err(Error::Btcr2Error(Btcr2Error::Unsupported(_)))),
-            "genesis-CAS fallback must error Unsupported, got: {result:?}"
+            matches!(result, Err(Error::Btcr2Error(Btcr2Error::NotFound(_)))),
+            "an x1 DID with no genesis source must error NOT_FOUND, got: {result:?}"
         );
     }
 
@@ -1725,10 +2356,6 @@ mod tests {
         let raw = include_str!("../fixtures/spec-form/sidecar-empty-service-genesis.json");
         let value: Value = serde_json::from_str(raw).unwrap();
 
-        let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
-            .parse()
-            .unwrap();
-
         // Fold-in 9 staging check: the empty-service genesis MUST parse as an
         // intermediate document, so the failure below is isolated to `into_initial`
         // (the panic site) — NOT an earlier, wrong-stage parse rejection. If this
@@ -1742,6 +2369,17 @@ mod tests {
             "empty-service genesis must parse as an intermediate document so the test \
              reaches into_initial, got: {intermediate:?}"
         );
+        // The DID that commits to THIS genesis document, so the shipped-hash
+        // check `resolve_external` runs first passes and the failure below is
+        // isolated to the initial-document invariant.
+        let did: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Regtest,
+            IdType::External(intermediate.expect("parsed above").hash()),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an external id type encodes to a valid DID");
 
         // Drive the production serde/CLI sidecar path: a `SidecarData` deserialized
         // from the wire form leaves `initial_document` None and fills
@@ -1801,6 +2439,87 @@ mod tests {
             ),
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {:?}",
             result.map(|(did, _)| did)
+        );
+    }
+
+    /// `controller` per DID Core 1.1 §5.1.2 on a resolved (`T = Did`)
+    /// document: a single string, an array, and a foreign-method DID all
+    /// parse; a string that is not a DID and a non-string entry are typed
+    /// errors. On the resolve path this is what decides whether an update
+    /// that sets `controller` applies or is rejected as non-conformant.
+    #[test]
+    fn controller_accepts_a_string_or_a_set_of_any_method_dids() {
+        let (did, _vm_id, _initial, document) = source_documents();
+        let with_controller = |controller: Value| {
+            let mut json = document.as_ref().clone();
+            json["controller"] = controller;
+            Document::from_json_value(json)
+        };
+
+        with_controller(json!(did.encode())).expect("a string-form did:btcr2 controller parses");
+        with_controller(json!([did.encode()])).expect("an array-form controller parses");
+        with_controller(json!([
+            "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+        ]))
+        .expect("a foreign-method controller parses");
+        with_controller(json!("did:web:example.com:alice"))
+            .expect("a string-form foreign-method controller parses");
+
+        let err = with_controller(json!("alice")).expect_err("not a DID");
+        assert!(
+            matches!(&err, Error::JsonValue(json_tools::JsonError::InvalidControllerDid(s)) if s == "alice"),
+            "got {err:?}"
+        );
+        let err = with_controller(json!([did.encode(), 7])).expect_err("not a string");
+        assert!(
+            matches!(&err, Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(f, _)) if f == "controller"),
+            "got {err:?}"
+        );
+    }
+
+    /// An update that sets a string-form or foreign-method `controller`
+    /// applies on the resolve path (`apply_update` re-parses the patched
+    /// document with the same rule), rather than failing as a non-conformant
+    /// document.
+    #[test]
+    fn apply_update_accepts_a_controller_patch() {
+        let (_did, vm_id, initial, document) = source_documents();
+        for controller in [
+            json!("did:web:example.com:alice"),
+            json!(["did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"]),
+        ] {
+            let patch: Patch = serde_json::from_value(json!([
+                { "op": "add", "path": "/controller", "value": controller }
+            ]))
+            .expect("a valid patch");
+            let update = document
+                .construct_signed_update(
+                    patch,
+                    NonZeroU64::new(2).expect("2 is non-zero"),
+                    &vm_id,
+                    source_secret_key(),
+                )
+                .expect("the controller patch constructs");
+            let mut target = initial.clone();
+            target
+                .apply_update(&update, &AnnouncingBlock::fixed())
+                .expect("the controller patch applies on the resolve path");
+            assert_eq!(target.as_ref()["controller"], controller);
+        }
+    }
+
+    /// `@context` stays an array: data-structures.md requires the array form
+    /// for a did:btcr2 document, and the method spec wins over DID Core's
+    /// allowance of a bare string.
+    #[test]
+    fn context_as_a_bare_string_is_still_rejected() {
+        let (_did, _vm_id, _initial, document) = source_documents();
+        let mut json = document.as_ref().clone();
+        json["@context"] = json!("https://www.w3.org/ns/did/v1.1");
+        let err = Document::from_json_value(json).expect_err("a string @context is rejected");
+        assert!(
+            matches!(&err, Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(f, _)) if f == "@context"),
+            "got {err:?}"
         );
     }
 
@@ -1869,10 +2588,13 @@ mod tests {
             ],
         );
 
-        let json = include_str!(
+        let json: serde_json::Value = serde_json::from_str(include_str!(
             "../fixtures/k1qypa5tq86fzrl0ez32nh8e0ks4tzzkxnnmn8tdvxk04ahzt70u09dagl0mgs4-transactions.json"
-        );
-        let transactions: HashMap<_, _> = serde_json::from_str(json).unwrap();
+        ))
+        .unwrap();
+        let txs: Vec<esploda::esplora::Transaction> =
+            serde_json::from_value(json["SingletonBeacon"].clone()).unwrap();
+        let transactions = crate::resolver::history_under_first_request(&requests, txs);
         let fsm = next_state.process_responses(transactions);
 
         let ResolverState::Resolved(result) = fsm.resolve().unwrap() else {
@@ -2041,7 +2763,8 @@ mod tests {
 
         // Reversing the binding and re-hashing the intermediate must reproduce the
         // External genesisBytes encoded in the DID — the identity round-trip.
-        let rebuilt = IntermediateDocument::from_initial(&initial_doc);
+        let rebuilt = IntermediateDocument::from_initial(&initial_doc)
+            .expect("the initial document reverses to its genesis document");
         assert_eq!(rebuilt.hash(), did.hash_unchecked());
     }
 
@@ -2342,6 +3065,7 @@ mod tests {
     // ──────────────────────────────────────────────────────────────────────
 
     use crate::key::SecretKey;
+    use crate::update::UPDATE_CONTEXT;
     use secp256k1::Secp256k1;
 
     /// Fixed secret key for the construction tests. Any fixed valid secp256k1
@@ -2401,6 +3125,8 @@ mod tests {
 
     /// KEYSTONE: a produced signed update applied to the prior document returns
     /// Ok and the applied document's hash equals the constructed targetHash.
+    /// The produced update carries the pinned `@context` on both the update
+    /// and its proof, which is what lets `apply_update`'s context check pass.
     ///
     /// Spec: did-btcr2/src/operations/update.md (Construct Signed Update) +
     /// the verify path the resolver runs in apply_update.
@@ -2413,10 +3139,18 @@ mod tests {
         let update = document
             .construct_signed_update(patch, version, &vm_id, source_secret_key())
             .expect("a valid (patch, version, vm_id, key) must produce a signed update");
+        assert_eq!(
+            update.as_ref()["@context"],
+            serde_json::json!(UPDATE_CONTEXT)
+        );
+        assert_eq!(
+            update.as_ref()["proof"]["@context"],
+            serde_json::json!(UPDATE_CONTEXT)
+        );
 
         let mut applied = initial.clone();
         applied
-            .apply_update(&update)
+            .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("the produced update must apply cleanly to the prior document");
         assert_eq!(
             applied.hash(),
@@ -2455,7 +3189,7 @@ mod tests {
         // whose hash matches the constructed targetHash.
         let mut applied = initial.clone();
         applied
-            .apply_update(&update)
+            .apply_update(&update, &AnnouncingBlock::fixed())
             .expect("the produced deactivate update must apply cleanly to the prior document");
         assert!(
             applied.fields.deactivated,
@@ -2599,7 +3333,6 @@ mod tests {
     /// definition.
     #[test]
     fn announce_round_trip() {
-        use crate::beacon::BeaconType;
         use crate::resolver::{Resolver, ResolverState};
         use std::collections::HashMap;
 
@@ -2629,22 +3362,23 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update.clone()], None, None);
         let resolution_options = ResolutionOptions {
             sidecar_data: Some(sidecar),
+            esplora_url: Some("http://esplora.test/api".into()),
+            chain_tip_height: Some(1_000),
             ..Default::default()
         };
-        let resolver = Resolver::new(initial.clone(), resolution_options);
+        let resolver =
+            Resolver::new(initial.clone(), resolution_options).expect("the options are valid");
 
-        // Drive the FSM: Init -> feed the bridged tx on the matching beacon ->
-        // resolve. The beacon the signal arrives on must be the one we announced
-        // from (P2WPKH), so route the tx under BeaconType::Singleton.
-        let ResolverState::Requests(next_state, _requests) = resolver
+        // Drive the FSM: Init -> feed the bridged tx as the history of a
+        // declared beacon -> resolve. Which genesis beacon is immaterial here;
+        // the bridged tx is served under the first one requested.
+        let ResolverState::Requests(next_state, requests) = resolver
             .resolve()
             .expect("Init step yields beacon requests")
         else {
             panic!("expected Requests from Init step");
         };
-        let mut transactions: HashMap<BeaconType, Vec<esploda::esplora::Transaction>> =
-            HashMap::new();
-        transactions.insert(BeaconType::Singleton, vec![bridged]);
+        let transactions = crate::resolver::history_under_first_request(&requests, vec![bridged]);
         let fsm = next_state.process_responses(transactions);
 
         // The resolver may need additional empty-signal steps to terminate.
@@ -2655,12 +3389,13 @@ mod tests {
             match state {
                 ResolverState::Resolved(result) => break result,
                 ResolverState::Requests(next, _requests) => {
-                    let empty: HashMap<BeaconType, Vec<esploda::esplora::Transaction>> =
-                        HashMap::new();
                     state = next
-                        .process_responses(empty)
+                        .process_responses(HashMap::new())
                         .resolve()
                         .expect("empty-signal step resolves");
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
                 }
             }
         };
@@ -2693,7 +3428,6 @@ mod tests {
     /// reaches version 3.
     #[test]
     fn duplicate_signals_do_not_raise_false_late_publishing() {
-        use crate::beacon::BeaconType;
         use crate::resolver::{Resolver, ResolverState};
         use std::collections::HashMap;
 
@@ -2708,7 +3442,7 @@ mod tests {
         // Apply #1 to get the contemporary document for update #2.
         let mut after_update1 = genesis.clone();
         after_update1
-            .apply_update(&update1)
+            .apply_update(&update1, &AnnouncingBlock::fixed())
             .expect("update #1 applies to the genesis document");
         let doc_after_update1 = Document::from(after_update1);
 
@@ -2748,21 +3482,23 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1.clone(), update2.clone()], None, None);
         let resolution_options = ResolutionOptions {
             sidecar_data: Some(sidecar),
+            esplora_url: Some("http://esplora.test/api".into()),
+            chain_tip_height: Some(1_000),
             ..Default::default()
         };
-        let resolver = Resolver::new(genesis.clone(), resolution_options);
+        let resolver =
+            Resolver::new(genesis.clone(), resolution_options).expect("the options are valid");
 
-        let ResolverState::Requests(next_state, _requests) = resolver
+        let ResolverState::Requests(next_state, requests) = resolver
             .resolve()
             .expect("Init step yields beacon requests")
         else {
             panic!("expected Requests from Init step");
         };
-        let mut transactions: HashMap<BeaconType, Vec<esploda::esplora::Transaction>> =
-            HashMap::new();
-        // Each update arrives TWICE on the Singleton beacon: the dups must not
-        // trip a false late-publishing.
-        transactions.insert(BeaconType::Singleton, vec![b1, b1_dup, b2, b2_dup]);
+        // Each update arrives TWICE on the first genesis beacon: the dups must
+        // not trip a false late-publishing.
+        let transactions =
+            crate::resolver::history_under_first_request(&requests, vec![b1, b1_dup, b2, b2_dup]);
         let fsm = next_state.process_responses(transactions);
 
         let mut state = fsm.resolve().expect(
@@ -2772,12 +3508,13 @@ mod tests {
             match state {
                 ResolverState::Resolved(result) => break result,
                 ResolverState::Requests(next, _requests) => {
-                    let empty: HashMap<BeaconType, Vec<esploda::esplora::Transaction>> =
-                        HashMap::new();
                     state = next
-                        .process_responses(empty)
+                        .process_responses(HashMap::new())
                         .resolve()
                         .expect("empty-signal step resolves without a false late-publishing");
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
                 }
             }
         };
@@ -2798,7 +3535,6 @@ mod tests {
     /// no signal past the deactivation mutates the document).
     #[test]
     fn create_update_deactivate_reresolve() {
-        use crate::beacon::BeaconType;
         use crate::resolver::{Resolver, ResolverState};
         use std::collections::HashMap;
 
@@ -2815,7 +3551,7 @@ mod tests {
         // Apply update #1 to obtain the contemporary document for update #2.
         let mut after_update1 = genesis.clone();
         after_update1
-            .apply_update(&update1)
+            .apply_update(&update1, &AnnouncingBlock::fixed())
             .expect("update #1 applies to the genesis document");
         let doc_after_update1 = Document::from(after_update1);
 
@@ -2855,19 +3591,21 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1.clone(), deactivate.clone()], None, None);
         let resolution_options = ResolutionOptions {
             sidecar_data: Some(sidecar),
+            esplora_url: Some("http://esplora.test/api".into()),
+            chain_tip_height: Some(1_000),
             ..Default::default()
         };
-        let resolver = Resolver::new(genesis.clone(), resolution_options);
+        let resolver =
+            Resolver::new(genesis.clone(), resolution_options).expect("the options are valid");
 
-        let ResolverState::Requests(next_state, _requests) = resolver
+        let ResolverState::Requests(next_state, requests) = resolver
             .resolve()
             .expect("Init step yields beacon requests")
         else {
             panic!("expected Requests from Init step");
         };
-        let mut transactions: HashMap<BeaconType, Vec<esploda::esplora::Transaction>> =
-            HashMap::new();
-        transactions.insert(BeaconType::Singleton, vec![bridged1, bridged2]);
+        let transactions =
+            crate::resolver::history_under_first_request(&requests, vec![bridged1, bridged2]);
         let fsm = next_state.process_responses(transactions);
 
         let mut state = fsm
@@ -2877,12 +3615,13 @@ mod tests {
             match state {
                 ResolverState::Resolved(result) => break result,
                 ResolverState::Requests(next, _requests) => {
-                    let empty: HashMap<BeaconType, Vec<esploda::esplora::Transaction>> =
-                        HashMap::new();
                     state = next
-                        .process_responses(empty)
+                        .process_responses(HashMap::new())
                         .resolve()
                         .expect("empty-signal step resolves");
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
                 }
             }
         };
@@ -2904,8 +3643,9 @@ mod tests {
         );
     }
 
-    /// update.md:85 — a vm_id absent from the verificationMethod set is rejected
-    /// before any signing.
+    /// update.md — a vm_id that no capabilityInvocation entry identifies (and
+    /// that names no verification method at all) is rejected before any
+    /// signing.
     #[test]
     fn update_rejects_unknown_vm() {
         let (did, _vm_id, _initial, document) = source_documents();
@@ -2919,7 +3659,45 @@ mod tests {
         assert!(matches!(err, Btcr2Error::InvalidDidUpdate(_)));
     }
 
-    /// resolve.md:198 — apply_update MUST reject an update whose proof
+    /// update.md — an `INVALID_DID_UPDATE` error MUST be raised if the JSON
+    /// Patch fails to apply. RFC 6902 evaluates operations in order and a
+    /// failed `test` operation fails the whole patch; a `remove` of a missing
+    /// path fails the same way. Neither produces an update.
+    #[test]
+    fn construct_signed_update_rejects_failing_patch() {
+        let (_did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let failing_test: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "test", "path": "/id", "value": "did:btcr2:not-this-document"},
+            {"op": "add", "path": "/service/-", "value": {
+                "id": "#extra", "type": "SingletonBeacon",
+                "serviceEndpoint": "bitcoin:tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+            }}
+        ]))
+        .expect("a failing `test` op is a well-formed RFC 6902 patch");
+        let err = document
+            .construct_signed_update(failing_test, version, &vm_id, source_secret_key())
+            .expect_err("a patch whose `test` op fails must be rejected");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("JSON Patch")),
+            "got {err:?}"
+        );
+
+        let missing_path: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "remove", "path": "/service/99"}
+        ]))
+        .expect("a remove of a missing path is a well-formed RFC 6902 patch");
+        let err = document
+            .construct_signed_update(missing_path, version, &vm_id, source_secret_key())
+            .expect_err("a patch that removes a missing path must be rejected");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref m) if m.contains("JSON Patch")),
+            "got {err:?}"
+        );
+    }
+
+    /// resolve.md:232 — apply_update MUST reject an update whose proof
     /// verificationMethod is NOT a member of the document's capabilityInvocation
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
@@ -2959,7 +3737,7 @@ mod tests {
         let mut target = InitialDocument::from_json_value(json)
             .expect("the apply target is a conformant document");
         let err = target
-            .apply_update(&update)
+            .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a proof VM absent from capabilityInvocation must be rejected on apply");
         match err {
             Btcr2Error::InvalidDidUpdate(msg) => assert!(
@@ -2971,7 +3749,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:187 — apply_update MUST reject an update whose patch changes the
+    /// resolve.md:211 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
     /// (`Btcr2Error::InvalidDidUpdate`).
@@ -3056,7 +3834,7 @@ mod tests {
 
         let mut target = initial.clone();
         let err = target
-            .apply_update(&update)
+            .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("a patch that changes the document id must be rejected on apply");
         assert!(matches!(err, Btcr2Error::InvalidDidUpdate(_)));
     }
@@ -3097,6 +3875,690 @@ mod tests {
             .construct_signed_update(patch, version, &vm_id, source_secret_key())
             .expect_err("a vm_id absent from capabilityInvocation must be rejected");
         assert!(matches!(err, Btcr2Error::InvalidDidUpdate(_)));
+    }
+
+    /// A verification method object carrying a freshly generated key, for
+    /// embedding in a relationship array under `id`.
+    fn embedded_method_json(did: &Did, id: &str) -> Value {
+        let secp = Secp256k1::new();
+        let key = SecretKey::generate().as_inner().public_key(&secp);
+        serde_json::json!({
+            "id": id,
+            "type": "Multikey",
+            "controller": did.encode(),
+            "publicKeyMultibase": key.to_multikey(),
+        })
+    }
+
+    /// The signing key's verification method object (the key
+    /// `source_secret_key` derives), for embedding in `capabilityInvocation`
+    /// so an update can be verified with no `verificationMethod` entry at all.
+    fn embedded_source_method_json(did: &Did, id: &str) -> Value {
+        let secp = Secp256k1::new();
+        let key = source_secret_key().as_inner().public_key(&secp);
+        serde_json::json!({
+            "id": id,
+            "type": "Multikey",
+            "controller": did.encode(),
+            "publicKeyMultibase": key.to_multikey(),
+        })
+    }
+
+    const RELATIONSHIP_FIELDS: [&str; 4] = [
+        "authentication",
+        "assertionMethod",
+        "capabilityInvocation",
+        "capabilityDelegation",
+    ];
+
+    /// DID Core 1.1 §5.3.1 / data-structures.md: every relationship array
+    /// accepts a mix of references and embedded verification method objects,
+    /// and the parsed entries keep their shape and the embedded object's id.
+    #[test]
+    fn relationship_arrays_accept_embedded_objects() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let embedded_id = format!("{}#embedded", did.encode());
+        let mut json = document_json(&did, &vm_id);
+        for field in RELATIONSHIP_FIELDS {
+            json[field] = serde_json::json!([vm_id, embedded_method_json(&did, &embedded_id)]);
+        }
+
+        let parsed = InitialDocument::from_json_value(json)
+            .expect("a document with embedded relationship entries parses");
+        let arrays: [&[VerificationRelationship]; 4] = [
+            &parsed.fields.authentication,
+            &parsed.fields.assertion_method,
+            &parsed
+                .fields
+                .capability_invocation
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            &parsed.fields.capability_delegation,
+        ];
+        for (field, entries) in RELATIONSHIP_FIELDS.iter().zip(arrays) {
+            assert_eq!(entries.len(), 2, "{field}");
+            assert!(
+                matches!(entries[0], VerificationRelationship::Reference(_)),
+                "{field}[0]"
+            );
+            match &entries[1] {
+                VerificationRelationship::Embedded(method) => {
+                    assert_eq!(method.id.0, embedded_id, "{field}[1]");
+                }
+                other => panic!("{field}[1]: expected Embedded, got {other:?}"),
+            }
+        }
+    }
+
+    /// A relationship entry that is neither a string nor an object is a typed
+    /// JSON error naming the field (no panic on odd JSON), for both a
+    /// plain `Vec` array and the `NonEmpty` `capabilityInvocation` array.
+    #[test]
+    fn relationship_entry_rejects_non_string_non_object() {
+        let (did, vm_id, _initial, _document) = source_documents();
+
+        let mut json = document_json(&did, &vm_id);
+        json["authentication"] = serde_json::json!([42]);
+        let err = InitialDocument::from_json_value(json)
+            .expect_err("a numeric relationship entry must be rejected");
+        match err {
+            Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(
+                field,
+                json_tools::ExpectedType::StringOrObject,
+            )) => assert_eq!(field, "authentication"),
+            other => panic!("expected UnexpectedJsonType(_, StringOrObject), got {other:?}"),
+        }
+
+        let mut json = document_json(&did, &vm_id);
+        json["capabilityInvocation"] = serde_json::json!([true]);
+        let err = InitialDocument::from_json_value(json)
+            .expect_err("a boolean relationship entry must be rejected");
+        match err {
+            Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(
+                field,
+                json_tools::ExpectedType::StringOrObject,
+            )) => assert_eq!(field, "capabilityInvocation"),
+            other => panic!("expected UnexpectedJsonType(_, StringOrObject), got {other:?}"),
+        }
+    }
+
+    /// resolve.md "Check update.proof": an embedded capabilityInvocation object
+    /// whose `id` equals the proof's verificationMethod identifies it, and
+    /// `publicKeyMultibase` is read from the object — no `verificationMethod`
+    /// entry is needed. Round-trips through construct so the target hash
+    /// matches.
+    #[test]
+    fn apply_update_accepts_embedded_capability_invocation() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let mut json = document_json(&did, &vm_id);
+        json["verificationMethod"] = serde_json::json!([]);
+        json["capabilityInvocation"] =
+            serde_json::json!([embedded_source_method_json(&did, &vm_id)]);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let document = Document::from_json_value(json.clone()).expect("document is conformant");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction against the embedded shape succeeds");
+
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("an update identified by an embedded capabilityInvocation object applies");
+        assert_eq!(target.hash(), update.target_hash);
+    }
+
+    /// update.md "Construct BTCR2 Signed Update": an embedded
+    /// capabilityInvocation object identifies `verificationMethodId` and
+    /// supplies the key the signer is checked against.
+    #[test]
+    fn construct_signed_update_accepts_embedded_capability_invocation() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let mut json = document_json(&did, &vm_id);
+        json["verificationMethod"] = serde_json::json!([]);
+        json["capabilityInvocation"] =
+            serde_json::json!([embedded_source_method_json(&did, &vm_id)]);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let document = Document::from_json_value(json).expect("document is conformant");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("an embedded capabilityInvocation object identifies the signing method");
+        assert_eq!(update.proof.inner.verification_method, vm_id);
+    }
+
+    /// resolve.md "Check update.proof": a reference entry whose verification
+    /// method does not exist is INVALID_DID_UPDATE — not the granular
+    /// ProofVerification the resolve path used to raise.
+    #[test]
+    fn apply_update_rejects_reference_to_missing_verification_method() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("a valid signed update is produced");
+
+        let mut json = document_json(&did, &vm_id);
+        json["verificationMethod"] = serde_json::json!([]);
+        json["capabilityInvocation"] = serde_json::json!([vm_id]);
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("a dangling capabilityInvocation reference must be rejected on apply");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("not present in the document"),
+                "rejection must be the dangling-reference check; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    /// update.md "Construct BTCR2 Signed Update": a reference entry whose
+    /// verification method does not exist is INVALID_DID_UPDATE before signing.
+    #[test]
+    fn construct_signed_update_rejects_reference_to_missing_verification_method() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let mut json = document_json(&did, &vm_id);
+        json["verificationMethod"] = serde_json::json!([]);
+        json["capabilityInvocation"] = serde_json::json!([vm_id]);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let document = Document::from_json_value(json).expect("document is conformant");
+        let err = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect_err("a dangling capabilityInvocation reference must be rejected");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("not present in the document"),
+                "rejection must be the dangling-reference check; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    /// data-structures.md: a relative DID URL in capabilityInvocation is
+    /// resolved against the document id before comparison. The document's
+    /// entry stays the relative `#initialKey` while the produced proof carries
+    /// the absolute `<did>#initialKey`, so the resolve-side lookup matches an
+    /// absolute proof id against a relative document entry, and the referenced
+    /// verification method (absolute `<did>#initialKey`) supplies the key.
+    #[test]
+    fn apply_update_resolves_relative_did_url() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let mut json = document_json(&did, &vm_id);
+        json["capabilityInvocation"] = serde_json::json!(["#initialKey"]);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let document = Document::from_json_value(json.clone()).expect("document is conformant");
+        let update = document
+            .construct_signed_update(
+                benign_patch(&vm_id),
+                version,
+                "#initialKey",
+                source_secret_key(),
+            )
+            .expect("construction with a relative verificationMethod id succeeds");
+        assert_eq!(
+            update.proof.inner.verification_method,
+            format!("{}#initialKey", did.encode())
+        );
+
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("an absolute proof verificationMethod matches a relative document entry");
+        assert_eq!(target.hash(), update.target_hash);
+    }
+
+    /// update.md: the construction side applies the same relative-URL
+    /// resolution — `#initialKey` on the call site matches the absolute
+    /// `<did>#initialKey` reference the document carries — and the proof
+    /// carries the absolutized id, never the caller's relative string, so a
+    /// literal-comparing verifier identifies the same entry.
+    #[test]
+    fn construct_signed_update_resolves_relative_did_url() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let json = document_json(&did, &vm_id);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let document = Document::from_json_value(json).expect("document is conformant");
+        let update = document
+            .construct_signed_update(
+                benign_patch(&vm_id),
+                version,
+                "#initialKey",
+                source_secret_key(),
+            )
+            .expect("a relative verificationMethod id resolves against the document id");
+        assert_eq!(
+            update.proof.inner.verification_method,
+            format!("{}#initialKey", did.encode())
+        );
+    }
+
+    /// An embedded object identifies the proof only by its own `id`.
+    /// An object under a different id does not identify `<did>#initialKey`
+    /// even though its key material would verify, so the update is rejected
+    /// by the capabilityInvocation lookup.
+    #[test]
+    fn apply_update_rejects_embedded_object_with_foreign_id() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("a valid signed update is produced");
+
+        let other_id = format!("{}#other", did.encode());
+        let mut json = document_json(&did, &vm_id);
+        json["capabilityInvocation"] =
+            serde_json::json!([embedded_source_method_json(&did, &other_id)]);
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("an embedded object under a foreign id must not identify the proof");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("capabilityInvocation"),
+                "rejection must be the capabilityInvocation lookup; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    /// An Ed25519 Multikey (prefix `0xed01`, 32-byte key): a valid DID Core
+    /// verification method that is not a secp256k1 key.
+    const ED25519_MULTIKEY: &str = "z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+
+    /// An embedded Ed25519 verification method with a `did:key` controller —
+    /// the ordinary DIDComm `authentication` shape.
+    fn ed25519_method_json(did: &Did) -> Value {
+        serde_json::json!({
+            "id": format!("{}#ed", did.encode()),
+            "type": "Ed25519VerificationKey2020",
+            "controller": format!("did:key:{ED25519_MULTIKEY}"),
+            "publicKeyMultibase": ED25519_MULTIKEY,
+        })
+    }
+
+    /// An embedded JWK verification method with no `publicKeyMultibase` at all
+    /// and a foreign controller.
+    fn jwk_method_json(did: &Did) -> Value {
+        serde_json::json!({
+            "id": format!("{}#jwk", did.encode()),
+            "type": "JsonWebKey2020",
+            "controller": "did:example:other",
+            "publicKeyJwk": {"kty": "OKP", "crv": "Ed25519", "x": "AAAA"},
+        })
+    }
+
+    /// DID Core 1.1 §5.3.1: `authentication`, `assertionMethod` and
+    /// `capabilityDelegation` may embed any verification method — an Ed25519
+    /// key with a `did:key` controller, a JWK with no `publicKeyMultibase` —
+    /// and the document still parses and resolves. The objects are retained
+    /// by id and raw `publicKeyMultibase`; nothing about them is decoded
+    /// because no proof invokes them.
+    #[test]
+    fn relationship_arrays_accept_foreign_embedded_methods() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let ed_id = format!("{}#ed", did.encode());
+        let jwk_id = format!("{}#jwk", did.encode());
+        let mut json = document_json(&did, &vm_id);
+        for field in ["authentication", "assertionMethod", "capabilityDelegation"] {
+            json[field] =
+                serde_json::json!([vm_id, ed25519_method_json(&did), jwk_method_json(&did)]);
+        }
+
+        let parsed = InitialDocument::from_json_value(json.clone())
+            .expect("a document with foreign embedded relationship entries parses");
+        let arrays: [(&str, &[VerificationRelationship]); 3] = [
+            ("authentication", &parsed.fields.authentication),
+            ("assertionMethod", &parsed.fields.assertion_method),
+            ("capabilityDelegation", &parsed.fields.capability_delegation),
+        ];
+        for (field, entries) in arrays {
+            assert_eq!(entries.len(), 3, "{field}");
+            assert!(
+                matches!(entries[0], VerificationRelationship::Reference(_)),
+                "{field}[0]"
+            );
+            assert_eq!(
+                entries[1],
+                VerificationRelationship::Embedded(EmbeddedVerificationMethod {
+                    id: VerificationMethodId(ed_id.clone()),
+                    public_key_multibase: Some(ED25519_MULTIKEY.to_string()),
+                }),
+                "{field}[1]"
+            );
+            assert_eq!(
+                entries[2],
+                VerificationRelationship::Embedded(EmbeddedVerificationMethod {
+                    id: VerificationMethodId(jwk_id.clone()),
+                    public_key_multibase: None,
+                }),
+                "{field}[2]"
+            );
+        }
+
+        // The resolve path is unaffected: an update invoking the secp256k1
+        // entry constructs and applies over the same document.
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let document = Document::from_json_value(json.clone()).expect("document is conformant");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction alongside foreign embedded methods succeeds");
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("an update applies over a document carrying foreign embedded methods");
+        assert_eq!(target.hash(), update.target_hash);
+    }
+
+    /// DID Core 1.1 §5.2: the top-level `verificationMethod` array may carry
+    /// any registered verification method — an Ed25519 key with a `did:key`
+    /// controller, a JWK with no `publicKeyMultibase` and a foreign
+    /// controller — referenced from `authentication` (the common DIDComm
+    /// layout). The document parses with the entries retained verbatim, and
+    /// an update invoking the secp256k1 entry constructs and applies over it:
+    /// nothing about the foreign entries is decoded because no proof invokes
+    /// them.
+    #[test]
+    fn verification_method_array_accepts_foreign_methods() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let ed_id = format!("{}#ed", did.encode());
+        let jwk_id = format!("{}#jwk", did.encode());
+        let mut json = document_json(&did, &vm_id);
+        let secp256k1_entry = json["verificationMethod"][0].clone();
+        json["verificationMethod"] = serde_json::json!([
+            secp256k1_entry,
+            ed25519_method_json(&did),
+            jwk_method_json(&did)
+        ]);
+        json["authentication"] = serde_json::json!([vm_id, ed_id, jwk_id]);
+
+        let parsed = InitialDocument::from_json_value(json.clone())
+            .expect("a document with foreign top-level verification methods parses");
+        let methods = &parsed.fields.verification_method;
+        assert_eq!(methods.len(), 3);
+        assert_eq!(
+            methods[1],
+            VerificationMethod {
+                id: VerificationMethodId(ed_id.clone()),
+                type_: "Ed25519VerificationKey2020".to_string(),
+                controller: format!("did:key:{ED25519_MULTIKEY}"),
+                public_key_multibase: Some(ED25519_MULTIKEY.to_string()),
+            }
+        );
+        assert_eq!(methods[2].id, VerificationMethodId(jwk_id.clone()));
+        assert_eq!(methods[2].controller, "did:example:other");
+        assert_eq!(methods[2].public_key_multibase, None);
+
+        // The resolve path is unaffected: an update invoking the secp256k1
+        // entry constructs and applies over the same document.
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let document = Document::from_json_value(json.clone()).expect("document is conformant");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction alongside foreign top-level methods succeeds");
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("an update applies over a document carrying foreign top-level methods");
+        assert_eq!(target.hash(), update.target_hash);
+    }
+
+    /// resolve.md "Check update.proof": when the `capabilityInvocation` entry
+    /// is a reference, `publicKeyMultibase` is read from the
+    /// `verificationMethod` entry with that `id` and handed to the BIP340
+    /// cryptosuite, so it must decode as a secp256k1 Multikey. A top-level
+    /// Ed25519 method parses (the document is still a valid DID document)
+    /// but is INVALID_DID_UPDATE the moment a proof names it as the invoker
+    /// — on both the construct and the apply path — and so is a top-level
+    /// method with no `publicKeyMultibase` at all.
+    #[test]
+    fn top_level_foreign_key_is_rejected_as_invoker() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let ed_id = format!("{}#ed", did.encode());
+        let jwk_id = format!("{}#jwk", did.encode());
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let mut json = document_json(&did, &vm_id);
+        let secp256k1_entry = json["verificationMethod"][0].clone();
+        json["verificationMethod"] = serde_json::json!([
+            secp256k1_entry,
+            ed25519_method_json(&did),
+            jwk_method_json(&did)
+        ]);
+        json["capabilityInvocation"] = serde_json::json!([vm_id, ed_id, jwk_id]);
+        let foreign =
+            Document::from_json_value(json.clone()).expect("the document parses as a whole");
+
+        // Construct path: the proof names the Ed25519 reference.
+        let err = foreign
+            .construct_signed_update(benign_patch(&vm_id), version, &ed_id, source_secret_key())
+            .expect_err("an Ed25519 invoker must be rejected before signing");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("not a secp256k1 Multikey"),
+                "rejection must be the invoker key decode; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+
+        // Construct path: the proof names the keyless JWK reference.
+        let err = foreign
+            .construct_signed_update(benign_patch(&vm_id), version, &jwk_id, source_secret_key())
+            .expect_err("a keyless invoker must be rejected before signing");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("has no publicKeyMultibase"),
+                "rejection must be the missing-key check; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+
+        // Apply path: a valid update whose proof is re-pointed at each
+        // foreign entry, applied to a target that lists all three invokers.
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("a valid signed update is produced");
+        for (invoker, expected) in [
+            (&ed_id, "not a secp256k1 Multikey"),
+            (&jwk_id, "has no publicKeyMultibase"),
+        ] {
+            let mut update_json = update.as_ref().clone();
+            update_json["proof"]["verificationMethod"] = Value::String(invoker.clone());
+            let repointed = Update::from_json_value(update_json)
+                .expect("a verificationMethod swap still re-parses");
+            let mut target = InitialDocument::from_json_value(json.clone())
+                .expect("the apply target parses as a whole");
+            let err = target
+                .apply_update(&repointed, &AnnouncingBlock::fixed())
+                .expect_err("a foreign invoker must be rejected on apply");
+            match err {
+                Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                    msg.contains(expected),
+                    "rejection for {invoker} must be the invoker key decode; got: {msg}"
+                ),
+                other => panic!("expected InvalidDidUpdate for {invoker}, got {other:?}"),
+            }
+        }
+    }
+
+    /// An embedded relationship object with a missing or non-string `id`
+    /// errors naming the array it sits in (`authentication.id`), so the
+    /// failure is locatable in a document with several relationship arrays;
+    /// a bare `id` would be indistinguishable from the document's own.
+    #[test]
+    fn relationship_entry_names_the_array_in_id_errors() {
+        let (did, vm_id, _initial, _document) = source_documents();
+
+        let mut json = document_json(&did, &vm_id);
+        json["authentication"] =
+            serde_json::json!([{"id": 42, "publicKeyMultibase": ED25519_MULTIKEY}]);
+        match InitialDocument::from_json_value(json) {
+            Err(Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(field, expected))) => {
+                assert_eq!(field, "authentication.id");
+                assert!(matches!(expected, json_tools::ExpectedType::String));
+            }
+            other => panic!("expected UnexpectedJsonType(authentication.id), got {other:?}"),
+        }
+
+        let mut json = document_json(&did, &vm_id);
+        json["assertionMethod"] = serde_json::json!([{"publicKeyMultibase": ED25519_MULTIKEY}]);
+        match InitialDocument::from_json_value(json) {
+            Err(Error::JsonValue(json_tools::JsonError::JsonMissingKey(key))) => {
+                assert_eq!(key, "assertionMethod.id");
+            }
+            other => panic!("expected JsonMissingKey(assertionMethod.id), got {other:?}"),
+        }
+    }
+
+    /// resolve.md "Check update.proof" reads `publicKeyMultibase` from the
+    /// invoking entry and hands it to the BIP340 cryptosuite, so the invoking
+    /// entry's key must decode as a secp256k1 Multikey. An embedded
+    /// `capabilityInvocation` object of another key type parses (the document
+    /// is still a valid DID document) but is INVALID_DID_UPDATE the moment a
+    /// proof names it as the invoker — on both the construct and the apply
+    /// path — and so is an object with no `publicKeyMultibase` at all.
+    #[test]
+    fn capability_invocation_embedded_foreign_key_is_rejected_as_invoker() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let ed_id = format!("{}#ed", did.encode());
+        let jwk_id = format!("{}#jwk", did.encode());
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        // Construct path: the Ed25519 object is the sole invoker.
+        let mut json = document_json(&did, &vm_id);
+        json["capabilityInvocation"] = serde_json::json!([ed25519_method_json(&did)]);
+        let foreign =
+            Document::from_json_value(json.clone()).expect("the document parses as a whole");
+        let err = foreign
+            .construct_signed_update(benign_patch(&vm_id), version, &ed_id, source_secret_key())
+            .expect_err("an Ed25519 invoker must be rejected before signing");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("not a secp256k1 Multikey"),
+                "rejection must be the invoker key decode; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+
+        // Apply path: a valid update whose proof is re-pointed at the Ed25519
+        // object, applied to a target whose sole invoker is that object.
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("a valid signed update is produced");
+        let mut update_json = update.as_ref().clone();
+        update_json["proof"]["verificationMethod"] = Value::String(ed_id.clone());
+        let repointed = Update::from_json_value(update_json)
+            .expect("a verificationMethod swap still re-parses");
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target parses as a whole");
+        let err = target
+            .apply_update(&repointed, &AnnouncingBlock::fixed())
+            .expect_err("an Ed25519 invoker must be rejected on apply");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("not a secp256k1 Multikey"),
+                "rejection must be the invoker key decode; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+
+        // An invoker with no publicKeyMultibase at all.
+        let mut json = document_json(&did, &vm_id);
+        json["capabilityInvocation"] = serde_json::json!([jwk_method_json(&did)]);
+        let keyless =
+            Document::from_json_value(json.clone()).expect("the document parses as a whole");
+        let err = keyless
+            .construct_signed_update(benign_patch(&vm_id), version, &jwk_id, source_secret_key())
+            .expect_err("a keyless invoker must be rejected before signing");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("has no publicKeyMultibase"),
+                "rejection must be the missing-key check; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+        let mut update_json = update.as_ref().clone();
+        update_json["proof"]["verificationMethod"] = Value::String(jwk_id);
+        let repointed = Update::from_json_value(update_json)
+            .expect("a verificationMethod swap still re-parses");
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target parses as a whole");
+        let err = target
+            .apply_update(&repointed, &AnnouncingBlock::fixed())
+            .expect_err("a keyless invoker must be rejected on apply");
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("has no publicKeyMultibase"),
+                "rejection must be the missing-key check; got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    /// The declared `type` of the invoking verification method is not
+    /// consulted. resolve.md "Check update.proof" says "Read
+    /// `publicKeyMultibase` from that entry" and "Use a BIP340 Cryptosuite
+    /// instance with `publicKeyMultibase`"; the BIP340 cryptosuite's Multikey
+    /// section constrains only the `publicKeyMultibase` encoding (a `0xe701`
+    /// secp256k1 Multikey). A `verificationMethod` entry typed
+    /// `Ed25519VerificationKey2020` whose `publicKeyMultibase` is a secp256k1
+    /// Multikey therefore signs and verifies like any other, as it does in
+    /// resolvers that read `publicKeyMultibase`.
+    #[test]
+    fn invoking_entry_type_string_is_not_gated() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let mut json = document_json(&did, &vm_id);
+        json["verificationMethod"][0]["type"] = serde_json::json!("Ed25519VerificationKey2020");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let document = Document::from_json_value(json.clone()).expect("document is conformant");
+        assert_eq!(
+            document.fields.verification_method[0].type_,
+            "Ed25519VerificationKey2020"
+        );
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("the declared type does not block signing");
+
+        let mut target =
+            InitialDocument::from_json_value(json).expect("the apply target is conformant");
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("the declared type does not block verification");
+        assert_eq!(target.hash(), update.target_hash);
+    }
+
+    /// An embedded relationship object whose `publicKeyMultibase` is present
+    /// but not a string is a typed JSON error, never a panic (only `id` and
+    /// `publicKeyMultibase` are read from the object).
+    #[test]
+    fn relationship_entry_rejects_non_string_public_key_multibase() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let mut json = document_json(&did, &vm_id);
+        json["authentication"] = serde_json::json!([{
+            "id": format!("{}#x", did.encode()),
+            "publicKeyMultibase": 42,
+        }]);
+        let err = InitialDocument::from_json_value(json)
+            .expect_err("a numeric publicKeyMultibase must be rejected");
+        match err {
+            Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(
+                field,
+                json_tools::ExpectedType::String,
+            )) => assert_eq!(field, "authentication.publicKeyMultibase"),
+            other => panic!("expected UnexpectedJsonType(_, String), got {other:?}"),
+        }
     }
 
     /// The pre-sign key-match guard: a secret key whose public key does not
@@ -3179,7 +4641,7 @@ mod tests {
             .expect("a deactivated document is still conformant");
 
         let err = deactivated
-            .apply_update(&update)
+            .apply_update(&update, &AnnouncingBlock::fixed())
             .expect_err("an update must not apply to a deactivated document");
         match err {
             Btcr2Error::InvalidDidUpdate(msg) => assert!(
@@ -3428,6 +4890,37 @@ mod tests {
         bless_or_assert(&produced, golden_path);
     }
 
+    /// The second deterministic golden: the same benign v2 update over the
+    /// same source DID as `golden-signed-update.json`, differing only in
+    /// that the proof carries `expires` (and still no `created`). The client
+    /// crate resolves this fixture end to end through its block-fetch path,
+    /// where the announcing block's `mediantime` is checked against
+    /// `expires`. Byte-exact so a proof-shape change surfaces here first.
+    #[test]
+    fn golden_signed_update_with_expires_bytes() {
+        let expires = ts(1_700_003_600);
+        let (_did, update) = signed_update_with_times(None, Some(expires));
+
+        assert!(
+            update.as_ref()["proof"]["expires"].is_string(),
+            "proof must carry `expires`"
+        );
+        assert!(
+            update.as_ref()["proof"].get("created").is_none(),
+            "proof must not carry `created`"
+        );
+
+        let produced = serde_json::to_string_pretty(update.as_ref())
+            .expect("signed update JSON serializes to pretty string");
+        let golden_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/spec-form/signed-update-with-expires.json"
+        );
+        bless_or_assert(&produced, golden_path);
+
+        Update::from_json_string(&produced).expect("the blessed wire form parses as an Update");
+    }
+
     /// the deterministically generated genesis document is
     /// spec-conformant on `@context`/`controller`, matching the migrated
     /// test-suite resolve vectors (the interop oracle) and the
@@ -3517,7 +5010,7 @@ mod tests {
     /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
     /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
     /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
-    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:200), so this security
+    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:244), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
     #[test]
@@ -3556,7 +5049,7 @@ mod tests {
         let mut target = InitialDocument::from_did(&_did, &ResolutionOptions::default())
             .expect("key DID regenerates its initial document");
         let err = target
-            .apply_update(&corrupted)
+            .apply_update(&corrupted, &AnnouncingBlock::fixed())
             .expect_err("a corrupted-proofValue update must be rejected");
         match err {
             Btcr2Error::InvalidDidUpdate(_) => {}
@@ -3564,7 +5057,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:200: a proof-verification failure raised on the resolve
+    /// resolve.md:244: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
     /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed
@@ -3596,11 +5089,355 @@ mod tests {
         let mut target = InitialDocument::from_did(&did, &ResolutionOptions::default())
             .expect("key DID regenerates its initial document");
         let err = target
-            .apply_update(&bad_update)
+            .apply_update(&bad_update, &AnnouncingBlock::fixed())
             .expect_err("an update whose proof fails verification must be rejected");
         assert!(
             matches!(err, Btcr2Error::InvalidDidUpdate(_)),
             "resolve-path proof-verify failure must surface INVALID_DID_UPDATE, got: {err:?}"
+        );
+    }
+
+    /// The array the emitter carried before the spec pinned the update
+    /// `@context`; the negative case for the resolve-side check.
+    fn pre_pin_context() -> Value {
+        serde_json::json!([
+            "https://w3id.org/security/v2",
+            "https://w3id.org/zcap/v1",
+            "https://w3id.org/json-ld-patch/v1",
+            "https://btcr2.dev/context/v1"
+        ])
+    }
+
+    /// Re-parse a mutated signed update and apply it to a fresh copy of the
+    /// source document, returning the rejection.
+    fn apply_mutated(did: &Did, json: Value) -> Btcr2Error {
+        let update = Update::from_json_value(json).expect("a context swap still re-parses");
+        let mut target = InitialDocument::from_did(did, &ResolutionOptions::default())
+            .expect("key DID regenerates its initial document");
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("a mutated update must be rejected")
+    }
+
+    /// resolve.md "Check update.proof": an update whose `@context` is the old
+    /// array, the pinned URLs reordered, or a strict prefix of them is rejected
+    /// by `apply_update` with `INVALID_DID_UPDATE`. The proof is otherwise
+    /// intact, so the rejection is the context check, not the signature.
+    #[test]
+    fn apply_update_rejects_unpinned_context() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction of the signed update must succeed");
+
+        let mut reversed: Vec<&str> = UPDATE_CONTEXT.to_vec();
+        reversed.reverse();
+        let mutations: [(&str, Value); 3] = [
+            ("old array", pre_pin_context()),
+            ("reversed", serde_json::json!(reversed)),
+            ("three elements", serde_json::json!(&UPDATE_CONTEXT[..3])),
+        ];
+        for (label, context) in mutations {
+            let mut json = update.as_ref().clone();
+            json["@context"] = context;
+            let err = apply_mutated(&did, json);
+            match err {
+                Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                    msg.contains("@context"),
+                    "{label}: message must name @context, got: {msg}"
+                ),
+                other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
+            }
+        }
+    }
+
+    /// resolve.md "Check update.proof": a proof whose `@context` differs from
+    /// the pinned array — the update's own is left correct — is rejected by
+    /// `apply_update` with `INVALID_DID_UPDATE` naming the proof.
+    #[test]
+    fn apply_update_rejects_proof_context_mismatch() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction of the signed update must succeed");
+
+        let mut json = update.as_ref().clone();
+        json["proof"]["@context"] = pre_pin_context();
+        let err = apply_mutated(&did, json);
+        match err {
+            Btcr2Error::InvalidDidUpdate(msg) => assert!(
+                msg.contains("proof @context"),
+                "message must name the proof @context, got: {msg}"
+            ),
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    /// A `DateTime<Utc>` from a unix timestamp (seconds).
+    fn ts(secs: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, 0).expect("in-range unix timestamp")
+    }
+
+    /// A validly signed benign update over the source document whose proof
+    /// carries the given `created` / `expires`; the construct path never sets
+    /// either, so the proof is assembled through the test signer.
+    fn signed_update_with_times(
+        created: Option<DateTime<Utc>>,
+        expires: Option<DateTime<Utc>>,
+    ) -> (Did, Update) {
+        let (did, vm_id, _initial, document) = source_documents();
+        let patch = benign_patch(&vm_id);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let (unsigned, _source_hash, _target_hash) = document
+            .construct_unsigned_update(&patch, version)
+            .expect("unsigned update constructs against the source document");
+        let update = crate::test_signing::sign_unsigned_update_for_test(
+            &unsigned,
+            &did,
+            &vm_id,
+            &source_secret_key(),
+            created,
+            expires,
+        );
+        (did, update)
+    }
+
+    /// A validly signed update whose proof carries the given `created` /
+    /// `expires`, applied to a fresh initial document against `block`.
+    fn apply_with_times(
+        created: Option<DateTime<Utc>>,
+        expires: Option<DateTime<Utc>>,
+        block: &AnnouncingBlock,
+    ) -> Result<(), Btcr2Error> {
+        let (did, update) = signed_update_with_times(created, expires);
+        let mut target = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("key DID regenerates its initial document");
+        target.apply_update(&update, block)
+    }
+
+    /// resolve.md "Check update.proof": `proofPurpose` must equal
+    /// `capabilityInvocation`. The proof is otherwise intact, so the
+    /// rejection names proofPurpose, not a later check.
+    #[test]
+    fn apply_update_rejects_non_capability_invocation_proof_purpose() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction of the signed update must succeed");
+
+        let mut json = update.as_ref().clone();
+        json["proof"]["proofPurpose"] = Value::String("assertionMethod".into());
+        let err = apply_mutated(&did, json);
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("proofPurpose")),
+            "expected the proofPurpose rejection, got {err:?}"
+        );
+    }
+
+    /// resolve.md "Check update.proof": `capabilityAction` must equal `Write`.
+    #[test]
+    fn apply_update_rejects_non_write_capability_action() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction of the signed update must succeed");
+
+        let mut json = update.as_ref().clone();
+        json["proof"]["capabilityAction"] = Value::String("Read".into());
+        let err = apply_mutated(&did, json);
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("capabilityAction")),
+            "expected the capabilityAction rejection, got {err:?}"
+        );
+    }
+
+    /// resolve.md "Check update.proof": `capability` must equal the root
+    /// capability URN of the DID being resolved. A well-formed URN for a
+    /// different DID is rejected before any signature work.
+    #[test]
+    fn apply_update_rejects_foreign_root_capability() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction of the signed update must succeed");
+
+        let mut json = update.as_ref().clone();
+        json["proof"]["capability"] = Value::String(
+            "urn:zcap:root:did%3Abtcr2%3Ak1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+                .into(),
+        );
+        let err = apply_mutated(&did, json);
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("root capability URN")),
+            "expected the root-capability rejection, got {err:?}"
+        );
+    }
+
+    /// resolve.md "Check update.proof": `created` after the announcing block's
+    /// header timestamp is rejected.
+    #[test]
+    fn apply_update_rejects_created_after_block_header_time() {
+        let err = apply_with_times(Some(ts(1_700_000_001)), None, &AnnouncingBlock::fixed())
+            .expect_err("a proof created after the block header time must be rejected");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("created is after")),
+            "expected the created rejection, got {err:?}"
+        );
+    }
+
+    /// resolve.md "Check update.proof": `expires` before the announcing block's
+    /// `mediantime` is rejected.
+    #[test]
+    fn apply_update_rejects_expires_before_block_mediantime() {
+        let err = apply_with_times(None, Some(ts(1_699_996_399)), &AnnouncingBlock::fixed())
+            .expect_err("a proof expired before the block mediantime must be rejected");
+        assert!(
+            matches!(
+                err,
+                Btcr2Error::InvalidDidUpdate(ref msg)
+                    if msg.contains("expires is before the announcing block")
+            ),
+            "expected the expires-before-mediantime rejection, got {err:?}"
+        );
+    }
+
+    /// resolve.md "Check update.proof": `expires` before `created` is rejected
+    /// even when each is individually inside the block's bounds.
+    #[test]
+    fn apply_update_rejects_expires_before_created() {
+        let err = apply_with_times(
+            Some(ts(1_699_999_000)),
+            Some(ts(1_699_998_000)),
+            &AnnouncingBlock::fixed(),
+        )
+        .expect_err("a proof that expires before it was created must be rejected");
+        assert!(
+            matches!(
+                err,
+                Btcr2Error::InvalidDidUpdate(ref msg)
+                    if msg.contains("expires is before proof created")
+            ),
+            "expected the expires-before-created rejection, got {err:?}"
+        );
+    }
+
+    /// The `expires` check is unconditional when the value is present, so a
+    /// caller that has not obtained the block's mediantime cannot skip it:
+    /// the proof is rejected (fail-closed), never silently accepted.
+    #[test]
+    fn apply_update_rejects_expires_when_mediantime_unavailable() {
+        let block = AnnouncingBlock {
+            timestamp: ts(1_700_000_000),
+            mediantime: None,
+        };
+        let err = apply_with_times(None, Some(ts(1_700_003_600)), &block)
+            .expect_err("a proof carrying expires must be rejected without a mediantime");
+        assert!(
+            matches!(
+                err,
+                Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("mediantime is not available")
+            ),
+            "expected the fail-closed rejection, got {err:?}"
+        );
+    }
+
+    /// Happy path: `created` at or before the header timestamp and `expires`
+    /// at or after the mediantime apply. The comparisons are strict, so equal
+    /// timestamps pass on both bounds; the two equalities are checked in
+    /// separate updates because the fixed block's mediantime precedes its
+    /// header time, and a single proof with both would expire before it was
+    /// created.
+    #[test]
+    fn apply_update_accepts_proof_times_inside_the_block_bounds() {
+        let block = AnnouncingBlock::fixed();
+        let cases = [
+            (
+                Some(ts(1_699_999_000)),
+                Some(ts(1_700_003_600)),
+                "proof times strictly inside the block bounds apply",
+            ),
+            (
+                Some(ts(1_700_000_000)),
+                None,
+                "created equal to the header timestamp applies",
+            ),
+            (
+                None,
+                Some(ts(1_699_996_400)),
+                "expires equal to the mediantime applies",
+            ),
+        ];
+        for (created, expires, what) in cases {
+            let (did, update) = signed_update_with_times(created, expires);
+            let mut target = InitialDocument::from_did(&did, &ResolutionOptions::default())
+                .expect("key DID regenerates its initial document");
+            target.apply_update(&update, &block).expect(what);
+            assert_eq!(target.hash(), update.target_hash, "{what}");
+        }
+    }
+
+    /// A rejected update leaves the document exactly as it was, whether the
+    /// rejection happens before the patch (proofPurpose) or after it (target
+    /// hash mismatch, where the signature verifies and the patch applies to
+    /// the clone before the hash check fails).
+    #[test]
+    fn apply_update_failure_after_patch_leaves_document_unchanged() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let unsigned = UnsecuredUpdate::construct(
+            &benign_patch(&vm_id),
+            document.hash(),
+            Sha256Hash::from([0xAB; 32]),
+            version,
+        );
+        let update = crate::test_signing::sign_unsigned_update_for_test(
+            &unsigned,
+            &did,
+            &vm_id,
+            &source_secret_key(),
+            None,
+            None,
+        );
+
+        let mut target = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("key DID regenerates its initial document");
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("a validly signed update over the wrong target hash must be rejected");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("target hash")),
+            "expected the target-hash rejection, got {err:?}"
+        );
+        assert_eq!(target, before);
+        assert_eq!(
+            serde_json::to_string(target.as_ref()).expect("document serializes"),
+            serde_json::to_string(before.as_ref()).expect("document serializes")
+        );
+
+        let good = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("construction of the signed update must succeed");
+        let mut json = good.as_ref().clone();
+        json["proof"]["proofPurpose"] = Value::String("assertionMethod".into());
+        let bad_purpose = Update::from_json_value(json).expect("a proofPurpose swap re-parses");
+        let err = target
+            .apply_update(&bad_purpose, &AnnouncingBlock::fixed())
+            .expect_err("a proof whose purpose is not capabilityInvocation must be rejected");
+        assert!(
+            matches!(err, Btcr2Error::InvalidDidUpdate(ref msg) if msg.contains("proofPurpose")),
+            "expected the proofPurpose rejection, got {err:?}"
+        );
+        assert_eq!(target, before);
+        assert_eq!(
+            serde_json::to_string(target.as_ref()).expect("document serializes"),
+            serde_json::to_string(before.as_ref()).expect("document serializes")
         );
     }
 }

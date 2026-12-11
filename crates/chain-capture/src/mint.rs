@@ -46,15 +46,17 @@ use onlyerror::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::str::FromStr as _;
 
 use crate::chain::{self, ChainError, ChainOps};
 use crate::fixture::{self, ChainFixture};
-use crate::record::RecordingTransport;
+use crate::record::{self, Recording, RecordingTransport};
 use crate::secret::scrub;
 use crate::targets;
 use crate::validate;
@@ -84,6 +86,19 @@ pub const CLEAN_SCENARIO: &str = "clean-rotating-beacons";
 /// The scenario that publishes two conflicting version 2 announcements, so the
 /// resolver's refusal to resolve them is a fact about a real chain.
 pub const FORK_SCENARIO: &str = "late-publishing-fork";
+
+/// Confirmations a resolve INSIDE a session requires of the announcement it
+/// has just seen confirmed: one, because the session produces (or waits for)
+/// exactly one block per step and the point of the resolve is to prove that
+/// block carries the announcement. The resolver's default of six is what the
+/// emitted fixture is resolved under, after the chain has been settled.
+const IN_SESSION_MIN_CONF: NonZeroU32 = NonZeroU32::MIN;
+
+/// Blocks the chain is settled past the last announcement before its fixture
+/// is captured, so the last announcement has six confirmations — the
+/// resolver's default `minConf` — and the fixture replays under it. Five on
+/// top of the announcement's own block.
+pub const SETTLEMENT_BLOCKS: u32 = 5;
 
 /// How much each announcing beacon is funded above the announcement fee.
 ///
@@ -338,6 +353,10 @@ pub enum MintError {
     /// A core `did:btcr2` operation failed.
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
 
+    /// A settlement was asked for with no confirmed step to settle past.
+    #[error("nothing to settle: the state file records no confirmed step")]
+    NothingToSettle,
+
     /// The chain named on the command line is not one this crate models.
     Target(#[from] targets::TargetError),
 
@@ -365,7 +384,11 @@ pub struct MintState {
     pub endpoint: String,
     /// The DID being minted.
     pub did: String,
-    /// The derived beacon addresses, in document order.
+    /// The GENESIS document's beacon addresses, in document order. A step's
+    /// `beacon_index` past this list names a beacon an earlier update added
+    /// (the clean scenario's index 3 is the address its version 2 update
+    /// declares); the tool re-derives that address from the key and resolves
+    /// the index against the contemporary document, not this list.
     pub beacons: Vec<String>,
     /// Completed steps, in order.
     pub steps: Vec<MintStep>,
@@ -376,7 +399,9 @@ pub struct MintState {
 pub struct MintStep {
     /// What this step did, e.g. `v2-add-beacon-service`.
     pub name: String,
-    /// Which of the document's beacons announced it.
+    /// Which of the contemporary document's beacons announced it — indexed
+    /// into the document as it stood when the step ran, so an index past
+    /// `MintState::beacons` names a beacon an earlier update added.
     pub beacon_index: usize,
     /// The version this update produces.
     pub target_version_id: u64,
@@ -698,14 +723,23 @@ pub struct ScenarioStep {
     pub beacon_index: usize,
 }
 
+/// Where the clean scenario's version 2 update appends its beacon: after the
+/// three the genesis document declares. The step table announces version 3
+/// from it and the version 2 patch inserts it there, so the two cannot drift
+/// apart.
+pub const ROTATED_BEACON_INDEX: usize = 3;
+
 /// The clean scenario's three steps.
 ///
 /// Every vendor vector announces from a single beacon, so this rotation is the
 /// only real-transaction coverage of cross-beacon signal discovery, of merging
 /// several addresses' responses into one singleton-beacon result, and of the
-/// resolver's request de-duplication. Document order is P2PKH, P2WPKH, P2TR, so
-/// the indices below name three different address types as well as three
-/// different addresses.
+/// resolver's request de-duplication. Version 3 is announced from the beacon
+/// that version 2 ADDED, between two announcements from genesis beacons: that
+/// is the history a resolver only sequences correctly if it scans a beacon an
+/// applied update introduced before it judges the next tuple. Document order is
+/// P2PKH, P2WPKH, P2TR, then the added P2WPKH at [`ROTATED_BEACON_INDEX`], so
+/// the indices below name three different addresses.
 pub const CLEAN_STEPS: [ScenarioStep; 3] = [
     ScenarioStep {
         name: "v2-add-beacon-service",
@@ -715,7 +749,7 @@ pub const CLEAN_STEPS: [ScenarioStep; 3] = [
     ScenarioStep {
         name: "v3-add-non-beacon-service",
         target_version_id: 3,
-        beacon_index: 2,
+        beacon_index: ROTATED_BEACON_INDEX,
     },
     ScenarioStep {
         name: "v4-deactivate",
@@ -741,30 +775,34 @@ pub const FORK_STEPS: [ScenarioStep; 2] = [
     },
 ];
 
-/// Derive the extra beacon address the clean scenario's version 2 update adds.
+/// Derive the extra beacon the clean scenario's version 2 update adds: the key
+/// that spends from it and its P2WPKH address.
 ///
 /// Deterministic, so the runbook can reproduce it, and derived from the minting
 /// key rather than written out as a literal so it is correct on every chain the
 /// scenario is re-minted on — a hardcoded address would hardcode a
-/// human-readable part and therefore a chain. Nothing ever publishes from it;
-/// its only job is to give a replayed resolve a second round of requests naming
-/// an address the first round did not.
-fn extra_beacon_address(
+/// human-readable part and therefore a chain. The version 3 update is announced
+/// from it, signed with the key returned here, so a replayed resolve finds an
+/// announcement on the beacon its second round asks for.
+fn extra_beacon_key(
     seed: &secp256k1::SecretKey,
     network: Network,
-) -> Result<Address, MintError> {
+) -> Result<(secp256k1::SecretKey, Address), MintError> {
     let bytes: [u8; 32] = Sha256::digest(seed.secret_bytes()).into();
-    address_from_hash_seed(bytes, network)
+    key_from_hash_seed(bytes, network)
 }
 
-/// The bounded re-hash [`extra_beacon_address`] runs, factored out so a test can
+/// The bounded re-hash [`extra_beacon_key`] runs, factored out so a test can
 /// hand it a first value that is NOT a valid scalar and prove the retry works.
 ///
 /// A digest outside the secp256k1 scalar range is astronomically unlikely rather
 /// than impossible, and "astronomically unlikely" written as a comment is an
 /// untested branch. Written as a bounded loop it is a code path with a
 /// deterministic answer and a named error at the end of it.
-fn address_from_hash_seed(mut bytes: [u8; 32], network: Network) -> Result<Address, MintError> {
+fn key_from_hash_seed(
+    mut bytes: [u8; 32],
+    network: Network,
+) -> Result<(secp256k1::SecretKey, Address), MintError> {
     let btc_network = esploda::bitcoin::Network::try_from(network)?;
     for _ in 0..KEY_DERIVATION_ATTEMPTS {
         if let Ok(secret) = secp256k1::SecretKey::from_slice(&bytes) {
@@ -773,12 +811,13 @@ fn address_from_hash_seed(mut bytes: [u8; 32], network: Network) -> Result<Addre
             // The only failure is an uncompressed public key, and `PublicKey::new`
             // produces a compressed one — reported rather than unwrapped so an
             // upstream change cannot turn it into a panic in an operator session.
-            return Address::p2wpkh(&public_key, btc_network).map_err(|e| {
+            let address = Address::p2wpkh(&public_key, btc_network).map_err(|e| {
                 MintError::ExtraBeaconAddress {
                     network: btc_network.to_string(),
                     reason: e.to_string(),
                 }
-            });
+            })?;
+            return Ok((secret, address));
         }
         bytes = Sha256::digest(bytes).into();
     }
@@ -788,11 +827,12 @@ fn address_from_hash_seed(mut bytes: [u8; 32], network: Network) -> Result<Addre
 }
 
 /// The patch the clean scenario's version 2 update applies: a FOURTH singleton
-/// beacon, at an address nothing ever publishes from.
+/// beacon at [`ROTATED_BEACON_INDEX`], which the version 3 update is then
+/// announced from.
 fn add_beacon_service_patch(did: &str, extra_address: &Address) -> Patch {
     serde_json::from_value(json!([{
         "op": "add",
-        "path": "/service/3",
+        "path": format!("/service/{ROTATED_BEACON_INDEX}"),
         "value": {
             "id": format!("{did}#rotatedP2WPKH"),
             "type": "SingletonBeacon",
@@ -928,9 +968,17 @@ fn confirm_step(
 /// interrupted run are gone. It is also the same assembly the capture path and
 /// the replay driver use, so a scenario is proved against the code path its
 /// fixture will later be replayed through.
-fn options_for(updates: &[Value]) -> Result<ResolutionOptions, MintError> {
+///
+/// `min_conf` is [`IN_SESSION_MIN_CONF`] for the resolves a session makes
+/// between steps and `None` (the resolver's default) for the resolve a fixture
+/// is emitted from, which runs after the chain has been settled.
+fn options_for(
+    updates: &[Value],
+    min_conf: Option<NonZeroU32>,
+) -> Result<ResolutionOptions, MintError> {
     Ok(ResolutionOptions {
         sidecar_data: Some(SidecarData::from_json_value(json!({ "updates": updates }))?),
+        min_conf,
         ..Default::default()
     })
 }
@@ -1065,12 +1113,18 @@ impl<T: BtcTransport> MintSession<'_, T> {
     /// The ordering is the point: a broadcast that is not recorded is
     /// unrecoverable, because a resume would re-announce the same version from a
     /// different output and fork the DID it is minting.
+    ///
+    /// `signing_key` spends from the announcing beacon's address. It is the
+    /// session's minting key for a genesis beacon and the derived extra key for
+    /// the beacon the clean scenario's version 2 update adds; the caller knows
+    /// which beacon the step announces from, so the caller chooses.
     fn announce(
         &self,
         state: &mut MintState,
         step: &ScenarioStep,
         doc: &Document,
         update: Update,
+        signing_key: secp256k1::SecretKey,
     ) -> Result<(), MintError> {
         let address = doc
             .beacons()
@@ -1092,7 +1146,7 @@ impl<T: BtcTransport> MintSession<'_, T> {
         // mines can load a wallet, produce a hundred blocks to reach coinbase
         // maturity, send a transfer and mine again — so a prompt asked after it
         // would leave a DECLINED step having already moved the tip that the
-        // frozen vendor captures are measured against.
+        // vendor captures are measured against.
         (self.confirm)(&broadcast_prompt(
             self.ops.network(),
             &announce_plan(self.ops, step, &address, needed_sats),
@@ -1111,7 +1165,7 @@ impl<T: BtcTransport> MintSession<'_, T> {
             step.beacon_index,
             Fee::Absolute(self.fee),
             None,
-            self.beacon_sk,
+            signing_key,
         )?;
         // Both known BEFORE the relay: the txid is a function of the bytes, and
         // `broadcast` computes the same one to cross-check the endpoint's answer
@@ -1245,9 +1299,10 @@ impl<T: BtcTransport> MintSession<'_, T> {
         step: &ScenarioStep,
     ) -> Result<ResolutionResult, MintError> {
         let expected = confirmed_version_id(state).unwrap_or(step.target_version_id);
-        let result = self
-            .client
-            .resolve(did, options_for(&recorded_updates(state))?)?;
+        let result = self.client.resolve(
+            did,
+            options_for(&recorded_updates(state), Some(IN_SESSION_MIN_CONF))?,
+        )?;
         let got = result.document_metadata.version_id.get();
         if got < expected {
             return Err(MintError::StepDidNotLand {
@@ -1257,6 +1312,30 @@ impl<T: BtcTransport> MintSession<'_, T> {
             });
         }
         Ok(result)
+    }
+
+    /// Settle the chain [`SETTLEMENT_BLOCKS`] past the last confirmed step, so
+    /// the last announcement has the resolver's default `minConf` worth of
+    /// confirmations by the time the fixture is captured.
+    ///
+    /// Runs after the scenario's last step and again on every re-run of a
+    /// completed session; [`ChainOps::settle`] leaves a tip that is already
+    /// past the target alone, so the re-run moves nothing.
+    fn settle(&self, state: &MintState) -> Result<(), MintError> {
+        let last = state
+            .steps
+            .iter()
+            .filter(|step| step.is_confirmed())
+            .map(|step| step.block_height)
+            .max()
+            .ok_or(MintError::NothingToSettle)?;
+        let target = last + SETTLEMENT_BLOCKS;
+        let tip = self.ops.settle(target)?;
+        eprintln!(
+            "  settled: tip {tip}, {} block(s) past the last announcement at {last}",
+            tip - last
+        );
+        Ok(())
     }
 }
 
@@ -1288,9 +1367,24 @@ fn print_funding_plan(ops: &dyn ChainOps, addresses: &[(usize, String)], needed_
     }
 }
 
+/// Every beacon a scenario can announce from, indexed as its steps index them:
+/// the genesis document's beacons in document order, then the one the clean
+/// scenario's version 2 update adds, when the scenario has one.
+///
+/// Built up front rather than read off the contemporary document, because the
+/// funding plan is printed before anything is minted and has to name the added
+/// beacon while the genesis document does not yet carry it.
+fn planned_beacons(genesis: &Document, extra: Option<&Address>) -> Vec<String> {
+    genesis
+        .beacons()
+        .map(|beacon| beacon.address().to_string())
+        .chain(extra.map(ToString::to_string))
+        .collect()
+}
+
 /// The announcing beacons of a scenario, in the order its steps use them.
 fn announcing_beacons(
-    doc: &Document,
+    beacons: &[String],
     steps: &[ScenarioStep],
 ) -> Result<Vec<(usize, String)>, MintError> {
     let mut seen = Vec::new();
@@ -1298,22 +1392,21 @@ fn announcing_beacons(
         if seen.iter().any(|(index, _)| *index == step.beacon_index) {
             continue;
         }
-        let address = doc
-            .beacons()
-            .nth(step.beacon_index)
+        let address = beacons
+            .get(step.beacon_index)
             .ok_or_else(|| MintError::NoBeacon {
                 name: step.name.to_string(),
                 index: step.beacon_index,
             })?
-            .address()
-            .to_string();
+            .clone();
         seen.push((step.beacon_index, address));
     }
     Ok(seen)
 }
 
 /// Mint the clean scenario: three updates, three different beacons, three
-/// distinct blocks, ending deactivated on chain.
+/// distinct blocks, ending deactivated on chain. The second announcement comes
+/// from the beacon the first update added, signed with that beacon's own key.
 ///
 /// Each step waits for its own confirmation before the next is built, so the
 /// three announcements land at three distinct heights. On a chain this tool mines
@@ -1328,15 +1421,15 @@ pub fn mint_clean<T: BtcTransport>(
 ) -> Result<(), MintError> {
     let did = Did::from_str(&state.did)?;
     let vm = vm_id(&state.did);
-    let extra_address = extra_beacon_address(&session.beacon_sk, network)?;
+    let (extra_sk, extra_address) = extra_beacon_key(&session.beacon_sk, network)?;
 
     print_funding_plan(
         session.ops,
-        &announcing_beacons(genesis, &CLEAN_STEPS)?,
+        &announcing_beacons(
+            &planned_beacons(genesis, Some(&extra_address)),
+            &CLEAN_STEPS,
+        )?,
         session.fee + FUNDING_HEADROOM_SATS,
-    );
-    eprintln!(
-        "  the version 2 update adds a fourth beacon at {extra_address}, which is never funded and never announces"
     );
 
     let mut contemporary = genesis.clone();
@@ -1366,13 +1459,22 @@ pub fn mint_clean<T: BtcTransport>(
                         update_secret(&session.beacon_sk)?,
                     )?
                 };
-                session.announce(state, step, source, update)?;
+                // The source document for version 3 is the contemporary one
+                // after version 2, which carries the added beacon at
+                // `ROTATED_BEACON_INDEX`; only its spend key differs.
+                let signing_key = if step.beacon_index == ROTATED_BEACON_INDEX {
+                    extra_sk
+                } else {
+                    session.beacon_sk
+                };
+                session.announce(state, step, source, update, signing_key)?;
             }
         }
         let result = session.advance(state, &did, step)?;
         contemporary = result.document.clone();
         latest = Some(result);
     }
+    session.settle(state)?;
 
     // The on-chain deactivation is a coverage goal of this scenario, not a
     // side-effect of its last patch: a scenario that ended active would let a
@@ -1524,12 +1626,15 @@ fn is_late_publishing(error: &did_btcr2_client::Error) -> bool {
 ///
 /// A scenario minted to carry an anomaly that then resolves cleanly is worse than
 /// no scenario at all: a replay test built on it would assert nothing.
+///
+/// Resolved under the resolver's default `minConf`, after the chain has been
+/// settled, so what is proved here is what the fixture's replay will see.
 fn prove_late_publishing<T: BtcTransport>(
     client: &Client<T>,
     did: &Did,
     state: &MintState,
 ) -> Result<(), MintError> {
-    match client.resolve(did, options_for(&recorded_updates(state))?) {
+    match client.resolve(did, options_for(&recorded_updates(state), None)?) {
         Ok(result) => Err(MintError::AnomalyResolvedCleanly {
             version: result.document_metadata.version_id.get(),
         }),
@@ -1558,7 +1663,7 @@ pub fn mint_fork<T: BtcTransport>(
 
     print_funding_plan(
         session.ops,
-        &announcing_beacons(genesis, &FORK_STEPS)?,
+        &announcing_beacons(&planned_beacons(genesis, None), &FORK_STEPS)?,
         session.fee + FUNDING_HEADROOM_SATS,
     );
 
@@ -1582,12 +1687,13 @@ pub fn mint_fork<T: BtcTransport>(
                     &vm,
                     update_secret(&session.beacon_sk)?,
                 )?;
-                session.announce(state, step, source, update)?;
+                session.announce(state, step, source, update, session.beacon_sk)?;
             }
         }
     }
 
     require_distinct_heights(state)?;
+    session.settle(state)?;
     prove_late_publishing(session.client, &did, state)?;
     eprintln!(
         "{FORK_SCENARIO} complete: {} carries two conflicting version 2 announcements and no longer resolves",
@@ -1680,6 +1786,7 @@ fn build_minted_fixture(
     state: &MintState,
     tip_height: u32,
     addresses: &BTreeMap<String, Vec<Value>>,
+    blocks: &BTreeMap<String, Value>,
     expected: Value,
 ) -> Result<ChainFixture, MintError> {
     let vector = minted_vector(state);
@@ -1717,6 +1824,7 @@ fn build_minted_fixture(
         tip_height,
         signals,
         addresses: addresses.clone(),
+        blocks: blocks.clone(),
         sidecar: Some(sidecar),
         expected: Some(expected),
     })
@@ -1803,30 +1911,50 @@ pub fn emit_minted(state: &MintState) -> Result<PathBuf, MintError> {
 /// network for the resolve and this repository's own fixture tree for the write.
 /// A caller can hand it a scripted chain and a scratch directory and get the
 /// same code path a production emission takes.
-fn emit_minted_in<T: BtcTransport>(
+fn emit_minted_in<T: BtcTransport + Clone>(
     root: &Path,
     state: &MintState,
     transport: T,
 ) -> Result<PathBuf, MintError> {
     let did = Did::from_str(&state.did)?;
 
-    // Clone the recording handle BEFORE the transport is moved into the client:
-    // the client consumes the transport by value and never gives it back.
-    let transport = RecordingTransport::new(transport);
-    let recording = transport.recording();
-    let client = Client::new(state.endpoint.clone(), transport);
+    // One recording, two transports over it: the client consumes its
+    // transport by value and never gives it back, and the announcements'
+    // blocks are fetched after the resolve through the second.
+    let recording = Rc::new(RefCell::new(Recording::default()));
+    let client = Client::new(
+        state.endpoint.clone(),
+        RecordingTransport::sharing(transport.clone(), Rc::clone(&recording)),
+    );
 
     // No `chain_tip_height` is supplied: the client fetches `/blocks/tip/height`
     // itself and the recorder captures whatever the chain reported, so the tip in
-    // the fixture is the chain's own number and never one this tool chose.
-    let options = options_for(&recorded_updates(state))?;
+    // the fixture is the chain's own number and never one this tool chose. No
+    // `min_conf` either: the scenario settled the chain past its last
+    // announcement, and resolving under the resolver's default here is what
+    // proves the fixture replays under it.
+    let options = options_for(&recorded_updates(state), None)?;
     let expected = expectation_of(&client, &did, state, options)?;
+
+    // The confirming block of every announcement, whether or not the resolve
+    // asked for it: a replay under a `versionTime` bound reads its
+    // `mediantime`, and a capture without it cannot host that probe.
+    let addresses = recording.borrow().addresses.clone();
+    let blocks_transport = RecordingTransport::sharing(transport, Rc::clone(&recording));
+    record::capture_announcement_blocks(&blocks_transport, &state.endpoint, &addresses)
+        .map_err(did_btcr2_client::Error::from)?;
 
     let recorded = recording.borrow();
     let tip_height = recorded.tip.ok_or_else(|| MintError::NoTip {
         scenario: state.scenario.clone(),
     })?;
-    let fixture = build_minted_fixture(state, tip_height, &recorded.addresses, expected)?;
+    let fixture = build_minted_fixture(
+        state,
+        tip_height,
+        &recorded.addresses,
+        &recorded.blocks,
+        expected,
+    )?;
     let path = fixture::write_atomic_in(root, &fixture)?;
     // The derived path runs through the crate manifest directory, so it carries
     // `../..` segments; the file exists by now, so report the resolved one.
@@ -1966,6 +2094,10 @@ mod tests {
     struct FakeOps {
         network: String,
         mines_on_demand: bool,
+        /// The in-memory Esplora a `settle` moves the tip of, when the test
+        /// drives a session against one. `None` records the call and moves
+        /// nothing.
+        chain: Option<FakeEsplora>,
         /// Every call, in order.
         calls: RefCell<Vec<String>>,
         /// `(height, time)` for the next confirmations, in order. Once it runs
@@ -1984,6 +2116,7 @@ mod tests {
             Self {
                 network: "regtest".to_string(),
                 mines_on_demand: true,
+                chain: None,
                 calls: RefCell::new(Vec::new()),
                 scripted: RefCell::new(VecDeque::new()),
                 next_height: RefCell::new(760),
@@ -2007,6 +2140,14 @@ mod tests {
         /// what makes the step resumable rather than lost.
         fn giving_up_after(self, successes: usize) -> Self {
             *self.waits_before_giving_up.borrow_mut() = Some(successes);
+            self
+        }
+
+        /// Let `settle` move the tip of the in-memory Esplora the session's
+        /// client reads, the way the regtest backend's mining moves the real
+        /// one.
+        fn backed_by(mut self, chain: &FakeEsplora) -> Self {
+            self.chain = Some(chain.clone());
             self
         }
 
@@ -2061,6 +2202,14 @@ mod tests {
             let confirmed = (*height, 1_700_000_000 + i64::from(*height));
             *height += 1;
             Ok(confirmed)
+        }
+
+        fn settle(&self, height: u32) -> Result<u32, ChainError> {
+            self.calls.borrow_mut().push(format!("settle {height}"));
+            match &self.chain {
+                Some(chain) => Ok(chain.settle_to(height)),
+                None => Ok(height),
+            }
         }
     }
 
@@ -2149,6 +2298,20 @@ mod tests {
                 data.next_height = first_height;
             }
             fake
+        }
+
+        /// Move the tip to at least `height` — empty blocks, nothing confirms
+        /// — and report it, the way the regtest backend's settlement does.
+        fn settle_to(&self, height: u32) -> u32 {
+            let mut data = self.inner.borrow_mut();
+            data.tip = data.tip.max(height);
+            data.next_height = data.next_height.max(data.tip + 1);
+            data.tip
+        }
+
+        /// The tip as the chain reports it.
+        fn tip(&self) -> u32 {
+            self.inner.borrow().tip
         }
 
         /// Give `address` a confirmed output to announce from.
@@ -2330,6 +2493,21 @@ mod tests {
             {
                 let txs = data.txs.get(address).cloned().unwrap_or_default();
                 (200, Value::Array(txs).to_string())
+            } else if let Some(hash) = path.strip_prefix("/block/") {
+                // Every block this fake confirms in carries the all-zero
+                // hash; a header for it, with a mediantime an hour behind the
+                // tip's timestamp, is what a capture records.
+                let tip = data.tip;
+                (
+                    200,
+                    json!({
+                        "id": hash,
+                        "height": tip,
+                        "timestamp": 1_700_000_000i64 + i64::from(tip),
+                        "mediantime": 1_699_996_400i64 + i64::from(tip),
+                    })
+                    .to_string(),
+                )
             } else {
                 (404, format!("this chain serves nothing at `{path}`"))
             };
@@ -2372,8 +2550,14 @@ mod tests {
                 .beacons()
                 .map(|beacon| beacon.address().to_string())
                 .collect();
-            for (_, address) in
-                announcing_beacons(&genesis, steps).expect("every announcing beacon resolves")
+            // The clean scenario announces its third update from the beacon
+            // its second update adds, so the fake chain holds an output for
+            // that address too: derived from this session's own key, exactly
+            // as the scenario driver derives it.
+            let (_, extra) =
+                extra_beacon_key(&secret, Network::Regtest).expect("the extra key derives");
+            for (_, address) in announcing_beacons(&planned_beacons(&genesis, Some(&extra)), steps)
+                .expect("every announcing beacon resolves")
             {
                 chain.fund(&address, 50_000);
             }
@@ -2871,7 +3055,7 @@ mod tests {
         // `ensure_funded` on a chain this tool mines can load a wallet, produce a
         // hundred blocks to reach coinbase maturity, send a transfer and mine
         // again. Asking after it meant declining had already moved the tip the
-        // frozen vendor captures are measured against.
+        // vendor captures are measured against.
         let dir = scratch_dir("declined");
         let path = dir.join("state.json");
         let (secret, _) = sample_keys();
@@ -2880,7 +3064,7 @@ mod tests {
             .as_str()
             .expect("the created document names its DID")
             .to_string();
-        let extra = extra_beacon_address(&secret, Network::Regtest).expect("it derives");
+        let (_, extra) = extra_beacon_key(&secret, Network::Regtest).expect("it derives");
         let update = genesis
             .construct_signed_update(
                 add_beacon_service_patch(&did, &extra),
@@ -2906,7 +3090,7 @@ mod tests {
         };
 
         let error = session
-            .announce(&mut state, &CLEAN_STEPS[0], &genesis, update)
+            .announce(&mut state, &CLEAN_STEPS[0], &genesis, update, secret)
             .expect_err("a declined step must not proceed");
         assert!(matches!(error, MintError::Declined), "got {error:?}");
         assert!(
@@ -3051,9 +3235,15 @@ mod tests {
             table,
             vec![
                 ("v2-add-beacon-service", 2, 1),
-                ("v3-add-non-beacon-service", 3, 2),
+                ("v3-add-non-beacon-service", 3, ROTATED_BEACON_INDEX),
                 ("v4-deactivate", 4, 0),
-            ]
+            ],
+            "version 3 announces from the beacon version 2 added, then version 4 from a \
+             genesis beacon again"
+        );
+        assert_eq!(
+            ROTATED_BEACON_INDEX, 3,
+            "the genesis document declares three beacons, so the added one is the fourth"
         );
 
         let versions: Vec<u64> = CLEAN_STEPS.iter().map(|s| s.target_version_id).collect();
@@ -3075,7 +3265,7 @@ mod tests {
             .as_str()
             .expect("the created document names its DID")
             .to_string();
-        let extra = extra_beacon_address(&sample_keys().0, Network::Regtest)
+        let (_, extra) = extra_beacon_key(&sample_keys().0, Network::Regtest)
             .expect("the extra beacon address derives");
 
         // Building the patch at all proves it parses as `json_patch::Patch`; the
@@ -3126,8 +3316,8 @@ mod tests {
     fn the_extra_beacon_address_is_deterministic_and_chain_specific() {
         let (secret, _) = sample_keys();
 
-        let once = extra_beacon_address(&secret, Network::Regtest).expect("it derives");
-        let twice = extra_beacon_address(&secret, Network::Regtest).expect("it derives again");
+        let (_, once) = extra_beacon_key(&secret, Network::Regtest).expect("it derives");
+        let (_, twice) = extra_beacon_key(&secret, Network::Regtest).expect("it derives again");
         assert_eq!(
             once, twice,
             "the same key in must yield the same address out, or the runbook cannot \
@@ -3137,7 +3327,7 @@ mod tests {
         // No human-readable part is written anywhere in this module: the address
         // constructor is given the chain and produces the right encoding for it.
         assert!(once.to_string().starts_with("bcrt1q"), "{once}");
-        let signet = extra_beacon_address(&secret, Network::Signet).expect("it derives on signet");
+        let (_, signet) = extra_beacon_key(&secret, Network::Signet).expect("it derives on signet");
         assert!(signet.to_string().starts_with("tb1q"), "{signet}");
         assert_ne!(
             once, signet,
@@ -3148,7 +3338,7 @@ mod tests {
     #[test]
     fn the_extra_beacon_address_is_none_of_the_documents_own_beacons() {
         let (secret, _) = sample_keys();
-        let extra = extra_beacon_address(&secret, Network::Regtest).expect("it derives");
+        let (_, extra) = extra_beacon_key(&secret, Network::Regtest).expect("it derives");
         let genesis = genesis_document(Network::Regtest);
 
         for (index, beacon) in genesis.beacons().enumerate() {
@@ -3172,14 +3362,43 @@ mod tests {
             "this test is only meaningful while all-ones is not a valid scalar"
         );
 
-        let derived = address_from_hash_seed(refused, Network::Regtest)
+        let (_, derived) = key_from_hash_seed(refused, Network::Regtest)
             .expect("an out-of-range first hash is retried, not fatal");
         let next: [u8; 32] = Sha256::digest(refused).into();
         assert_eq!(
             derived,
-            address_from_hash_seed(next, Network::Regtest).expect("the retried seed derives"),
+            key_from_hash_seed(next, Network::Regtest)
+                .expect("the retried seed derives")
+                .1,
             "the retry advanced to the next hash rather than returning something else"
         );
+    }
+
+    #[test]
+    fn the_extra_beacon_key_matches_the_extra_beacon_address() {
+        // The version 3 announcement is signed with this key and spends from
+        // this address, so the two must be halves of one keypair on every
+        // chain. `sign_beacon_tx` does not check that they are — a node would,
+        // by rejecting the spend, which is the wrong place to find out.
+        let (secret, _) = sample_keys();
+        for (network, btc_network) in [
+            (Network::Regtest, esploda::bitcoin::Network::Regtest),
+            (Network::Signet, esploda::bitcoin::Network::Signet),
+        ] {
+            let (key, address) = extra_beacon_key(&secret, network).expect("it derives");
+            let public_key =
+                esploda::bitcoin::PublicKey::new(key.public_key(&secp256k1::Secp256k1::new()));
+            let from_key = Address::p2wpkh(&public_key, btc_network)
+                .expect("a compressed public key has a P2WPKH address");
+            assert_eq!(
+                address, from_key,
+                "on {network:?} the derived address is the P2WPKH of the derived key"
+            );
+            assert_ne!(
+                key, secret,
+                "the extra beacon's key is derived from the minting key, not the minting key"
+            );
+        }
     }
 
     #[test]
@@ -3307,17 +3526,44 @@ mod tests {
     #[test]
     fn the_announcing_beacons_of_the_clean_scenario_are_three_distinct_addresses() {
         let genesis = genesis_document(Network::Regtest);
-        let beacons = announcing_beacons(&genesis, &CLEAN_STEPS).expect("all three resolve");
+        let (_, extra) = extra_beacon_key(&sample_keys().0, Network::Regtest).expect("it derives");
+        let planned = planned_beacons(&genesis, Some(&extra));
+        assert_eq!(
+            planned.len(),
+            4,
+            "the three genesis beacons in document order, then the one version 2 adds"
+        );
+        assert_eq!(
+            planned[ROTATED_BEACON_INDEX],
+            extra.to_string(),
+            "the added beacon sits at the index the version 2 patch appends it at"
+        );
+        let beacons = announcing_beacons(&planned, &CLEAN_STEPS).expect("all three resolve");
 
         assert_eq!(
             beacons.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
-            vec![1, 2, 0],
+            vec![1, ROTATED_BEACON_INDEX, 0],
             "reported in the order the steps use them, so one faucet visit covers them"
+        );
+        assert_eq!(
+            beacons[1].1,
+            extra.to_string(),
+            "version 3's announcing beacon is the derived extra beacon, which is why the \
+             funding plan has to list it before anything is minted"
         );
         let mut addresses: Vec<&str> = beacons.iter().map(|(_, a)| a.as_str()).collect();
         addresses.sort_unstable();
         addresses.dedup();
         assert_eq!(addresses.len(), 3, "three different addresses");
+
+        // Without the extra beacon in the plan, version 3's index is out of
+        // range: named by step and index rather than a panic.
+        let error = announcing_beacons(&planned_beacons(&genesis, None), &CLEAN_STEPS)
+            .expect_err("a plan without the added beacon cannot announce version 3");
+        assert!(
+            matches!(error, MintError::NoBeacon { ref name, index: ROTATED_BEACON_INDEX } if name == "v3-add-non-beacon-service"),
+            "got {error:?}"
+        );
 
         // A document with no beacon at the requested index names the step rather
         // than panicking on the index.
@@ -3326,7 +3572,7 @@ mod tests {
             json["service"] = json!([json["service"][0].clone()]);
             Document::from_json_value(json).expect("a one-beacon document is conformant")
         };
-        let error = announcing_beacons(&stripped, &CLEAN_STEPS)
+        let error = announcing_beacons(&planned_beacons(&stripped, None), &CLEAN_STEPS)
             .expect_err("a missing beacon is an error, not a panic");
         assert!(
             matches!(error, MintError::NoBeacon { ref name, index: 1 } if name == "v2-add-beacon-service"),
@@ -3803,17 +4049,13 @@ mod tests {
     /// emission looks for.
     fn signed_update(version: u64, salt: &str) -> Value {
         json!({
+            "@context": did_btcr2::UPDATE_CONTEXT,
             "targetVersionId": version,
             "sourceHash": "AHcGbJ3OGSIrjVTIHFbIc2OEA25EDtMOM1uXBlw2qDQ",
             "targetHash": "hduKs2Pj2VpUueLkvWLSR5MeSjTYgKPO02H9zrqjUKw",
             "patch": [{ "op": "replace", "path": "/service/0/serviceEndpoint", "value": salt }],
             "proof": {
-                "@context": [
-                    "https://w3id.org/security/v2",
-                    "https://w3id.org/zcap/v1",
-                    "https://w3id.org/json-ld-patch/v1",
-                    "https://btcr2.dev/context/v1",
-                ],
+                "@context": did_btcr2::UPDATE_CONTEXT,
                 "type": "DataIntegrityProof",
                 "cryptosuite": "bip340-jcs-2025",
                 "verificationMethod": format!("{MINTED_DID}#initialKey"),
@@ -3968,6 +4210,7 @@ mod tests {
             &state,
             212,
             &bodies_announcing(&state),
+            &BTreeMap::new(),
             clean_expected(&json!({ "id": MINTED_DID }), 4),
         )
         .expect("a capture that announces every update builds a fixture");
@@ -3997,6 +4240,7 @@ mod tests {
                 &state,
                 212,
                 &bodies_announcing(&state),
+                &BTreeMap::new(),
                 clean_expected(&json!({ "id": MINTED_DID }), 4),
             )
             .expect("a sound capture builds a fixture");
@@ -4028,6 +4272,7 @@ mod tests {
             &state,
             212,
             &addresses,
+            &BTreeMap::new(),
             clean_expected(&json!({ "id": MINTED_DID }), 4),
         )
         .expect_err("a half-announced history must not be written");
@@ -4065,6 +4310,7 @@ mod tests {
             &state,
             212,
             &addresses,
+            &BTreeMap::new(),
             clean_expected(&json!({ "id": MINTED_DID }), 4),
         )
         .expect_err("a body that does not parse must refuse the emission");
@@ -4100,6 +4346,7 @@ mod tests {
             &reloaded,
             212,
             &bodies_announcing(&reloaded),
+            &BTreeMap::new(),
             clean_expected(&json!({ "id": MINTED_DID }), 4),
         )
         .expect("a completed state file emits without re-minting");
@@ -4186,7 +4433,7 @@ mod tests {
         // so nothing exercised it. Driving a scenario and then emitting from the
         // state file it left is the whole production path, offline.
         let driven = DrivenSession::new("clean-emit", CLEAN_SCENARIO, &CLEAN_STEPS);
-        let ops = FakeOps::on_demand();
+        let ops = FakeOps::on_demand().backed_by(&driven.chain);
         let mut state = driven.state_clone();
         mint_clean(
             &driven.session(&ops, &always_yes),
@@ -4195,6 +4442,12 @@ mod tests {
             Network::Regtest,
         )
         .expect("a fresh clean session runs to completion");
+        assert_eq!(
+            ops.calls().last().map(String::as_str),
+            Some("settle 767"),
+            "the scenario ends by settling the chain five blocks past its last              announcement (762): {:?}",
+            ops.calls()
+        );
 
         let root = scratch_dir("clean-emit-fixtures");
         let path = emit_minted_in(&root, &driven.persisted(), driven.chain.clone())
@@ -4227,9 +4480,33 @@ mod tests {
             "and the expectation that replay asserts against"
         );
         assert_eq!(
-            written.tip_height, 762,
-            "the tip is the chain's own number — the block the last announcement \
-             confirmed in — captured by the recorder rather than chosen by this tool"
+            written.tip_height, 767,
+            "the tip is the chain's own number — five blocks past the block the last \
+             announcement confirmed in — captured by the recorder rather than chosen \
+             by this tool"
+        );
+        assert_eq!(
+            written.blocks.keys().collect::<Vec<_>>(),
+            vec![&"00".repeat(32)],
+            "the announcements' confirming block is captured alongside the bodies, so a \
+             replay under a versionTime bound has its mediantime: {:?}",
+            written.blocks
+        );
+        assert!(
+            written.blocks[&"00".repeat(32)]["mediantime"].is_i64(),
+            "the block body carries the mediantime a replay reads"
+        );
+        let last_height = written
+            .signals
+            .iter()
+            .map(|signal| signal.block_height)
+            .max()
+            .expect("three signals");
+        assert_eq!(
+            written.tip_height - last_height + 1,
+            ResolutionOptions::DEFAULT_MIN_CONF.get(),
+            "the last announcement has exactly the resolver's default minConf worth of \
+             confirmations, so the fixture replays without lowering it"
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -4268,7 +4545,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 ("v2-add-beacon-service", 2, 1),
-                ("v3-add-non-beacon-service", 3, 2),
+                ("v3-add-non-beacon-service", 3, ROTATED_BEACON_INDEX),
                 ("v4-deactivate", 4, 0),
             ],
             "every step is recorded, in order, with the beacon it announced from"
@@ -4276,6 +4553,37 @@ mod tests {
         assert!(
             persisted.steps.iter().all(MintStep::is_confirmed),
             "each step confirmed before the next was built"
+        );
+
+        // Version 3 announces from the beacon version 2 added: that beacon was
+        // funded by the session, and the announcement it relayed spends from
+        // it (the fake files an announcement under the address whose output
+        // it consumed).
+        let (_, extra) =
+            extra_beacon_key(&driven.secret, Network::Regtest).expect("the extra key derives");
+        let extra = extra.to_string();
+        assert!(
+            ops.calls()
+                .iter()
+                .any(|call| call.starts_with(&format!("ensure_funded {extra} "))),
+            "the added beacon is funded before version 3 is announced from it: {:?}",
+            ops.calls()
+        );
+        let v3_txid = persisted
+            .steps
+            .iter()
+            .find(|step| step.name == "v3-add-non-beacon-service")
+            .expect("version 3 is recorded")
+            .txid
+            .clone();
+        assert!(
+            driven
+                .chain
+                .announcements()
+                .iter()
+                .any(|(address, txid, _)| *address == extra && *txid == v3_txid),
+            "the version 3 announcement spends from the added beacon: {:?}",
+            driven.chain.announcements()
         );
 
         let heights: Vec<u32> = persisted
@@ -4748,7 +5056,7 @@ mod tests {
     #[test]
     fn a_fresh_fork_session_publishes_two_conflicting_version_twos_from_one_beacon() {
         let driven = DrivenSession::new("fork-fresh", FORK_SCENARIO, &FORK_STEPS);
-        let ops = FakeOps::on_demand();
+        let ops = FakeOps::on_demand().backed_by(&driven.chain);
         let mut state = driven.state_clone();
 
         mint_fork(
@@ -4757,6 +5065,11 @@ mod tests {
             &driven.genesis,
         )
         .expect("a fresh fork session reaches the late-publishing anomaly");
+        assert_eq!(
+            driven.chain.tip(),
+            761 + SETTLEMENT_BLOCKS,
+            "the fork is settled past its second branch (761) before it is proved"
+        );
 
         let persisted = driven.persisted();
         assert_eq!(
@@ -4785,6 +5098,36 @@ mod tests {
             addresses.len(),
             1,
             "both branches announce from the SAME beacon: {announced:?}"
+        );
+
+        driven.cleanup();
+    }
+
+    #[test]
+    fn a_fork_proved_before_the_chain_settled_is_refused() {
+        // The proof runs under the resolver's default minConf. Against a chain
+        // whose tip is still the second branch's block, both announcements are
+        // short of it, the resolve reports the genesis version, and the session
+        // refuses rather than writing a fixture the replay could not reproduce.
+        let driven = DrivenSession::new("fork-unsettled", FORK_SCENARIO, &FORK_STEPS);
+        let ops = FakeOps::on_demand();
+        let mut state = driven.state_clone();
+
+        let error = mint_fork(
+            &driven.session(&ops, &always_yes),
+            &mut state,
+            &driven.genesis,
+        )
+        .expect_err("an unsettled fork does not prove its anomaly");
+        assert!(
+            matches!(error, MintError::AnomalyResolvedCleanly { version: 1 }),
+            "got {error:?}"
+        );
+        assert_eq!(
+            ops.calls().last().map(String::as_str),
+            Some("settle 766"),
+            "settlement was asked for: {:?}",
+            ops.calls()
         );
 
         driven.cleanup();
