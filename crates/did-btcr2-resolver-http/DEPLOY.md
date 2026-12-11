@@ -22,6 +22,8 @@ Exactly this, and nothing more:
   (`x86_64-unknown-linux-musl`; see §3) and copied to the host. No toolchain, no git, no
   container runtime, no deploy key on the host.
 - **One systemd unit** (§5) running it as an unprivileged user with `Restart=on-failure`.
+  It is sandboxed — no capabilities, read-only filesystem, seccomp-filtered — and §5 records the
+  reasoning, including what the block deliberately leaves out.
 - **Loopback only:** `--bind 127.0.0.1:8080`. The binary speaks plain HTTP and is never exposed
   directly.
 - **A TLS-terminating reverse proxy in front** that forwards the request URI byte-for-byte —
@@ -56,17 +58,43 @@ Exactly this, and nothing more:
   entries — expired entries are evicted first, then the oldest. Errors are never cached, so a
   transient Esplora fault is never pinned. `noCache=false` — the DID Resolution default, caching
   allowed — is accepted and changes nothing; `noCache=true` is answered `501 FEATURE_NOT_SUPPORTED`
-  rather than honoured (an anonymous cache bypass would be a lever against the Esplora quota);
-  any other `noCache` value is a `400 INVALID_OPTIONS`.
+  rather than honoured (the binary does not implement the option; nothing more is meant by it);
+  any other `noCache` value is a `400 INVALID_OPTIONS`. A `POST` (next bullet) is never served
+  from the cache and never stored in it: a result computed from a caller's sidecar must not
+  answer a later `GET` that supplied none.
+  The cache is a latency and Esplora-quota optimisation for a *sequential* client, not a
+  control: an empty-body `POST`, or a `GET` with a `minConf` value not yet seen, reaches
+  Esplora every time, so a caller who wants to skip the cache already can. The rate-limit
+  note above stands on that footing — the cache lowers the Esplora call count for the
+  well-behaved case and bounds nothing.
   No database, no writable filesystem beyond the journal. The cache is process memory only, so
   the process is still safe to restart at any time; the cost of a restart is one resolution per
   DID.
+- **`POST` with sidecar data:** `POST /1.0/identifiers/{did}` takes the resolution options as
+  one JSON object in the body (DID Resolution §12.1) — `{"sidecar": {…}, "versionId": 2}`;
+  `versionId` and `minConf` are accepted as a JSON number or as a string of decimal digits
+  (`"2"`), `versionTime` as a string, `noCache` as a boolean; `Accept` stays in the header — so
+  a caller can hand the resolver the off-chain update payload a Singleton beacon leaves off the
+  chain. The `Content-Type` must be absent, `application/json` or any `*/*+json`, else a
+  bodiless `415` decided on the headers before any body byte is read — a refused media type is
+  `415` whatever its size. The body of a `POST` that passes is read to at most 1 MiB (fixed;
+  past it a bodiless `413`); a body on a `GET` is not read. A query string on a `POST` is a
+  `400 INVALID_OPTIONS`. Every other method on the resolver path answers `405` with
+  `Allow: GET, POST`. The binary's limit bounds honest bodies only: the shell library drains a
+  `Content-Length` remainder the client never sent with one allocation sized by the declaration
+  and sets no socket read timeout, so the host bounds the declared length (a header matcher —
+  Caddy's `request_body max_size` does not check it) and the body read time in Caddy (§6)
+  before a request reaches the binary. See §10.
 - **Liveness:** `GET /health` or `HEAD /health` → `200`, body `{"status":"ok"}` (`HEAD` returns the
   headers only), without touching Esplora. Point an uptime poller or `curl -I` at
   `https://<host>/health`; the proxy's own upstream health checks are unnecessary.
 - **Logs:** one JSON object per request on stderr, fields in this order: `method`, `path` (the
   raw request-target), `did` (the decoded DID when the path parsed as one, else `null`),
-  `accept`, `status`, `latency_ms`, `cache`, `network`. `/health` requests are logged in the
+  `accept`, `status`, `latency_ms`, `cache`, `network`, `body_bytes` (bytes of request body the
+  shell read; `0` for a bodiless request, for every method but `POST`, and for a `POST` refused
+  on its `Content-Type`), `sidecar_updates`
+  (the length of the sidecar's `updates` array when a `POST` carried one and reached the
+  resolver, else `null`). `/health` requests are logged in the
   same shape (`did` and `network` `null`, `cache` `n/a`); the error chain behind a 500 follows
   on its own line. Under systemd that is `journalctl -u did-btcr2-resolver-http`; the
   encoded-target pass-through check above reads the `path` field.
@@ -78,7 +106,8 @@ Exactly this, and nothing more:
     `\u{1b}`). A consumer comparing `path` against what the client sent must unescape it once
     more. For a well-formed request — percent-encoded ASCII — the two forms coincide and the
     field reads as sent.
-  - `cache` is `hit`, `miss`, or `n/a`. `n/a` has two readings: the request never reached the
+  - `cache` is `hit`, `miss`, `bypass`, or `n/a`. `bypass` is every `POST` that reached the
+    resolver: neither read from nor written to the cache. `n/a` has two readings: the request never reached the
     resolver (a rejected request, `/health`, a handler panic), or the resolver that served it
     has no cache. The shipped binary always wraps the resolver in its cache, so in this
     deployment `n/a` means the former; only a build that serves the bare resolver would give
@@ -167,9 +196,10 @@ Verification line: `sha256sum` on the droplet copy equals `sha256sum` on the lap
 `/etc/systemd/system/did-btcr2-resolver-http.service`:
 ```ini
 [Unit]
-Description=did:btcr2 DID Resolution HTTP GET binding (loopback; TLS via Caddy)
+Description=did:btcr2 DID Resolution HTTP GET/POST binding (loopback; TLS via Caddy)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 User=btcr2
@@ -177,6 +207,43 @@ Group=btcr2
 ExecStart=/usr/local/bin/did-btcr2-resolver-http --bind 127.0.0.1:8080
 Restart=on-failure
 RestartSec=2
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProcSubset=pid
+
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+
+# The musl binary of §3 needs no AF_UNIX. The gnu fallback may: glibc's resolver
+# can reach for nscd over a unix socket, and DNS then fails under this sandbox.
+RestrictAddressFamilies=AF_INET AF_INET6
+SocketBindAllow=tcp:8080
+SocketBindDeny=any
+
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+MemoryMax=256M
+TasksMax=32
 
 [Install]
 WantedBy=multi-user.target
@@ -188,6 +255,68 @@ curl -s http://127.0.0.1:8080/health     # {"status":"ok"}
 ```
 Verification line: `ss -ltn` lists `127.0.0.1:8080` and no `0.0.0.0:8080`; the journal shows
 `listening on 127.0.0.1:8080`.
+
+**Why the sandbox block can be this aggressive.** The binary's complete runtime requirement set
+is: listen on TCP `127.0.0.1:8080`; connect outbound on TCP 443 and resolve DNS; read
+`/etc/resolv.conf`; write stderr; run five threads (one main plus `--threads`, default 4); call
+`getrandom()` for TLS handshakes. That is the whole set — it reads no files at runtime, because
+`webpki-roots` compiles the CA set into the binary and leaves no `/etc/ssl` dependency to
+satisfy. A requirement set that small is why nothing in the block is a guess.
+`ProtectSystem=strict` makes the filesystem read-only, not inaccessible, so `/etc/resolv.conf`
+still reads; the process writes nothing but stderr, an fd systemd already hands it. **No
+`ReadWritePaths` entry is needed anywhere.**
+
+Directive by directive, where it is not self-evident:
+
+- `CapabilityBoundingSet=` and `AmbientCapabilities=` are empty because the process needs no
+  capability at all: 8080 is above 1024, so binding it takes none.
+- `SocketBindDeny=any` with `SocketBindAllow=tcp:8080` constrains `bind()` only. Outbound
+  `connect()` to Esplora on 443 is untouched by it; this is not an egress control.
+- `RestrictAddressFamilies=AF_INET AF_INET6` omits `AF_UNIX`, which is correct for the musl
+  build of §3: musl's resolver reads `/etc/resolv.conf` directly, with no NSS and no nscd. Ship
+  the gnu fallback binary instead and DNS may need `AF_UNIX` back — the unit carries that
+  warning inline, beside the directive.
+- `PrivateUsers` was considered and omitted: a thin gain over a process that already holds no
+  capabilities, and the directive most likely to produce a surprise. `systemd-analyze security`
+  will report its absence. That finding is expected, not a defect to repair.
+- `StartLimitIntervalSec=0` removes the restart limit deliberately. The binary has a known abort
+  path — §6, the drain of a declared `Content-Length` the client never sent — and systemd's
+  default of five starts in ten seconds would latch the unit `failed` permanently on it. A
+  silently dead endpoint is the worst outcome for a host the W3C suite polls (§9); a unit that
+  keeps restarting is not.
+- `MemoryMax=256M` and `TasksMax=32` are sized against a few MB idle and four workers each
+  bounded at 1 MiB of body.
+
+> **`MemoryMax` is not a mitigation for the abort in §6.** That allocation is sized by the
+> declared `Content-Length` and fails at `mmap` on address-space grounds whatever the cgroup
+> limit says. What keeps the abort unreachable is Caddy's `@declared_oversize` matcher in §6.
+> `MemoryMax` bounds aggregate growth across the four workers, nothing more.
+
+**Install the full unit file above** and `systemctl daemon-reload`. Do not add the sandbox as a
+`systemctl edit` drop-in: this file is the reproducible record of the host, and a drop-in leaves
+half the unit in a place only the host knows about.
+
+Verify it in two stages — the exposure score first, then the three functional checks — because
+neither answers the other's question: a score says nothing about whether the service still
+works, and a sandbox that breaks DNS looks healthy until a real request arrives.
+
+- `systemd-analyze security did-btcr2-resolver-http`, run once before the change and once after,
+  is the exposure evidence: compare the two exposure levels and the per-directive findings, and
+  keep the pair. `PrivateUsers` appears among the "after" findings, by the decision above.
+- `curl -sS http://127.0.0.1:8080/health` on the droplet → `{"status":"ok"}`: the process starts
+  and binds under the sandbox.
+- A full resolution through the public host, in §7's form
+  (`curl -sS -i -H 'Accept: application/did-resolution' "https://$HOST/1.0/identifiers/$DID"` →
+  `200`). This is the check that matters: it is the only one that exercises DNS, outbound TLS
+  and the thread pool together, and the sandbox could have broken any of the three.
+- `journalctl -u did-btcr2-resolver-http` for that request: the request line is present and
+  carries the expected `"status"`, and no `Operation not permitted` or seccomp denial precedes
+  it. `SystemCallErrorNumber=EPERM` means a filtered call fails rather than killing the process,
+  so a `SystemCallFilter` miss surfaces as a 500 with an `EPERM` in the chain, not as a crash.
+
+Verification line: `systemd-analyze security did-btcr2-resolver-http` reports no finding beyond
+the expected `PrivateUsers` one, and the §7 resolution answers `200` with a journal line free of
+permission denials.
 
 ## 6. Caddy
 
@@ -203,10 +332,51 @@ caddy version     # v2.11.x (the shakedown got v2.11.4)
 ```
 `/etc/caddy/Caddyfile`:
 ```caddyfile
+{
+	servers {
+		timeouts {
+			read_body 30s
+		}
+	}
+}
+
 <HOST> {
+	@declared_oversize header_regexp Content-Length ^[0-9]{8,}$
+	respond @declared_oversize 413
+	request_body {
+		max_size 1MiB
+	}
 	reverse_proxy 127.0.0.1:8080
 }
 ```
+The three bounds are the proxy's job, not the binary's. The binary reads at most 1 MiB of an
+honest `POST` body and answers `413` past it, but the shell library it runs on drains a
+`Content-Length` remainder the client never sent with one allocation sized by the declaration —
+a request declaring terabytes and sending a few kilobytes makes the process allocate that much
+and abort after the response is written, on any method — and it sets no read timeout on the
+socket, so a client that dribbles a body holds a handler thread for as long as it likes.
+
+Each line covers one of those, and none covers the others:
+
+- `request_body max_size 1MiB` bounds the bytes Caddy actually reads: an honest body one byte
+  past 1 MiB is `413` from Caddy. It does **not** look at the declared `Content-Length` — Caddy
+  v2.11.4 wraps the body in Go's `http.MaxBytesReader` and nothing else
+  (`modules/caddyhttp/requestbody/requestbody.go`), so a request that declares terabytes and
+  sends 2 KiB passes straight through it to the binary, which then aborts. The first
+  installation of this file carried only `max_size` and was proven that way: the lying-length
+  `POST` got no response, and the journal showed `memory allocation of 99999999997952 bytes
+  failed` followed by the unit's restart.
+- `@declared_oversize` / `respond … 413` is the guard on the declared length: a `Content-Length`
+  of eight or more digits (10 000 000 and up) is answered `413` by the matcher before the
+  request reaches `reverse_proxy`, so the binary never sees it. §10's last row shows this `413`.
+  The gap between the two lines — a lying length from 1 MiB + 1 up to 9 999 999 — still reaches
+  the binary; its drop-drain then allocates under 10 MB — a wasted allocation and a worker
+  held until `read_body` closes the upstream side, not an abort. A request with no
+  `Content-Length` (chunked) is not matched and is bounded by `max_size` alone.
+- `read_body 30s` ends a slow body.
+
+A deployment without Caddy in front, or with a proxy that forwards the declared length, is
+exposed to all three.
 ```sh
 # droplet
 caddy validate --config /etc/caddy/Caddyfile
@@ -275,7 +445,7 @@ gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-
 
 ## 9. Validate a deployment with the W3C suite
 
-The real `w3c/did-resolution-test-suite` (vendored at `w3c-resolution-suite/`, pin `2649fdf7`) runs
+The real `w3c/did-resolution-test-suite` (vendored at `w3c-resolution-suite/`, pin `c3fb2a88`) runs
 against a host from a `localConfig.cjs` at the suite root. The committed config points at the
 shakedown host and names the two mainnet fixtures in `FIXTURES.md`; with it present only that
 implementation runs. The suite is a submodule — the copy below is never committed inside it.
@@ -310,6 +480,77 @@ gh workflow run mocha --repo danpape/btcr2-shakedown
 gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-shakedown --log
 ```
 
+## 10. POST with sidecar: show an updated and a deactivated DID
+
+The GET binding resolves with no sidecar, so a DID whose Singleton beacon has announced an
+update answers `500 MISSING_UPDATE_DATA`: the on-chain signal is a 32-byte commitment and the
+update itself is off-chain. `POST` carries that update in the body (§1). Two mutinynet DIDs are
+kept for this (records in `FIXTURES.md` §7): one updated to version 2 by the
+`did-btcr2-cli/RUNBOOK.md` flow, whose sidecar is committed at `demo/updated-v2.sidecar.json`
+beside this file, and one minted by `chain-capture mint --scenario clean`, three updates ending in
+deactivation, whose sidecar is inside `fixtures/chain/minted/clean-rotating-beacons.json` (not
+committed twice — the `jq` line extracts it).
+
+```sh
+# laptop, from the did-btcr2-rust workspace root
+H='Accept: application/did-resolution'; J='Content-Type: application/json'
+UPDATED_DID=<FIXTURES.md §7.1>; DEACTIVATED_DID=<FIXTURES.md §7.2>
+jq -c '{sidecar: .}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated.body
+jq -c '{sidecar: ., versionId: 1}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
+jq -c '{sidecar: .sidecar}' fixtures/chain/minted/clean-rotating-beacons.json > /tmp/deactivated.body
+head -c 2048 /dev/zero > /tmp/2k.bin
+curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 500 MISSING_UPDATE_DATA — GET cannot show it
+sleep 3
+curl -sS -i -H "$H" -H "$J" --data-binary @/tmp/updated.body "https://$HOST/1.0/identifiers/$UPDATED_DID"               # 200, versionId "2", assertionMethod has two entries
+sleep 3
+curl -sS -i -H "$H" -H "$J" --data-binary @/tmp/updated-v1.body "https://$HOST/1.0/identifiers/$UPDATED_DID"            # 200, versionId "1" — the genesis document
+sleep 3
+curl -sS -i -H "$H" -H "$J" --data-binary @/tmp/deactivated.body "https://$HOST/1.0/identifiers/$DEACTIVATED_DID"       # 410, deactivated true, versionId "4"
+curl -sS -i -H "$H" -H "$J" --data-binary @/tmp/updated.body "https://$HOST/1.0/identifiers/$UPDATED_DID?versionId=1"   # 400 INVALID_OPTIONS — options go in the body
+curl -sS -i -H "$H" -H 'Content-Type: text/plain' --data 'x' "https://$HOST/1.0/identifiers/$UPDATED_DID"               # 415, no body
+curl -sS -o /dev/null -w '%{http_code}\n' --max-time 20 --http1.1 -X POST -H "$J" -H 'Content-Length: 100000000000000' --data-binary @/tmp/2k.bin "https://$HOST/1.0/identifiers/$UPDATED_DID"   # 413 from Caddy's declared-length guard (§6); the binary never sees the request
+```
+
+`-H "$J"` is on every JSON row because curl's default `Content-Type` for `--data` is
+`application/x-www-form-urlencoded`, which the binary answers `415`; `--data-binary` sends `jq`'s
+output byte for byte. The last row goes to the host only — never send a declared-but-unsent
+`Content-Length` to a bare binary (§6: the shell library aborts on it).
+
+The `sleep 3` between the resolving rows: every `POST` is uncached, and a mutinynet resolution
+that applies updates costs more Esplora calls than the four of §7's genesis-only request; the
+hosted endpoint rate-limits (§1).
+
+Journal evidence (`journalctl -u did-btcr2-resolver-http | grep identifiers` on the droplet):
+each `POST` line carries `"cache":"bypass"`, a non-zero `"body_bytes"` and
+`"sidecar_updates":1` (the updated DID) or `3` (the deactivated one); the `GET` line carries
+`"cache":"miss"` and `"status":500`; the `415` and `400` lines carry `"cache":"n/a"` and
+`"sidecar_updates":null`; the last row leaves no journal line at all — Caddy answered it. One
+line in the ten-field order, the DID and the two measured values elided:
+```
+{"method":"POST","path":"/1.0/identifiers/did:btcr2:k1…","did":"did:btcr2:k1…","accept":"application/did-resolution","status":200,"latency_ms":…,"cache":"bypass","network":"mutinynet","body_bytes":…,"sidecar_updates":1}
+```
+
+**Why a query string is refused (the `400` row):** the specification's own second `POST`
+example carries a query string (`…/did:example:1234?service=files&relativeRef=/resume.pdf`),
+but that request is a DID URL *dereference* — `service` and `relativeRef` are the DID URL's
+parameters, not resolution options — and this host does not dereference (a `GET` with that
+query is already `400 INVALID_OPTIONS`, unknown option). A `POST` answers exactly as the `GET`
+does; the resolution options of a `POST` live in the body only.
+
+**What a sidecar that does not verify answers:** a `genesisDocument` whose hash does not match
+an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal, or present but failing
+proof or hash verification → `500` with the did:btcr2 error type kept verbatim
+(`…MISSING_UPDATE_DATA` / `…INVALID_DID_UPDATE` under `https://btcr2.dev/`). That `500` is the
+DID Resolution §12.1 catch-all for error types the specification does not map and is the
+conformant answer today; the mapping of did:btcr2 method errors onto DID Resolution statuses is
+open upstream (`w3c/did-resolution` PR #358) and is not this binary's to invent.
+
+**After a mutinynet reset:** mutinynet is periodically reset. The update's signal is then gone
+from the chain, the resolver never consults the sidecar's updates, and the `POST` answers `200`
+with `versionId "1"` — the genesis document — for the updated DID, and `200` (not `410`) for the
+deactivated one. That is not an error and there is nothing to fix on the host: re-mint the two
+DIDs (`FIXTURES.md` §7 records the commands) and update the records.
+
 ## Redeploy
 
 ```sh
@@ -336,3 +577,4 @@ droplet therefore includes editing both files** in the same change: point them a
 replacement host, or remove the URLs if there is none (`tests/fixtures.rs` only asserts the
 endpoint's shape, so it needs no edit for a host move). The scratch repo `danpape/btcr2-shakedown`
 holds its own copy of `localConfig.cjs` for the `mocha.yml` job and needs the same update.
+`DEPLOY.md` §10 and `FIXTURES.md` §7 use `$HOST`; only the two files already listed name it.

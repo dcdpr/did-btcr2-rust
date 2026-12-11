@@ -13,7 +13,7 @@ Run everything from the workspace root `did-btcr2-rust/`.
 
 ```bash
 cargo test -p did-btcr2 -p did-btcr2-client -p did-btcr2-cli -p chain-capture -p did-btcr2-resolver-http
-cargo test -p did-btcr2-resolver-http --test conformance --test guard --test schema --test smoke --test fixtures
+cargo test -p did-btcr2-resolver-http --test conformance --test post --test guard --test schema --test smoke --test fixtures
 cargo test -p did-btcr2 --lib op_vectors -- --nocapture     # prints the coverage ledger
 cargo test -p did-btcr2 --lib minted_chain -- --nocapture   # minted clean chain
 cargo test -p did-btcr2 --lib minted_fork -- --nocapture    # minted fork
@@ -28,9 +28,13 @@ above. Always name crates with `-p`.
 
 The HTTP binding's suite (`did-btcr2-resolver-http`, second line) runs offline
 against a scripted resolver; only `smoke` opens a socket, on loopback at an
-ephemeral port. See §9 for the vendored W3C suite that `guard` and `schema`
-read. `fixtures` reads the committed `w3c/localConfig.cjs` and `FIXTURES.md` at
-compile time.
+ephemeral port. `conformance` is the GET binding's rows against the W3C suite;
+`post` is the POST binding's own rows — DID Resolution §12.1 makes POST a MAY
+and the pinned suite issues GET only, so they claim no `CONFORMANCE.md` row
+(the binding note there lists them; `guard` checks the list against the file).
+See §9 for the vendored W3C suite that `guard` and `schema` read. `fixtures`
+reads the committed `w3c/localConfig.cjs`, `FIXTURES.md`, the demo sidecar,
+the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 ## 2. What ships
 
@@ -40,7 +44,7 @@ compile time.
 | `did-btcr2-client` | 64 + 1 e2e |
 | `did-btcr2-cli` | 45 + 2 broken-pipe |
 | `chain-capture` | 185 |
-| `did-btcr2-resolver-http` | 45 lib + 9 bin + 47 conformance + 7 fixtures + 9 guard + 5 schema + 2 smoke |
+| `did-btcr2-resolver-http` | 62 lib + 9 bin + 47 conformance + 10 fixtures + 12 guard + 11 post + 5 schema + 6 smoke |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -87,7 +91,7 @@ operation-vector coverage: 22 vectors, 100 rows
   stale update @context: 17 vector(s) predate the spec's pinned update @context (regenerated upstream; Resolve rows skipped under StaleContext until the bump): mutinynet, regtest
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
-  minted/clean-rotating-beacons (minted on regtest)
+  minted/clean-rotating-beacons (minted on mutinynet)
     driven by minted_chain_sequences_updates_across_rotating_beacons
     covers: multi-update sequencing across rotating beacons
     covers: an update announced from a beacon an earlier update added, scanned mid-walk
@@ -357,9 +361,12 @@ all: `q5puld7y`, `q5g3smvu`, `qh66uy2s`, `qgpakaw4`, `q2fz9mz6`.
 
 Two scenarios are minted in-repo and are deliberately **not** counted in the
 upstream ledger; `ledger_summary_never_mentions_a_minted_scenario`
-(`src/test_vectors.rs`) enforces the exclusion. Both were minted on regtest, and
-both fixtures are in-repo, so these two tests run even when the `test-suite/`
-submodule is not checked out.
+(`src/test_vectors.rs`) enforces the exclusion. `clean-rotating-beacons` was
+re-minted on mutinynet (a public test network; the capture carries the endpoint
+and tip it was read at, and a network reset means re-minting),
+`late-publishing-fork` on the disposable Polar regtest chain; both fixtures are
+in-repo, so these two tests run even when the `test-suite/` submodule is not
+checked out.
 
 | Scenario | Driver test | Covers | Expected |
 |---|---|---|---|
@@ -382,7 +389,7 @@ addresses captured; `signals` is the number of OP_RETURN announcements found.
 | regtest/k1/qgpy0hmm.json | regtest | http://localhost:3000 | 758 | 4 | 1 | 681 |
 | regtest/x1/q26jeds9.json | regtest | http://localhost:3000 | 758 | 2 | 1 | 694 |
 | regtest/x1/qfl7se8f.json | regtest | http://localhost:3000 | 758 | 1 | 1 | 706 |
-| minted/clean-rotating-beacons.json | regtest | http://localhost:3000 | 769 | 4 | 3 | 760, 762, 764 |
+| minted/clean-rotating-beacons.json | mutinynet | https://mutinynet.com/api | 3443751 | 4 | 3 | 3443744, 3443745, 3443746 |
 | minted/late-publishing-fork.json | regtest | http://localhost:3000 | 778 | 3 | 2 | 771, 773 |
 
 The other 4 driven vectors (`q5puld7y`, `q5g3smvu`, `qgpakaw4`, `q2fz9mz6`) are
@@ -395,9 +402,9 @@ shipped — and that is exactly what makes the vectors' stated confirmations agr
 `tip - signal_height + 1` gives 758−666+1 = 93, 758−681+1 = 78, 758−694+1 = 65
 and 758−706+1 = 53, matching the 93 / 78 / 65 / 53 in the vector table.
 
-Mining on a fresh unpack of that export is how the minted scenarios below are
-produced; the vendor rows replay from their files regardless of what any live
-chain does. Re-capturing a vendor regtest vector needs a fresh unpack, since its
+Mining on a fresh unpack of that export is how the `late-publishing-fork`
+scenario below was produced (the `clean` scenario now lives on mutinynet); the
+vendor rows replay from their files regardless of what any live chain does. Re-capturing a vendor regtest vector needs a fresh unpack, since its
 `confirmations` only reproduce from the untouched tip.
 
 The three mutinynet captures share tip 3307267 and all announce at height
@@ -429,10 +436,11 @@ The resolver processes a beacon signal only once it has
 `resolutionOptions.minConf` confirmations — six by default — measured as
 `tip - signal_height + 1` against the tip the fixture pins. Every vendor capture
 clears that by a wide margin. The two minted captures are settled: the mint
-tool mines `SETTLEMENT_BLOCKS` (5) past the last announcement before it
-captures, so the committed tips (769 for the clean chain, whose last
-announcement is at 764; 778 for the fork, whose last announcement is at 773)
-give the last signal exactly six confirmations, and
+tool mines (on regtest) or waits for (on a public chain) `SETTLEMENT_BLOCKS`
+(5) past the last announcement before it captures, so the committed tips
+(3443751 for the clean chain on mutinynet, whose last announcement is at
+3443746; 778 for the fork on regtest, whose last announcement is at 773) give
+the last signal exactly six confirmations, and
 `minted_chain_sequences_updates_across_rotating_beacons` and
 `minted_fork_raises_late_publishing` run under the default. A re-mint that
 skipped the settling step would stop the walk short under the default and fail
@@ -535,11 +543,13 @@ To check the submodule out, see the one-time setup in
 ## 9. The W3C resolution suite (`w3c-resolution-suite/`)
 
 `w3c/did-resolution-test-suite` is vendored as a git submodule pinned at
-`2649fdf719beadbd3c684d358eea23c3c2e514fe`. It is excluded from the crates.io
+`c3fb2a88585da1dd6167dccd59a84700fa2383ed`. It is excluded from the crates.io
 package by the root `Cargo.toml` `include` allowlist; `cargo package --list`
 does not mention it.
 
-Two test binaries of `did-btcr2-resolver-http` read it at runtime:
+Two test binaries of `did-btcr2-resolver-http` read it at runtime, and a third
+guards the config the suite is pointed at (compiled in with `include_str!`; it
+does not read the submodule):
 
 - **`tests/guard.rs`** — the traceability guard. It extracts every `it()` title
   from the suite's `tests/4-did-resolution.js` and `tests/10-bindings.js` and
@@ -555,13 +565,22 @@ Two test binaries of `did-btcr2-resolver-http` read it at runtime:
 - **`tests/fixtures.rs`** — the fixture guard. It parses the two mainnet DIDs
   out of `crates/did-btcr2-resolver-http/w3c/localConfig.cjs` (compiled in with
   `include_str!`) and asserts mainnet / version 1 / `k1` for `valid` and
-  mainnet / version 1 / `x1` for `notFound`, that `notFound` is a bare string
-  (the pinned suite reads it as a scalar), that the endpoint is the resolver
-  path, and that both DIDs appear verbatim in `FIXTURES.md`. The extractor has
-  its own negative test.
+  mainnet / version 1 / `x1` for `notFound`, that `notFound` is the README's
+  one-entry array carrying the `x1` under a `did` key (the shape the pinned
+  suite iterates), that the endpoint is the resolver
+  path, and that both DIDs appear verbatim in `FIXTURES.md`, whose mainnet part
+  must hold no 64-hex token. Its `FIXTURES.md` §7 rows cover the funded
+  mutinynet demo DIDs: exactly two, mutinynet / version 1 / `k1`, every 64-hex
+  token on a line labelled `txid`; `demo/updated-v2.sidecar.json` parses as
+  `SidecarData`, holds one update and names the §7.1 DID; and the minted
+  `fixtures/chain/minted/clean-rotating-beacons.json` holds the §7.2 DID on
+  mutinynet at the recorded tip, with the recorded signal txids and heights,
+  three sidecar updates and the `versionId "4"` / deactivated end state, the
+  same DID the `chain-capture` RUNBOOK's "The minted DIDs" entry names. The
+  extractors have their own negative tests.
 
-**Absence behaviour.** When the submodule is absent or unpopulated these tests
-**fail**, naming `git submodule update --init w3c-resolution-suite`. This
+**Absence behaviour.** When the submodule is absent or unpopulated the first
+two **fail**, naming `git submodule update --init w3c-resolution-suite`. This
 deliberately differs from §8: the operation-vector drivers skip because their
 fixtures are upstream-owned and optional; the W3C rows are the binding's
 conformance claim, and a claim that silently skips is not a claim. It is the

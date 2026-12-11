@@ -45,7 +45,14 @@ of free disk for the unpacked regtest chain.
    vectors. Leave the stack **running**.
 2. **Part 2** — capture the **three** vendor mutinynet vectors. Independent of
    Polar, but do it in the same sitting.
-3. **Part 3** — mint the **two** scenarios on the same running Polar chain.
+3. **Part 3** — mint the scenarios. As written it is the first rung, on the
+   same running Polar chain, and today only `poisoned` (Scenario B) is minted
+   there: `clean` has climbed to mutinynet, and the committed
+   `fixtures/chain/minted/clean-rotating-beacons.json` is that mutinynet
+   capture. Scenario A's regtest command is kept as the recipe for a fresh
+   first rung; run as written it writes over the mutinynet capture at the same
+   path. To re-mint `clean` after a mutinynet reset, use the command under
+   "Climbing to a public chain".
 4. **Part 4** — tear the stack down, delete the unpacked chain, check what
    landed.
 
@@ -356,6 +363,18 @@ sequences correctly if it scans the added beacon before it judges the next
 tuple: a replayed resolve issues a second round of requests naming that
 address, and the round carries a real announcement.
 
+> **The committed `clean` capture is the mutinynet mint, not a regtest one**
+> (see "The minted DIDs" and "Climbing to a public chain" at the end of this
+> part). The steps below are the first-rung recipe, kept for a fresh regtest
+> mint. The command in step 2 writes
+> `fixtures/chain/minted/clean-rotating-beacons.json`; run as written it
+> replaces the mutinynet capture at that path with a regtest one, and the
+> fixture guard in `crates/did-btcr2-resolver-http/tests/fixtures.rs` fails
+> until `crates/did-btcr2-resolver-http/FIXTURES.md` §7.2 and "The minted
+> DIDs" below describe the new file. To re-mint `clean` after a mutinynet
+> reset, use the mutinynet command under "Climbing to a public chain" instead;
+> a new capture there needs the same two records.
+
 #### 1. Generate a throwaway key, outside both repositories
 
 ```sh
@@ -516,19 +535,25 @@ Record them here after the session, so anyone who encounters them knows what
 they are:
 
 - `clean-rotating-beacons`:
+  `did:btcr2:k1q5pew2jcfvr5v9x6vhkz67gfuyfs4ggtqxuq5hlm8wg7ydy26205evgxxrhdk`
+  — minted on mutinynet at blocks 3443744 / 3443745 / 3443746, captured at tip
+  3443751, resolves to version 4 and is deactivated; the version 3 announcement
+  (block 3443745) is on the P2WPKH beacon the version 2 update added. Replaced
+  the regtest mint of
   `did:btcr2:k1qgp74wu5cs4lq3vzxsgez4hjl9g23kf88gzl4lu2wpttv4y225zzk5sz2xa24`
-  — minted on the disposable Polar regtest chain at blocks 760 / 762 / 764,
-  captured at tip 769, resolves to version 4 and is deactivated. The version 3
-  announcement (block 762) is on the P2WPKH beacon the version 2 update added.
+  (blocks 760 / 762 / 764, tip 769) on 2026-09-21. The transaction ids, the
+  funding transactions and the key disposition are recorded in
+  `crates/did-btcr2-resolver-http/FIXTURES.md` §7.2.
 - `late-publishing-fork`:
   `did:btcr2:k1qgph42l3n43ktt53mp7tnaty6wkddyy34caxkmgzkrw7zt0ee7pmp8sxx05pd`
-  — minted on the same chain at blocks 771 / 773, captured at tip 778, two
-  conflicting version 2 announcements from one beacon.
+  — minted on the disposable Polar regtest chain at blocks 771 / 773, captured
+  at tip 778, two conflicting version 2 announcements from one beacon.
 
 Both were minted with the settling step, so each tip sits five blocks past the
 last announcement and the replay tests run under the default `minConf`. The
-fork's heights follow from where the clean session left the tip: minting it
-second on the same chain starts from 769.
+fork is still the regtest mint: its heights follow from where the original
+regtest clean session left that chain's tip (769), which is why they start at
+771 although the clean fixture no longer carries those heights.
 
 The second one is a **deliberately malformed DID history, published for
 testing**. Resolving it raises the spec's late-publishing error, which is the
@@ -564,6 +589,14 @@ What does not change: fresh keys, new DIDs, the fixtures regenerated wholesale,
 and **no test edit**. The replay reads the DID, the heights and the block times
 out of the fixture, so moving chains is an operator session rather than a code
 change.
+
+`clean` has climbed this rung: the command above ran on mutinynet on 2026-09-21
+(the entry under "The minted DIDs"), asking 6 000 sats per announcing beacon
+(`--fee` plus a 5 000 sat margin) and finishing in about five minutes. It is
+the command to re-run after a mutinynet reset, under a fresh key and state
+file; the new capture needs a new "The minted DIDs" entry and a new
+`FIXTURES.md` §7.2 record, and the fixture guard fails until it has them.
+`poisoned` is still the regtest mint.
 
 ---
 

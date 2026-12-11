@@ -1,6 +1,6 @@
 # did-btcr2-resolver-http conformance to the W3C DID Resolution test suite
 
-This document is rendered from the curated table in `tests/guard.rs` against `w3c/did-resolution-test-suite @ 2649fdf719beadbd3c684d358eea23c3c2e514fe`, vendored as the `w3c-resolution-suite` submodule. Regenerate with `BLESS=1 cargo test -p did-btcr2-resolver-http --test guard`.
+This document is rendered from the curated table in `tests/guard.rs` against `w3c/did-resolution-test-suite @ c3fb2a88585da1dd6167dccd59a84700fa2383ed`, vendored as the `w3c-resolution-suite` submodule. Regenerate with `BLESS=1 cargo test -p did-btcr2-resolver-http --test guard`.
 
 Every `it()` in `tests/4-did-resolution.js` and `tests/10-bindings.js`, and each exported helper of `tests/assertions.js`, is a row. The guard fails when a Covered row names a test that does not exist, when an upstream `it()` has no row, when the per-file counts drift, when the submodule is not at the pin, or when the submodule is not checked out.
 
@@ -12,6 +12,7 @@ Every `it()` in `tests/4-did-resolution.js` and `tests/10-bindings.js`, and each
 
 - A non-ASCII request line is answered 400 by `tiny_http` before the handler runs, so no problem body exists for it.
 - A raw `?` in the request-target starts the query string (an unknown name answers 400 `INVALID_OPTIONS`, test `raw_query_on_the_resolver_path_is_options_not_a_did_url`); only the percent-encoded `%3F` form is a DID URL and answers 501 `FEATURE_NOT_SUPPORTED` (test `did_url_segment_is_501_feature_not_supported`).
+- `POST /1.0/identifiers/{did}` (DID Resolution §12.1, a MAY) adds no suite rows: the pinned suite issues GET only. The binding's own POST rows live in `tests/post.rs` — `sidecar_body_reaches_the_resolver_typed`, `post_percent_encoded_did_matches_raw`, `post_rejections_are_400_or_501_before_the_resolver`, `sidecar_in_a_get_query_is_400_invalid_options`, `post_content_type_gate_is_bodiless_415`, `post_with_query_string_is_400_invalid_options`, `post_empty_body_resolves_like_get`, `post_deactivated_result_is_410`, `post_accept_negotiation_applies`, `clean_fixture_sidecar_resolves_through_the_binding`, `post_error_from_the_resolver_keeps_the_get_mapping` — beside the 405 row `other_methods_on_resolver_path_are_405_with_allow_get_post` in `tests/conformance.rs` (`Allow: GET, POST`); the cache-bypass invariant is `post_bypasses_the_cache_in_both_directions` in `src/resolve.rs`.
 
 **Totals:** 37 rows — Covered 26 · Not applicable 9 · No assertion 2
 
@@ -39,7 +40,7 @@ Every `it()` in `tests/4-did-resolution.js` and `tests/10-bindings.js`, and each
 
 | Line (at pin) | it() title | Status | Rust test / reason |
 |---|---|---|---|
-| 50 | All HTTPS bindings MUST use TLS | Not applicable | TLS is a property of the deployed host, not of the handler; the deployment is a later phase |
+| 50 | All HTTPS bindings MUST use TLS | Not applicable | TLS is a property of the deployed host, not of the handler; DEPLOY.md §6 terminates TLS at the reverse proxy in front of the loopback-bound binary |
 | 66 | All conforming DID resolvers MUST implement the GET version of the HTTPS binding | Covered | `explicit_get_returns_200` |
 | 80 | If Accept is application/did-resolution, HTTP body MUST contain a DID resolution result | Covered | `accept_did_resolution_body_is_a_resolution_result` |
 | 94 | If function is successful and returns a didDocument, HTTP response status code MUST be 200 | Covered | `successful_resolution_status_is_200` |
@@ -49,17 +50,17 @@ Every `it()` in `tests/4-did-resolution.js` and `tests/10-bindings.js`, and each
 | 178 | GET binding: resolver MUST accept URL-encoded DIDs (required because clients MUST URL-encode when resolution options other than accept are provided) | Covered | `percent_encoded_did_resolves_like_the_raw_form` |
 | 200 | INVALID_DID error MUST map to HTTP status 400 (input: "${badDid}") | Covered | `invalid_did_maps_to_400` |
 | 213 | METHOD_NOT_SUPPORTED error MUST map to HTTP status 501 | Covered | `method_not_supported_maps_to_501` |
-| 228 | NOT_FOUND error MUST map to HTTP status 404 | Covered | `not_found_maps_to_404` |
-| 243 | REPRESENTATION_NOT_SUPPORTED error MUST map to HTTP status 406 | Covered | `unsupported_representation_maps_to_406` |
-| 269 | If deactivated metadata property is true, HTTP response status MUST be 410 | Covered | `deactivated_document_maps_to_410` |
-| 300 | If Accept is application/did-url-dereferencing, HTTP body MUST contain a DID URL dereferencing result (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 320 | If DID URL dereferencing returns a non-uri-list contentStream, HTTP status MUST be 200 (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 337 | If DID URL dereferencing succeeds, Content-Type MUST equal contentType in dereferencingMetadata (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 362 | HTTP response body MUST contain the contentStream from DID URL dereferencing (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 379 | If Accept is set to a content media type, response body MUST contain only the contentStream (not the full dereferencing result) (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 413 | If contentType is text/uri-list, HTTP response status MUST be 303 (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 427 | If 303 response, HTTP response MUST contain a Location header with the selected DID service endpoint URL (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
-| 443 | If 303 response, HTTP response body MUST be empty (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 232 | NOT_FOUND error MUST map to HTTP status 404 | Covered | `not_found_maps_to_404` |
+| 246 | REPRESENTATION_NOT_SUPPORTED error MUST map to HTTP status 406 | Covered | `unsupported_representation_maps_to_406` |
+| 276 | If deactivated metadata property is true, HTTP response status MUST be 410 | Covered | `deactivated_document_maps_to_410` |
+| 306 | If Accept is application/did-url-dereferencing, HTTP body MUST contain a DID URL dereferencing result (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 326 | If DID URL dereferencing returns a non-uri-list contentStream, HTTP status MUST be 200 (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 343 | If DID URL dereferencing succeeds, Content-Type MUST equal contentType in dereferencingMetadata (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 368 | HTTP response body MUST contain the contentStream from DID URL dereferencing (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 385 | If Accept is set to a content media type, response body MUST contain only the contentStream (not the full dereferencing result) (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 419 | If contentType is text/uri-list, HTTP response status MUST be 303 (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 433 | If 303 response, HTTP response MUST contain a Location header with the selected DID service endpoint URL (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
+| 449 | If 303 response, HTTP response body MUST be empty (${didUrl}) | Not applicable | DID URL dereferencing is not implemented; a DID URL on the resolver path answers 501 FEATURE_NOT_SUPPORTED (test did_url_segment_is_501_feature_not_supported) |
 
 ### `tests/assertions.js`
 

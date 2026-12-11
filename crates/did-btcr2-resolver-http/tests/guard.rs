@@ -11,6 +11,8 @@
 //! - the submodule's `HEAD` must be the recorded pin;
 //! - an absent or unpopulated submodule is a failure naming the fix, never a
 //!   skip;
+//! - the POST binding note names every `#[test]` in `tests/post.rs` and only
+//!   those (both directions are checked);
 //! - `CONFORMANCE.md` is rendered from the table and compared to the
 //!   checked-in golden (`BLESS=1` rewrites it).
 //!
@@ -21,7 +23,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The vendored `w3c/did-resolution-test-suite` commit.
-const PIN: &str = "2649fdf719beadbd3c684d358eea23c3c2e514fe";
+const PIN: &str = "c3fb2a88585da1dd6167dccd59a84700fa2383ed";
 const SUITE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../w3c-resolution-suite");
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/CONFORMANCE.md");
 
@@ -145,7 +147,7 @@ const CURATED: &[Row] = &[
         line: 50,
         title: "All HTTPS bindings MUST use TLS",
         status: Status::NotApplicable(
-            "TLS is a property of the deployed host, not of the handler; the deployment is a later phase",
+            "TLS is a property of the deployed host, not of the handler; DEPLOY.md §6 terminates TLS at the reverse proxy in front of the loopback-bound binary",
         ),
     },
     Row {
@@ -206,67 +208,67 @@ const CURATED: &[Row] = &[
     },
     Row {
         file: BINDINGS_JS,
-        line: 228,
+        line: 232,
         title: "NOT_FOUND error MUST map to HTTP status 404",
         status: Status::Covered("not_found_maps_to_404"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 243,
+        line: 246,
         title: "REPRESENTATION_NOT_SUPPORTED error MUST map to HTTP status 406",
         status: Status::Covered("unsupported_representation_maps_to_406"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 269,
+        line: 276,
         title: "If deactivated metadata property is true, HTTP response status MUST be 410",
         status: Status::Covered("deactivated_document_maps_to_410"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 300,
+        line: 306,
         title: "If Accept is application/did-url-dereferencing, HTTP body MUST contain a DID URL dereferencing result (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 320,
+        line: 326,
         title: "If DID URL dereferencing returns a non-uri-list contentStream, HTTP status MUST be 200 (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 337,
+        line: 343,
         title: "If DID URL dereferencing succeeds, Content-Type MUST equal contentType in dereferencingMetadata (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 362,
+        line: 368,
         title: "HTTP response body MUST contain the contentStream from DID URL dereferencing (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 379,
+        line: 385,
         title: "If Accept is set to a content media type, response body MUST contain only the contentStream (not the full dereferencing result) (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 413,
+        line: 419,
         title: "If contentType is text/uri-list, HTTP response status MUST be 303 (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 427,
+        line: 433,
         title: "If 303 response, HTTP response MUST contain a Location header with the selected DID service endpoint URL (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
     Row {
         file: BINDINGS_JS,
-        line: 443,
+        line: 449,
         title: "If 303 response, HTTP response body MUST be empty (${didUrl})",
         status: Status::NotApplicable(DEREFERENCING),
     },
@@ -380,22 +382,32 @@ fn line_of(src: &str, at: usize) -> u32 {
 // The Rust tests a row may claim
 // ---------------------------------------------------------------------------
 
+/// The `fn` names declared with `#[test]` within the three preceding non-blank
+/// lines (a `#[should_panic]` between them is allowed), in document order.
+fn test_fn_names(src: &str) -> Vec<String> {
+    let lines: Vec<&str> = src.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, l)| {
+            let name = l.trim_start().strip_prefix("fn ")?.split('(').next()?;
+            lines[..idx]
+                .iter()
+                .rev()
+                .filter(|p| !p.trim().is_empty())
+                .take(3)
+                .any(|p| p.trim() == "#[test]")
+                .then(|| name.to_string())
+        })
+        .collect()
+}
+
 /// True when some source declares `fn {name}(` with `#[test]` within the three
 /// preceding non-blank lines.
 fn test_exists_in(sources: &[&str], name: &str) -> bool {
-    let needle = format!("fn {name}(");
-    sources.iter().any(|src| {
-        let lines: Vec<&str> = src.lines().collect();
-        lines.iter().enumerate().any(|(idx, l)| {
-            l.trim_start().starts_with(&needle)
-                && lines[..idx]
-                    .iter()
-                    .rev()
-                    .filter(|p| !p.trim().is_empty())
-                    .take(3)
-                    .any(|p| p.trim() == "#[test]")
-        })
-    })
+    sources
+        .iter()
+        .any(|src| test_fn_names(src).iter().any(|n| n == name))
 }
 
 fn test_exists(name: &str) -> bool {
@@ -415,6 +427,47 @@ fn status_cells(status: Status) -> (&'static str, String) {
         Status::NotApplicable(reason) => ("Not applicable", reason.to_string()),
         Status::NoAssertion(reason) => ("No assertion", reason.to_string()),
     }
+}
+
+/// The binding's own POST rows in `tests/post.rs`, named by the third binding note.
+/// `binding_note_names_existing_post_tests` fails when one is renamed away;
+/// `every_post_test_is_in_the_binding_note` fails when a POST test is added
+/// without being named here.
+const POST_TESTS: &[&str] = &[
+    "sidecar_body_reaches_the_resolver_typed",
+    "post_percent_encoded_did_matches_raw",
+    "post_rejections_are_400_or_501_before_the_resolver",
+    "sidecar_in_a_get_query_is_400_invalid_options",
+    "post_content_type_gate_is_bodiless_415",
+    "post_with_query_string_is_400_invalid_options",
+    "post_empty_body_resolves_like_get",
+    "post_deactivated_result_is_410",
+    "post_accept_negotiation_applies",
+    "clean_fixture_sidecar_resolves_through_the_binding",
+    "post_error_from_the_resolver_keeps_the_get_mapping",
+];
+
+/// The 405 row in `tests/conformance.rs` the note points at.
+const POST_ALLOW_TEST: &str = "other_methods_on_resolver_path_are_405_with_allow_get_post";
+
+/// The cache-bypass invariant in `src/resolve.rs` the note points at.
+const POST_BYPASS_TEST: &str = "post_bypasses_the_cache_in_both_directions";
+
+/// The third binding note: why the POST binding adds no suite rows and where its
+/// own tests live. One line, no trailing newline.
+fn post_binding_note() -> String {
+    let names = POST_TESTS
+        .iter()
+        .map(|t| format!("`{t}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "- `POST /1.0/identifiers/{{did}}` (DID Resolution §12.1, a MAY) adds no suite rows: the \
+         pinned suite issues GET only. The binding's own POST rows live in `tests/post.rs` — \
+         {names} — beside the 405 row `{POST_ALLOW_TEST}` in `tests/conformance.rs` \
+         (`Allow: GET, POST`); the cache-bypass invariant is `{POST_BYPASS_TEST}` in \
+         `src/resolve.rs`."
+    )
 }
 
 /// Render the curated table as the `CONFORMANCE.md` document. Deterministic,
@@ -449,8 +502,10 @@ fn render() -> String {
         "- A raw `?` in the request-target starts the query string (an unknown name answers 400 \
          `INVALID_OPTIONS`, test `raw_query_on_the_resolver_path_is_options_not_a_did_url`); only \
          the percent-encoded `%3F` form is a DID URL and answers 501 `FEATURE_NOT_SUPPORTED` (test \
-         `did_url_segment_is_501_feature_not_supported`).\n\n",
+         `did_url_segment_is_501_feature_not_supported`).\n",
     );
+    out.push_str(&post_binding_note());
+    out.push_str("\n\n");
 
     let (mut covered, mut na, mut none) = (0usize, 0usize, 0usize);
     for row in CURATED {
@@ -631,6 +686,64 @@ fn conformance_md_matches_golden() {
     bless_or_assert(&render(), GOLDEN);
 }
 
+#[test]
+fn binding_note_names_existing_post_tests() {
+    let post_rs = include_str!("post.rs");
+    let resolve_rs = include_str!("../src/resolve.rs");
+    let missing: Vec<&str> = POST_TESTS
+        .iter()
+        .copied()
+        .filter(|name| !test_exists_in(&[post_rs], name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the POST binding note names tests that are not `#[test] fn`s in tests/post.rs: \
+         {missing:#?}"
+    );
+    assert!(
+        test_exists(POST_ALLOW_TEST),
+        "`{POST_ALLOW_TEST}` is a `#[test] fn` in tests/conformance.rs"
+    );
+    assert!(
+        test_exists_in(&[resolve_rs], POST_BYPASS_TEST),
+        "`{POST_BYPASS_TEST}` is a `#[test] fn` in src/resolve.rs"
+    );
+    // The rendered note carries every name it is built from, backticked.
+    let note = post_binding_note();
+    for name in POST_TESTS
+        .iter()
+        .copied()
+        .chain([POST_ALLOW_TEST, POST_BYPASS_TEST])
+    {
+        assert!(note.contains(&format!("`{name}`")), "note names `{name}`");
+    }
+    assert!(note.starts_with("- `POST /1.0/identifiers/{did}`"));
+    assert!(!note.ends_with('\n'), "render() supplies the line ends");
+    assert!(
+        render().contains(&format!("{note}\n\n**Totals:**")),
+        "the note is the last binding note, right before the Totals line"
+    );
+}
+
+#[test]
+fn every_post_test_is_in_the_binding_note() {
+    let declared = test_fn_names(include_str!("post.rs"));
+    let unlisted: Vec<&String> = declared
+        .iter()
+        .filter(|n| !POST_TESTS.contains(&n.as_str()))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "`#[test] fn`s in tests/post.rs the POST binding note does not name — add them to \
+         POST_TESTS and re-bless CONFORMANCE.md: {unlisted:#?}"
+    );
+    assert_eq!(
+        POST_TESTS.len(),
+        declared.len(),
+        "POST_TESTS and tests/post.rs list the same tests"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The guard's own negatives
 // ---------------------------------------------------------------------------
@@ -659,6 +772,13 @@ fn test_exists_rejects_a_bogus_name_and_accepts_a_real_one() {
     let src = "fn helper() {}\n#[test]\nfn real() {}\n";
     assert!(test_exists_in(&[src], "real"));
     assert!(!test_exists_in(&[src], "helper"), "no #[test] above helper");
+}
+
+#[test]
+fn test_fn_names_takes_annotated_fns_in_order() {
+    let src = "fn helper() {}\n#[test]\nfn real() {}\n\n#[test]\n#[should_panic(expected = \"x\")]\nfn panics() {}\npub fn not_a_test() {}\n";
+    assert_eq!(test_fn_names(src), ["real", "panics"]);
+    assert!(test_fn_names("fn a() {}\nfn b() {}\n").is_empty());
 }
 
 #[test]
