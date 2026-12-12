@@ -1121,15 +1121,14 @@ mod tests {
     use crate::document::Document;
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, ChainFixture, CodeDivergence, Corpus, DRIVEN_FLOOR,
-        ERROR_CODE_DIVERGENCES, FIXTURES_WITHOUT_SIGNAL_BLOCKS, GenesisDelivery,
-        NUMBER_ENCODED_VERSION_ID, Outcome, RowKey, SKIP_OVERRIDES, SkipOverride, SkipReason,
-        Vector, VectorIdType, confirmations_at_least, confirmations_exact, discover_in,
-        expected_driven_with, expected_emitted_code, field_hex, field_nonzero_version_id,
-        field_str, field_u64, field_version_id, fixture_announcements, network_dirs_with_vectors,
-        read_chain_fixture, read_chain_fixture_in, read_fixture_or_skip, reconcile_driven_with,
-        redundant_overrides, render_minted_summary, render_summary_with, signals_match,
-        stale_overrides, test_suite_checked_out, unclassified_rows_with, unused_divergences,
-        version_id_matches,
+        ERROR_CODE_DIVERGENCES, GenesisDelivery, Outcome, RowKey, SKIP_OVERRIDES, SkipOverride,
+        SkipReason, Vector, VectorIdType, confirmations_exact, discover_in, expected_driven_with,
+        expected_emitted_code, field_hex, field_nonzero_version_id, field_str, field_u64,
+        field_version_id, fixture_announcements, network_dirs_with_vectors, parse_outcome,
+        read_chain_fixture, read_chain_fixture_in, read_vendor_copy, reconcile_driven_with,
+        redundant_overrides, render_minted_summary, render_summary_with, replayed_confirmations,
+        signals_match, stale_overrides, test_suite_checked_out, unclassified_rows_with,
+        unused_divergences, version_id_matches,
     };
     use std::collections::BTreeMap;
 
@@ -1253,17 +1252,33 @@ mod tests {
     /// genesis key, so the derived key must equal
     /// `create/input.json.genesisBytes` — not a hand-edited blob. For EXTERNAL
     /// (x1) vectors the descriptor is a hash of a document supplied out of band,
-    /// so the derived key is compared against
-    /// `other.json.genesisDocument.verificationMethod[0].publicKeyMultibase`.
-    /// Without that second branch an update-less external vector executed
-    /// exactly one assertion — that `secp256k1` derives its own public key from
-    /// its own secret key — which touches neither the vector's DID nor its
-    /// documents while being reported as full coverage.
+    /// so the derived key is compared against the key that document publishes:
+    /// `other.json.genesisDocument.verificationMethod[0].publicKeyMultibase`,
+    /// or, when `verificationMethod` is empty, the `publicKeyMultibase` of the
+    /// first method embedded in `capabilityInvocation` (a genesis document may
+    /// carry its invocation key only there). Without that second branch an
+    /// update-less external vector executed exactly one assertion — that
+    /// `secp256k1` derives its own public key from its own secret key — which
+    /// touches neither the vector's DID nor its documents while being reported
+    /// as full coverage.
     ///
     /// Then walk EVERY update step the vector ships — flat `update/` or numbered
-    /// `update/NN/` alike — and assert the genesis secret equals that step's
-    /// `signingMaterial`, so a multi-step vector is corroborated at every step
-    /// rather than only its first. This retires the trust-the-blob concern.
+    /// `update/NN/` alike. A step's `signingMaterial` must be one of the secrets
+    /// the vector declares: `other.json.genesisKeys.secret` or an
+    /// `other.json.extraKeys.*.secret` (a key a DID adds by update and then
+    /// signs with). Membership alone would accept a step signed by the wrong
+    /// declared key, so the step's key is also tied to its own documents: the
+    /// public key the secret derives must equal the key of the method the
+    /// step's `verificationMethodId` names in its `sourceDocument`, found
+    /// through the same capabilityInvocation lookup a resolver uses to verify
+    /// the proof.
+    ///
+    /// The method is looked up wherever `sourceDocument` defines it — in
+    /// `verificationMethod` or embedded in a verification relationship — not
+    /// only among the invoking methods: a negative set may sign with a key the
+    /// document holds but does not authorize for capabilityInvocation, and the
+    /// key must still be the one that method publishes. A step naming a method
+    /// the document does not define at all is accepted only in a negative set.
     ///
     /// Coverage is observed, not declared: the loop accumulates the ids it
     /// actually asserted against and `reconcile_driven` compares that set with
@@ -1274,6 +1289,47 @@ mod tests {
             return;
         };
         drive_genesis_key(&vectors, SKIP_OVERRIDES);
+    }
+
+    /// The `publicKeyMultibase` of the method `vm_id` names in `source_json`,
+    /// looked up in `verificationMethod` and among the methods embedded in
+    /// every verification relationship, ids compared after resolving them
+    /// against the document id. `None` when the document defines no such
+    /// method.
+    fn named_method_multikey(
+        source_json: &serde_json::Value,
+        source: &Document,
+        vm_id: &str,
+        ctx: &str,
+    ) -> Option<String> {
+        use crate::document::absolutize_did_url;
+
+        let target = absolutize_did_url(vm_id, &source.fields.id);
+        [
+            "verificationMethod",
+            "authentication",
+            "assertionMethod",
+            "keyAgreement",
+            "capabilityInvocation",
+            "capabilityDelegation",
+        ]
+        .iter()
+        .filter_map(|field| source_json[*field].as_array())
+        .flatten()
+        .filter(|entry| entry.is_object())
+        .find(|method| {
+            method["id"]
+                .as_str()
+                .is_some_and(|id| absolutize_did_url(id, &source.fields.id) == target)
+        })
+        .map(|method| {
+            field_str(
+                method,
+                "publicKeyMultibase",
+                &format!("{ctx} sourceDocument {vm_id}"),
+            )
+            .to_string()
+        })
     }
 
     /// The genesis-key driver body, over an explicit override table so the same
@@ -1321,31 +1377,908 @@ mod tests {
                 // derives its own public key from its own secret key — a test of
                 // the dependency, touching neither the vector's DID nor its
                 // documents, reported as full genesis-key coverage.
-                VectorIdType::External => assert_eq!(
-                    derived.to_multikey(),
-                    field_str(
-                        &other,
-                        "genesisDocument.verificationMethod.0.publicKeyMultibase",
-                        id
-                    ),
-                    "{id}: the genesis secret must derive the key the genesis document \
-                     publishes as its first verification method"
-                ),
+                VectorIdType::External => {
+                    let genesis = &other["genesisDocument"];
+                    let first_method = genesis["verificationMethod"]
+                        .as_array()
+                        .and_then(|methods| methods.first());
+                    let (published, published_as) = match first_method {
+                        Some(method) => (method, "its first verification method"),
+                        None => (
+                            genesis["capabilityInvocation"]
+                                .as_array()
+                                .and_then(|entries| entries.iter().find(|e| e.is_object()))
+                                .unwrap_or_else(|| {
+                                    panic!(
+                                        "{id}: other.json.genesisDocument has neither a \
+                                         verificationMethod entry nor a method embedded in \
+                                         capabilityInvocation to tie the genesis key to"
+                                    )
+                                }),
+                            "the first method embedded in its capabilityInvocation",
+                        ),
+                    };
+                    assert_eq!(
+                        derived.to_multikey(),
+                        field_str(published, "publicKeyMultibase", id),
+                        "{id}: the genesis secret must derive the key the genesis document \
+                         publishes as {published_as}"
+                    );
+                }
+            }
+
+            // Every secret the vector declares: the genesis key and any key a
+            // later update adds.
+            let mut declared_secrets = vec![secret_hex.to_string()];
+            match &other["extraKeys"] {
+                serde_json::Value::Null => {}
+                serde_json::Value::Object(keys) => {
+                    for (name, key) in keys {
+                        declared_secrets.push(
+                            field_str(key, "secret", &format!("{id} other.json.extraKeys.{name}"))
+                                .to_string(),
+                        );
+                    }
+                }
+                other => panic!("{id}: other.json.extraKeys must be an object, got {other}"),
             }
 
             for step in vector.update_layout.step_prefixes() {
+                let ctx = format!("{id} {step}");
                 let update_input = vector.fixture(&format!("{step}/input.json"));
-                assert_eq!(
-                    field_str(&update_input, "signingMaterial", id),
-                    secret_hex,
-                    "{id}: {step}/input.json signingMaterial must equal \
-                     other.json.genesisKeys.secret"
+
+                let signing = field_str(&update_input, "signingMaterial", &ctx);
+                assert!(
+                    declared_secrets.iter().any(|s| s == signing),
+                    "{id}: {step}/input.json signingMaterial is neither \
+                     other.json.genesisKeys.secret nor any other.json.extraKeys secret"
                 );
+                let step_key: PublicKey =
+                    SecretKey::from_slice(&field_hex(&update_input, "signingMaterial", &ctx))
+                        .unwrap_or_else(|e| {
+                            panic!(
+                                "{id}: {step}/input.json signingMaterial is not a secret key: {e}"
+                            )
+                        })
+                        .public_key(&secp);
+
+                let vm_id = field_str(&update_input, "verificationMethodId", &ctx);
+                let source_json = &update_input["sourceDocument"];
+                let source =
+                    Document::from_json_string(&source_json.to_string()).unwrap_or_else(|e| {
+                        panic!(
+                            "{id}: {step}/input.json sourceDocument must parse as a Document: {e}"
+                        )
+                    });
+                match named_method_multikey(source_json, &source, vm_id, &ctx) {
+                    Some(published) => assert_eq!(
+                        step_key.to_multikey(),
+                        published,
+                        "{id}: {step}/input.json signingMaterial must derive the key of {vm_id}, \
+                         the method verificationMethodId names in sourceDocument"
+                    ),
+                    // A step naming a method its source document lacks is a
+                    // deliberately invalid update, which only a set expecting
+                    // INVALID_DID_UPDATE can carry: the code resolve.md gives
+                    // for an update whose invoking method cannot be resolved.
+                    None => assert!(
+                        matches!(
+                            vector.outcome,
+                            Outcome::Error { ref code } if code == "INVALID_DID_UPDATE"
+                        ),
+                        "{id}: {step}/input.json verificationMethodId {vm_id} names no method \
+                         of sourceDocument, yet the set expects {:?} rather than \
+                         INVALID_DID_UPDATE",
+                        vector.outcome
+                    ),
+                }
             }
 
             observed.insert(RowKey::set(id.clone()));
         }
         reconcile_driven_with(AssertionKind::GenesisKey, vectors, &observed, overrides);
+    }
+
+    // --- Keyed test sets ---------------------------------------------------
+    //
+    // Sets in the vendor layout, written to a temp directory at test time and
+    // discovered through `discover_in`, for the driver rules the committed
+    // corpus does not exercise. They carry secrets, as vendor sets do, so they
+    // are never committed: the keys below are fixed test keys that exist only
+    // in this source and, for one test's lifetime, in the temp directory.
+
+    /// The genesis secret of every keyed test set.
+    const KEYED_GENESIS_SECRET: [u8; 32] = [7u8; 32];
+    /// The `other.json.extraKeys["key-1"]` secret of a keyed test set.
+    const KEYED_EXTRA_SECRET: [u8; 32] = [8u8; 32];
+
+    /// A corpus under a fresh temp directory, removed when dropped (also when
+    /// the test panics).
+    struct KeyedSuite {
+        root: std::path::PathBuf,
+    }
+
+    impl Drop for KeyedSuite {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl KeyedSuite {
+        fn corpus(&self) -> Corpus {
+            Corpus {
+                sets: self.root.join("sets"),
+                chain: self.root.join("chain"),
+            }
+        }
+
+        /// The directory of set `regtest/{kind}/{short_id}`.
+        fn set_dir(&self, set: &KeyedSet) -> std::path::PathBuf {
+            self.root
+                .join("sets/regtest")
+                .join(set.kind)
+                .join(set.short_id)
+        }
+
+        /// Write every file of `set`.
+        fn write(&self, set: &KeyedSet) {
+            let dir = self.set_dir(set);
+            let write = |rel: &str, value: &serde_json::Value| {
+                let path = dir.join(rel);
+                std::fs::create_dir_all(path.parent().expect("a set file has a parent"))
+                    .expect("the keyed set directory is creatable");
+                std::fs::write(
+                    &path,
+                    serde_json::to_string_pretty(value).expect("JSON serializes"),
+                )
+                .expect("the keyed set file is writable");
+            };
+            write("create/input.json", &set.create_input);
+            write("other.json", &set.other);
+            write("resolve/input.json", &set.resolve_input);
+            write("resolve/output.json", &set.resolve_output);
+            for (index, (input, output)) in set.steps.iter().enumerate() {
+                write(&format!("update/{:02}/input.json", index + 1), input);
+                write(&format!("update/{:02}/output.json", index + 1), output);
+            }
+        }
+
+        /// Rewrite one file of `set` in place.
+        fn edit(&self, set: &KeyedSet, rel: &str, f: impl FnOnce(&mut serde_json::Value)) {
+            let path = self.set_dir(set).join(rel);
+            let mut value: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&path).expect("the keyed set file was written"),
+            )
+            .expect("the keyed set file is JSON");
+            f(&mut value);
+            std::fs::write(
+                &path,
+                serde_json::to_string_pretty(&value).expect("JSON serializes"),
+            )
+            .expect("the keyed set file is writable");
+        }
+
+        fn vectors(&self) -> Vec<Vector> {
+            discover_in(&self.corpus())
+        }
+    }
+
+    /// A fresh keyed corpus root; `tag` names the test in the directory name.
+    fn keyed_suite(tag: &str) -> KeyedSuite {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("did-btcr2-keyed-{}-{tag}-{n}", std::process::id()));
+        std::fs::create_dir_all(root.join("sets")).expect("the keyed corpus root is creatable");
+        KeyedSuite { root }
+    }
+
+    /// One keyed set's files, in the vendor layout.
+    struct KeyedSet {
+        kind: &'static str,
+        short_id: &'static str,
+        create_input: serde_json::Value,
+        other: serde_json::Value,
+        resolve_input: serde_json::Value,
+        resolve_output: serde_json::Value,
+        /// `update/NN/input.json` and `output.json`, in order.
+        steps: Vec<(serde_json::Value, serde_json::Value)>,
+    }
+
+    impl KeyedSet {
+        /// The discovered vector id.
+        fn id(&self) -> String {
+            format!("regtest/{}/{}", self.kind, self.short_id)
+        }
+    }
+
+    fn keyed_public(secret: [u8; 32]) -> crate::key::PublicKey {
+        secp256k1::SecretKey::from_slice(&secret)
+            .expect("a fixed test secret is a valid secret key")
+            .public_key(&secp256k1::Secp256k1::new())
+    }
+
+    fn keyed_secret(secret: [u8; 32]) -> crate::key::SecretKey {
+        crate::key::SecretKey::try_from(secret).expect("a fixed test secret is a valid secret key")
+    }
+
+    /// An `other.json` key entry: `{secret, public}` in hex.
+    fn keyed_entry(secret: [u8; 32]) -> serde_json::Value {
+        serde_json::json!({
+            "secret": hex::encode(secret),
+            "public": hex::encode(keyed_public(secret).serialize()),
+        })
+    }
+
+    /// The key-based regtest DID of the genesis key and its initial document.
+    fn keyed_k1_genesis() -> (crate::identifier::Did, InitialDocument) {
+        use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network};
+        let did: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Regtest,
+            IdType::from(keyed_public(KEYED_GENESIS_SECRET)),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("a key id type encodes to a DID");
+        let initial = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("a key-based DID generates its initial document");
+        (did, initial)
+    }
+
+    /// A patch that appends a non-beacon service, the vendor's usual update.
+    fn didcomm_patch() -> serde_json::Value {
+        serde_json::json!([{
+            "op": "add",
+            "path": "/service/-",
+            "value": {
+                "id": "#didcomm",
+                "type": "DIDCommMessaging",
+                "serviceEndpoint": "http://example.com/didcomm",
+            },
+        }])
+    }
+
+    /// An `update/NN/input.json` in the vendor shape.
+    fn keyed_step_input(
+        source: &InitialDocument,
+        patch: &serde_json::Value,
+        target_version_id: u64,
+        vm_id: &str,
+        secret: [u8; 32],
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "sourceDocument": source.as_ref(),
+            "patches": patch,
+            "sourceVersionId": target_version_id - 1,
+            "verificationMethodId": vm_id,
+            "signingMaterial": hex::encode(secret),
+        })
+    }
+
+    /// Sign `patch` over `source` through the crate's update path, and return
+    /// the step's input and output files and the document it produces.
+    fn keyed_step(
+        source: &InitialDocument,
+        patch: serde_json::Value,
+        target_version_id: u64,
+        vm_id: &str,
+        secret: [u8; 32],
+    ) -> (serde_json::Value, serde_json::Value, InitialDocument) {
+        let update = Document::from(source.clone())
+            .construct_signed_update(
+                serde_json::from_value(patch.clone()).expect("the test patch is a JSON Patch"),
+                NonZeroU64::new(target_version_id).expect("a target version is non-zero"),
+                vm_id,
+                keyed_secret(secret),
+            )
+            .expect("the keyed step signs");
+        let mut next = source.clone();
+        next.apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("the keyed step applies");
+        (
+            keyed_step_input(source, &patch, target_version_id, vm_id, secret),
+            serde_json::json!({ "signedUpdate": update.json }),
+            next,
+        )
+    }
+
+    /// A positive `resolve/output.json` for `doc` at `version_id`.
+    fn keyed_resolved(
+        doc: &InitialDocument,
+        version_id: u64,
+        deactivated: bool,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "didResolutionMetadata": { "contentType": "application/did" },
+            "didDocument": doc.as_ref(),
+            "didDocumentMetadata": {
+                "versionId": version_id.to_string(),
+                "deactivated": deactivated,
+                "confirmations": 1,
+            },
+        })
+    }
+
+    /// A k1 set over the genesis key with the given steps and end state. The
+    /// steps' signed updates ride in the sidecar, as in a vendor set whose
+    /// resolve is driven.
+    fn keyed_k1_set(
+        short_id: &'static str,
+        did: &crate::identifier::Did,
+        with_extra_key: bool,
+        steps: Vec<(serde_json::Value, serde_json::Value)>,
+        resolve_output: serde_json::Value,
+    ) -> KeyedSet {
+        let mut other = serde_json::json!({ "genesisKeys": keyed_entry(KEYED_GENESIS_SECRET) });
+        if with_extra_key {
+            other["extraKeys"] = serde_json::json!({ "key-1": keyed_entry(KEYED_EXTRA_SECRET) });
+        }
+        let updates: Vec<serde_json::Value> = steps
+            .iter()
+            .map(|(_, output)| output["signedUpdate"].clone())
+            .collect();
+        KeyedSet {
+            kind: "k1",
+            short_id,
+            create_input: serde_json::json!({
+                "idType": "KEY",
+                "version": 1,
+                "network": "regtest",
+                "genesisBytes": hex::encode(keyed_public(KEYED_GENESIS_SECRET).serialize()),
+            }),
+            other,
+            resolve_input: serde_json::json!({
+                "did": did.encode(),
+                "resolutionOptions": { "sidecar": { "updates": updates } },
+            }),
+            resolve_output,
+            steps,
+        }
+    }
+
+    /// A k1 set that adds `#key-1` (the extra key) as an invoking method in
+    /// update/01, signed by the genesis key, and signs update/02 with `#key-1`.
+    fn keyed_k1_rotation_set() -> KeyedSet {
+        use crate::key::PublicKeyExt as _;
+        let (did, genesis) = keyed_k1_genesis();
+        let d = did.encode();
+        let initial_key = format!("{d}#initialKey");
+        let key_1 = format!("{d}#key-1");
+        let add_key = serde_json::json!([
+            {
+                "op": "add",
+                "path": "/verificationMethod/-",
+                "value": {
+                    "id": key_1,
+                    "type": "Multikey",
+                    "controller": d,
+                    "publicKeyMultibase": keyed_public(KEYED_EXTRA_SECRET).to_multikey(),
+                },
+            },
+            { "op": "add", "path": "/capabilityInvocation/-", "value": key_1 },
+        ]);
+        let (in1, out1, v2) = keyed_step(&genesis, add_key, 2, &initial_key, KEYED_GENESIS_SECRET);
+        let (in2, out2, v3) = keyed_step(&v2, didcomm_patch(), 3, &key_1, KEYED_EXTRA_SECRET);
+        keyed_k1_set(
+            "qrotate",
+            &did,
+            true,
+            vec![(in1, out1), (in2, out2)],
+            keyed_resolved(&v3, 3, false),
+        )
+    }
+
+    /// An x1 set whose genesis document has an empty `verificationMethod` and
+    /// carries the genesis key embedded in `capabilityInvocation`, with one
+    /// update signed by that embedded key.
+    fn keyed_x1_embedded_invocation_set() -> KeyedSet {
+        use crate::canonical_hash::CanonicalHash as _;
+        use crate::document::IntermediateDocument;
+        use crate::identifier::{DidVersion, Network};
+        use crate::key::PublicKeyExt as _;
+
+        const PLACEHOLDER: &str = "did:btcr2:_";
+        // The beacon services of the same key's k1 document, re-homed on the
+        // placeholder: regtest addresses the crate derived itself.
+        let (k1_did, k1_genesis) = keyed_k1_genesis();
+        let services: serde_json::Value = serde_json::from_str(
+            &k1_genesis.as_ref()["service"]
+                .to_string()
+                .replace(k1_did.encode(), PLACEHOLDER),
+        )
+        .expect("the re-homed services are JSON");
+        let genesis_document = serde_json::json!({
+            "id": PLACEHOLDER,
+            "@context": k1_genesis.as_ref()["@context"],
+            "verificationMethod": [],
+            "capabilityInvocation": [{
+                "id": format!("{PLACEHOLDER}#initialKey"),
+                "type": "Multikey",
+                "controller": PLACEHOLDER,
+                "publicKeyMultibase": keyed_public(KEYED_GENESIS_SECRET).to_multikey(),
+            }],
+            "service": services,
+        });
+        let intermediate =
+            IntermediateDocument::from_json_value(genesis_document.clone(), Network::Regtest)
+                .expect("the embedded-key genesis document is an intermediate document");
+        let genesis_bytes = intermediate.hash();
+        let (did, initial) = InitialDocument::from_external_intermediate(
+            intermediate,
+            Some(DidVersion::One),
+            Some(Network::Regtest),
+        )
+        .expect("the embedded-key genesis document becomes an initial document");
+
+        let (in1, out1, v2) = keyed_step(
+            &initial,
+            didcomm_patch(),
+            2,
+            &format!("{}#initialKey", did.encode()),
+            KEYED_GENESIS_SECRET,
+        );
+        KeyedSet {
+            kind: "x1",
+            short_id: "qembedded",
+            create_input: serde_json::json!({
+                "idType": "EXTERNAL",
+                "version": 1,
+                "network": "regtest",
+                "genesisBytes": hex::encode(genesis_bytes.as_bytes()),
+            }),
+            other: serde_json::json!({
+                "genesisKeys": keyed_entry(KEYED_GENESIS_SECRET),
+                "genesisDocument": genesis_document,
+            }),
+            resolve_input: serde_json::json!({
+                "did": did.encode(),
+                "resolutionOptions": { "sidecar": { "genesisDocument": genesis_document } },
+            }),
+            resolve_output: keyed_resolved(&v2, 2, false),
+            steps: vec![(in1, out1)],
+        }
+    }
+
+    /// A step signed by a key `other.json.extraKeys` declares, whose method an
+    /// earlier update added, is accepted.
+    #[test]
+    fn genesis_key_driver_accepts_a_step_signed_by_an_extra_key() {
+        let suite = keyed_suite("gk-extra");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        let vectors = suite.vectors();
+        assert_eq!(vectors.len(), 1, "the keyed corpus holds its one set");
+        assert_eq!(vectors[0].id, set.id());
+        drive_genesis_key(&vectors, &[]);
+    }
+
+    /// An x1 genesis document with no `verificationMethod` ties the genesis key
+    /// to the method embedded in `capabilityInvocation`.
+    #[test]
+    fn genesis_key_driver_ties_an_x1_key_to_an_embedded_invocation_method() {
+        let suite = keyed_suite("gk-embedded");
+        let set = keyed_x1_embedded_invocation_set();
+        suite.write(&set);
+        let vectors = suite.vectors();
+        assert_eq!(vectors.len(), 1, "the keyed corpus holds its one set");
+        assert_eq!(
+            vectors[0].fixture("other.json")["genesisDocument"]["verificationMethod"],
+            serde_json::json!([]),
+            "the set exercises the embedded-key branch"
+        );
+        drive_genesis_key(&vectors, &[]);
+    }
+
+    /// A step signed by a secret the vector does not declare fails, naming the
+    /// set, the step and `signingMaterial`.
+    #[test]
+    fn genesis_key_driver_rejects_an_undeclared_signing_secret() {
+        let suite = keyed_suite("gk-undeclared");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        suite.edit(&set, "update/02/input.json", |input| {
+            input["signingMaterial"] = serde_json::json!(hex::encode([9u8; 32]));
+        });
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_genesis_key(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/02")
+                && message.contains("signingMaterial"),
+            "got: {message}"
+        );
+    }
+
+    /// A declared extra secret used for a method whose key it does not derive
+    /// fails, naming the step and the method id.
+    #[test]
+    fn genesis_key_driver_rejects_a_declared_secret_for_another_method() {
+        let suite = keyed_suite("gk-wrong-method");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        let initial_key = format!(
+            "{}#initialKey",
+            set.resolve_input["did"]
+                .as_str()
+                .expect("the set names its DID")
+        );
+        suite.edit(&set, "update/02/input.json", |input| {
+            input["verificationMethodId"] = serde_json::json!(initial_key);
+        });
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_genesis_key(&vectors, &[]));
+        assert!(
+            message.contains("update/02") && message.contains(&initial_key),
+            "got: {message}"
+        );
+    }
+
+    /// Sign `patch` over `source` WITHOUT the deactivated-document guard of
+    /// `construct_signed_update`, the way another implementation could: the
+    /// unsigned update the crate builds, signed with the same proof
+    /// configuration.
+    fn keyed_hand_signed_update(
+        source: &InitialDocument,
+        patch: &serde_json::Value,
+        target_version_id: u64,
+        vm_id: &str,
+        secret: [u8; 32],
+    ) -> serde_json::Value {
+        use crate::cryptosuite::CryptoSuite;
+        use crate::zcap::derive_root_capability;
+        use crate::zcap::proof::{CryptoSuiteName, ProofInner, ProofPurpose, ProofType};
+
+        let source = Document::from(source.clone());
+        let (unsigned, _, _) = source
+            .construct_unsigned_update(
+                &serde_json::from_value(patch.clone()).expect("the test patch is a JSON Patch"),
+                NonZeroU64::new(target_version_id).expect("a target version is non-zero"),
+            )
+            .expect("the patch applies to the source document");
+        let inner = ProofInner {
+            id: None,
+            proof_type: ProofType::DataIntegrityProof,
+            proof_purpose: ProofPurpose::CapabilityInvocation,
+            verification_method: vm_id.to_string(),
+            cryptosuite: CryptoSuiteName::Jcs,
+            created: None,
+            expires: None,
+            domain: None,
+            challenge: None,
+            previous_proof: None,
+            nonce: None,
+            context: vec![],
+            capability: derive_root_capability(source.fields.id.clone()),
+            capability_action: "Write".to_string(),
+            invocation_target: None,
+        };
+        let proof = CryptoSuite
+            .create_proof(&unsigned, inner, &keyed_secret(secret))
+            .expect("the hand-built update signs");
+        let mut signed = unsigned.as_ref().clone();
+        signed["proof"] = serde_json::to_value(&proof).expect("the proof serializes");
+        signed
+    }
+
+    /// A k1 set whose update/01 deactivates the DID and whose update/02, over
+    /// the deactivated document, is hand-signed: the main resolve output is the
+    /// deactivated document at version 2.
+    fn keyed_k1_deactivated_then_updated_set() -> KeyedSet {
+        let (did, genesis) = keyed_k1_genesis();
+        let initial_key = format!("{}#initialKey", did.encode());
+        let deactivate =
+            serde_json::json!([{ "op": "add", "path": "/deactivated", "value": true }]);
+        let (in1, out1, v2) =
+            keyed_step(&genesis, deactivate, 2, &initial_key, KEYED_GENESIS_SECRET);
+        let patch = didcomm_patch();
+        let signed = keyed_hand_signed_update(&v2, &patch, 3, &initial_key, KEYED_GENESIS_SECRET);
+        let in2 = keyed_step_input(&v2, &patch, 3, &initial_key, KEYED_GENESIS_SECRET);
+        keyed_k1_set(
+            "qdeactivated",
+            &did,
+            false,
+            vec![
+                (in1, out1),
+                (in2, serde_json::json!({ "signedUpdate": signed })),
+            ],
+            keyed_resolved(&v2, 2, true),
+        )
+    }
+
+    /// An update over a deactivated source: the end-state walk stops at the
+    /// resolved version, and the update-crypto driver checks both steps.
+    #[test]
+    fn update_drivers_handle_an_update_over_a_deactivated_source() {
+        let suite = keyed_suite("deactivated");
+        let set = keyed_k1_deactivated_then_updated_set();
+        suite.write(&set);
+        let vectors = suite.vectors();
+        assert_eq!(vectors.len(), 1, "the keyed corpus holds its one set");
+        assert_eq!(
+            vectors[0].fixture("update/02/input.json")["sourceDocument"]["deactivated"],
+            serde_json::json!(true),
+            "update/02 is over a deactivated source"
+        );
+        drive_end_state(&vectors, &[]);
+        drive_update_crypto(&vectors, &[]);
+        drive_genesis_key(&vectors, &[]);
+    }
+
+    /// A flipped proofValue on the update over a deactivated source fails the
+    /// update-crypto driver, naming the step.
+    #[test]
+    fn update_crypto_rejects_a_tampered_proof_over_a_deactivated_source() {
+        let suite = keyed_suite("deactivated-proof");
+        let set = keyed_k1_deactivated_then_updated_set();
+        suite.write(&set);
+        suite.edit(&set, "update/02/output.json", |output| {
+            let proof_value = output["signedUpdate"]["proof"]["proofValue"]
+                .as_str()
+                .expect("the proof carries a proofValue")
+                .to_string();
+            // Swap the last base58 character for another one, so the value
+            // still decodes but to a different signature.
+            let last = proof_value
+                .chars()
+                .last()
+                .expect("a proofValue is non-empty");
+            let swapped = if last == '2' { '3' } else { '2' };
+            output["signedUpdate"]["proof"]["proofValue"] = serde_json::json!(format!(
+                "{}{swapped}",
+                &proof_value[..proof_value.len() - 1]
+            ));
+        });
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_update_crypto(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/02")
+                && message.contains("proof"),
+            "got: {message}"
+        );
+    }
+
+    /// An altered sourceHash on the update over a deactivated source fails the
+    /// update-crypto driver, naming the step and sourceHash.
+    #[test]
+    fn update_crypto_rejects_a_tampered_source_hash_over_a_deactivated_source() {
+        let suite = keyed_suite("deactivated-source-hash");
+        let set = keyed_k1_deactivated_then_updated_set();
+        suite.write(&set);
+        suite.edit(&set, "update/02/output.json", |output| {
+            output["signedUpdate"]["sourceHash"] =
+                serde_json::json!(hash_b64(&Sha256Hash::from([0u8; 32])));
+        });
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_update_crypto(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/02")
+                && message.contains("sourceHash must be the JSON Document Hash of sourceDocument"),
+            "got: {message}"
+        );
+    }
+
+    /// The version cutoff hides nothing at or below the resolved version: a
+    /// set resolved at version 2 whose expected document is not what update/01
+    /// produces still fails the end-state driver.
+    #[test]
+    fn end_state_still_fails_below_the_resolved_version() {
+        let suite = keyed_suite("end-state-mismatch");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        // Resolved at version 2, but expecting the version-3 document.
+        suite.edit(&set, "resolve/output.json", |output| {
+            output["didDocumentMetadata"]["versionId"] = serde_json::json!("2");
+        });
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_end_state(&vectors, &[]));
+        assert!(
+            message.contains(&set.id()) && message.contains("resolve/output.json.didDocument"),
+            "got: {message}"
+        );
+    }
+
+    /// The version cutoff only trims the end of the walk: an inflated target
+    /// on a step before the last fails both update drivers, naming the step,
+    /// before the cutoff can skip it.
+    #[test]
+    fn update_drivers_reject_an_inflated_target_version_before_the_last_step() {
+        let suite = keyed_suite("inflated-target-early");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        suite.edit(&set, "update/01/output.json", |output| {
+            output["signedUpdate"]["targetVersionId"] = serde_json::json!(5);
+        });
+        let vectors = suite.vectors();
+        for message in [
+            panic_text(|| drive_end_state(&vectors, &[])),
+            panic_text(|| drive_update_crypto(&vectors, &[])),
+        ] {
+            assert!(
+                message.contains(&set.id())
+                    && message.contains("update/01")
+                    && message.contains("targetVersionId must be sourceVersionId + 1"),
+                "got: {message}"
+            );
+        }
+    }
+
+    /// An inflated target on the final step would otherwise drop that step
+    /// from the end-state walk unseen: a set resolved at version 3 whose
+    /// expected document is the version-2 one, with update/02 claiming to
+    /// target version 4, fails both update drivers, naming the step.
+    #[test]
+    fn update_drivers_reject_an_inflated_target_version_on_the_last_step() {
+        let suite = keyed_suite("inflated-target-last");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        let v2 = set.steps[1].0["sourceDocument"].clone();
+        suite.edit(&set, "resolve/output.json", |output| {
+            output["didDocument"] = v2;
+        });
+        suite.edit(&set, "update/02/output.json", |output| {
+            output["signedUpdate"]["targetVersionId"] = serde_json::json!(4);
+        });
+        let vectors = suite.vectors();
+        for message in [
+            panic_text(|| drive_end_state(&vectors, &[])),
+            panic_text(|| drive_update_crypto(&vectors, &[])),
+        ] {
+            assert!(
+                message.contains(&set.id())
+                    && message.contains("update/02")
+                    && message.contains("targetVersionId must be sourceVersionId + 1"),
+                "got: {message}"
+            );
+        }
+    }
+
+    /// The version cutoff trusts the vendor's resolved version, so it is
+    /// allowed only where the resolve driver confirms it: the same set with
+    /// its updates withheld from the sidecar (CAS-delivered, so its Resolve
+    /// row is skipped) fails the end-state driver, naming the set.
+    #[test]
+    fn end_state_cutoff_requires_a_driven_resolve_row() {
+        let suite = keyed_suite("end-state-cutoff-unconfirmed");
+        let set = keyed_k1_deactivated_then_updated_set();
+        suite.write(&set);
+        suite.edit(&set, "resolve/input.json", |input| {
+            input["resolutionOptions"] = serde_json::json!({});
+        });
+        let vectors = suite.vectors();
+        assert!(
+            !vectors[0].should_drive_with(AssertionKind::Resolve, &[]),
+            "without sidecar updates the set's Resolve row is not driven"
+        );
+        let message = panic_text(|| drive_end_state(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/02")
+                && message.contains("Resolve row is not driven"),
+            "got: {message}"
+        );
+    }
+
+    /// A negative-set resolve output expecting `INVALID_DID_UPDATE`.
+    fn keyed_invalid_update_output() -> serde_json::Value {
+        serde_json::json!({
+            "didDocument": null,
+            "didDocumentMetadata": {},
+            "didResolutionMetadata": { "error": "INVALID_DID_UPDATE" },
+        })
+    }
+
+    /// A negative k1 set whose update/01 adds `#key-1` to `verificationMethod`
+    /// only, and whose update/02 is hand-signed with the extra key under
+    /// `#key-1`, a method the document holds but does not authorize for
+    /// capabilityInvocation.
+    fn keyed_k1_unauthorized_method_set() -> KeyedSet {
+        use crate::key::PublicKeyExt as _;
+        let (did, genesis) = keyed_k1_genesis();
+        let d = did.encode();
+        let initial_key = format!("{d}#initialKey");
+        let key_1 = format!("{d}#key-1");
+        let add_key = serde_json::json!([{
+            "op": "add",
+            "path": "/verificationMethod/-",
+            "value": {
+                "id": key_1,
+                "type": "Multikey",
+                "controller": d,
+                "publicKeyMultibase": keyed_public(KEYED_EXTRA_SECRET).to_multikey(),
+            },
+        }]);
+        let (in1, out1, v2) = keyed_step(&genesis, add_key, 2, &initial_key, KEYED_GENESIS_SECRET);
+        let patch = didcomm_patch();
+        let signed = keyed_hand_signed_update(&v2, &patch, 3, &key_1, KEYED_EXTRA_SECRET);
+        let in2 = keyed_step_input(&v2, &patch, 3, &key_1, KEYED_EXTRA_SECRET);
+        keyed_k1_set(
+            "qunauthorized",
+            &did,
+            true,
+            vec![
+                (in1, out1),
+                (in2, serde_json::json!({ "signedUpdate": signed })),
+            ],
+            keyed_invalid_update_output(),
+        )
+    }
+
+    /// A k1 set whose one update names `#unknown`, a method the document does
+    /// not define, hand-signed with the genesis key.
+    fn keyed_k1_unknown_method_set(resolve_output: serde_json::Value) -> KeyedSet {
+        let (did, genesis) = keyed_k1_genesis();
+        let unknown = format!("{}#unknown", did.encode());
+        let patch = didcomm_patch();
+        let signed = keyed_hand_signed_update(&genesis, &patch, 2, &unknown, KEYED_GENESIS_SECRET);
+        let input = keyed_step_input(&genesis, &patch, 2, &unknown, KEYED_GENESIS_SECRET);
+        keyed_k1_set(
+            "qunknown",
+            &did,
+            false,
+            vec![(input, serde_json::json!({ "signedUpdate": signed }))],
+            resolve_output,
+        )
+    }
+
+    /// A step signed by a declared key under a method the document holds but
+    /// does not authorize is accepted: the key is still the method's.
+    #[test]
+    fn genesis_key_driver_ties_a_key_to_a_non_invoking_method() {
+        let suite = keyed_suite("gk-unauthorized");
+        let set = keyed_k1_unauthorized_method_set();
+        suite.write(&set);
+        let vectors = suite.vectors();
+        assert!(
+            vectors[0].is_negative(),
+            "the set expects the resolve to fail"
+        );
+        drive_genesis_key(&vectors, &[]);
+    }
+
+    /// A step naming a method the document does not define is accepted in a
+    /// set expecting INVALID_DID_UPDATE and fails, naming the step and the
+    /// method, in a positive one and in a negative set expecting another code.
+    #[test]
+    fn genesis_key_driver_accepts_an_undefined_method_only_in_a_negative_set() {
+        let suite = keyed_suite("gk-unknown-negative");
+        let set = keyed_k1_unknown_method_set(keyed_invalid_update_output());
+        suite.write(&set);
+        drive_genesis_key(&suite.vectors(), &[]);
+
+        let (_, genesis) = keyed_k1_genesis();
+        let suite = keyed_suite("gk-unknown-positive");
+        let set = keyed_k1_unknown_method_set(keyed_resolved(&genesis, 1, false));
+        suite.write(&set);
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_genesis_key(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/01")
+                && message.contains("#unknown")
+                && message.contains("names no method"),
+            "got: {message}"
+        );
+
+        let suite = keyed_suite("gk-unknown-other-code");
+        let set = keyed_k1_unknown_method_set(serde_json::json!({
+            "didDocument": null,
+            "didDocumentMetadata": {},
+            "didResolutionMetadata": { "error": "INVALID_DID" },
+        }));
+        suite.write(&set);
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_genesis_key(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/01")
+                && message.contains("names no method")
+                && message.contains("INVALID_DID_UPDATE"),
+            "got: {message}"
+        );
     }
 
     /// RESOLVE driver: for EVERY vector discovered under `test-suite/` at
@@ -1378,8 +2311,8 @@ mod tests {
     /// `observed` is filled after the drive, and `reconcile_driven` compares it
     /// with the ledger's expectation for `AssertionKind::Resolve`. The rows that
     /// are NOT driven are enumerated by the vector ledger as
-    /// skipped-with-reason (`Unanchored`, `CasDelivery`, `SmtDelivery`,
-    /// `UnsupportedBeaconType`); its summary table is the place to read the
+    /// skipped-with-reason (`CasDelivery`, `SmtDelivery`,
+    /// `UnsupportedBeaconType`, `ExpectedError`); its summary table is the place to read the
     /// coverage story, not a narrative in this comment.
     ///
     /// Observation-dependent metadata is whitelisted: `deactivated` is asserted
@@ -1388,17 +2321,13 @@ mod tests {
     /// presence/type when present, NEVER by literal value. `confirmations` stays
     /// type-only in the whitelist that runs for EVERY discovered vector, and is
     /// additionally asserted on a driven ON-CHAIN row: as AT LEAST the vector's
-    /// stated number where it states one, and by PROVENANCE (derived from the
-    /// most-recently-applied update's captured block height) on the older
-    /// mutinynet vectors, which state none. It is a fixed input rather than a
+    /// stated number, which every replayed positive pair must state. It is a
+    /// fixed input rather than a
     /// drifting observation because the captured tip is pinned into the
-    /// resolution options. `versionId` carries three separate checks: it is
-    /// READ through `version_id_u64`, which accepts the specification's string
-    /// encoding and the known-defective number encoding and panics on anything
-    /// else; its ENCODING is pinned to `NUMBER_ENCODED_VERSION_ID`, the explicit
-    /// set of known-bad fixtures, in both directions; and on a driven row the
-    /// resolved value is COMPARED against the vector's stated one, as a string
-    /// where the vector encodes it as one. The crate's own emit-a-string /
+    /// resolution options. `versionId` is READ by discovery through the strict
+    /// string reader `metadata_version_id`, which refuses a JSON number by
+    /// path, and on a driven row the resolved value is COMPARED against the
+    /// vector's recorded string. The crate's own emit-a-string /
     /// reject-a-number contract is pinned by the fixture-independent
     /// `DocumentMetadata` round-trip test in `document.rs`.
     ///
@@ -1440,28 +2369,20 @@ mod tests {
     /// The `versionTime` a replay probe resolves at: one second before the
     /// earliest `mediantime` among the blocks confirming the capture's
     /// announcements, which is inside the walk's reach but before its first
-    /// update. `None`, with a `SKIP` line naming the block and the re-capture
-    /// command, when the fixture holds no `/block/{hash}` body to read that
-    /// mediantime from — a capture taken before the tool recorded blocks. The
-    /// set of such fixtures is pinned by `FIXTURES_WITHOUT_SIGNAL_BLOCKS`, so
-    /// the skip is a ledger entry rather than a silent loss, and a re-capture
-    /// turns the probe back on.
-    fn version_time_probe_bound(f: &ChainFixture, id: &str) -> Option<DateTime<Utc>> {
+    /// update.
+    ///
+    /// **Panics** naming the set and the block when the capture holds no
+    /// `/block/{hash}` body for one of its announcements: the capture tool
+    /// records every announcement's block, so a missing one is a defective
+    /// capture, not a probe to skip.
+    fn version_time_probe_bound(f: &ChainFixture, id: &str) -> DateTime<Utc> {
         match f.earliest_signal_mediantime() {
-            Ok(earliest) => Some(ts(earliest - 1)),
-            Err(missing) => {
-                assert!(
-                    FIXTURES_WITHOUT_SIGNAL_BLOCKS.contains(&id),
-                    "{id}: the capture holds no `/block/{missing}` body and is not listed in \
-                     FIXTURES_WITHOUT_SIGNAL_BLOCKS"
-                );
-                eprintln!(
-                    "SKIP: {id}: the versionTime probe compares against block mediantimes and \
-                     the capture holds no `/block/{missing}` body; re-run capture to record the \
-                     announcements' blocks"
-                );
-                None
-            }
+            Ok(earliest) => ts(earliest - 1),
+            Err(missing) => panic!(
+                "{id}: the versionTime probe compares against block mediantimes and the \
+                 capture holds no `/block/{missing}` body; re-run capture to record the \
+                 announcements' blocks"
+            ),
         }
     }
 
@@ -1501,29 +2422,23 @@ mod tests {
     /// The chain snapshot a set's resolves replay, or `None` for a set resolved
     /// with no signals fed.
     ///
-    /// A set that carries `signals.json` always replays its capture, even for a
-    /// genesis-state case: `confirmations: 0` needs the recorded tip. Before
+    /// A set replays a capture exactly when it carries `signals.json`, even for
+    /// a genesis-state case: `confirmations: 0` needs the recorded tip. Before
     /// anything is driven, the announcements that capture serves must equal
     /// `signals.json` exactly ([`signals_match`]), so a replay can never pass on
     /// a chain other than the one the set records. A set without `signals.json`
-    /// keeps the older rule: it replays a capture only when its main pair
-    /// expects a version past genesis.
+    /// records no chain and is resolved with no signals fed.
     fn replay_fixture(vector: &Vector) -> Option<ChainFixture> {
         let id = &vector.id;
-        if let Some(signals) = &vector.signals {
-            let fixture = read_chain_fixture_in(&vector.corpus.chain, id);
-            signals_match(&signals.entries, &fixture_announcements(&fixture)).unwrap_or_else(|e| {
-                panic!(
-                    "{id}: signals.json and the replayed chain disagree — {e}. Re-capture \
-                         the set rather than editing either file"
-                )
-            });
-            return Some(fixture);
-        }
-        vector
-            .expected_version_id()
-            .is_some_and(|version| version > 1)
-            .then(|| read_chain_fixture_in(&vector.corpus.chain, id))
+        let signals = vector.signals.as_ref()?;
+        let fixture = read_chain_fixture_in(&vector.corpus.chain, id);
+        signals_match(&signals.entries, &fixture_announcements(&fixture)).unwrap_or_else(|e| {
+            panic!(
+                "{id}: signals.json and the replayed chain disagree — {e}. Re-capture \
+                     the set rather than editing either file"
+            )
+        });
+        Some(fixture)
     }
 
     /// The resolution options a resolve input asks for: its
@@ -1552,23 +2467,14 @@ mod tests {
     /// content-addressed storage — asserting resolve logic while silently
     /// bypassing the delivery mechanism and leaving no row to mark the gap.
     ///
-    /// Some vectors omit `resolutionOptions.sidecar` entirely (of the driven
-    /// rows, `mutinynet/k1/q5puld7y`): a resolve with nothing supplied out of
-    /// band. Indexing yields `Value::Null`, which does not deserialize, so an
-    /// absent sidecar is normalized to `{}` — the same empty `SidecarData`. That
-    /// is a normalization of the INPUT VALUE, not a second assembly, and the
-    /// capture tool applies the same rule, split the same way on whether the
-    /// set records its signals:
-    ///
-    /// - A set with `signals.json` (`recorded_signals`) may omit the sidecar,
-    ///   replayed or not. The capture tool reads it as `{}` too: for these sets
-    ///   the gate is the signals record, not the sidecar, so an empty sidecar
-    ///   is not vacuous — and a set whose update is withheld on purpose ships
-    ///   none.
-    /// - A replayed set WITHOUT `signals.json` must carry the object. The
-    ///   capture tool refuses an absent sidecar on those sets, because a capture
-    ///   validated against zero updates would pass vacuously, and their beacon
-    ///   signals announce update hashes that are delivered out of band.
+    /// Some vectors omit `resolutionOptions.sidecar` entirely: a resolve with
+    /// nothing supplied out of band. Indexing yields `Value::Null`, which does
+    /// not deserialize, so an absent sidecar is normalized to `{}` — the same
+    /// empty `SidecarData`. That is a normalization of the INPUT VALUE, not a
+    /// second assembly, and the capture tool reads an absent sidecar as `{}`
+    /// too. A replayed set always records its signals ([`replay_fixture`]), so
+    /// the gate is the signals record, not the sidecar: an empty sidecar is not
+    /// vacuous, and a set whose update is withheld on purpose ships none.
     ///
     /// Pinning the replay tip is what makes `confirmations` a fixed input
     /// rather than a moving observation. With no capture there is no tip, as
@@ -1576,17 +2482,10 @@ mod tests {
     fn case_options(
         input: &serde_json::Value,
         fixture: Option<&ChainFixture>,
-        recorded_signals: bool,
         ctx: &str,
     ) -> ResolutionOptions {
         let requested = &input["resolutionOptions"];
         let sidecar_json = requested["sidecar"].clone();
-        assert!(
-            fixture.is_none() || recorded_signals || sidecar_json.is_object(),
-            "{ctx}: a replayed resolve of a set without signals.json must carry a \
-             resolutionOptions.sidecar object — its beacon signals announce update hashes \
-             that are delivered out of band"
-        );
         let sidecar_json = if sidecar_json.is_null() {
             serde_json::json!({})
         } else {
@@ -1660,17 +2559,14 @@ mod tests {
     /// A RESOLVED DOCUMENT compares four things. `didDocument` in full, on every
     /// content field and with no masking. `versionId` through
     /// [`version_id_matches`]: as a string when the output encodes it as one.
-    /// `deactivated` by value. `confirmations` as AT LEAST the recorded number
-    /// ([`confirmations_at_least`]) — a recorded value was taken at the set's
-    /// recorded tip, and a later tip only adds confirmations. A replayed MAIN
-    /// PAIR that records no `confirmations` (the older mutinynet layout) is
-    /// checked by PROVENANCE instead; a positive `resolve/NN/` case must record
-    /// the number, since a case stopping mid-walk did not apply the latest
-    /// signal: the resolver's value must derive from the
-    /// most-recently-applied update's captured block. That is a consistency
-    /// check on a single-signal row, where there is only one height it could
-    /// have used, and a real "did it pick the LATEST?" test on a multi-signal
-    /// chain.
+    /// `deactivated` by value. `confirmations` through
+    /// [`replayed_confirmations`]: AT LEAST the recorded number — a recorded
+    /// value was taken at the set's recorded tip, and a later tip only adds
+    /// confirmations — and EQUAL to the derived count, which pins the block
+    /// the resolver counts from: `0` at genesis, where no update was applied,
+    /// and past genesis, on a set with `signals.json`, the count the record
+    /// gives. A replayed positive pair, main or `resolve/NN/`, must record the
+    /// number: one that records none fails by name.
     ///
     /// Observation-dependent `updated` and `created` are never compared by
     /// value.
@@ -1691,10 +2587,7 @@ mod tests {
         let result: Result<ResolutionResult, String> =
             match field_str(&input, "did", &ctx).parse::<Did>() {
                 Err(e) => Err(emitted_code(&Btcr2Error::from(e), &ctx)),
-                Ok(did) => match Document::resolve(
-                    &did,
-                    case_options(&input, fixture, vector.signals.is_some(), &ctx),
-                ) {
+                Ok(did) => match Document::resolve(&did, case_options(&input, fixture, &ctx)) {
                     Err(e) => Err(emitted_code(&e, &ctx)),
                     Ok(resolver) => match fixture {
                         Some(f) => drive_to_resolved_from_capture(resolver, f, id),
@@ -1754,42 +2647,24 @@ mod tests {
                 );
 
                 if let Some(f) = fixture {
-                    match confirmations {
-                        Some(_) => confirmations_at_least(
-                            result.document_metadata.confirmations,
-                            *confirmations,
-                        )
-                        .unwrap_or_else(|e| {
-                            panic!("{ctx}: {e} (replayed at tip {})", f.tip_height)
-                        }),
-                        None => {
-                            // Provenance names the latest signal, which is the
-                            // applied one only for the main pair's full walk; a
-                            // case stopping mid-walk would be checked against
-                            // the wrong block.
-                            assert!(
-                                case_dir == "resolve",
-                                "{ctx}: a positive resolve/NN case must record \
-                                 didDocumentMetadata.confirmations — only the main pair can \
-                                 be checked by provenance from the latest captured signal"
-                            );
-                            let signal = f.latest_signal().unwrap_or_else(|| {
-                                panic!("{ctx}: the captured fixture must carry a beacon signal")
-                            });
-                            let derived = f
-                                .tip_height
-                                .saturating_sub(signal.block_height)
-                                .saturating_add(1);
-                            assert_eq!(
-                                result.document_metadata.confirmations,
-                                Some(derived),
-                                "{ctx}: resolved confirmations must derive from the \
-                                 most-recently-applied update's block ({} at tip {})",
-                                signal.block_height,
-                                f.tip_height
-                            );
-                        }
-                    }
+                    assert!(
+                        confirmations.is_some(),
+                        "{ctx}: a replayed positive resolve must record \
+                         didDocumentMetadata.confirmations"
+                    );
+                    // At least the recorded value is all the corpus promises,
+                    // but it would accept a resolver that anchors its count on
+                    // an earlier block than the one announcing the resolved
+                    // version, which only ever reports more — and at genesis,
+                    // where every set states 0, any count. So the resolver's
+                    // own count must also be the derived one.
+                    replayed_confirmations(
+                        result.document_metadata.confirmations,
+                        *confirmations,
+                        vector.signals.as_ref(),
+                        result.document_metadata.version_id.get(),
+                    )
+                    .unwrap_or_else(|e| panic!("{ctx}: {e} (replayed at tip {})", f.tip_height));
                 }
                 result.document_metadata.confirmations
             }
@@ -1812,8 +2687,8 @@ mod tests {
     /// 2. A `versionTime` one second before the earliest announcing block's
     ///    `mediantime` must return version 1 and that same genesis document,
     ///    having issued at least one request against the same capture. It needs
-    ///    the capture's `/block/{hash}` bodies; a capture taken without them
-    ///    skips the probe by name (`FIXTURES_WITHOUT_SIGNAL_BLOCKS`).
+    ///    the capture's `/block/{hash}` bodies, and a capture missing one fails
+    ///    naming the block.
     ///
     /// THERE IS DELIBERATELY NO `versionId = 1` PROBE here, and one must not be
     /// "restored". At `Init` the FSM returns `Resolved` when a `VersionId`
@@ -1847,12 +2722,10 @@ mod tests {
                     "{id}: an expected-error resolve/output.json carries a null didDocument"
                 );
             } else {
-                if !metadata["versionId"].is_number() {
-                    assert!(
-                        metadata["versionId"].is_string(),
-                        "{id}: versionId must be an ASCII string (the specification's encoding)"
-                    );
-                }
+                assert!(
+                    metadata["versionId"].is_string(),
+                    "{id}: versionId must be an ASCII string (the specification's encoding)"
+                );
                 assert!(
                     metadata["deactivated"].is_boolean(),
                     "{id}: deactivated must be a bool"
@@ -1881,37 +2754,6 @@ mod tests {
                 continue;
             }
 
-            // POLICY, not well-formedness — hence below the drive gate, where a
-            // hand-written skip can classify a non-conformant vector instead of
-            // leaving "edit driver code or edit the upstream fixture" as the
-            // only remedies.
-            //
-            // The specification requires didDocumentMetadata.versionId to be an
-            // ASCII string. Some fixtures encode it as a JSON number, a known
-            // upstream defect pinned to an explicit id set and checked in BOTH
-            // directions: an unlisted offender fails as a NEW defect rather than
-            // being absorbed by the encoding-tolerant read, and a listed vector
-            // that is now string-encoded fails saying the list is stale. Keying
-            // this on the network directory instead would auto-forgive a newly
-            // added defective vector and would red on a partial upstream
-            // conformance fix. The ledger's summary reports the running tally.
-            if !vector.is_negative() {
-                let known_bad = NUMBER_ENCODED_VERSION_ID.contains(&id.as_str());
-                assert!(
-                    metadata["versionId"].is_number() == known_bad,
-                    "{id}: {}",
-                    if metadata["versionId"].is_number() {
-                        "NEW versionId encoding defect — resolve/output.json encodes versionId \
-                         as a JSON number, but the specification requires an ASCII string. Fix \
-                         the fixture, or add this id to NUMBER_ENCODED_VERSION_ID to record it \
-                         as known-bad."
-                    } else {
-                        "versionId is now correctly encoded as an ASCII string — delete this id \
-                         from NUMBER_ENCODED_VERSION_ID."
-                    }
-                );
-            }
-
             let fixture = replay_fixture(vector);
             drive_case(
                 vector,
@@ -1931,11 +2773,9 @@ mod tests {
                 // independent producer of the pre-walk state: same DID, same
                 // options, no signals fed, so the resolver applies nothing.
                 let genesis = resolve_with_no_signals(
-                    Document::resolve(
-                        &did,
-                        case_options(&input, Some(f), vector.signals.is_some(), id),
-                    )
-                    .unwrap_or_else(|e| panic!("{id}: the resolver must accept the vector: {e}")),
+                    Document::resolve(&did, case_options(&input, Some(f), id)).unwrap_or_else(
+                        |e| panic!("{id}: the resolver must accept the vector: {e}"),
+                    ),
                 );
                 let genesis_json = resolved_document_json(&genesis.document, id);
                 assert_eq!(
@@ -1953,36 +2793,34 @@ mod tests {
                 // announcing block's mediantime is inside the walk's reach but
                 // before its first update, so the bound — which the FSM cannot
                 // short-circuit — must hold the answer at genesis.
-                if let Some(bound) = version_time_probe_bound(f, id) {
-                    let options = ResolutionOptions {
-                        version_time: Some(bound),
-                        ..case_options(&input, Some(f), vector.signals.is_some(), id)
-                    };
-                    let probe_resolver = Document::resolve(&did, options).unwrap_or_else(|e| {
-                        panic!("{id}: the resolver must accept the vector: {e}")
-                    });
-                    let (probe, rounds) = drive_capture_rounds(probe_resolver, f, id);
-                    let probe = probe.unwrap_or_else(|e| {
-                        panic!("{id}: the versionTime probe must resolve off the capture: {e}")
-                    });
-                    assert!(
-                        !rounds.is_empty(),
-                        "{id}: the versionTime probe must READ the chain — a bound that resolved \
-                         without issuing a request proves nothing about stopping"
-                    );
-                    assert_eq!(
-                        probe.document_metadata.version_id.get(),
-                        1,
-                        "{id}: a versionTime one second before the earliest announcing block's \
-                         mediantime ({bound}) must resolve to version 1"
-                    );
-                    assert_eq!(
-                        resolved_document_json(&probe.document, id),
-                        genesis_json,
-                        "{id}: a versionTime before the first update must resolve the genesis \
-                         document"
-                    );
-                }
+                let bound = version_time_probe_bound(f, id);
+                let options = ResolutionOptions {
+                    version_time: Some(bound),
+                    ..case_options(&input, Some(f), id)
+                };
+                let probe_resolver = Document::resolve(&did, options)
+                    .unwrap_or_else(|e| panic!("{id}: the resolver must accept the vector: {e}"));
+                let (probe, rounds) = drive_capture_rounds(probe_resolver, f, id);
+                let probe = probe.unwrap_or_else(|e| {
+                    panic!("{id}: the versionTime probe must resolve off the capture: {e}")
+                });
+                assert!(
+                    !rounds.is_empty(),
+                    "{id}: the versionTime probe must READ the chain — a bound that resolved \
+                     without issuing a request proves nothing about stopping"
+                );
+                assert_eq!(
+                    probe.document_metadata.version_id.get(),
+                    1,
+                    "{id}: a versionTime one second before the earliest announcing block's \
+                     mediantime ({bound}) must resolve to version 1"
+                );
+                assert_eq!(
+                    resolved_document_json(&probe.document, id),
+                    genesis_json,
+                    "{id}: a versionTime before the first update must resolve the genesis \
+                     document"
+                );
             }
 
             observed.insert(RowKey::set(id.clone()));
@@ -2247,12 +3085,12 @@ mod tests {
         (input, fixture)
     }
 
-    /// A set that records its signals may omit the sidecar on a replayed
-    /// resolve: it reads as `{}`, as the capture tool reads it.
+    /// A replayed set may omit the sidecar: it reads as `{}`, as the capture
+    /// tool reads it, because the set's signals record is the gate.
     #[test]
     fn case_options_reads_an_absent_sidecar_as_empty_when_signals_are_recorded() {
         let (input, fixture) = replayed_input_without_sidecar();
-        let options = case_options(&input, Some(&fixture), true, OPTIONS_SET);
+        let options = case_options(&input, Some(&fixture), OPTIONS_SET);
         let sidecar = options
             .sidecar_data
             .expect("the sidecar is always supplied");
@@ -2263,26 +3101,12 @@ mod tests {
         assert_eq!(options.chain_tip_height, Some(fixture.tip_height));
     }
 
-    /// A replayed set without `signals.json` still needs the sidecar object,
-    /// as the capture tool requires it of those sets.
-    #[test]
-    fn case_options_refuses_an_absent_sidecar_on_a_replayed_set_without_signals() {
-        let (input, fixture) = replayed_input_without_sidecar();
-        let message = panic_text(|| {
-            case_options(&input, Some(&fixture), false, OPTIONS_SET);
-        });
-        assert!(
-            message.contains("resolutionOptions.sidecar") && message.contains("signals.json"),
-            "the refusal names the missing sidecar and the rule: {message}"
-        );
-    }
-
     /// A resolver reporting fewer confirmations than recorded fails the row.
     #[test]
     fn synthetic_options_fewer_confirmations_than_recorded_fail() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = Some(7);
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
         assert!(
             message.contains("confirmations") && message.contains('6') && message.contains('7'),
             "the failure names confirmations and both values: {message}"
@@ -2305,6 +3129,27 @@ mod tests {
         );
     }
 
+    /// The resolver's count must be the one `signals.json` gives, not merely
+    /// at least the recorded one: with the record's tip moved one block on,
+    /// the resolver's unchanged count still clears the recorded lower bound
+    /// but no longer equals the derived count, and the drive fails naming it.
+    #[test]
+    fn synthetic_options_confirmations_must_equal_the_count_signals_json_gives() {
+        let mut vectors = options_vectors();
+        vectors[0]
+            .signals
+            .as_mut()
+            .expect("the options set carries signals.json")
+            .recorded_tip += 1;
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        assert!(
+            message.contains(OPTIONS_SET)
+                && message.contains("must equal")
+                && message.contains("derived from signals.json"),
+            "got: {message}"
+        );
+    }
+
     /// A positive `resolve/NN` case that records no `confirmations` fails by
     /// name: provenance from the latest signal fits only the main pair, and
     /// case `02` stops at v2, two updates before it.
@@ -2322,13 +3167,43 @@ mod tests {
         );
     }
 
-    /// The main pair with no recorded `confirmations` is still checked by
-    /// provenance, against the latest captured signal.
+    /// A replayed main pair that records no `confirmations` fails by name, as a
+    /// case does: every replayed positive resolve records the number.
     #[test]
-    fn synthetic_options_main_pair_without_confirmations_checks_provenance() {
+    fn synthetic_options_main_pair_without_confirmations_fails_by_name() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = None;
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        assert!(
+            message.contains(OPTIONS_SET)
+                && message.contains("must record didDocumentMetadata.confirmations"),
+            "the failure names the set and the missing member: {message}"
+        );
+    }
+
+    /// A capture missing the `/block/{hash}` body of one of its announcements
+    /// fails the versionTime probe naming the set and the block, rather than
+    /// skipping it.
+    #[test]
+    fn version_time_probe_bound_panics_naming_a_missing_block() {
+        let vectors = options_vectors();
+        let mut fixture = read_chain_fixture_in(&vectors[0].corpus.chain, OPTIONS_SET);
+        version_time_probe_bound(&fixture, OPTIONS_SET);
+        let dropped: Vec<String> = std::mem::take(&mut fixture.blocks).into_keys().collect();
+        assert!(
+            !dropped.is_empty(),
+            "the options capture records its announcements' blocks"
+        );
+        let message = panic_text(|| {
+            version_time_probe_bound(&fixture, OPTIONS_SET);
+        });
+        assert!(
+            message.contains(OPTIONS_SET)
+                && dropped
+                    .iter()
+                    .any(|hash| message.contains(&format!("/block/{hash}"))),
+            "the failure names the set and the missing block: {message}"
+        );
     }
 
     /// A negative case asserts the code: a recorded code the resolver does not
@@ -2403,7 +3278,7 @@ mod tests {
         match case_outcome(&mut vectors, "02") {
             Outcome::Positive {
                 version_id_string, ..
-            } => *version_id_string = Some("02".to_string()),
+            } => *version_id_string = "02".to_string(),
             Outcome::Error { .. } => panic!("resolve/02 is positive"),
         }
         let message =
@@ -2453,16 +3328,6 @@ mod tests {
     /// `fixtures/layout/README.md`).
     const FORK_SET: &str = "regtest/k1/qgph42l3";
 
-    /// A local divergence table mapping the test suite's late-publishing code
-    /// to the specification's. The production table stays empty until a
-    /// checked-out vector records the divergent code.
-    const REHEARSAL_DIVERGENCE: &[CodeDivergence] = &[CodeDivergence {
-        vector_code: "LATE_PUBLISHING_ERROR",
-        spec_code: "LATE_PUBLISHING",
-        issue: "rehearsal: the regenerated test suite records the late-publishing error under a \
-                different code than the specification",
-    }];
-
     /// A negative synthetic corpus, discovered fresh: exactly the fork set.
     fn fork_vectors(corpus: &str) -> Vec<Vector> {
         let vectors = discover_in(&Corpus::synthetic(corpus));
@@ -2487,10 +3352,10 @@ mod tests {
         let vectors = fork_vectors("late-code");
         assert!(vectors[0].is_negative());
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], REHEARSAL_DIVERGENCE);
+        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
         assert!(
-            unused_divergences(&vectors, &[], REHEARSAL_DIVERGENCE).is_empty(),
+            unused_divergences(&vectors, &[], ERROR_CODE_DIVERGENCES).is_empty(),
             "the late-code Resolve row uses the entry"
         );
     }
@@ -2501,7 +3366,7 @@ mod tests {
     #[test]
     fn synthetic_late_code_fails_without_its_divergence() {
         let vectors = fork_vectors("late-code");
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
         assert!(
             message.contains("expected error LATE_PUBLISHING_ERROR")
                 && message.contains("got LATE_PUBLISHING"),
@@ -2645,7 +3510,7 @@ mod tests {
     /// the guard: the options corpus records no `LATE_PUBLISHING_ERROR`.
     #[test]
     fn synthetic_unused_divergence_is_reported() {
-        let unused = unused_divergences(&options_vectors(), &[], REHEARSAL_DIVERGENCE);
+        let unused = unused_divergences(&options_vectors(), &[], ERROR_CODE_DIVERGENCES);
         assert_eq!(unused.len(), 1, "{unused:?}");
         assert!(unused[0].contains("LATE_PUBLISHING_ERROR"), "{unused:?}");
     }
@@ -2713,13 +3578,14 @@ mod tests {
     /// carries the real DID — not `other.json.genesisDocument`, whose id is the
     /// `did:btcr2:_` placeholder and would need `into_initial` first.
     ///
-    /// SAFE MID-WALK. Deactivation is the TERMINAL step in both multi-update
-    /// vectors (`q5m2fh36` 01=add service / 02=deactivate; `qky9e7qz`
-    /// 01,02=add service / 03=deactivate), so the walk never applies an update to
-    /// an already-deactivated document and never trips `apply_update`'s
-    /// "a deactivated DID is terminal" guard. The patches add NON-beacon services
-    /// (`DIDCommMessaging`, `DecentralizedWebNode`), which the document parser
-    /// retains and ignores.
+    /// A STEP OVER A DEACTIVATED SOURCE is not re-derived: this crate refuses
+    /// to construct it, and a deactivated DID is terminal, so no resolver
+    /// applies it. The refusal is asserted, and the vendor's `signedUpdate` is
+    /// checked on its own terms — hashes against `sourceDocument`, proof
+    /// verified under the key `sourceDocument` names — by
+    /// [`check_update_over_deactivated_source`]. The ordering, hash and
+    /// document linkage still hold it to the step before it; nothing carries
+    /// past it.
     ///
     /// The raw `proofValue` is NOT byte-compared: BIP340 Schnorr signing here is
     /// deterministic (no-aux-rand), but the suite's vector was produced by a
@@ -2789,15 +3655,140 @@ mod tests {
         }
     }
 
+    /// Pin an update step's version numbers to its place in the walk: step
+    /// `step_index` (zero-based) is update number `step_index + 1`, so its
+    /// `sourceVersionId` is `step_index + 1` and its
+    /// `signedUpdate.targetVersionId` is one above that.
+    ///
+    /// Both update drivers run this before anything branches on a version
+    /// number. The update the drivers build takes its target version FROM
+    /// `signedUpdate.targetVersionId`, so comparing the two afterwards is a
+    /// tautology; only the source version ties the target to the chain. With
+    /// both pinned, the targets rise by one per step, so any cutoff on them
+    /// trims only the end of the walk.
+    fn check_step_versions(
+        input: &serde_json::Value,
+        output: &serde_json::Value,
+        step_index: usize,
+        ctx: &str,
+    ) {
+        let source_version = field_version_id(input, "sourceVersionId", ctx);
+        assert_eq!(
+            source_version,
+            step_index as u64 + 1,
+            "{ctx}: must be update number {} in the chain",
+            step_index + 1
+        );
+        assert_eq!(
+            field_version_id(output, "signedUpdate.targetVersionId", ctx),
+            source_version + 1,
+            "{ctx}: signedUpdate.targetVersionId must be sourceVersionId + 1"
+        );
+    }
+
+    /// A JSON Document Hash in the base64url (no padding) form `sourceHash`
+    /// and `targetHash` are stored in.
+    fn hash_b64(hash: &Sha256Hash) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_bytes())
+    }
+
+    /// Check an update step whose `sourceDocument` is deactivated, and return
+    /// its `output.json`.
+    ///
+    /// Such a step cannot be re-derived: `construct_signed_update` refuses a
+    /// deactivated source, which is this crate's policy (the specification only
+    /// requires resolution to stop at a deactivated document). So the refusal
+    /// is asserted, and the vendor's `signedUpdate` is checked on its own
+    /// terms instead: its `sourceHash` and `targetHash` must be the JSON
+    /// Document Hashes of `sourceDocument` before and after the patch, its
+    /// patch must be the step's, its proof must name the step's
+    /// `verificationMethodId`, and the proof must verify under the key that
+    /// method has in `sourceDocument`. The update is never applied.
+    fn check_update_over_deactivated_source(vector: &Vector, step: &str) -> serde_json::Value {
+        use crate::cryptosuite::CryptoSuite;
+        use crate::document::absolutize_did_url;
+        use crate::key::SecretKey;
+        use crate::zcap::proof::ProofPurpose;
+        use json_patch::Patch;
+
+        let input = vector.fixture(&format!("{step}/input.json"));
+        let output = vector.fixture(&format!("{step}/output.json"));
+        let ctx = format!("{} {step}", vector.id);
+
+        let source_doc = Document::from_json_string(&input["sourceDocument"].to_string())
+            .unwrap_or_else(|e| {
+                panic!("{ctx}: input.json.sourceDocument must parse as a Document: {e}")
+            });
+        let patch: Patch = serde_json::from_value(input["patches"].clone())
+            .unwrap_or_else(|e| panic!("{ctx}: input.json.patches must be a JSON Patch: {e}"));
+        let target_version_id =
+            field_nonzero_version_id(&output, "signedUpdate.targetVersionId", &ctx);
+        let vm_id = field_str(&input, "verificationMethodId", &ctx);
+        let secret = SecretKey::try_from(field_hex(&input, "signingMaterial", &ctx))
+            .unwrap_or_else(|e| {
+                panic!("{ctx}: input.json.signingMaterial is not a secret key: {e}")
+            });
+
+        match source_doc.construct_signed_update(patch.clone(), target_version_id, vm_id, secret) {
+            Err(Btcr2Error::InvalidDidUpdate(msg)) if msg.contains("deactivated") => {}
+            other => panic!(
+                "{ctx}: construct_signed_update must refuse an update over a deactivated \
+                 sourceDocument, got {other:?}"
+            ),
+        }
+
+        let (_, source_hash, target_hash) = source_doc
+            .construct_unsigned_update(&patch, target_version_id)
+            .unwrap_or_else(|e| panic!("{ctx}: the patch must apply to sourceDocument: {e}"));
+        assert_eq!(
+            hash_b64(&source_hash),
+            field_str(&output, "signedUpdate.sourceHash", &ctx),
+            "{ctx}: signedUpdate.sourceHash must be the JSON Document Hash of sourceDocument"
+        );
+        assert_eq!(
+            hash_b64(&target_hash),
+            field_str(&output, "signedUpdate.targetHash", &ctx),
+            "{ctx}: signedUpdate.targetHash must be the JSON Document Hash of sourceDocument \
+             with the patch applied"
+        );
+        assert_eq!(
+            output["signedUpdate"]["patch"], input["patches"],
+            "{ctx}: signedUpdate.patch must be the step's patches"
+        );
+
+        let vendor = Update::from_json_value(output["signedUpdate"].clone())
+            .unwrap_or_else(|e| panic!("{ctx}: signedUpdate must parse as an update: {e}"));
+        assert_eq!(
+            vendor.proof.inner.verification_method,
+            absolutize_did_url(vm_id, &source_doc.fields.id),
+            "{ctx}: the proof must name the step's verificationMethodId"
+        );
+        let key = source_doc
+            .fields
+            .invoking_public_key(&vendor.proof.inner.verification_method)
+            .unwrap_or_else(|e| {
+                panic!("{ctx}: the proof's verificationMethod must be an invoking method of sourceDocument: {e}")
+            });
+        CryptoSuite
+            .data_integrity_verify_proof(key, &vendor, &ProofPurpose::CapabilityInvocation)
+            .unwrap_or_else(|e| {
+                panic!("{ctx}: the signedUpdate proof must verify under the key sourceDocument names: {e}")
+            });
+
+        output
+    }
+
     /// The UPDATE-crypto driver body, over an explicit override table so the same
     /// code path can be exercised with a hand-written skip in place.
+    ///
+    /// A step over a deactivated `sourceDocument` is checked by
+    /// [`check_update_over_deactivated_source`] instead of being re-derived;
+    /// the step linkage checks apply to it like to any other step.
     fn drive_update_crypto(vectors: &[Vector], overrides: &[SkipOverride]) {
         use crate::document::InitialDocument;
 
-        let to_b64 = |h: &Sha256Hash| {
-            use base64::Engine as _;
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h.as_bytes())
-        };
+        let to_b64 = hash_b64;
 
         let mut observed = BTreeSet::new();
         for vector in vectors {
@@ -2810,19 +3801,25 @@ mod tests {
             let mut carried: Option<InitialDocument> = None;
 
             for (step_index, step) in vector.update_layout.step_prefixes().iter().enumerate() {
-                let StepFixtures {
-                    input,
-                    output,
-                    update,
-                } = signed_update_for_step(vector, step);
+                let input = vector.fixture(&format!("{step}/input.json"));
 
-                // (a) Step-index linkage: step NN is update number NN.
-                assert_eq!(
-                    field_version_id(&input, "sourceVersionId", id),
-                    step_index as u64 + 1,
-                    "{id}: {step} must be update number {} in the chain",
-                    step_index + 1
+                // (a) Version linkage: step NN is update number NN, and it
+                // targets the next version.
+                check_step_versions(
+                    &input,
+                    &vector.fixture(&format!("{step}/output.json")),
+                    step_index,
+                    &format!("{id} {step}"),
                 );
+
+                let (output, update) = if input["sourceDocument"]["deactivated"]
+                    == serde_json::Value::Bool(true)
+                {
+                    (check_update_over_deactivated_source(vector, step), None)
+                } else {
+                    let StepFixtures { output, update, .. } = signed_update_for_step(vector, step);
+                    (output, Some(update))
+                };
 
                 let stated_source_hash = field_str(&output, "signedUpdate.sourceHash", id);
                 let stated_target_hash = field_str(&output, "signedUpdate.targetHash", id);
@@ -2847,7 +3844,24 @@ mod tests {
                     );
                 }
 
-                // (d) Content-bound triple must equal the vector's signedUpdate.
+                // (f) Structural proof shape.
+                assert_eq!(
+                    field_str(&output, "signedUpdate.proof.cryptosuite", id),
+                    "bip340-jcs-2025",
+                    "{id}: {step} vector proof cryptosuite"
+                );
+
+                // A step over a deactivated source was checked on its own terms
+                // and is never applied, so nothing carries past it.
+                let Some(update) = update else {
+                    previous_target_hash = Some(stated_target_hash.to_string());
+                    carried = None;
+                    continue;
+                };
+
+                // (d) Content-bound hashes must equal the vector's
+                // signedUpdate. The target version is not compared here: the
+                // update was built from it, and (a) ties it to the chain.
                 assert_eq!(
                     to_b64(&update.source_hash),
                     stated_source_hash,
@@ -2857,11 +3871,6 @@ mod tests {
                     to_b64(&update.target_hash),
                     stated_target_hash,
                     "{id}: {step} targetHash"
-                );
-                assert_eq!(
-                    u64::from(update.target_version_id),
-                    field_version_id(&output, "signedUpdate.targetVersionId", id),
-                    "{id}: {step} targetVersionId"
                 );
 
                 // (e) Proof must VERIFY (not byte-compare proofValue): apply the
@@ -2879,13 +3888,6 @@ mod tests {
                 initial
                     .apply_update(&update, &AnnouncingBlock::fixed())
                     .unwrap_or_else(|e| panic!("{id}: {step} produced proof must verify: {e}"));
-
-                // (f) Structural proof shape.
-                assert_eq!(
-                    field_str(&output, "signedUpdate.proof.cryptosuite", id),
-                    "bip340-jcs-2025",
-                    "{id}: {step} vector proof cryptosuite"
-                );
 
                 // (g) Carry forward into the next step.
                 previous_target_hash = Some(stated_target_hash.to_string());
@@ -2924,11 +3926,21 @@ mod tests {
     /// carries the real DID — not `other.json.genesisDocument`, whose id is the
     /// `did:btcr2:_` placeholder and would need `into_initial` first.
     ///
-    /// SAFE MID-WALK: deactivation is the TERMINAL step in both multi-update
-    /// vectors (`q5m2fh36` 01=add service / 02=deactivate; `qky9e7qz` 01,02=add
-    /// service / 03=deactivate), so the walk never applies an update to an
-    /// already-deactivated document and never trips `apply_update`'s
-    /// "a deactivated DID is terminal" guard.
+    /// THE WALK STOPS AT THE RESOLVED VERSION: a step whose
+    /// `signedUpdate.targetVersionId` exceeds the main `resolve/output.json`
+    /// `versionId` is one no resolver applies — an update over a deactivated
+    /// DID, one announced on a beacon the document has since removed, or one
+    /// whose signal lies past the resolution height — so it is not applied
+    /// here either. The cutoff is read from the files, and every step's
+    /// versions are first pinned to its place in the walk
+    /// ([`check_step_versions`]), so the targets rise by one per step and the
+    /// cutoff can only trim the end: every step at or below the resolved
+    /// version is applied, and a mismatch there still fails. A skipped step's
+    /// own content is the update-crypto driver's to
+    /// check. The resolved version is the vendor's claim, and only the resolve
+    /// driver ties it to what a resolver actually does, so the cutoff is
+    /// allowed only on a set whose Resolve row is driven: a cutoff anywhere
+    /// else fails, naming the set.
     ///
     /// The comparison is EXACT and needs no key normalization. `InitialDocument`
     /// derives only `Clone, Debug, PartialEq, Eq` (`document.rs:977`) — it is
@@ -2963,24 +3975,55 @@ mod tests {
             let id = &vector.id;
 
             let steps = vector.update_layout.step_prefixes();
+            let output = vector.fixture("resolve/output.json");
+
+            // The resolved version, read as metadata (a string `versionId`);
+            // each step's target is read as an update-payload integer.
+            let resolved_version_id =
+                match parse_outcome(&output, &format!("{id}/resolve/output.json")) {
+                    Outcome::Positive { version_id, .. } => version_id,
+                    Outcome::Error { code } => {
+                        panic!("{id}: an end-state row resolves to a document, got error {code}")
+                    }
+                };
 
             // The walk starts from step 01's stated source document and carries
             // each step's result forward.
             let mut carried: Option<InitialDocument> = None;
 
             for (step_index, step) in steps.iter().enumerate() {
-                let StepFixtures { input, update, .. } = signed_update_for_step(vector, step);
+                let ctx = format!("{id} {step}");
+                let step_output = vector.fixture(&format!("{step}/output.json"));
 
-                // Step-index linkage, mirrored from the update-crypto driver:
-                // step NN is update number NN. Without it a mis-ordered walk
-                // surfaces here only as an opaque target-hash mismatch, naming
-                // the symptom rather than the cause.
-                assert_eq!(
-                    field_version_id(&input, "sourceVersionId", id),
-                    step_index as u64 + 1,
-                    "{id}: {step} must be update number {} in the chain",
-                    step_index + 1
+                // Version linkage, mirrored from the update-crypto driver and
+                // checked before the cutoff branches on the target: step NN is
+                // update number NN and targets the next version. Without it an
+                // inflated target would drop its step from the walk unseen,
+                // and a mis-ordered walk would surface only as an opaque
+                // target-hash mismatch.
+                check_step_versions(
+                    &vector.fixture(&format!("{step}/input.json")),
+                    &step_output,
+                    step_index,
+                    &ctx,
                 );
+
+                let target_version_id =
+                    field_nonzero_version_id(&step_output, "signedUpdate.targetVersionId", &ctx);
+                if target_version_id.get() > resolved_version_id {
+                    // The cutoff trusts the vendor's resolved version; only
+                    // the resolve driver confirms that a resolver stops
+                    // there, so the cutoff is allowed only where it runs.
+                    assert!(
+                        vector.should_drive_with(AssertionKind::Resolve, overrides),
+                        "{id}: {step} targets version {target_version_id} above the resolved \
+                         version {resolved_version_id}, but the set's Resolve row is not \
+                         driven, so nothing confirms the resolver stops there"
+                    );
+                    continue;
+                }
+
+                let StepFixtures { input, update, .. } = signed_update_for_step(vector, step);
 
                 let mut doc = match carried.take() {
                     Some(doc) => doc,
@@ -2997,16 +4040,16 @@ mod tests {
                 carried = Some(doc);
             }
 
-            let doc = carried
-                .unwrap_or_else(|| panic!("{id}: an end-state row ships at least one update step"));
+            let doc = carried.unwrap_or_else(|| {
+                panic!("{id}: an end-state row applies at least one update step")
+            });
 
-            let output = vector.fixture("resolve/output.json");
             let got: serde_json::Value = doc.as_ref().clone();
             let want: serde_json::Value = output["didDocument"].clone();
             assert_eq!(
                 got, want,
-                "{id}: applying every update step in order must reproduce \
-                 resolve/output.json.didDocument"
+                "{id}: applying every update step up to the resolved version in order \
+                 must reproduce resolve/output.json.didDocument"
             );
 
             observed.insert(RowKey::set(id.clone()));
@@ -3127,31 +4170,31 @@ mod tests {
         const REASON: &str = "stands in for a hand-written skip; the live table is empty";
         const LIVE_OVERRIDE: &[SkipOverride] = &[
             SkipOverride {
-                vector: "regtest/x1/q2fz9mz6",
+                vector: "regtest/k1/qgp45a3y",
                 kind: AssertionKind::Derivation,
                 case: None,
                 reason: REASON,
             },
             SkipOverride {
-                vector: "regtest/k1/qgpakaw4",
+                vector: "regtest/k1/qgp45a3y",
                 kind: AssertionKind::GenesisKey,
                 case: None,
                 reason: REASON,
             },
             SkipOverride {
-                vector: "regtest/k1/qgpakaw4",
+                vector: "regtest/k1/qgp45a3y",
                 kind: AssertionKind::Resolve,
                 case: None,
                 reason: REASON,
             },
             SkipOverride {
-                vector: "mutinynet/x1/q5m2fh36",
+                vector: "regtest/k1/qgph7nre",
                 kind: AssertionKind::UpdateCrypto,
                 case: None,
                 reason: REASON,
             },
             SkipOverride {
-                vector: "mutinynet/x1/q5m2fh36",
+                vector: "regtest/k1/qgph7nre",
                 kind: AssertionKind::EndState,
                 case: None,
                 reason: REASON,
@@ -3250,9 +4293,7 @@ mod tests {
         // address (the key is the attribution). The resolver doc is re-homed
         // onto the regtest k1 qgpakaw4 vector purely so a valid resolver with
         // a declared beacon exists to key the fixture under.
-        let Some(mut resolver) = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)) else {
-            return;
-        };
+        let mut resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
 
         // Confirmed pass: discover the update hash this beacon tx announces, reusing
         // the production extraction path rather than re-parsing the OP_RETURN.
@@ -3337,9 +4378,7 @@ mod tests {
 
         // Empty sidecar → the announced hash is not present in the lookup table, so
         // the unconfirmed tx is not a signal we are waiting on.
-        let Some(resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), None);
         let transactions = fixture_txs_under_first_beacon(&resolver, json);
 
         let signals = resolver
@@ -3362,9 +4401,7 @@ mod tests {
     /// is still extracted.
     #[test]
     fn malformed_op_return_tail_is_rejected_as_signal() {
-        let Some(resolver) = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
 
         // Well-formed signal (6a 20 <32B>) — must still be extracted.
         let good_signal = Sha256Hash::from([0x11u8; 32]);
@@ -3418,11 +4455,11 @@ mod tests {
 
     /// Build a minimal Singleton-beacon resolver over the regtest k1 qgpakaw4
     /// resolved DID document with a caller-supplied sidecar + chain tip. Shared by
-    /// the RESOLVE-NN FSM tests below. Returns `None` (so the caller skips) when
-    /// the test-suite submodule is absent.
-    fn resolver_with(sidecar: SidecarData, chain_tip_height: Option<u32>) -> Option<Resolver> {
-        let resolve_output = read_fixture_or_skip("regtest/k1/qgpakaw4/resolve/output.json")?;
-        let resolve_output: serde_json::Value = serde_json::from_str(&resolve_output).unwrap();
+    /// the RESOLVE-NN FSM tests below. The document is the in-repository copy
+    /// of that vendor file at `19f8d424`, so this never skips: an absent copy
+    /// is a failure.
+    fn resolver_with(sidecar: SidecarData, chain_tip_height: Option<u32>) -> Resolver {
+        let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
         let did_document = resolve_output["didDocument"].to_string();
         let initial_document = InitialDocument::from_json_string(&did_document)
             .expect("regtest k1 qgpakaw4 resolved didDocument parses");
@@ -3432,7 +4469,7 @@ mod tests {
             chain_tip_height,
             ..test_options()
         };
-        Some(Resolver::new(initial_document, resolution_options).expect("the options are valid"))
+        Resolver::new(initial_document, resolution_options).expect("the options are valid")
     }
 
     /// The Esplora base every offline resolver test is built against. The
@@ -3470,15 +4507,15 @@ mod tests {
 
     /// Build a minimal Singleton-beacon resolver over the regtest k1 qgpakaw4
     /// resolved DID document with the given `ResolutionOptions`. Pure construction
-    /// — no FSM stepping, no network. Returns `None` (so the caller skips) when
-    /// the test-suite submodule is absent.
-    fn resolver_from_options(resolution_options: ResolutionOptions) -> Option<Resolver> {
-        let resolve_output = read_fixture_or_skip("regtest/k1/qgpakaw4/resolve/output.json")?;
-        let resolve_output: serde_json::Value = serde_json::from_str(&resolve_output).unwrap();
+    /// — no FSM stepping, no network. The document is the in-repository copy
+    /// of that vendor file at `19f8d424`, so this never skips: an absent copy
+    /// is a failure.
+    fn resolver_from_options(resolution_options: ResolutionOptions) -> Resolver {
+        let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
         let did_document = resolve_output["didDocument"].to_string();
         let initial_document = InitialDocument::from_json_string(&did_document)
             .expect("regtest k1 qgpakaw4 resolved didDocument parses");
-        Some(Resolver::new(initial_document, resolution_options).expect("the options are valid"))
+        Resolver::new(initial_document, resolution_options).expect("the options are valid")
     }
 
     /// `ResolutionOptions.esplora_url = Some(url)` overrides the resolver's
@@ -3487,12 +4524,10 @@ mod tests {
     #[test]
     fn esplora_url_some_overrides_rpc_host() {
         let url = "https://node.example/api".to_string();
-        let Some(resolver) = resolver_from_options(ResolutionOptions {
+        let resolver = resolver_from_options(ResolutionOptions {
             esplora_url: Some(url.clone()),
             ..test_options()
-        }) else {
-            return;
-        };
+        });
         assert_eq!(resolver.rpc_host, url);
     }
 
@@ -3770,9 +4805,7 @@ mod tests {
         // (target_version_id, block_height) is driven by target_version_id, and
         // construct the NextSignals in REVERSED order (hi first) to model a
         // non-deterministic discovery order.
-        let Some(resolver) = resolver_with(sidecar, None) else {
-            return;
-        };
+        let resolver = resolver_with(sidecar, None);
         let signal_hi = NextSignal {
             beacon_type: BeaconType::Singleton,
             beacon_address: first_beacon_address(&resolver),
@@ -3835,9 +4868,7 @@ mod tests {
     /// Spec: did-btcr2/src/operations/resolve.md lines 48-57 (return signature).
     #[test]
     fn resolve_returns_the_resolution_triple() {
-        let Some(resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), None);
         let result = resolve_with_no_signals(resolver);
 
         // Structural: destructuring the triple is a compile-time guarantee;
@@ -3861,9 +4892,7 @@ mod tests {
     /// starts at `0`; `confirmations` is REQUIRED in `didDocumentMetadata`).
     #[test]
     fn genesis_resolve_with_a_tip_reports_zero_confirmations() {
-        let Some(resolver) = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
         let result = resolve_with_no_signals(resolver);
         assert_eq!(result.document_metadata.confirmations, Some(0));
         let json =
@@ -3883,9 +4912,7 @@ mod tests {
     /// Spec: did-btcr2/src/data-structures.md:341 (versionId is ASCII string).
     #[test]
     fn metadata_version_id_is_an_ascii_string() {
-        let Some(resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), None);
         let result = resolve_with_no_signals(resolver);
         let json =
             serde_json::to_string(&result.document_metadata).expect("document metadata serializes");
@@ -3911,9 +4938,7 @@ mod tests {
         // terminal_state computes confirmations from chain_tip_height +
         // current_block_height. Drive the field directly to cover the three
         // arithmetic regimes plus the no-tip case.
-        let Some(mut resolver) = resolver_with(SidecarData::default(), Some(100)) else {
-            return;
-        };
+        let mut resolver = resolver_with(SidecarData::default(), Some(100));
 
         // tip > h: 100 - 90 + 1 = 11.
         resolver.current_block_height = Some(90);
@@ -3946,9 +4971,7 @@ mod tests {
         );
 
         // No chain tip → confirmations None even with an applied height.
-        let Some(mut no_tip) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let mut no_tip = resolver_with(SidecarData::default(), None);
         no_tip.current_block_height = Some(90);
         assert_eq!(
             no_tip.terminal_state().document_metadata.confirmations,
@@ -5611,8 +6634,7 @@ mod tests {
         );
         // Cross-check the fixture's own expected metadata block. `versionId` is
         // an ASCII STRING per the specification; asserting the ENCODING here
-        // keeps a minted fixture from drifting into the number encoding the
-        // upstream mutinynet vectors carry.
+        // keeps a minted fixture from drifting into a number encoding.
         assert_eq!(
             expected["didDocumentMetadata"]["versionId"].as_str(),
             Some("4"),
@@ -5807,27 +6829,25 @@ mod tests {
         }
 
         // --- The time bound, against a real captured block mediantime ---------
-        if let Some(bound) = version_time_probe_bound(&f, id) {
-            let (before, before_rounds) =
-                drive_capture_rounds(resolver_for(None, Some(bound)), &f, id);
-            let before =
-                before.unwrap_or_else(|e| panic!("{id}: the versionTime bound must resolve: {e}"));
-            assert!(
-                !before_rounds.is_empty(),
-                "{id}: the versionTime bound must READ the chain"
-            );
-            assert_eq!(
-                before.document_metadata.version_id.get(),
-                1,
-                "{id}: a versionTime one second before the earliest announcing block's \
-                 mediantime ({bound}) must resolve to version 1"
-            );
-            assert_eq!(
-                resolved_document_json(&before.document, id),
-                genesis_json,
-                "{id}: a versionTime before the first update must resolve the genesis document"
-            );
-        }
+        let bound = version_time_probe_bound(&f, id);
+        let (before, before_rounds) = drive_capture_rounds(resolver_for(None, Some(bound)), &f, id);
+        let before =
+            before.unwrap_or_else(|e| panic!("{id}: the versionTime bound must resolve: {e}"));
+        assert!(
+            !before_rounds.is_empty(),
+            "{id}: the versionTime bound must READ the chain"
+        );
+        assert_eq!(
+            before.document_metadata.version_id.get(),
+            1,
+            "{id}: a versionTime one second before the earliest announcing block's \
+             mediantime ({bound}) must resolve to version 1"
+        );
+        assert_eq!(
+            resolved_document_json(&before.document, id),
+            genesis_json,
+            "{id}: a versionTime before the first update must resolve the genesis document"
+        );
     }
 
     /// The minted late-publishing fork, replayed from the snapshot taken of the
@@ -5977,16 +6997,12 @@ mod tests {
     #[test]
     fn metadata_deactivated_follows_the_document() {
         // Un-deactivated initial document → metadata.deactivated == false.
-        let Some(resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), None);
         let result = resolve_with_no_signals(resolver);
         assert!(!result.document_metadata.deactivated);
 
         // A deactivated contemporary document → metadata.deactivated == true.
-        let Some(mut resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let mut resolver = resolver_with(SidecarData::default(), None);
         resolver.contemporary_doc.fields.deactivated = true;
         assert!(resolver.terminal_state().document_metadata.deactivated);
     }
@@ -6002,9 +7018,7 @@ mod tests {
         // A resolver whose document is already deactivated, driven with empty
         // signals, resolves directly and preserves version_id == 1 (no further
         // update is applied past the short-circuit point).
-        let Some(mut resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let mut resolver = resolver_with(SidecarData::default(), None);
         resolver.contemporary_doc.fields.deactivated = true;
         let version_before = resolver.current_version_id;
 
@@ -6031,9 +7045,7 @@ mod tests {
         let sidecar = SidecarData::from_json_value(value).expect("sidecar deserializes");
         assert!(sidecar.update_lookup_table.is_empty());
 
-        let Some(resolver) = resolver_with(sidecar, None) else {
-            return;
-        };
+        let resolver = resolver_with(sidecar, None);
 
         // Synthesize a beacon signal whose hash is absent from the (empty) table.
         let missing_hash = Sha256Hash::from([7u8; 32]);
@@ -6063,9 +7075,7 @@ mod tests {
     /// instead of panicking — no remote DoS.
     #[test]
     fn cas_signal_returns_unsupported() {
-        let Some(resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), None);
 
         let signal = NextSignal {
             beacon_type: BeaconType::Cas,
@@ -6089,9 +7099,7 @@ mod tests {
     /// the typed `Btcr2Error::Unsupported` instead of panicking.
     #[test]
     fn smt_signal_returns_unsupported() {
-        let Some(resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let resolver = resolver_with(SidecarData::default(), None);
 
         let signal = NextSignal {
             beacon_type: BeaconType::SparseMerkleTree,
@@ -6116,9 +7124,7 @@ mod tests {
     /// to the typed `Btcr2Error::Unsupported` instead of a panic.
     #[test]
     fn cas_service_request_returns_unsupported() {
-        let Some(mut resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let mut resolver = resolver_with(SidecarData::default(), None);
         // Subject-controlled: flip the genesis beacon to an unimplemented type.
         resolver.contemporary_doc.fields.service.head.ty = BeaconType::Cas;
 
@@ -6135,9 +7141,7 @@ mod tests {
     /// the request-building path to the typed `Btcr2Error::Unsupported`.
     #[test]
     fn smt_service_request_returns_unsupported() {
-        let Some(mut resolver) = resolver_with(SidecarData::default(), None) else {
-            return;
-        };
+        let mut resolver = resolver_with(SidecarData::default(), None);
         resolver.contemporary_doc.fields.service.head.ty = BeaconType::SparseMerkleTree;
 
         let err = resolver

@@ -89,12 +89,41 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The default Esplora endpoint for signet is now
   `https://mempool.space/signet/api` (was blockstream.info) for the CLI, the
   HTTP resolver and chain-capture alike.
+- A top-level verification method that carries `publicKeyMultibase` must
+  declare type `Multikey`; any other type is rejected as
+  `InvalidDidDocument`, and an update that produces one is
+  `INVALID_DID_UPDATE`. This is the crate's reading of the resolve
+  algorithm's DID Core conformance check; the method spec does not name the
+  rule, and the question is open with the spec authors.
+- The conformance suite runs against the regenerated test suite: 236 sets on
+  regtest, mutinynet, signet and testnet4, including negative sets and
+  `resolve/NN` resolution-option cases, replayed off fresh chain captures
+  (140 vendor captures, each pinned to its set's `recordedTip`). The suite's
+  `LATE_PUBLISHING_ERROR` is recorded as a divergence from the
+  specification's `LATE_PUBLISHING` (dcdpr/did-btcr2-js#204), and the
+  resolver is asserted to emit the specification's code.
+- `chain-capture` loads expected-error sets, recomputes its drivable and
+  unsupported-beacon lists from the set files in a test that fails on any
+  drift, and reads `versionId` only as a string.
+- `chain-capture` and the conformance suite require a resolve to report
+  exactly the derived `confirmations`: `0` at genesis, where no update was
+  applied, and past genesis the count the set's `signals.json` gives
+  (`recordedTip` minus the block announcing the resolved version, plus one);
+  the set's stated count stays a lower bound and may not exceed that.
+- `chain-capture` refuses a set whose stated `versionId` or `confirmations`
+  its own `signals.json` cannot support when it loads the set, before any
+  request, and proves the captured chain against `signals.json` before it
+  judges the resolve outcome, so a record the chain contradicts is reported
+  as a signal mismatch rather than a confirmations mismatch.
 
 ### Deprecated
 
 ### Removed
 
 - `resolver::Error::UnconfirmedBeaconTx`.
+- The conformance harness's stale-update-context and unanchored
+  (`pending.json`) skip reasons, its `scenario.json` delivery cross-check, and
+  its number-tolerant `versionId` read; the corpus they served is gone.
 
 ### Fixed
 

@@ -26,7 +26,7 @@ use std::rc::Rc;
 use crate::fixture::{self, ChainFixture};
 use crate::pace::{Clock, PacePolicy, PaceState, PacedTransport, SystemClock};
 use crate::record::{self, Recording, RecordingTransport};
-use crate::targets::{self, CaptureSignals, ExpectedOutcome, VectorTarget};
+use crate::targets::{self, ExpectedOutcome, VectorTarget};
 use crate::validate;
 
 /// Capture-layer failures. Every message names the vector it is about, because a
@@ -181,31 +181,60 @@ pub fn resolution_options_for(
 
 /// How a captured row's `confirmations` came out.
 ///
-/// Two independently derived numbers: `expected` is what the vector states, and
-/// `observed` is what the resolver reported while resolving against the real
-/// chain. The refuse-to-write gate re-derives the same value a third way, from
-/// the recorded tip and the announcement's block height.
+/// Three numbers: `expected` is what the set states, `derived` is what the
+/// set's record gives, and `observed` is what the resolver reported while
+/// resolving against the real chain at the set's `recordedTip`. The observed
+/// count must equal the derived one — `0` at genesis, and past it the one the
+/// set's `signals.json` gives ([`check_confirmations`]) — and the set states
+/// its count as "at least the recorded value" at that tip, so it must not be
+/// below the stated one. A written row has passed both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfirmationsCheck {
-    /// The vector's stated confirmations, `None` when it states none.
+    /// The set's stated confirmations, `None` when it states none.
     pub expected: Option<u64>,
+    /// The count the set's record gives for the resolved version, `None` for
+    /// a set that expects an error.
+    pub derived: Option<u64>,
     /// What the resolver reported for this resolve.
     pub observed: Option<u32>,
 }
 
+/// Whether a resolver's reported confirmations reproduce a stated count: at
+/// or above it, since the stated count is a lower bound.
+fn confirmations_reproduce(expected: u64, observed: Option<u32>) -> bool {
+    observed.is_some_and(|observed| u64::from(observed) >= expected)
+}
+
+/// The two `MISMATCH` forms appear only for a caller of [`emit_to`] that
+/// bypasses [`check_outcome`]: on the capture path the outcome check has
+/// already refused a reported count other than the derived one, and the loader
+/// a stated count above it. A check with no derived count is a set that
+/// expects an error, whatever the resolver reported.
 impl std::fmt::Display for ConfirmationsCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (self.expected, self.observed) {
-            (Some(expected), Some(observed)) if expected == u64::from(observed) => {
-                write!(f, "{expected} == {observed} ok")
-            }
-            (Some(expected), Some(observed)) => write!(f, "{expected} != {observed} MISMATCH"),
-            (Some(expected), None) => write!(f, "{expected} expected, none reported MISMATCH"),
-            (None, Some(observed)) => {
-                write!(f, "n/a (vector states none; resolver reported {observed})")
-            }
-            (None, None) => write!(f, "n/a (vector states none)"),
+        if let Some(derived) = self.derived {
+            let Some(observed) = self.observed.filter(|&o| u64::from(o) == derived) else {
+                let reported = self.observed.map_or("none".to_string(), |o| o.to_string());
+                return write!(f, "{reported} != derived {derived} MISMATCH");
+            };
+            return match self.expected {
+                Some(expected) if confirmations_reproduce(expected, Some(observed)) => {
+                    write!(
+                        f,
+                        "{observed} == derived {derived}, >= stated {expected} ok"
+                    )
+                }
+                Some(expected) => {
+                    write!(
+                        f,
+                        "{observed} == derived {derived}, < stated {expected} MISMATCH"
+                    )
+                }
+                None => write!(f, "{observed} == derived {derived} ok (vector states none)"),
+            };
         }
+        // No derived count: the set expects an error, so there is no count.
+        write!(f, "n/a (vector expects an error)")
     }
 }
 
@@ -220,21 +249,20 @@ pub struct CaptureOutcome {
     pub empty_addresses: usize,
     /// How many beacon signals the capture proved.
     pub signals: usize,
-    /// The chain tip the fixture pins.
+    /// The chain tip the fixture pins: the set's `recordedTip`.
     pub tip_height: u32,
-    /// Whether the capture was pinned to the set's `recordedTip` rather than
-    /// the live tip.
-    pub recorded_tip: bool,
     /// The confirmations check for this row.
     pub confirmations: ConfirmationsCheck,
     /// Where the fixture was written.
     pub path: PathBuf,
 }
 
-/// Validate a recording and, only if it passes, write the fixture under `root`.
+/// Validate a recording against the set's `signals.json` and, only if it
+/// passes, write the fixture under `root`, pinned to the set's `recordedTip`.
 ///
-/// The gate and the write are ONE function so no caller can reorder them. A
-/// failure returns before the write, so an existing fixture is left
+/// The gate is [`validate::validate_signals`], the exact match with that
+/// record. The gate and the write are ONE function so no caller can reorder
+/// them. A failure returns before the write, so an existing fixture is left
 /// byte-identical — `emit_writes_nothing_when_validation_fails` asserts exactly
 /// that.
 ///
@@ -251,64 +279,24 @@ pub fn emit_to(
     root: &Path,
     target: &VectorTarget,
     endpoint: &str,
-    tip_height: u32,
     addresses: &BTreeMap<String, Vec<Value>>,
     blocks: &BTreeMap<String, Value>,
     observed_confirmations: Option<u32>,
 ) -> Result<CaptureOutcome, CaptureError> {
-    let signals = validate::validate(target, tip_height, addresses)?;
-    let fixture = ChainFixture {
-        captured_at: Utc::now().to_rfc3339(),
-        endpoint: endpoint.to_string(),
-        network: target.network_dir.clone(),
-        vector: target.id.clone(),
-        did: target.did.encode().to_string(),
-        tip_height,
-        signals,
-        addresses: addresses.clone(),
-        blocks: blocks.clone(),
-        // A vendor vector reads its sidecar and its expectations from the
-        // test-suite tree; only a minted scenario carries its own.
-        sidecar: None,
-        expected: None,
+    let proved = validate::validate_signals(target, addresses)?;
+    let derived = match &target.expected {
+        ExpectedOutcome::Resolved {
+            version_id,
+            confirmations,
+            ..
+        } => Some(
+            target
+                .signals
+                .derived_confirmations(&target.id, *version_id, *confirmations)?,
+        ),
+        ExpectedOutcome::Error { .. } => None,
     };
-    let path = fixture::write_atomic_in(root, &fixture)?;
-    // The derived path runs through the crate manifest directory, so it carries
-    // `../..` segments; the file exists by now, so report the resolved one. A
-    // filesystem that cannot resolve it is not a reason to fail a written
-    // capture — fall back to the path as derived.
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    Ok(CaptureOutcome {
-        addresses: addresses.len(),
-        empty_addresses: addresses.values().filter(|txs| txs.is_empty()).count(),
-        signals: fixture.signals.len(),
-        tip_height,
-        recorded_tip: false,
-        confirmations: ConfirmationsCheck {
-            expected: target.expected.confirmations(),
-            observed: observed_confirmations,
-        },
-        path,
-    })
-}
-
-/// [`emit_to`] for a set that carries `signals.json`: the gate is the exact
-/// match with that record, and the fixture pins the set's `recordedTip`.
-///
-/// The ordering checks of [`validate::validate`] are not run: the record is
-/// the oracle for such a set, and a legitimate duplicate above a later update,
-/// or an announcement deliberately below the current height, would fail them.
-pub fn emit_signals_to(
-    root: &Path,
-    target: &VectorTarget,
-    signals: &CaptureSignals,
-    endpoint: &str,
-    addresses: &BTreeMap<String, Vec<Value>>,
-    blocks: &BTreeMap<String, Value>,
-    observed_confirmations: Option<u32>,
-) -> Result<CaptureOutcome, CaptureError> {
-    let proved = validate::validate_signals(target, signals, addresses)?;
-    let tip_height = signals.recorded_tip;
+    let tip_height = target.signals.recorded_tip;
     let fixture = ChainFixture {
         captured_at: Utc::now().to_rfc3339(),
         endpoint: endpoint.to_string(),
@@ -324,15 +312,19 @@ pub fn emit_signals_to(
         expected: None,
     };
     let path = fixture::write_atomic_in(root, &fixture)?;
+    // The derived path runs through the crate manifest directory, so it carries
+    // `../..` segments; the file exists by now, so report the resolved one. A
+    // filesystem that cannot resolve it is not a reason to fail a written
+    // capture — fall back to the path as derived.
     let path = std::fs::canonicalize(&path).unwrap_or(path);
     Ok(CaptureOutcome {
         addresses: addresses.len(),
         empty_addresses: addresses.values().filter(|txs| txs.is_empty()).count(),
         signals: fixture.signals.len(),
         tip_height,
-        recorded_tip: true,
         confirmations: ConfirmationsCheck {
             expected: target.expected.confirmations(),
+            derived,
             observed: observed_confirmations,
         },
         path,
@@ -343,7 +335,7 @@ pub fn emit_signals_to(
 ///
 /// Built by hand because the client's own tip request is not reachable from
 /// here. The answer decides whether the capture may proceed; it is not fixture
-/// data, since a set carrying `signals.json` replays against its `recordedTip`.
+/// data, since a set replays against its `recordedTip`.
 fn live_tip<T: BtcTransport>(
     transport: &T,
     base_url: &str,
@@ -413,33 +405,25 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
     let paced =
         || PacedTransport::sharing(transport.clone(), clock.clone(), policy, Rc::clone(&pace));
 
-    // A set carrying `signals.json` states its expected confirmations against
-    // its `recordedTip`, so the capture resolves at that tip and the replay
-    // reads it back from the fixture. A live tip below it means the indexer is
-    // behind the chain the set was recorded on, and nothing it serves can
-    // reproduce the set.
-    let pinned_tip = match &target.signals {
-        Some(signals) => {
-            let live = live_tip(&paced(), base_url, &target.id)?;
-            if live < signals.recorded_tip {
-                return Err(CaptureError::TipBelowRecorded {
-                    vector: target.id.clone(),
-                    live_tip: live,
-                    recorded_tip: signals.recorded_tip,
-                });
-            }
-            Some(signals.recorded_tip)
-        }
-        // Without a record, the client fetches `/blocks/tip/height` itself and
-        // the recorder captures that value as the tip the fixture will pin.
-        None => None,
-    };
+    // A set states its expected confirmations against its `recordedTip`, so
+    // the capture resolves at that tip and the replay reads it back from the
+    // fixture. A live tip below it means the indexer is behind the chain the
+    // set was recorded on, and nothing it serves can reproduce the set.
+    let recorded_tip = target.signals.recorded_tip;
+    let live = live_tip(&paced(), base_url, &target.id)?;
+    if live < recorded_tip {
+        return Err(CaptureError::TipBelowRecorded {
+            vector: target.id.clone(),
+            live_tip: live,
+            recorded_tip,
+        });
+    }
 
     let client = Client::new(
         base_url.to_string(),
         RecordingTransport::sharing(paced(), Rc::clone(&recording)),
     );
-    let options = resolution_options_for(&target.sidecar, pinned_tip)?;
+    let options = resolution_options_for(&target.sidecar, Some(recorded_tip))?;
     let resolved = client.resolve(&target.did, options);
 
     // The expected-output check. This is where a real chain is contacted on every
@@ -447,7 +431,7 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
     // when it reproduces the vector's own stated resolution, so a substituted or
     // partial body set cannot pass. `None` means the set expects an error and
     // the resolve failed with one; its recording is still the fixture.
-    let result = check_outcome(target, resolved)?;
+    let result = check_outcome(target, resolved, &recording.borrow().addresses)?;
     let observed_confirmations = result.and_then(|r| r.document_metadata.confirmations);
 
     // The confirming block of every announcement, whether or not the resolve
@@ -462,28 +446,13 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
         },
     )?;
 
+    // The pinned resolve never fetches the tip, so the recorder holds none;
+    // the fixture pins the set's own.
     let recorded = recording.borrow();
-    if let Some(signals) = &target.signals {
-        // The pinned resolve never fetches the tip, so the recorder holds none;
-        // the fixture pins the set's own.
-        return emit_signals_to(
-            out_root,
-            target,
-            signals,
-            base_url,
-            &recorded.addresses,
-            &recorded.blocks,
-            observed_confirmations,
-        );
-    }
-    let tip = recorded.tip.ok_or_else(|| CaptureError::NoTip {
-        vector: target.id.clone(),
-    })?;
     emit_to(
         out_root,
         target,
         base_url,
-        tip,
         &recorded.addresses,
         &recorded.blocks,
         observed_confirmations,
@@ -522,9 +491,15 @@ fn client_error_code(err: &did_btcr2_client::Error) -> Option<String> {
 /// Judge a resolve against what the set says it produces.
 ///
 /// A resolved expectation is compared on `didDocument`, `versionId`,
-/// `deactivated` and — when the set states them — exact `confirmations`: a
-/// capture measures against one tip, so the count must reproduce exactly. A
-/// resolve that fails is refused with the client's own error.
+/// `deactivated` and `confirmations` ([`check_confirmations`]). A resolve that
+/// fails is refused with the client's own error. Between the flag and the
+/// confirmations, the recorded `addresses` must match the set's `signals.json`
+/// ([`validate::validate_signals`]): the confirmations are derived from that
+/// record, so a record the chain contradicts is reported as that and not as a
+/// resolver mismatch. It runs only once the first three match, because only
+/// then has the resolver fetched every beacon the stated version depends on;
+/// before that, a partial recording would blame the record for a resolver
+/// fault.
 ///
 /// An expected error is satisfied by any failure that carries a specification
 /// error code, whatever the code: the capture only proves the chain makes the
@@ -540,6 +515,7 @@ fn client_error_code(err: &did_btcr2_client::Error) -> Option<String> {
 fn check_outcome(
     target: &VectorTarget,
     resolved: Result<ResolutionResult, did_btcr2_client::Error>,
+    addresses: &BTreeMap<String, Vec<Value>>,
 ) -> Result<Option<ResolutionResult>, CaptureError> {
     let mismatch = |field: &str, expected: String, got: String| CaptureError::ResolutionMismatch {
         vector: target.id.clone(),
@@ -592,23 +568,65 @@ fn check_outcome(
                     result.document_metadata.deactivated.to_string(),
                 ));
             }
-            // A set that states confirmations states them against one tip, so
-            // the resolver's own report is checked too. A set that states none
-            // is not checked here — the tip moves on a live chain and the set
-            // never claimed otherwise.
-            if let Some(expected) = confirmations {
-                let observed = result.document_metadata.confirmations;
-                if observed.map(u64::from) != Some(*expected) {
-                    return Err(mismatch(
-                        "confirmations",
-                        expected.to_string(),
-                        observed.map_or_else(|| "none".to_string(), |n| n.to_string()),
-                    ));
-                }
-            }
+            // The chain must match signals.json before the confirmations
+            // derived from it are judged; the document, versionId and flag
+            // have matched, so the resolver fetched every beacon the stated
+            // version depends on.
+            validate::validate_signals(target, addresses)?;
+            check_confirmations(target, resolved_version_id, *confirmations, &result)?;
             Ok(Some(result))
         }
     }
+}
+
+/// Judge the resolver's reported `confirmations` for a resolve that reached
+/// `version_id` at the set's `recordedTip`.
+///
+/// The expected count is derived from the record alone
+/// ([`CaptureSignals::derived_confirmations`](targets::CaptureSignals::derived_confirmations)):
+/// `0` at genesis, where no update was applied, and past genesis
+/// `recordedTip - height + 1`, where `height` is the block of the
+/// `signals.json` entry announcing the update that produced the resolved
+/// version (the earliest, for a repeated announcement). The resolver's report
+/// must EQUAL that count. The equality is what tells a resolver that anchors
+/// its count on the right block from one that anchors it on an earlier one:
+/// the signals gate pins every announcement's height, but not which of them
+/// the resolver counted from, and an earlier anchor only ever reports more. At
+/// genesis, where every set states `0`, it refuses any count at all.
+///
+/// The stated count is a lower bound: the set's contract is that at
+/// `recordedTip` each count is at least the recorded value, and some sets
+/// state one below what their own record gives. That it does not exceed the
+/// derived count is a property of the set's own files, which the loader has
+/// already checked; it is checked again here, BEFORE the equality, so a
+/// target built some other way still reports a set inconsistent with its
+/// record as that and not as a resolver mismatch.
+fn check_confirmations(
+    target: &VectorTarget,
+    version_id: u64,
+    stated: Option<u64>,
+    result: &ResolutionResult,
+) -> Result<(), CaptureError> {
+    let derived = target
+        .signals
+        .derived_confirmations(&target.id, version_id, stated)?;
+    let observed = result.document_metadata.confirmations;
+    if observed.map(u64::from) == Some(derived) {
+        return Ok(());
+    }
+    let expected = match target.signals.announcing_height(version_id) {
+        Some(height) => format!(
+            "{derived} (recordedTip {} - announcing block {height} + 1)",
+            target.signals.recorded_tip
+        ),
+        None => format!("{derived} (no update applied)"),
+    };
+    Err(CaptureError::ResolutionMismatch {
+        vector: target.id.clone(),
+        field: "confirmations".to_string(),
+        expected,
+        got: observed.map_or_else(|| "none".to_string(), |n| n.to_string()),
+    })
 }
 
 /// A JSON value as pretty text, for an error an operator has to read.
@@ -761,32 +779,39 @@ fn render_summary(
         }
     }
 
-    // A chain whose vectors state `confirmations` measures every one of them
-    // against a single tip. The fixtures written above replay from their files
-    // whatever the chain does next; the tip is stated so the operator knows
-    // what a later re-capture has to be taken against. A capture pinned to a
-    // set's `recordedTip` can be repeated for as long as the live tip is at or
-    // above it and the beacon has announced nothing above it, since the tool
-    // pins the same tip again and refuses either; an unpinned capture measures against the live tip, so once the
-    // chain has been mined on only a fresh unpack of the export reproduces it.
-    let shared_tip = rows
+    // The fixtures written above replay from their files whatever the chain
+    // does next; the tip is stated so the operator knows what a later
+    // re-capture has to be taken against. A capture pinned to a set's
+    // `recordedTip` can be repeated for as long as the live tip is at or above
+    // it and the beacon has announced nothing above it, since the tool pins the
+    // same tip again and refuses either.
+    //
+    // Sets need not share one `recordedTip`: sets recorded one after another
+    // on a live chain each carry the tip of their own moment. The footer then
+    // states the range rather than naming one set's tip as if every row had
+    // been measured against it.
+    let tip_range = rows
         .iter()
         .filter_map(|(_, row)| row.as_ref().ok())
-        .find(|outcome| outcome.confirmations.expected.is_some())
-        .map(|outcome| (outcome.tip_height, outcome.recorded_tip));
-    match shared_tip {
-        Some((tip, true)) => out.push_str(&format!(
-            "  tip {tip}: every confirmations expectation captured above is measured \
-             against the set's recordedTip, {tip}. The fixtures replay from their files \
-             regardless; a re-capture works as long as the live tip is at or above the \
-             recordedTip and no announcement has been confirmed above it — the tool \
-             refuses either.\n"
+        .filter(|outcome| {
+            outcome.confirmations.derived.is_some() || outcome.confirmations.expected.is_some()
+        })
+        .map(|outcome| outcome.tip_height)
+        .fold(None, |range: Option<(u32, u32)>, tip| {
+            Some(range.map_or((tip, tip), |(low, high)| (low.min(tip), high.max(tip))))
+        });
+    const RECAPTURE_RULE: &str = "The fixtures replay from their files regardless; a \
+         re-capture works as long as the live tip is at or above the recordedTip and no \
+         announcement has been confirmed above it — the tool refuses either.";
+    match tip_range {
+        Some((low, high)) if low != high => out.push_str(&format!(
+            "  tips {low}..={high}: every confirmations expectation captured above is \
+             measured against its own set's recordedTip, which ranges from {low} to \
+             {high} across these sets. {RECAPTURE_RULE}\n"
         )),
-        Some((tip, false)) => out.push_str(&format!(
+        Some((tip, _)) => out.push_str(&format!(
             "  tip {tip}: every confirmations expectation captured above is measured \
-             against this tip. The fixtures replay from their files regardless; to \
-             re-capture a `{network_dir}` vector after this chain has been mined on, \
-             start from a fresh unpack of the export.\n"
+             against the set's recordedTip, {tip}. {RECAPTURE_RULE}\n"
         )),
         None => {}
     }
@@ -796,38 +821,22 @@ fn render_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::targets::{CaptureSignals, SignalRecord, TargetError};
     use crate::validate::{ValidateError, update_hashes};
     use did_btcr2::identifier::{Did, Network, Sha256Hash};
     use serde_json::json;
     use std::str::FromStr as _;
 
-    /// A DID from the vendor vectors, so the synthetic targets below carry a real
-    /// identifier rather than one this test invented.
+    /// The DID of `regtest/k1/qgph7nre`, so the synthetic targets below carry a
+    /// real identifier rather than one this test invented.
     const REGTEST_DID: &str =
-        "did:btcr2:k1qgppexmyqqlce9netky3h4ur2j9dur83j7m7vva497kfhdgsq2t9nxgqj3x0s";
-
-    /// The vector tree is a git submodule; a non-recursive clone leaves it empty.
-    /// Every test that reads it calls this first and skips green when it is
-    /// absent, matching the core crate's absent-submodule contract.
-    fn test_suite_present() -> bool {
-        if targets::test_suite_root()
-            .join("regtest/k1/qgppexmy/resolve/input.json")
-            .exists()
-        {
-            return true;
-        }
-        eprintln!(
-            "SKIP: test-suite submodule absent; \
-             run `git submodule update --init --recursive` to enable"
-        );
-        false
-    }
+        "did:btcr2:k1qgph7nrekhzerkmsktp8l7rdtpxh2mw45xp6e90sjvxszpz6au0grssegjx6z";
 
     /// A vector's `resolutionOptions.sidecar`, read from the tree.
     ///
-    /// Read directly rather than through `targets::load`, because three of the
-    /// four sidecar shapes this exercises belong to vectors outside the drivable
-    /// set — the shapes are what matter here, not the rows.
+    /// Read directly rather than through `targets::load`: the shapes are what
+    /// matter here, not the rows, so a test names the set whose sidecar has the
+    /// shape it exercises.
     fn vendor_sidecar(id: &str) -> Value {
         let path = targets::test_suite_root()
             .join(id)
@@ -898,7 +907,29 @@ mod tests {
                 deactivated: false,
                 confirmations,
             },
-            signals: None,
+            // Update 1 announced in block 208 against tip 212: a resolve that
+            // reaches version 2 there counts 5 confirmations. A test that runs
+            // the gate replaces it with a record its bodies carry.
+            signals: announcement_record([0x11; 32], 208, 212),
+        }
+    }
+
+    /// The `signals.json` record of [`announcement`]'s transaction on
+    /// `bcrt1qbeacon`, against `recorded_tip`.
+    fn announcement_record(hash: [u8; 32], height: u32, recorded_tip: u32) -> CaptureSignals {
+        CaptureSignals {
+            recorded_tip,
+            entries: vec![SignalRecord {
+                update: Some(1),
+                duplicate: false,
+                address: "bcrt1qbeacon".to_string(),
+                txid: "a1".repeat(32),
+                block_height: height,
+                block_hash: "00".repeat(32),
+                signal_bytes: hash,
+                recorded_tip,
+                cohort: None,
+            }],
         }
     }
 
@@ -953,10 +984,9 @@ mod tests {
 
     #[test]
     fn an_empty_sidecar_yields_no_updates_and_no_genesis_document() {
-        if !test_suite_present() {
-            return;
-        }
-        let options = resolution_options_for(&vendor_sidecar("regtest/k1/qgpakaw4"), None)
+        // The loader reads an absent sidecar as `{}`, and no set in the tree
+        // ships an empty one, so the shape is built here.
+        let options = resolution_options_for(&json!({}), None)
             .expect("an empty sidecar object is valid sidecar data");
         let (wire, debug) = sidecar_views(&options);
 
@@ -974,10 +1004,14 @@ mod tests {
 
     #[test]
     fn a_genesis_document_sidecar_sets_the_wire_field_and_not_the_legacy_one() {
-        if !test_suite_present() {
+        if !targets::test_suite_present() {
             return;
         }
-        let sidecar = vendor_sidecar("regtest/x1/q2fz9mz6");
+        let sidecar = vendor_sidecar("regtest/x1/qfuuz6h4");
+        assert!(
+            sidecar.get("updates").is_none(),
+            "this test is about a sidecar carrying only a genesis document"
+        );
         let options =
             resolution_options_for(&sidecar, None).expect("a genesis-document sidecar is valid");
         let (wire, debug) = sidecar_views(&options);
@@ -1001,10 +1035,10 @@ mod tests {
 
     #[test]
     fn an_updates_sidecar_yields_one_entry_in_the_update_lookup_table() {
-        if !test_suite_present() {
+        if !targets::test_suite_present() {
             return;
         }
-        let id = "regtest/k1/qgppexmy";
+        let id = "regtest/k1/qgph7nre";
         let sidecar = vendor_sidecar(id);
         let options = resolution_options_for(&sidecar, Some(212)).expect("an updates sidecar");
         let (wire, debug) = sidecar_views(&options);
@@ -1029,10 +1063,10 @@ mod tests {
 
     #[test]
     fn a_sidecar_carrying_both_keys_yields_both() {
-        if !test_suite_present() {
+        if !targets::test_suite_present() {
             return;
         }
-        let id = "regtest/x1/q26jeds9";
+        let id = "regtest/x1/q2z78yxz";
         let sidecar = vendor_sidecar(id);
         let options = resolution_options_for(&sidecar, None).expect("a full sidecar is valid");
         let (wire, debug) = sidecar_views(&options);
@@ -1062,7 +1096,8 @@ mod tests {
         let one = update(2, "bitcoin:mmBCLTLMZqUFhiG4vhhaM7EbLRN6h7sCfG");
         let sidecar = json!({ "updates": [one] });
         let hashes = update_hashes(vector, &sidecar).expect("the synthetic sidecar hashes");
-        let target = synthetic_target(vector, sidecar, Some(93));
+        let mut target = synthetic_target(vector, sidecar, Some(93));
+        target.signals = announcement_record(hashes[0], 120, 212);
         let addresses = bodies(vec![
             ("bcrt1qbeacon", vec![announcement(hashes[0], 120)]),
             ("bcrt1qquiet", Vec::new()),
@@ -1072,16 +1107,11 @@ mod tests {
             &root,
             &target,
             "http://localhost:3000",
-            212,
             &addresses,
             &BTreeMap::new(),
             Some(93),
         )
         .expect("a validated capture is written");
-        assert!(
-            !outcome.recorded_tip,
-            "a capture without signals.json measures against the live tip"
-        );
         assert!(
             outcome
                 .path
@@ -1118,6 +1148,7 @@ mod tests {
         assert_eq!(outcome.signals, 1);
         assert_eq!(outcome.tip_height, 212);
         assert_eq!(outcome.confirmations.expected, Some(93));
+        assert_eq!(outcome.confirmations.derived, Some(93));
         assert_eq!(outcome.confirmations.observed, Some(93));
 
         std::fs::remove_dir_all(&root).expect("scratch fixture root is removable");
@@ -1135,7 +1166,9 @@ mod tests {
         std::fs::write(&path, sentinel).expect("the sentinel fixture is written");
 
         let sidecar = json!({ "updates": [update(2, "salt")] });
-        let target = synthetic_target(vector, sidecar, Some(93));
+        let hashes = update_hashes(vector, &sidecar).expect("the synthetic sidecar hashes");
+        let mut target = synthetic_target(vector, sidecar, Some(93));
+        target.signals = announcement_record(hashes[0], 120, 212);
         // Bodies that carry no announcement at all: the gate must refuse.
         let addresses = bodies(vec![("bcrt1qbeacon", Vec::new())]);
 
@@ -1143,16 +1176,15 @@ mod tests {
             &root,
             &target,
             "http://localhost:3000",
-            212,
             &addresses,
             &BTreeMap::new(),
             Some(93),
         )
-        .expect_err("an unannounced update must not be written");
+        .expect_err("an unannounced signal must not be written");
         assert!(
             matches!(
                 error,
-                CaptureError::Validation(ValidateError::MissingSignal { .. })
+                CaptureError::Validation(ValidateError::SignalNotOnChain { .. })
             ),
             "got: {error}"
         );
@@ -1209,7 +1241,7 @@ mod tests {
         let error = run(
             "mutinynet",
             None,
-            Some("regtest/k1/qgppexmy".to_string()),
+            Some("regtest/k1/qgph7nre".to_string()),
             None,
             None,
         )
@@ -1217,13 +1249,13 @@ mod tests {
         assert!(
             matches!(
                 error,
-                CaptureError::NetworkMismatch { ref vector, .. } if vector == "regtest/k1/qgppexmy"
+                CaptureError::NetworkMismatch { ref vector, .. } if vector == "regtest/k1/qgph7nre"
             ),
             "got: {error}"
         );
         let message = error.to_string();
         assert!(
-            message.contains("regtest/k1/qgppexmy")
+            message.contains("regtest/k1/qgph7nre")
                 && message.contains("`regtest`")
                 && message.contains("--network"),
             "the message names the vector, the chain it belongs to and the next action: \
@@ -1245,8 +1277,18 @@ mod tests {
 
     #[test]
     fn run_refuses_a_chain_this_tool_captures_nothing_on() {
-        let error =
-            run("signet", None, None, None, None).expect_err("no vector is filed under signet");
+        // Every tree network now holds drivable sets, so the chain with none is
+        // mainnet. The endpoint is a closed local port: the refusal comes before
+        // any request, and a regression that reached the network would fail
+        // here instead of capturing from a live chain.
+        let error = run(
+            "mainnet",
+            Some("http://127.0.0.1:9".to_string()),
+            None,
+            None,
+            None,
+        )
+        .expect_err("no vector is filed under mainnet");
         assert!(
             matches!(error, CaptureError::NoTargets { .. }),
             "got: {error}"
@@ -1339,7 +1381,6 @@ mod tests {
             empty_addresses: 1,
             signals: 1,
             tip_height: 212,
-            recorded_tip: false,
             confirmations,
             path: PathBuf::from("/fixtures/chain").join(format!("{id}.json")),
         }
@@ -1348,38 +1389,41 @@ mod tests {
     #[test]
     fn a_captured_row_names_the_vector_the_fixture_and_the_confirmations_check() {
         let row = render_row(
-            "regtest/k1/qgppexmy",
+            "regtest/k1/qgph7nre",
             &Ok(sample_outcome(
-                "regtest/k1/qgppexmy",
+                "regtest/k1/qgph7nre",
                 ConfirmationsCheck {
                     expected: Some(93),
+                    derived: Some(93),
                     observed: Some(93),
                 },
             )),
         );
-        assert!(row.contains("regtest/k1/qgppexmy"), "{row}");
+        assert!(row.contains("regtest/k1/qgph7nre"), "{row}");
         assert!(
-            row.contains("/fixtures/chain/regtest/k1/qgppexmy.json"),
+            row.contains("/fixtures/chain/regtest/k1/qgph7nre.json"),
             "the row names the file that was written: {row}"
         );
         assert!(
-            row.contains("93 == 93"),
-            "the row shows the vector's expectation against the resolver's report: {row}"
+            row.contains("93 == derived 93, >= stated 93 ok"),
+            "the row shows the resolver's report against the derived and the stated \
+             counts: {row}"
         );
 
         let mutinynet = render_row(
-            "mutinynet/k1/q5p6w9su",
+            "mutinynet/k1/q5pqhkks",
             &Ok(sample_outcome(
-                "mutinynet/k1/q5p6w9su",
+                "mutinynet/k1/q5pqhkks",
                 ConfirmationsCheck {
                     expected: None,
+                    derived: Some(1_045),
                     observed: Some(1_045),
                 },
             )),
         );
         assert!(
-            mutinynet.contains("n/a"),
-            "a vector stating no confirmations reports n/a rather than a bare number: \
+            mutinynet.contains("1045 == derived 1045 ok (vector states none)"),
+            "a set stating no count still shows the derived count it was held to: \
              {mutinynet}"
         );
     }
@@ -1387,12 +1431,12 @@ mod tests {
     #[test]
     fn a_failed_row_names_the_error_and_says_nothing_was_written() {
         let row = render_row(
-            "regtest/k1/qgpy0hmm",
+            "regtest/k1/qgpx06u2",
             &Err(CaptureError::NoTip {
-                vector: "regtest/k1/qgpy0hmm".to_string(),
+                vector: "regtest/k1/qgpx06u2".to_string(),
             }),
         );
-        assert!(row.contains("regtest/k1/qgpy0hmm"), "{row}");
+        assert!(row.contains("regtest/k1/qgpx06u2"), "{row}");
         assert!(row.contains("FAILED"), "{row}");
         assert!(
             row.contains("nothing was written") || row.contains("nothing written"),
@@ -1405,43 +1449,39 @@ mod tests {
     }
 
     #[test]
-    fn a_regtest_session_footer_states_the_tip_the_confirmations_were_measured_against() {
+    fn a_session_summary_names_what_is_drivable_what_failed_and_the_tip() {
         let rows = vec![
             (
-                "regtest/k1/qgppexmy".to_string(),
+                "regtest/k1/qgph7nre".to_string(),
                 Ok(sample_outcome(
-                    "regtest/k1/qgppexmy",
+                    "regtest/k1/qgph7nre",
                     ConfirmationsCheck {
                         expected: Some(93),
+                        derived: Some(93),
                         observed: Some(93),
                     },
                 )),
             ),
             (
-                "regtest/k1/qgpy0hmm".to_string(),
+                "regtest/k1/qgpx06u2".to_string(),
                 Err(CaptureError::NoTip {
-                    vector: "regtest/k1/qgpy0hmm".to_string(),
+                    vector: "regtest/k1/qgpx06u2".to_string(),
                 }),
             ),
         ];
         let summary = render_summary("regtest", "http://localhost:3000", &rows);
 
         assert!(
-            summary.contains("drivable now: regtest/k1/qgppexmy"),
+            summary.contains("drivable now: regtest/k1/qgph7nre"),
             "the session says what is drivable now: {summary}"
         );
         assert!(
-            summary.contains("failed: regtest/k1/qgpy0hmm"),
+            summary.contains("failed: regtest/k1/qgpx06u2"),
             "the session names each failure: {summary}"
         );
         assert!(
             summary.contains("tip 212"),
-            "a regtest session states the tip its confirmations are measured against: \
-             {summary}"
-        );
-        assert!(
-            summary.contains("fresh unpack"),
-            "a regtest session says how to re-capture once the chain has moved: {summary}"
+            "a session states the tip its confirmations are measured against: {summary}"
         );
         assert!(
             !summary.to_lowercase().contains("do not mine"),
@@ -1451,18 +1491,22 @@ mod tests {
 
     #[test]
     fn a_recorded_tip_session_footer_states_the_recorded_tip_rule() {
-        let mut pinned = sample_outcome(
+        let pinned = sample_outcome(
             "signet/k1/qyp5h7kz",
             ConfirmationsCheck {
                 expected: Some(4),
+                derived: Some(4),
                 observed: Some(4),
             },
         );
-        pinned.recorded_tip = true;
         let rows = vec![("signet/k1/qyp5h7kz".to_string(), Ok(pinned))];
         let summary = render_summary("signet", "https://mempool.space/signet/api", &rows);
 
         assert!(summary.contains("tip 212"), "{summary}");
+        assert!(
+            !summary.contains("ranges from"),
+            "one recordedTip is named as one tip: {summary}"
+        );
         assert!(
             summary.contains("recordedTip"),
             "a pinned session names the tip it was pinned to: {summary}"
@@ -1478,39 +1522,162 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_no_stated_confirmations_omits_the_tip_footer() {
+    fn a_session_of_error_sets_omits_the_tip_footer() {
         let rows = vec![(
-            "mutinynet/k1/q5p6w9su".to_string(),
+            "mutinynet/k1/q5pqhkks".to_string(),
             Ok(sample_outcome(
-                "mutinynet/k1/q5p6w9su",
+                "mutinynet/k1/q5pqhkks",
                 ConfirmationsCheck {
                     expected: None,
-                    observed: Some(1_045),
+                    derived: None,
+                    observed: None,
                 },
             )),
         )];
         let summary = render_summary("mutinynet", "https://mutinynet.com/api", &rows);
 
-        assert!(summary.contains("drivable now: mutinynet/k1/q5p6w9su"));
+        assert!(summary.contains("drivable now: mutinynet/k1/q5pqhkks"));
         assert!(
-            !summary.contains("measured against this tip"),
-            "a chain whose vectors state no confirmations has no shared tip to report: \
-             {summary}"
+            summary.contains("n/a (vector expects an error)"),
+            "{summary}"
+        );
+        assert!(
+            !summary.contains("measured against"),
+            "a session that checked no count has no tip to report: {summary}"
+        );
+    }
+
+    /// A set that states no count was still held to the derived one, at its
+    /// `recordedTip`, so the footer names that tip.
+    #[test]
+    fn a_session_whose_sets_state_no_count_still_states_the_tip() {
+        let rows = vec![(
+            "mutinynet/k1/q5pqhkks".to_string(),
+            Ok(sample_outcome(
+                "mutinynet/k1/q5pqhkks",
+                ConfirmationsCheck {
+                    expected: None,
+                    derived: Some(1_045),
+                    observed: Some(1_045),
+                },
+            )),
+        )];
+        let summary = render_summary("mutinynet", "https://mutinynet.com/api", &rows);
+        assert!(
+            summary.contains("tip 212") && summary.contains("measured against"),
+            "{summary}"
         );
     }
 
     #[test]
     fn the_confirmations_check_reports_a_disagreement_as_a_mismatch() {
-        let check = ConfirmationsCheck {
-            expected: Some(93),
-            observed: Some(91),
+        let check = |expected, observed| ConfirmationsCheck {
+            expected,
+            derived: Some(93),
+            observed,
         };
-        assert_eq!(check.to_string(), "93 != 91 MISMATCH");
-        let missing = ConfirmationsCheck {
-            expected: Some(93),
-            observed: None,
+        assert_eq!(
+            check(Some(93), Some(91)).to_string(),
+            "91 != derived 93 MISMATCH"
+        );
+        assert_eq!(
+            check(Some(90), Some(95)).to_string(),
+            "95 != derived 93 MISMATCH"
+        );
+        assert_eq!(
+            check(Some(93), None).to_string(),
+            "none != derived 93 MISMATCH"
+        );
+        assert_eq!(
+            check(Some(94), Some(93)).to_string(),
+            "93 == derived 93, < stated 94 MISMATCH"
+        );
+    }
+
+    #[test]
+    fn a_session_pinned_to_several_recorded_tips_states_their_range() {
+        let pinned = |id: &str, tip: u32, expected: Option<u64>, derived: Option<u64>| {
+            let mut outcome = sample_outcome(
+                id,
+                ConfirmationsCheck {
+                    expected,
+                    derived,
+                    observed: derived.map(|d| u32::try_from(d).expect("a small count")),
+                },
+            );
+            outcome.tip_height = tip;
+            (id.to_string(), Ok(outcome))
         };
-        assert!(missing.to_string().contains("MISMATCH"), "{missing}");
+        let rows = vec![
+            pinned(
+                "mutinynet/k1/q5pqhkks",
+                3_449_796,
+                Some(17_540),
+                Some(17_540),
+            ),
+            pinned(
+                "mutinynet/k1/q5p9uafd",
+                3_449_794,
+                Some(17_540),
+                Some(17_540),
+            ),
+            pinned("mutinynet/k1/q5p0w6a9", 3_449_801, None, Some(17_545)),
+            pinned(
+                "mutinynet/x1/qhfjzym7",
+                3_449_799,
+                Some(17_534),
+                Some(17_534),
+            ),
+            pinned("mutinynet/k1/q5perror", 3_449_805, None, None),
+        ];
+        let summary = render_summary("mutinynet", "https://mutinynet.com/api", &rows);
+
+        assert!(
+            summary.contains("tips 3449794..=3449801"),
+            "the range covers every set whose count was checked, stated or not, and \
+             leaves out a set that expects an error: {summary}"
+        );
+        assert!(
+            summary.contains("its own set's recordedTip"),
+            "no single set's tip is named as the session's: {summary}"
+        );
+        assert!(
+            !summary.contains("tip 3449796:"),
+            "the first row's tip is not presented as shared: {summary}"
+        );
+        assert!(summary.contains("at or above"), "{summary}");
+    }
+
+    #[test]
+    fn a_lower_bound_confirmations_check_passes_at_or_above_and_fails_below() {
+        let check = |expected| ConfirmationsCheck {
+            expected: Some(expected),
+            derived: Some(17_541),
+            observed: Some(17_541),
+        };
+        assert_eq!(
+            check(17_541).to_string(),
+            "17541 == derived 17541, >= stated 17541 ok"
+        );
+        assert_eq!(
+            check(17_540).to_string(),
+            "17541 == derived 17541, >= stated 17540 ok"
+        );
+        let below = check(17_542).to_string();
+        assert!(below.contains("MISMATCH"), "{below}");
+
+        for observed in [None, Some(4)] {
+            let no_count = ConfirmationsCheck {
+                expected: None,
+                derived: None,
+                observed,
+            };
+            assert_eq!(no_count.to_string(), "n/a (vector expects an error)");
+        }
+
+        assert!(confirmations_reproduce(17_540, Some(17_541)));
+        assert!(!confirmations_reproduce(17_540, Some(17_539)));
+        assert!(!confirmations_reproduce(17_540, None));
     }
 
     /// An offline resolution of the vendor DID: its generated
@@ -1562,10 +1729,20 @@ mod tests {
         })
     }
 
+    /// [`check_outcome`] with a recording that carries the announcement
+    /// [`synthetic_target`]'s record names, so the signals gate passes.
+    fn judge(
+        target: &VectorTarget,
+        resolved: Result<ResolutionResult, did_btcr2_client::Error>,
+    ) -> Result<Option<ResolutionResult>, CaptureError> {
+        let recorded = bodies(vec![("bcrt1qbeacon", vec![announcement([0x11; 32], 208)])]);
+        check_outcome(target, resolved, &recorded)
+    }
+
     #[test]
     fn outcome_resolved_accepts_a_matching_resolution() {
         let target = expecting(resolved_outcome(2, Some(5)));
-        let result = check_outcome(&target, Ok(resolution(2, false, Some(5))))
+        let result = judge(&target, Ok(resolution(2, false, Some(5))))
             .expect("a matching resolution passes")
             .expect("a resolved expectation returns the resolution");
         assert_eq!(result.document_metadata.confirmations, Some(5));
@@ -1574,17 +1751,19 @@ mod tests {
     #[test]
     fn outcome_resolved_refuses_a_different_confirmation_count() {
         let target = expecting(resolved_outcome(2, Some(5)));
-        let error = check_outcome(&target, Ok(resolution(2, false, Some(6))))
-            .expect_err("confirmations are exact at capture: the tip is pinned");
+        let error = judge(&target, Ok(resolution(2, false, Some(4))))
+            .expect_err("a count below the one the record gives is refused");
         assert!(
             matches!(
                 error,
                 CaptureError::ResolutionMismatch { ref field, ref expected, ref got, .. }
-                    if field == "confirmations" && expected == "5" && got == "6"
+                    if field == "confirmations"
+                        && expected == "5 (recordedTip 212 - announcing block 208 + 1)"
+                        && got == "4"
             ),
             "got: {error}"
         );
-        let error = check_outcome(&target, Ok(resolution(2, false, None)))
+        let error = judge(&target, Ok(resolution(2, false, None)))
             .expect_err("a stated count needs a reported one");
         assert!(
             matches!(error, CaptureError::ResolutionMismatch { ref got, .. } if got == "none"),
@@ -1592,11 +1771,115 @@ mod tests {
         );
     }
 
+    /// A resolver that anchors its count on a block below the one announcing
+    /// the resolved version reports MORE confirmations than the record gives.
+    /// A lower-bound check alone accepts that; the derived count refuses it.
     #[test]
-    fn outcome_resolved_without_stated_confirmations_does_not_compare_them() {
+    fn outcome_resolved_refuses_a_count_anchored_on_an_earlier_block() {
+        let target = expecting(resolved_outcome(2, Some(5)));
+        let error = judge(&target, Ok(resolution(2, false, Some(9))))
+            .expect_err("a count above the one the record gives is refused");
+        assert!(
+            matches!(
+                error,
+                CaptureError::ResolutionMismatch { ref field, ref got, .. }
+                    if field == "confirmations" && got == "9"
+            ),
+            "got: {error}"
+        );
+    }
+
+    /// The set may state fewer confirmations than its record gives (some
+    /// state one below); the resolver must still report the derived count.
+    #[test]
+    fn outcome_resolved_accepts_a_stated_count_below_the_derived_one() {
+        let target = expecting(resolved_outcome(2, Some(4)));
+        judge(&target, Ok(resolution(2, false, Some(5))))
+            .expect("a stated count below the derived one is a lower bound that holds");
+    }
+
+    #[test]
+    fn outcome_resolved_refuses_a_stated_count_above_the_derived_one() {
+        let target = expecting(resolved_outcome(2, Some(6)));
+        let error = judge(&target, Ok(resolution(2, false, Some(5))))
+            .expect_err("a set may not state more than its record gives");
+        assert!(
+            matches!(
+                error,
+                CaptureError::Target(TargetError::ConfirmationsAboveRecord {
+                    stated: 6,
+                    derived: 5,
+                    recorded_tip: 212,
+                    height: 208,
+                    ..
+                })
+            ),
+            "got: {error}"
+        );
+    }
+
+    #[test]
+    fn outcome_resolved_without_stated_confirmations_still_requires_the_derived_count() {
         let target = expecting(resolved_outcome(2, None));
-        check_outcome(&target, Ok(resolution(2, false, Some(1_045))))
-            .expect("a set stating no confirmations is not checked on them");
+        judge(&target, Ok(resolution(2, false, Some(5)))).expect("the derived count is reproduced");
+        let error = judge(&target, Ok(resolution(2, false, Some(1_045))))
+            .expect_err("the resolver's count is checked against the record either way");
+        assert!(
+            matches!(error, CaptureError::ResolutionMismatch { ref field, .. } if field == "confirmations"),
+            "got: {error}"
+        );
+    }
+
+    #[test]
+    fn outcome_resolved_refuses_a_version_the_record_does_not_announce() {
+        let target = expecting(resolved_outcome(3, Some(5)));
+        let error = judge(&target, Ok(resolution(3, false, Some(5))))
+            .expect_err("no entry announces update 2");
+        assert!(
+            matches!(
+                error,
+                CaptureError::Target(TargetError::UnannouncedVersion {
+                    version_id: 3,
+                    update: 2,
+                    ..
+                })
+            ),
+            "got: {error}"
+        );
+    }
+
+    #[test]
+    fn outcome_resolved_at_genesis_requires_zero_confirmations() {
+        let target = expecting(resolved_outcome(1, Some(0)));
+        judge(&target, Ok(resolution(1, false, Some(0)))).expect("a genesis resolve counts 0");
+        for reported in [Some(7), None] {
+            let error = judge(&target, Ok(resolution(1, false, reported)))
+                .expect_err("a genesis resolve applied no update, so it counts 0");
+            assert!(
+                matches!(
+                    error,
+                    CaptureError::ResolutionMismatch { ref field, ref expected, .. }
+                        if field == "confirmations" && expected == "0 (no update applied)"
+                ),
+                "got: {error}"
+            );
+        }
+        let unstated = expecting(resolved_outcome(1, None));
+        assert!(judge(&unstated, Ok(resolution(1, false, Some(3)))).is_err());
+    }
+
+    #[test]
+    fn outcome_resolved_at_genesis_refuses_a_nonzero_stated_count() {
+        let target = expecting(resolved_outcome(1, Some(3)));
+        let error = judge(&target, Ok(resolution(1, false, Some(0))))
+            .expect_err("a genesis set may not state more than 0");
+        assert!(
+            matches!(
+                error,
+                CaptureError::Target(TargetError::ConfirmationsAtGenesis { stated: 3, .. })
+            ),
+            "got: {error}"
+        );
     }
 
     #[test]
@@ -1606,7 +1889,7 @@ mod tests {
             (resolution(3, false, None), "versionId"),
             (resolution(2, true, None), "deactivated"),
         ] {
-            let error = check_outcome(&target, Ok(result)).expect_err("a mismatch is refused");
+            let error = judge(&target, Ok(result)).expect_err("a mismatch is refused");
             assert!(
                 matches!(error, CaptureError::ResolutionMismatch { field: ref f, .. } if f == field),
                 "{field}: got {error}"
@@ -1618,7 +1901,7 @@ mod tests {
             deactivated: false,
             confirmations: None,
         });
-        let error = check_outcome(&other_document, Ok(resolution(2, false, None)))
+        let error = judge(&other_document, Ok(resolution(2, false, None)))
             .expect_err("a different document is refused");
         assert!(
             matches!(error, CaptureError::ResolutionMismatch { ref field, .. } if field == "didDocument"),
@@ -1629,7 +1912,7 @@ mod tests {
     #[test]
     fn outcome_resolved_refuses_a_failed_resolve_with_its_error() {
         let target = expecting(resolved_outcome(2, None));
-        let error = check_outcome(&target, Err(missing_update_data()))
+        let error = judge(&target, Err(missing_update_data()))
             .expect_err("a failed resolve is not a resolution");
         assert!(
             matches!(
@@ -1649,7 +1932,7 @@ mod tests {
     fn outcome_expected_error_accepts_the_same_code() {
         let target = expecting(expected_error("MISSING_UPDATE_DATA"));
         assert!(
-            check_outcome(&target, Err(missing_update_data()))
+            judge(&target, Err(missing_update_data()))
                 .expect("the recorded error is reproduced")
                 .is_none()
         );
@@ -1660,7 +1943,7 @@ mod tests {
         // The code is not compared at capture: the harness judges it.
         let target = expecting(expected_error("NOT_FOUND"));
         assert!(
-            check_outcome(&target, Err(missing_update_data()))
+            judge(&target, Err(missing_update_data()))
                 .expect("any specification error satisfies an expected error")
                 .is_none()
         );
@@ -1676,7 +1959,7 @@ mod tests {
         ));
         assert_eq!(client_error_code(&late).as_deref(), Some("LATE_PUBLISHING"));
         assert!(
-            check_outcome(&target, Err(late))
+            judge(&target, Err(late))
                 .expect("a coded failure satisfies an expected error")
                 .is_none()
         );
@@ -1685,7 +1968,7 @@ mod tests {
     #[test]
     fn outcome_expected_error_refuses_a_success() {
         let target = expecting(expected_error("MISSING_UPDATE_DATA"));
-        let error = check_outcome(&target, Ok(resolution(2, false, Some(5))))
+        let error = judge(&target, Ok(resolution(2, false, Some(5))))
             .expect_err("a resolve that succeeds does not reproduce an expected error");
         assert!(
             matches!(
@@ -1707,7 +1990,7 @@ mod tests {
                 status: 503,
                 body: "unavailable".to_string(),
             });
-        let error = check_outcome(&target, Err(transport))
+        let error = judge(&target, Err(transport))
             .expect_err("a transport fault is not a reproduced error");
         assert!(
             matches!(
@@ -1721,7 +2004,7 @@ mod tests {
         );
 
         let no_endpoint = did_btcr2_client::Error::NoDefaultEndpoint("regtest");
-        let error = check_outcome(&target, Err(no_endpoint))
+        let error = judge(&target, Err(no_endpoint))
             .expect_err("an endpoint fault is not a reproduced error");
         assert!(
             matches!(
@@ -1957,7 +2240,6 @@ mod tests {
             beacon: String,
             update_hash: [u8; 32],
             sidecar: Value,
-            genesis_document: Value,
             expected_document: Value,
             clock: FakeClock,
             indexer: FakeIndexer,
@@ -2087,7 +2369,6 @@ mod tests {
                     beacon,
                     update_hash,
                     sidecar,
-                    genesis_document: genesis.as_ref().clone(),
                     expected_document,
                     clock,
                     indexer,
@@ -2148,6 +2429,24 @@ mod tests {
                             "error": "MISSING_UPDATE_DATA",
                             "errorMessage": "the update was withheld",
                         },
+                    })
+                    .to_string(),
+                )
+                .expect("output.json is writable");
+            }
+
+            /// Rewrite `resolve/output.json` to state `confirmations`.
+            fn state_confirmations(&self, confirmations: u32) {
+                std::fs::write(
+                    self.suite_root.join(&self.id).join("resolve/output.json"),
+                    json!({
+                        "didDocument": self.expected_document,
+                        "didDocumentMetadata": {
+                            "versionId": "2",
+                            "deactivated": false,
+                            "confirmations": confirmations,
+                        },
+                        "didResolutionMetadata": { "contentType": "application/did" },
                     })
                     .to_string(),
                 )
@@ -2240,12 +2539,12 @@ mod tests {
 
             let outcome = set.capture().expect("the set captures");
             assert_eq!(outcome.tip_height, RECORDED_TIP);
-            assert!(outcome.recorded_tip, "the capture is pinned to recordedTip");
             assert_eq!(outcome.signals, 1);
             assert_eq!(
                 outcome.confirmations,
                 ConfirmationsCheck {
                     expected: Some(11),
+                    derived: Some(11),
                     observed: Some(11),
                 }
             );
@@ -2306,6 +2605,161 @@ mod tests {
         #[test]
         fn captures_a_testnet4_set_against_its_recorded_tip_and_replays_it() {
             captures_and_replays(Network::TestnetV4, "testnet4");
+        }
+
+        /// The set's README contract: at `recordedTip` each recorded count is
+        /// at least the stated one. A set whose stated count sits one below
+        /// what its own `recordedTip` gives (a count read a block before the
+        /// tip was recorded) is captured, and replays the pinned count.
+        #[test]
+        fn captures_a_pinned_set_whose_stated_confirmations_are_below_the_recorded_tip_count() {
+            let set = ScratchSet::new(Network::Signet, "signet", "conf-below");
+            set.state_confirmations(RECORDED_TIP - ANNOUNCED_AT);
+
+            let outcome = set
+                .capture()
+                .expect("a stated count below the pinned one is a lower bound that holds");
+            assert_eq!(
+                outcome.confirmations,
+                ConfirmationsCheck {
+                    expected: Some(10),
+                    derived: Some(11),
+                    observed: Some(11),
+                }
+            );
+            assert_eq!(set.written()["tip_height"], json!(RECORDED_TIP));
+            assert_eq!(set.replay().document_metadata.confirmations, Some(11));
+            set.cleanup();
+        }
+
+        /// A set stating more than its own record gives is refused by the
+        /// loader, from its files alone, before any request goes out.
+        #[test]
+        fn refuses_a_pinned_set_whose_stated_confirmations_exceed_the_recorded_tip_count() {
+            let set = ScratchSet::new(Network::Signet, "signet", "conf-above");
+            set.state_confirmations(RECORDED_TIP - ANNOUNCED_AT + 2);
+
+            let error = targets::load_in(&set.suite_root, &set.id)
+                .expect_err("a count the pinned tip cannot reach is refused");
+            assert!(
+                matches!(
+                    error,
+                    TargetError::ConfirmationsAboveRecord {
+                        stated: 12,
+                        derived: 11,
+                        recorded_tip: RECORDED_TIP,
+                        height: ANNOUNCED_AT,
+                        ..
+                    }
+                ),
+                "got: {error}"
+            );
+            assert!(set.indexer.log().is_empty(), "no request went out");
+            assert!(set.files_written().is_empty(), "nothing is written");
+            set.cleanup();
+        }
+
+        /// A record whose `blockHeight` disagrees with the chain is a capture
+        /// against the wrong chain. The confirmations the outcome check
+        /// derives from that record disagree with the resolver's too, but the
+        /// signals gate runs first, so the refusal names the record.
+        #[test]
+        fn a_record_height_the_chain_contradicts_is_a_signal_mismatch() {
+            let set = ScratchSet::new(Network::Signet, "signet", "height-off");
+            set.write_signals(vec![set.entry(Some(1), false, &txid(1), ANNOUNCED_AT + 2)]);
+            set.state_confirmations(RECORDED_TIP - ANNOUNCED_AT - 1);
+
+            let error = set
+                .capture()
+                .expect_err("a record the chain contradicts is refused");
+            assert!(
+                matches!(
+                    error,
+                    CaptureError::Validation(ValidateError::SignalMismatch {
+                        field: "blockHeight",
+                        ref recorded,
+                        ref on_chain,
+                        ..
+                    }) if *recorded == (ANNOUNCED_AT + 2).to_string()
+                        && *on_chain == ANNOUNCED_AT.to_string()
+                ),
+                "got: {error}"
+            );
+            assert!(set.files_written().is_empty(), "nothing is written");
+            set.cleanup();
+        }
+
+        /// Add to the record a later announcement at an address the resolver
+        /// never asks about, so a recording of this set's resolve is always
+        /// missing it.
+        fn record_an_unfetched_announcement(set: &ScratchSet) {
+            let mut later = set.entry(Some(2), false, &txid(9), 309);
+            later["address"] = json!("tb1qneverfetched");
+            later["signalBytes"] = json!(hex::encode([0x55; 32]));
+            set.write_signals(vec![
+                set.entry(Some(1), false, &txid(1), ANNOUNCED_AT),
+                later,
+            ]);
+        }
+
+        /// A positive set whose resolve fails with a specification code stopped
+        /// before it fetched every beacon, so its recording is partial; the
+        /// failure is the resolver's and is reported as such, not as a record
+        /// the chain contradicts.
+        #[test]
+        fn a_coded_failure_on_a_positive_set_is_the_resolve_failure() {
+            let set = ScratchSet::new(Network::Signet, "signet", "coded-partial");
+            record_an_unfetched_announcement(&set);
+            std::fs::write(
+                set.suite_root.join(&set.id).join("resolve/input.json"),
+                json!({ "did": set.did.encode().to_string(), "resolutionOptions": { "sidecar": {} } })
+                    .to_string(),
+            )
+            .expect("input.json is writable");
+
+            let error = set
+                .capture()
+                .expect_err("a positive set whose resolve fails is refused");
+            assert!(
+                matches!(
+                    error,
+                    CaptureError::ResolveFailed { ref source, .. }
+                        if client_error_code(source).as_deref() == Some("MISSING_UPDATE_DATA")
+                ),
+                "got: {error:?}"
+            );
+            assert!(set.files_written().is_empty(), "nothing is written");
+            set.cleanup();
+        }
+
+        /// A resolve that returns a document other than the stated one, with a
+        /// recording missing a recorded announcement, is an outcome mismatch:
+        /// the signals gate does not run before the document is judged.
+        #[test]
+        fn a_wrong_document_with_a_partial_recording_is_the_outcome_mismatch() {
+            let set = ScratchSet::new(Network::Signet, "signet", "wrong-doc");
+            record_an_unfetched_announcement(&set);
+            std::fs::write(
+                set.suite_root.join(&set.id).join("resolve/output.json"),
+                json!({
+                    "didDocument": { "id": "did:btcr2:someone-else" },
+                    "didDocumentMetadata": { "versionId": "2", "deactivated": false },
+                    "didResolutionMetadata": { "contentType": "application/did" },
+                })
+                .to_string(),
+            )
+            .expect("output.json is writable");
+
+            let error = set.capture().expect_err("a different document is refused");
+            assert!(
+                matches!(
+                    error,
+                    CaptureError::ResolutionMismatch { ref field, .. } if field == "didDocument"
+                ),
+                "got: {error}"
+            );
+            assert!(set.files_written().is_empty(), "nothing is written");
+            set.cleanup();
         }
 
         #[test]
@@ -2578,59 +3032,10 @@ mod tests {
             assert_eq!(outcome.tip_height, RECORDED_TIP);
             assert_eq!(outcome.signals, 1);
             assert_eq!(outcome.confirmations.observed, None);
+            assert_eq!(outcome.confirmations.derived, None);
             let written = set.written();
             assert_eq!(written["tip_height"], json!(RECORDED_TIP));
             assert!(written.get("expected").is_none() && written.get("sidecar").is_none());
-            set.cleanup();
-        }
-
-        #[test]
-        fn captures_a_set_without_signals_through_the_sidecar_gate_at_the_live_tip() {
-            let set = ScratchSet::new(Network::Signet, "signet", "no-signals");
-            let mut target = set.target();
-            target.signals = None;
-            target.expected = ExpectedOutcome::Resolved {
-                document: set.expected_document.clone(),
-                version_id: 2,
-                deactivated: false,
-                confirmations: Some(u64::from(LIVE_TIP - ANNOUNCED_AT + 1)),
-            };
-
-            let outcome = capture_one_with(
-                &target,
-                BASE,
-                set.indexer.clone(),
-                set.clock.clone(),
-                &set.out_root,
-            )
-            .expect("a set without a record captures through the sidecar gate");
-            assert_eq!(outcome.tip_height, LIVE_TIP, "the recorder's tip is pinned");
-            assert_eq!(set.written()["tip_height"], json!(LIVE_TIP));
-
-            // The sidecar gate, not the record, judges this row: a sidecar
-            // update the chain never announced is refused as a missing signal.
-            set.indexer.history(&set.beacon, Vec::new());
-            target.expected = ExpectedOutcome::Resolved {
-                document: set.genesis_document.clone(),
-                version_id: 1,
-                deactivated: false,
-                confirmations: None,
-            };
-            let error = capture_one_with(
-                &target,
-                BASE,
-                set.indexer.clone(),
-                set.clock.clone(),
-                &set.out_root,
-            )
-            .expect_err("an unannounced sidecar update is refused");
-            assert!(
-                matches!(
-                    error,
-                    CaptureError::Validation(ValidateError::MissingSignal { .. })
-                ),
-                "got: {error}"
-            );
             set.cleanup();
         }
     }
