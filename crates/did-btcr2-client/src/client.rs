@@ -67,7 +67,7 @@ impl<T: BtcTransport> Client<T> {
     /// [`Error::NetworkMismatch`], an unrecognized one [`Error::UnknownNetwork`].
     /// An explicit `esplora_url` is used verbatim (trailing slash trimmed) and
     /// is NOT checked against the DID: a URL does not name a chain. Without
-    /// one, a DID on testnet4, regtest, or a custom network is
+    /// one, a DID on regtest or a custom network is
     /// [`Error::NoDefaultEndpoint`].
     pub fn for_did(
         did: &Did,
@@ -930,10 +930,10 @@ mod tests {
 
     /// A key-based DID anchored to `network`, built from its components and
     /// re-parsed from its string form, exactly as a CLI user would hand it to
-    /// `resolve`. Built directly rather than through `create`, which also
-    /// derives beacon addresses and so cannot mint a DID on testnet4 (no
-    /// `esploda::bitcoin::Network` for it); the DID itself encodes every
-    /// network nibble.
+    /// `resolve`. Built from its components rather than through `create`, so
+    /// the endpoint tests need no beacon derivation; `create` derives beacons
+    /// for every named network, testnet4 included (see
+    /// `create_mints_a_testnet4_did_that_resolves_at_genesis`).
     fn did_on(network: Network) -> Did {
         let components =
             DidComponents::new(DidVersion::One, network, IdType::from(test_public_key()))
@@ -1030,7 +1030,7 @@ mod tests {
         let did = did_on(Network::Signet);
         let client = Client::for_did(&did, Some("signet"), None, FakeTransport::new("[]"))
             .expect("signet confirms a signet DID");
-        assert_eq!(client.base_url, "https://blockstream.info/signet/api");
+        assert_eq!(client.base_url, "https://mempool.space/signet/api");
 
         let did = did_on(Network::TestnetV3);
         let client = Client::for_did(&did, Some("testnet"), None, FakeTransport::new("[]"))
@@ -1038,19 +1038,22 @@ mod tests {
         assert_eq!(client.base_url, "https://blockstream.info/testnet/api");
     }
 
-    /// A DID on a network with no hosted Esplora needs an explicit URL; the
-    /// URL is taken verbatim (trailing slash trimmed) and is not checked
-    /// against the DID, because a URL does not name a chain.
+    /// Without a URL, a signet or testnet4 DID uses its hosted mempool.space
+    /// endpoint and a regtest DID has none. An explicit URL is taken
+    /// verbatim (trailing slash trimmed) and is not checked against the DID,
+    /// because a URL does not name a chain.
     #[test]
-    fn for_did_without_a_url_has_no_default_endpoint_for_testnet4() {
+    fn for_did_without_a_url_uses_the_hosted_endpoint_or_none() {
+        let did = did_on(Network::Signet);
+        let client = Client::for_did(&did, None, None, FakeTransport::new("[]"))
+            .expect("signet has a hosted endpoint");
+        assert_eq!(client.base_url, "https://mempool.space/signet/api");
+
         let did = did_on(Network::TestnetV4);
-        let err = Client::for_did(&did, None, None, FakeTransport::new("[]"))
-            .err()
-            .expect("testnet4 has no hosted endpoint");
-        match err {
-            Error::NoDefaultEndpoint(net) => assert_eq!(net, "testnet4"),
-            other => panic!("expected NoDefaultEndpoint, got {other:?}"),
-        }
+        let client = Client::for_did(&did, None, None, FakeTransport::new("[]"))
+            .expect("testnet4 has a hosted endpoint");
+        assert_eq!(client.base_url, "https://mempool.space/testnet4/api");
+
         let client = Client::for_did(
             &did,
             None,
@@ -1068,6 +1071,57 @@ mod tests {
             Error::NoDefaultEndpoint(net) => assert_eq!(net, "regtest"),
             other => panic!("expected NoDefaultEndpoint, got {other:?}"),
         }
+    }
+
+    /// testnet4 has no variant in the bitcoin crate, but shares testnet3's
+    /// address prefixes: `create` derives testnet4 beacons as testnet
+    /// addresses, the DID keeps network value 4, and the fresh DID resolves
+    /// to its genesis document against an empty history.
+    #[test]
+    fn create_mints_a_testnet4_did_that_resolves_at_genesis() {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let doc = client
+            .create(&test_public_key(), Network::TestnetV4)
+            .expect("create derives testnet4 beacons");
+
+        let services = doc.as_ref()["service"]
+            .as_array()
+            .expect("the created document lists its services");
+        let singletons: Vec<&str> = services
+            .iter()
+            .filter(|s| s["type"] == "SingletonBeacon")
+            .map(|s| {
+                s["serviceEndpoint"]
+                    .as_str()
+                    .expect("a singleton beacon's endpoint is a string")
+            })
+            .collect();
+        assert!(!singletons.is_empty(), "create derives singleton beacons");
+        for endpoint in &singletons {
+            assert!(
+                ["bitcoin:tb1", "bitcoin:m", "bitcoin:n"]
+                    .iter()
+                    .any(|prefix| endpoint.starts_with(prefix)),
+                "a testnet4 beacon uses a testnet address: {endpoint}"
+            );
+        }
+
+        let did: Did = doc.as_ref()["id"]
+            .as_str()
+            .expect("document has a string id")
+            .parse()
+            .expect("document id parses as a Did");
+        assert_eq!(did.components().network(), Network::TestnetV4);
+
+        let result = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect("a fresh testnet4 DID resolves");
+        assert_eq!(
+            result.document_metadata.version_id,
+            std::num::NonZeroU64::new(1).expect("1 is non-zero"),
+            "genesis resolves to version 1",
+        );
+        assert!(!result.document_metadata.deactivated);
     }
 
     #[test]

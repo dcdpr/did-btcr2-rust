@@ -33,6 +33,17 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   the Esplora endpoint from the DID's network; `Error::NetworkMismatch` when
   `--network` names another chain. `network_from_name` / `network_name` expose
   the name table.
+- testnet4 has a default Esplora endpoint
+  (`https://mempool.space/testnet4/api`) and `--network testnet4` is accepted.
+- `chain-capture` paces its requests to a hosted indexer at least 500 ms
+  apart across a session and retries HTTP 429 (up to 5 attempts, backing off
+  1/2/4/8 s); regtest is unpaced.
+- `chain-capture capture --suite-root <dir> --vector <id> [--out <dir>]`
+  captures a set that carries `signals.json` from any test-suite checkout
+  into any output root, with the chain tip pinned to the set's `recordedTip`
+  and the write gated on an exact match between the announcements on chain
+  and the recorded signals. A negative set is captured when its resolve fails
+  with a specification error code.
 
 ### Changed
 
@@ -71,6 +82,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The CLI's `resolve`, `update`, and `deactivate` no longer default to testnet:
   the endpoint follows the DID; a contradicting `--network` is an error before
   any request. `create` still defaults to testnet.
+- `Network::TestnetV4` converts to the bitcoin crate's `Testnet` address
+  network (the two share address prefixes), so testnet4 DIDs build their
+  beacons and parse testnet4 beacon addresses; it was an `InvalidNetwork(4)`
+  error.
+- The default Esplora endpoint for signet is now
+  `https://mempool.space/signet/api` (was blockstream.info) for the CLI, the
+  HTTP resolver and chain-capture alike.
 
 ### Deprecated
 

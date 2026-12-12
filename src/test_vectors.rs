@@ -35,6 +35,47 @@ pub(crate) fn chain_fixture_path(vector_id: &str) -> PathBuf {
     chain_fixture_root().join(format!("{vector_id}.json"))
 }
 
+/// One corpus of operation vectors in the test-suite layout, together with the
+/// captured chain snapshots that go with it.
+///
+/// Discovery takes the corpus explicitly, so every caller names the tree it
+/// walks. The production ledger walks [`Corpus::test_suite`] and nothing else;
+/// the synthetic corpora under `fixtures/layout/` exercise layout shapes the
+/// checked-out suite does not ship, and are walked only by their own tests, so
+/// none of their rows can reach the production counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Corpus {
+    /// The vector sets, as `{network}/{k1|x1}/{id}/`.
+    pub(crate) sets: PathBuf,
+    /// The captured chain snapshots, as `{network}/{k1|x1}/{id}.json`.
+    pub(crate) chain: PathBuf,
+}
+
+impl Corpus {
+    /// The vendor suite in the `test-suite/` submodule and this repository's
+    /// captures of it under `fixtures/chain/`.
+    pub(crate) fn test_suite() -> Self {
+        Self {
+            sets: test_suite_root(),
+            chain: chain_fixture_root(),
+        }
+    }
+
+    /// A hand-built corpus under `fixtures/layout/{name}/`: its sets in
+    /// `sets/` and its captures, if it has any, in `chain/`. These fixtures
+    /// live in this repository, so an absent one is a bug.
+    pub(crate) fn synthetic(name: &str) -> Self {
+        let root = PathBuf::from(format!(
+            "{}/fixtures/layout/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        Self {
+            sets: root.join("sets"),
+            chain: root.join("chain"),
+        }
+    }
+}
+
 /// Every captured chain fixture committed to this repository.
 ///
 /// Written down on purpose, unlike the `test-suite/` vectors, which are
@@ -52,6 +93,47 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "minted/clean-rotating-beacons",
     "minted/late-publishing-fork",
 ];
+
+/// Every captured chain fixture of a synthetic corpus, as `(corpus, set id,
+/// source capture)`: the corpus under `fixtures/layout/`, the set whose chain
+/// snapshot it is, and the [`ALL_CHAIN_FIXTURES`] capture it was copied from.
+///
+/// Written down for the same reason as [`ALL_CHAIN_FIXTURES`]: a deletion
+/// fails by name. The source column is what keeps the copy honest — the copy
+/// must equal its source on everything the chain says, so no chain data in a
+/// synthetic corpus is invented.
+pub(crate) const SYNTHETIC_CHAIN_FIXTURES: &[(&str, &str, &str)] = &[
+    (
+        "options",
+        "mutinynet/k1/q5pew2jc",
+        "minted/clean-rotating-beacons",
+    ),
+    (
+        "late-code",
+        "regtest/k1/qgph42l3",
+        "minted/late-publishing-fork",
+    ),
+    (
+        "withheld",
+        "regtest/k1/qgph42l3",
+        "minted/late-publishing-fork",
+    ),
+];
+
+/// Chain copies of a synthetic corpus read at an EARLIER tip than their source,
+/// as `(corpus, set id, source capture, tip)`.
+///
+/// Such a copy is what a capture pinned to `recordedTip = tip` would have
+/// written, provided every transaction the source recorded confirmed at or
+/// below `tip`: the address histories, blocks and signals are then the same,
+/// and only `tip_height` differs. A test holds each copy to exactly that, and
+/// its set's `signals.json` to `recordedTip = tip`.
+pub(crate) const SYNTHETIC_CHAIN_FIXTURES_AT_EARLIER_TIP: &[(&str, &str, &str, u32)] = &[(
+    "below-min-conf",
+    "mutinynet/k1/q5pew2jc",
+    "minted/clean-rotating-beacons",
+    3_443_748,
+)];
 
 /// Captures taken before the capture tool recorded the confirming blocks of
 /// the announcements it found. A `versionTime` bound compares against the
@@ -116,6 +198,281 @@ pub(crate) struct CapturedSignal {
     pub(crate) block_height: u32,
     pub(crate) block_time: i64,
     pub(crate) update_hash: String,
+}
+
+/// A group of sets whose announcements share one aggregated Beacon Signal.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct Cohort {
+    /// The cohort's own name, e.g. `"cas-09"`.
+    pub(crate) id: String,
+    /// The scenario ids (`other.json.scenarioId`) of every member set,
+    /// including the set this entry belongs to.
+    pub(crate) members: Vec<String>,
+}
+
+/// One entry of a set's `signals.json`: a Beacon Signal on chain that belongs
+/// to this set.
+///
+/// Members upstream adds later are ignored rather than rejected: the file is
+/// extended additively.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignalEntry {
+    /// The 1-based update step this signal announces, `update/{NN}`. Absent on
+    /// an entry that announces no update of this set — a cohort member whose
+    /// share of the aggregated signal carries no update of its own — which
+    /// must then name its `cohort`.
+    #[serde(default)]
+    pub(crate) update: Option<u64>,
+    /// A later announcement of an update an earlier entry already announced.
+    #[serde(default)]
+    pub(crate) duplicate: bool,
+    /// The beacon service, as `{did}#{service id}`.
+    pub(crate) beacon_id: String,
+    /// The beacon address the signal was spent to.
+    pub(crate) address: String,
+    /// The signalling transaction, 64 lowercase hex.
+    pub(crate) txid: String,
+    /// The height of the block confirming it.
+    pub(crate) block_height: u32,
+    /// The hash of the block confirming it, 64 lowercase hex.
+    pub(crate) block_hash: String,
+    /// That block's header time.
+    pub(crate) block_time: i64,
+    /// That block's median time past.
+    pub(crate) mediantime: i64,
+    /// The 32 signal bytes the transaction's last output pushes, 64 lowercase
+    /// hex.
+    pub(crate) signal_bytes: String,
+    /// The chain tip the set's expected outputs were recorded against.
+    pub(crate) recorded_tip: u32,
+    /// The cohort this signal is shared with, when it is aggregated.
+    #[serde(default)]
+    pub(crate) cohort: Option<Cohort>,
+}
+
+/// A set's `signals.json`: the upstream record of every Beacon Signal of the
+/// set, and the tip its expected outputs were recorded against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Signals {
+    /// The `recordedTip` every entry agrees on: the chain tip the set's
+    /// expected outputs (their `confirmations` in particular) were recorded
+    /// against.
+    pub(crate) recorded_tip: u32,
+    /// The entries, in file order.
+    pub(crate) entries: Vec<SignalEntry>,
+}
+
+/// True for 64 lowercase hex characters: a txid, a block hash, 32 signal bytes.
+fn is_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Parse and validate a set's `signals.json` against the update steps the set
+/// ships. `ctx` names the file in every message.
+///
+/// The file is a bare array of entries, at least one, all agreeing on
+/// `recordedTip`. An entry's `update` N, when present, must name an update step
+/// the set has — `update/{NN}` in a numbered layout, or N = 1 for a flat
+/// `update/` — and an entry without `update` must name its `cohort`. The
+/// `txid`, `blockHash` and `signalBytes` are 64 lowercase hex, and no two
+/// entries share a `txid`.
+///
+/// Duplicates are keyed on `update` alone: an entry repeating an earlier
+/// entry's `update` must set `duplicate: true`, push the same `signalBytes`,
+/// and sit in a strictly higher block. `duplicate: true` on a first
+/// announcement, or on an entry without `update`, is an error. Entries without
+/// `update` are never duplicates of one another. The capture tool reads the
+/// same file with the same keying.
+pub(crate) fn parse_signals(
+    raw: &str,
+    ctx: &str,
+    layout: &UpdateLayout,
+) -> Result<Signals, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("{ctx}: not valid JSON: {e}"))?;
+    let Some(array) = value.as_array() else {
+        return Err(format!(
+            "{ctx}: signals.json must be a bare array of signal entries, got {}",
+            match value {
+                serde_json::Value::Object(_) => "an object",
+                _ => "a scalar",
+            }
+        ));
+    };
+    if array.is_empty() {
+        return Err(format!(
+            "{ctx}: signals.json holds no entry, so it records no recordedTip — a set with no \
+             Beacon Signal ships no signals.json"
+        ));
+    }
+
+    let mut entries = Vec::with_capacity(array.len());
+    for (index, raw_entry) in array.iter().enumerate() {
+        let entry: SignalEntry = serde_json::from_value(raw_entry.clone())
+            .map_err(|e| format!("{ctx}: entry {index} is not a signal entry: {e}"))?;
+        entries.push(entry);
+    }
+
+    let recorded_tip = entries[0].recorded_tip;
+    if let Some((index, entry)) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.recorded_tip != recorded_tip)
+    {
+        return Err(format!(
+            "{ctx}: entry {index} records recordedTip {} but entry 0 records {recorded_tip} — \
+             every entry of one file is recorded against the same tip",
+            entry.recorded_tip
+        ));
+    }
+
+    let mut first_announcement: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut first_txid: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        for (member, value) in [
+            ("txid", &entry.txid),
+            ("blockHash", &entry.block_hash),
+            ("signalBytes", &entry.signal_bytes),
+        ] {
+            if !is_hex64(value) {
+                return Err(format!(
+                    "{ctx}: entry {index} {member} must be 64 lowercase hex characters, got \
+                     {value:?}"
+                ));
+            }
+        }
+        if let Some(first) = first_txid.insert(&entry.txid, index) {
+            return Err(format!(
+                "{ctx}: entries {first} and {index} both record transaction {} — one \
+                 transaction carries one Beacon Signal, so it has one entry; a repeated \
+                 announcement is a later transaction",
+                entry.txid
+            ));
+        }
+
+        let Some(update) = entry.update else {
+            if entry.cohort.is_none() {
+                return Err(format!(
+                    "{ctx}: entry {index} carries neither `update` nor `cohort` — an entry \
+                     announcing no update step of this set must name the cohort it shares a \
+                     signal with"
+                ));
+            }
+            if entry.duplicate {
+                return Err(format!(
+                    "{ctx}: entry {index} sets `duplicate` but carries no `update` — only a \
+                     repeated announcement of an update step can be a duplicate"
+                ));
+            }
+            continue;
+        };
+
+        let has_step = match layout {
+            UpdateLayout::None => false,
+            UpdateLayout::Flat => update == 1,
+            UpdateLayout::Numbered(steps) => steps.iter().any(|s| s.parse::<u64>() == Ok(update)),
+        };
+        if !has_step {
+            return Err(format!(
+                "{ctx}: entry {index} announces update {update}, but the set has no \
+                 `update/{update:02}` step"
+            ));
+        }
+
+        match first_announcement.get(&update) {
+            None => {
+                if entry.duplicate {
+                    return Err(format!(
+                        "{ctx}: entry {index} sets `duplicate` on the first announcement of \
+                         update {update}"
+                    ));
+                }
+                first_announcement.insert(update, index);
+            }
+            Some(&first) => {
+                let original = &entries[first];
+                if !entry.duplicate {
+                    return Err(format!(
+                        "{ctx}: entry {index} announces update {update} again (entry {first} \
+                         announced it first) without `duplicate: true`"
+                    ));
+                }
+                if entry.signal_bytes != original.signal_bytes {
+                    return Err(format!(
+                        "{ctx}: entry {index} is a duplicate of entry {first} but pushes \
+                         signalBytes {} instead of {}",
+                        entry.signal_bytes, original.signal_bytes
+                    ));
+                }
+                if entry.block_height <= original.block_height {
+                    return Err(format!(
+                        "{ctx}: entry {index} is a duplicate of entry {first} at blockHeight {}, \
+                         not above the first announcement's {}",
+                        entry.block_height, original.block_height
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(Signals {
+        recorded_tip,
+        entries,
+    })
+}
+
+/// Check every cohort the discovered sets record.
+///
+/// Each member scenario id of a cohort must be the `other.json.scenarioId` of
+/// exactly one set on the same network, and that set's own `signals.json` must
+/// record the same cohort id in the same transaction. Structure only: the
+/// aggregated signal is not replayed.
+pub(crate) fn check_cohorts(vectors: &[Vector]) -> Result<(), String> {
+    for vector in vectors {
+        let Some(signals) = &vector.signals else {
+            continue;
+        };
+        for entry in &signals.entries {
+            let Some(cohort) = &entry.cohort else {
+                continue;
+            };
+            for member in &cohort.members {
+                let matches: Vec<&Vector> = vectors
+                    .iter()
+                    .filter(|other| {
+                        other.network_dir == vector.network_dir
+                            && other.scenario_id.as_deref() == Some(member.as_str())
+                    })
+                    .collect();
+                let [partner] = matches[..] else {
+                    let ids: Vec<&str> = matches.iter().map(|v| v.id.as_str()).collect();
+                    return Err(format!(
+                        "{}: cohort `{}` names member `{member}`, which matches {} set(s) on \
+                         {} by other.json.scenarioId (exactly one is required): {ids:?}",
+                        vector.id,
+                        cohort.id,
+                        matches.len(),
+                        vector.network_dir
+                    ));
+                };
+                let recorded = partner.signals.iter().flat_map(|s| &s.entries).any(|e| {
+                    e.txid == entry.txid && e.cohort.as_ref().is_some_and(|c| c.id == cohort.id)
+                });
+                if !recorded {
+                    return Err(format!(
+                        "{}: cohort `{}` member `{member}` ({}) records no signals.json entry for \
+                         that cohort in transaction {}",
+                        vector.id, cohort.id, partner.id, entry.txid
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl ChainFixture {
@@ -358,6 +715,12 @@ fn assert_signals_consistent(fixture: &ChainFixture, vector_id: &str) {
 /// Checked here so it fails as what it is: a problem with the fixture. Updates
 /// sharing a `targetVersionId` (a late-publishing fork) are not ordered against
 /// each other.
+///
+/// A set that carries `signals.json` is checked by the exact match of its
+/// replayed announcements against that file ([`signals_match`]) instead, and
+/// its capture carries no sidecar, so this check does not run for it: the
+/// regenerated suite ships sets that break this ordering on purpose (a
+/// duplicate at a later height, an announcement below the current height).
 fn assert_version_and_height_agree(fixture: &ChainFixture, vector_id: &str, rerun: &str) {
     let Some(applied) = fixture.applied_update_hash() else {
         return;
@@ -424,7 +787,14 @@ fn assert_version_and_height_agree(fixture: &ChainFixture, vector_id: &str, reru
 /// repository: a missing one for a row the ledger says is driven is a bug, and
 /// skipping would let on-chain coverage vanish while the suite stayed green.
 pub(crate) fn read_chain_fixture(vector_id: &str) -> ChainFixture {
-    let path = chain_fixture_path(vector_id);
+    read_chain_fixture_in(&chain_fixture_root(), vector_id)
+}
+
+/// [`read_chain_fixture`] under an explicit chain-fixture root: a corpus's
+/// [`Corpus::chain`] directory, so a synthetic corpus replays its own captures.
+/// The same checks run on read.
+pub(crate) fn read_chain_fixture_in(chain_root: &Path, vector_id: &str) -> ChainFixture {
+    let path = chain_root.join(format!("{vector_id}.json"));
     let rerun = chain_capture_command(vector_id);
     let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
@@ -443,6 +813,258 @@ pub(crate) fn read_chain_fixture(vector_id: &str) -> ChainFixture {
     });
     assert_signals_consistent(&fixture, vector_id);
     fixture
+}
+
+/// One Beacon Signal on chain, as the exact-match check between a set's
+/// `signals.json` and its replayed chain compares it: which transaction, in
+/// which block, pushing which 32 bytes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Announcement {
+    /// The signalling transaction, 64 lowercase hex.
+    pub(crate) txid: String,
+    /// The height of the block confirming it.
+    pub(crate) block_height: u32,
+    /// The hash of the block confirming it, 64 lowercase hex.
+    pub(crate) block_hash: String,
+    /// The 32 bytes its last output pushes, 64 lowercase hex.
+    pub(crate) signal_bytes: String,
+}
+
+impl fmt::Display for Announcement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "txid {} at block {} ({}) pushing {}",
+            self.txid, self.block_height, self.block_hash, self.signal_bytes
+        )
+    }
+}
+
+/// One announcement the replayed chain serves, with every captured address
+/// whose history lists its transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChainAnnouncement {
+    /// The announcement, as the multiset balance compares it.
+    pub(crate) announcement: Announcement,
+    /// Every captured address whose history lists the transaction.
+    pub(crate) addresses: BTreeSet<String>,
+}
+
+impl From<&SignalEntry> for Announcement {
+    fn from(entry: &SignalEntry) -> Self {
+        Self {
+            txid: entry.txid.clone(),
+            block_height: entry.block_height,
+            block_hash: entry.block_hash.clone(),
+            signal_bytes: entry.signal_bytes.clone(),
+        }
+    }
+}
+
+/// The 32 bytes `tx` announces, when its LAST output is exactly
+/// `OP_RETURN <32 bytes>`.
+///
+/// Mirrors the resolver's Find Beacon Signals and the capture tool's gate: last
+/// output only, the whole script must parse cleanly, and it must be exactly two
+/// instructions pushing exactly 32 bytes.
+fn announced_bytes(tx: &Transaction) -> Option<[u8; 32]> {
+    use esploda::bitcoin::{opcodes::all::OP_RETURN, script::Instruction};
+
+    let txout = tx.outputs.last()?;
+    let ops = txout
+        .script_pubkey
+        .instructions()
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let [Instruction::Op(OP_RETURN), Instruction::PushBytes(bytes)] = ops[..] else {
+        return None;
+    };
+    <[u8; 32]>::try_from(bytes.as_bytes()).ok()
+}
+
+/// Every announcement the replayed chain serves: one per confirmed transaction
+/// whose last output is `OP_RETURN <32 bytes>`, counted once however many
+/// captured addresses list it, and carrying the set of those addresses. An
+/// unconfirmed announcement is left out, as the resolver leaves it out. The
+/// result is sorted by announcement.
+///
+/// Keyed by txid, as the capture tool's signals gate keys it: a transaction
+/// that spends from one beacon and pays change to another sits in both address
+/// histories, and it is still one announcement with one `signals.json` entry.
+/// Counting it per address would make this cross-check reject a capture the
+/// gate accepted, and a re-capture would reproduce the same fixture.
+pub(crate) fn fixture_announcements(fixture: &ChainFixture) -> Vec<ChainAnnouncement> {
+    let mut by_txid: BTreeMap<String, ChainAnnouncement> = BTreeMap::new();
+    for (address, txs) in &fixture.addresses {
+        for tx in txs {
+            let Some(bytes) = announced_bytes(tx) else {
+                continue;
+            };
+            let Status::Confirmed {
+                block_height,
+                block_hash,
+                ..
+            } = &tx.status
+            else {
+                continue;
+            };
+            by_txid
+                .entry(tx.txid.to_string())
+                .or_insert_with(|| ChainAnnouncement {
+                    announcement: Announcement {
+                        txid: tx.txid.to_string(),
+                        block_height: *block_height,
+                        block_hash: block_hash.to_string(),
+                        signal_bytes: hex::encode(bytes),
+                    },
+                    addresses: BTreeSet::new(),
+                })
+                .addresses
+                .insert(address.clone());
+        }
+    }
+    let mut announcements: Vec<ChainAnnouncement> = by_txid.into_values().collect();
+    announcements.sort_by(|a, b| a.announcement.cmp(&b.announcement));
+    announcements
+}
+
+/// `signals.json` and the replayed chain agree exactly: the same announcements,
+/// counted with multiplicity, on `txid`, `blockHeight`, `blockHash` and
+/// `signalBytes`; and each entry's `address` is one whose captured history
+/// carries its transaction (a transaction that spends from one beacon and pays
+/// change to another is carried by both).
+///
+/// Multiset equality is what makes a flagged duplicate — a second entry for an
+/// update already announced — a real claim: it must be matched by a second
+/// announcement on chain, and a chain holding only the first fails. `Err` names
+/// the first announcement one side has and the other lacks, or the first entry
+/// whose address does not carry its transaction together with the addresses
+/// that do.
+pub(crate) fn signals_match(
+    entries: &[SignalEntry],
+    on_chain: &[ChainAnnouncement],
+) -> Result<(), String> {
+    let mut balance: BTreeMap<Announcement, i64> = BTreeMap::new();
+    for entry in entries {
+        *balance.entry(Announcement::from(entry)).or_default() += 1;
+    }
+    for chain in on_chain {
+        *balance.entry(chain.announcement.clone()).or_default() -= 1;
+    }
+    match balance.into_iter().find(|(_, count)| *count != 0) {
+        None => {}
+        Some((announcement, count)) if count > 0 => {
+            return Err(format!(
+                "signals.json records {announcement}, which the replayed chain does not serve \
+                 ({count} more in signals.json than on chain)"
+            ));
+        }
+        Some((announcement, count)) => {
+            return Err(format!(
+                "the replayed chain serves {announcement}, which signals.json does not record \
+                 ({} more on chain than in signals.json)",
+                -count
+            ));
+        }
+    }
+
+    let carriers: BTreeMap<&str, &BTreeSet<String>> = on_chain
+        .iter()
+        .map(|chain| (chain.announcement.txid.as_str(), &chain.addresses))
+        .collect();
+    for entry in entries {
+        let addresses = carriers
+            .get(entry.txid.as_str())
+            .expect("the balance above matched every entry's txid to an announcement");
+        if !addresses.contains(&entry.address) {
+            return Err(format!(
+                "signals.json names address {} for transaction {}, but the replayed chain \
+                 carries that transaction only at {}",
+                entry.address,
+                entry.txid,
+                addresses
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A resolved `confirmations` is at least the recorded one.
+///
+/// The recorded value was taken at the set's recorded tip; a replay served at
+/// that tip or later can only see as many confirmations or more, so below is a
+/// failure and above is not. `recorded` absent asserts nothing here: the
+/// older layout states no number on some sets, and the driver checks those by
+/// provenance instead.
+pub(crate) fn confirmations_at_least(
+    resolved: Option<u32>,
+    recorded: Option<u64>,
+) -> Result<(), String> {
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    match resolved {
+        Some(resolved) if u64::from(resolved) >= recorded => Ok(()),
+        Some(resolved) => Err(format!(
+            "resolved confirmations {resolved} is below the recorded {recorded}"
+        )),
+        None => Err(format!(
+            "resolved confirmations is absent; the output records {recorded}"
+        )),
+    }
+}
+
+/// A resolved `confirmations` equals the recorded one: the stricter check for a
+/// set whose replay tip is pinned to the recorded tip, where the value is fixed
+/// and an over-report is as wrong as an under-report.
+pub(crate) fn confirmations_exact(
+    resolved: Option<u32>,
+    recorded: Option<u64>,
+) -> Result<(), String> {
+    if resolved.map(u64::from) == recorded {
+        Ok(())
+    } else {
+        Err(format!(
+            "resolved confirmations {} must equal the recorded {}",
+            resolved.map_or("absent".to_string(), |r| r.to_string()),
+            recorded.map_or("absent".to_string(), |r| r.to_string()),
+        ))
+    }
+}
+
+/// The resolved `versionId` matches an expected positive outcome.
+///
+/// When the output encodes `versionId` as the ASCII string the specification
+/// requires, the comparison is between strings, with no numeric coercion: a
+/// recorded `"03"` does not match a resolved 3. When the output encodes it as a
+/// JSON number (the known defect pinned by [`NUMBER_ENCODED_VERSION_ID`]), the
+/// numbers are compared. An error outcome never matches.
+pub(crate) fn version_id_matches(resolved: u64, expected: &Outcome) -> Result<(), String> {
+    match expected {
+        Outcome::Positive {
+            version_id_string: Some(recorded),
+            ..
+        } => {
+            let resolved = resolved.to_string();
+            (resolved == *recorded).then_some(()).ok_or_else(|| {
+                format!("resolved versionId \"{resolved}\" must equal the recorded \"{recorded}\"")
+            })
+        }
+        Outcome::Positive {
+            version_id: recorded,
+            version_id_string: None,
+            ..
+        } => (resolved == *recorded).then_some(()).ok_or_else(|| {
+            format!("resolved versionId {resolved} must equal the recorded {recorded}")
+        }),
+        Outcome::Error { code } => Err(format!(
+            "resolved versionId {resolved}, but the output records error {code}"
+        )),
+    }
 }
 
 /// Read `dir`, distinguishing "the path is not there" from "the path is there
@@ -509,16 +1131,21 @@ fn holds_vector_dirs(network_dir: &Path) -> bool {
 }
 
 /// Direct children of `test-suite/` that actually hold vector directories,
-/// sorted. Content-based on purpose: `test-suite/signet/` ships only a
-/// `README.md` and a `TODO` today, and must contribute nothing without being
-/// named in a hardcoded exclusion list.
+/// sorted. See [`network_dirs_with_vectors_in`].
+pub(crate) fn network_dirs_with_vectors() -> Vec<String> {
+    network_dirs_with_vectors_in(&test_suite_root())
+}
+
+/// Direct children of `root` that actually hold vector directories, sorted.
+/// Content-based on purpose: `test-suite/signet/` ships only a `README.md` and
+/// a `TODO` today, and must contribute nothing without being named in a
+/// hardcoded exclusion list.
 ///
 /// `read_dir` order is OS-dependent, so the result is sorted — discovery must
 /// be deterministic. An absent root is the submodule-absent case and yields an
 /// empty list; a present-but-unreadable one panics.
-pub(crate) fn network_dirs_with_vectors() -> Vec<String> {
-    let root = test_suite_root();
-    let Some(entries) = read_dir_or_absent(&root) else {
+pub(crate) fn network_dirs_with_vectors_in(root: &Path) -> Vec<String> {
+    let Some(entries) = read_dir_or_absent(root) else {
         return Vec::new();
     };
     let mut names = Vec::new();
@@ -591,16 +1218,24 @@ pub(crate) fn read_fixture_json(rel: &str) -> Option<serde_json::Value> {
     )
 }
 
-/// A fixture belonging to an already-discovered vector.
+/// Read and parse a JSON file that must exist. **Panics** naming `ctx` and the
+/// path when it is missing, unreadable, or not JSON.
 ///
-/// `read_fixture_json` returns `None` only when the whole submodule is absent,
-/// which cannot be true once discovery has yielded a vector — so the driver
-/// call sites want the path named rather than a generic "the fixture must
-/// exist".
-pub(crate) fn read_vector_fixture(rel: &str) -> serde_json::Value {
-    read_fixture_json(rel).unwrap_or_else(|| {
-        panic!("test-suite/{rel}: the vector was discovered, so this fixture must be readable")
-    })
+/// Used for every file of a set discovery has already walked into: the
+/// directory is there, so an absent file is a malformed set, never an absent
+/// corpus.
+fn read_json_at(path: &Path, ctx: &str) -> serde_json::Value {
+    let raw = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{ctx}: {} is missing or unreadable: {e}", path.display()));
+    serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("{ctx}: {} is not valid JSON: {e}", path.display()))
+}
+
+/// Read and parse a JSON file that may legitimately be absent (`scenario.json`,
+/// `signals.json`). Absent yields `None`; present but unreadable or malformed
+/// panics, because a corrupt optional file is still a corrupt file.
+fn read_json_opt(path: &Path, ctx: &str) -> Option<serde_json::Value> {
+    path.is_file().then(|| read_json_at(path, ctx))
 }
 
 /// Map a network name onto a `Network`.
@@ -799,16 +1434,22 @@ pub(crate) struct Vector {
     /// `network_from_dir(&network_dir, ..)`, cross-checked against the vector's
     /// own `create/input.json.network`.
     pub(crate) network: Network,
+    /// The corpus this set was discovered in.
+    pub(crate) corpus: Corpus,
+    /// The set's own directory, `{corpus.sets}/{network}/{k1|x1}/{id}/`. Every
+    /// fixture read for this set goes through here ([`Vector::fixture`]), so no
+    /// driver rebuilds a path from the id and a root of its own.
+    pub(crate) dir: PathBuf,
     /// How this vector ships its update steps.
     pub(crate) update_layout: UpdateLayout,
-    /// `resolve/output.json.didDocumentMetadata.versionId`, coerced.
-    pub(crate) expected_version_id: u64,
-    /// `resolve/output.json.didDocumentMetadata.versionId` is a JSON number
-    /// rather than the ASCII string the specification requires. Recorded so the
-    /// coverage summary can report it: the coercion reads either encoding, but a
-    /// silently-absorbed fixture defect is exactly the kind of gap this ledger
-    /// exists to surface. The flag clears itself when the fixtures are corrected.
-    pub(crate) version_id_is_number: bool,
+    /// The expected outcome of the main resolve pair, from
+    /// `resolve/output.json`: `didResolutionMetadata.error` when present,
+    /// otherwise `didDocumentMetadata`.
+    pub(crate) outcome: Outcome,
+    /// The numbered resolve cases, `resolve/01/`, `resolve/02/`, …, in the
+    /// order of the number each names, each with the outcome its own
+    /// `output.json` expects. Empty when `resolve/` holds only the main pair.
+    pub(crate) resolve_cases: Vec<ResolveCase>,
     /// At least one update step in this vector's own files —
     /// `update/**/output.json` `signedUpdate` and its `proof`, or
     /// `resolve/input.json` sidecar `updates[*]` and their proofs — carries an
@@ -817,17 +1458,264 @@ pub(crate) struct Vector {
     /// Resolve row is skipped under `StaleContext` until the regenerated vector
     /// lands, at which point this flag clears itself.
     pub(crate) stale_update_context: bool,
-    /// `pending.json` exists.
-    pub(crate) has_pending: bool,
-    /// `scenario.json.delivery.genesis` as a string, when present.
-    pub(crate) delivery_genesis: Option<String>,
-    /// `scenario.json.delivery.announcement` as a string, when present.
-    pub(crate) delivery_announcement: Option<String>,
+    /// How the genesis document and the announcements reach a resolver,
+    /// derived from the files present ([`derive_delivery`]) and cross-checked
+    /// against `scenario.json.delivery` where that declares one.
+    pub(crate) delivery: Delivery,
     /// Every `type` string in `other.json.genesisDocument.service[]`.
     pub(crate) genesis_service_types: Vec<String>,
     /// `resolve/input.json.resolutionOptions.sidecar.genesisDocument` is a
     /// non-null JSON value.
     pub(crate) has_sidecar_genesis_document: bool,
+    /// `signals.json`, parsed and validated against the update steps; `None`
+    /// when the set ships no such file.
+    pub(crate) signals: Option<Signals>,
+    /// `other.json.scenarioId`: the name a cohort's `members` use for this set.
+    pub(crate) scenario_id: Option<String>,
+}
+
+/// Where a resolver gets the genesis document from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GenesisDelivery {
+    /// Generated from the identifier's key (`k1`).
+    Deterministic,
+    /// Supplied in `resolve/input.json` as the sidecar `genesisDocument`.
+    Sidecar,
+    /// Neither: an external set whose genesis document the sidecar does not
+    /// carry must be fetched from content-addressed storage.
+    Cas,
+}
+
+/// Where a resolver gets the announced updates from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnouncementDelivery {
+    /// Supplied in `resolve/input.json` as the sidecar `updates`.
+    Sidecar,
+    /// Not in the sidecar: fetched from content-addressed storage.
+    Cas,
+}
+
+/// A set's delivery mechanisms, derived from its files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Delivery {
+    /// How the genesis document is delivered.
+    pub(crate) genesis: GenesisDelivery,
+    /// How the updates are delivered; `None` when the set has no update step.
+    pub(crate) announcement: Option<AnnouncementDelivery>,
+    /// The main resolve pair expects an error.
+    pub(crate) negative: bool,
+    /// `pending.json` is present: the set's updates were never anchored.
+    pub(crate) pending: bool,
+}
+
+/// Derive a set's delivery mechanisms from the files it ships.
+///
+/// Precedence: a negative set (the main `resolve/output.json` carries
+/// `didResolutionMetadata.error`) is read by id type alone — a key-based
+/// genesis is deterministic, an external one comes from the sidecar, and update
+/// steps are sidecar-delivered — because a set that withholds data on purpose
+/// has the same files as one that delivers it through CAS, and only the
+/// expected error tells them apart. For a positive set the file shape decides:
+/// an external set without a sidecar `genesisDocument` has a CAS genesis, and
+/// update steps without a sidecar `updates` array are CAS announcements.
+pub(crate) fn derive_delivery(
+    id_type: VectorIdType,
+    negative: bool,
+    has_sidecar_genesis_document: bool,
+    has_update_steps: bool,
+    sidecar_has_updates: bool,
+    pending: bool,
+) -> Delivery {
+    let genesis = match id_type {
+        VectorIdType::Key => GenesisDelivery::Deterministic,
+        VectorIdType::External if negative || has_sidecar_genesis_document => {
+            GenesisDelivery::Sidecar
+        }
+        VectorIdType::External => GenesisDelivery::Cas,
+    };
+    let announcement = has_update_steps.then_some(if negative || sidecar_has_updates {
+        AnnouncementDelivery::Sidecar
+    } else {
+        AnnouncementDelivery::Cas
+    });
+    Delivery {
+        genesis,
+        announcement,
+        negative,
+        pending,
+    }
+}
+
+/// Cross-check a derived delivery against the `delivery` object a
+/// `scenario.json` declares. `declared_genesis` / `declared_announcement` are
+/// the object's members as strings; an absent member declares "not CAS".
+///
+/// A declared `"cas"` must match a derived CAS delivery and vice versa, for
+/// the genesis document always and for the announcements only when the set is
+/// not pending: a pending set never ran its anchoring step, so its files cannot
+/// show which announcement mechanism was intended. A declared `"smt"` requires
+/// an `SMTBeacon` in the genesis document.
+pub(crate) fn cross_check_scenario(
+    derived: &Delivery,
+    declared_genesis: Option<&str>,
+    declared_announcement: Option<&str>,
+    genesis_service_types: &[String],
+) -> Result<(), String> {
+    let genesis_cas = derived.genesis == GenesisDelivery::Cas;
+    if (declared_genesis == Some("cas")) != genesis_cas {
+        return Err(format!(
+            "scenario.json declares genesis delivery {declared_genesis:?} but the files show \
+             {:?} — the files and scenario.json disagree",
+            derived.genesis
+        ));
+    }
+    if !derived.pending {
+        let announcement_cas = derived.announcement == Some(AnnouncementDelivery::Cas);
+        if (declared_announcement == Some("cas")) != announcement_cas {
+            return Err(format!(
+                "scenario.json declares announcement delivery {declared_announcement:?} but the \
+                 files show {:?} — the files and scenario.json disagree",
+                derived.announcement
+            ));
+        }
+    }
+    for declared in [declared_genesis, declared_announcement]
+        .into_iter()
+        .flatten()
+    {
+        if declared == "smt" && !genesis_service_types.iter().any(|t| t == "SMTBeacon") {
+            return Err(format!(
+                "scenario.json declares SMT delivery but the genesis document declares no \
+                 SMTBeacon (services: {genesis_service_types:?}) — the files and scenario.json \
+                 disagree"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Cross-check a derived delivery against a whole `scenario.json`: a null or
+/// absent `delivery` declares nothing and is not checked.
+pub(crate) fn check_scenario_delivery(
+    derived: &Delivery,
+    scenario: &serde_json::Value,
+    genesis_service_types: &[String],
+) -> Result<(), String> {
+    let declared = &scenario["delivery"];
+    if declared.is_null() {
+        return Ok(());
+    }
+    cross_check_scenario(
+        derived,
+        declared["genesis"].as_str(),
+        declared["announcement"].as_str(),
+        genesis_service_types,
+    )
+}
+
+/// The outcome a resolve `output.json` expects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// A resolved document, described by `didDocumentMetadata`.
+    Positive {
+        /// `didDocumentMetadata.versionId`, read from either encoding.
+        version_id: u64,
+        /// The same field verbatim when it is the ASCII string the
+        /// specification requires; `None` when the fixture encodes it as a
+        /// JSON number, a known upstream defect that the coverage summary
+        /// reports.
+        version_id_string: Option<String>,
+        /// `didDocumentMetadata.deactivated`.
+        deactivated: bool,
+        /// `didDocumentMetadata.confirmations`; `None` when absent or null.
+        confirmations: Option<u64>,
+    },
+    /// A failed resolution: `didResolutionMetadata.error`.
+    Error {
+        /// The error code, e.g. `NOT_FOUND`.
+        code: String,
+    },
+}
+
+/// One numbered resolve case, `resolve/{name}/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolveCase {
+    /// The directory name verbatim, e.g. `"01"`.
+    pub(crate) name: String,
+    /// What `resolve/{name}/output.json` expects.
+    pub(crate) outcome: Outcome,
+}
+
+/// Read the outcome a resolve `output.json` expects, naming `ctx` on failure.
+///
+/// An output carrying `didResolutionMetadata.error` is an expected error, and
+/// its code must be a string. Anything else is a resolved document, whose
+/// `versionId` is read through [`version_id_u64`] (either encoding),
+/// `deactivated` must be a bool, and `confirmations`, when present and non-null,
+/// must be a non-negative integer.
+pub(crate) fn parse_outcome(output: &serde_json::Value, ctx: &str) -> Outcome {
+    if !json_at(output, "didResolutionMetadata.error").is_null() {
+        return Outcome::Error {
+            code: field_str(output, "didResolutionMetadata.error", ctx).to_string(),
+        };
+    }
+    let version_id_node = json_at(output, "didDocumentMetadata.versionId");
+    let confirmations = match json_at(output, "didDocumentMetadata.confirmations") {
+        serde_json::Value::Null => None,
+        node => Some(node.as_u64().unwrap_or_else(|| {
+            panic!(
+                "{ctx}: didDocumentMetadata.confirmations must be a non-negative integer, \
+                 got {node}"
+            )
+        })),
+    };
+    Outcome::Positive {
+        version_id: version_id_u64(
+            version_id_node,
+            &format!("{ctx} didDocumentMetadata.versionId"),
+        ),
+        version_id_string: version_id_node.as_str().map(str::to_string),
+        deactivated: field_bool(output, "didDocumentMetadata.deactivated", ctx),
+        confirmations,
+    }
+}
+
+impl Vector {
+    /// Read `rel` (e.g. `"create/input.json"`) from this set's own directory.
+    /// **Panics** naming `{id}/{rel}` when it is missing or not JSON: the set
+    /// was discovered, so its files are there.
+    pub(crate) fn fixture(&self, rel: &str) -> serde_json::Value {
+        read_json_at(&self.dir.join(rel), &format!("{}/{rel}", self.id))
+    }
+
+    /// The expected `versionId` of the main resolve pair, when it expects a
+    /// resolved document.
+    pub(crate) fn expected_version_id(&self) -> Option<u64> {
+        match &self.outcome {
+            Outcome::Positive { version_id, .. } => Some(*version_id),
+            Outcome::Error { .. } => None,
+        }
+    }
+
+    /// The main resolve pair's `versionId` is a JSON number rather than the
+    /// ASCII string the specification requires. Recorded so the coverage
+    /// summary can report it: the coercion reads either encoding, but a
+    /// silently-absorbed fixture defect is exactly the kind of gap this ledger
+    /// exists to surface. Clears itself when the fixtures are corrected.
+    pub(crate) fn version_id_is_number(&self) -> bool {
+        matches!(
+            self.outcome,
+            Outcome::Positive {
+                version_id_string: None,
+                ..
+            }
+        )
+    }
+
+    /// The main resolve pair expects an error rather than a document.
+    pub(crate) fn is_negative(&self) -> bool {
+        matches!(self.outcome, Outcome::Error { .. })
+    }
 }
 
 /// How a vector ships its update steps.
@@ -917,7 +1805,7 @@ pub(crate) fn classify_operation_dirs(
     }
 
     if !update_children.is_empty() && update_children.iter().all(|c| is_step_name(c)) {
-        return numbered_layout(update_children);
+        return numbered_names("`update/`", update_children).map(UpdateLayout::Numbered);
     }
 
     let offender = update_children
@@ -937,7 +1825,8 @@ fn is_step_name(name: &str) -> bool {
 }
 
 /// Order numbered step directories by the number they name, and reject a set
-/// whose names collide numerically.
+/// whose names collide numerically. `label` names the parent directory in the
+/// messages (`` `update/` `` or `` `resolve/` ``); the names come back verbatim.
 ///
 /// Lexicographic order is wrong the moment a vector reaches ten steps —
 /// `["1", "2", "10"]` sorts to `["1", "10", "2"]` — and the update-crypto
@@ -947,27 +1836,61 @@ fn is_step_name(name: &str) -> bool {
 /// once parsed; genuine numeric duplicates (`["1", "01"]`) name the same step
 /// twice and are rejected here, at classification time, where the message can
 /// say so.
-fn numbered_layout(update_children: &[String]) -> Result<UpdateLayout, String> {
-    let mut steps: Vec<(u64, String)> = Vec::with_capacity(update_children.len());
-    for name in update_children {
+fn numbered_names(label: &str, names: &[String]) -> Result<Vec<String>, String> {
+    let mut steps: Vec<(u64, String)> = Vec::with_capacity(names.len());
+    for name in names {
         let number = name
             .parse::<u64>()
-            .map_err(|e| format!("`update/` step directory `{name}` is not a step number: {e}"))?;
+            .map_err(|e| format!("{label} step directory `{name}` is not a step number: {e}"))?;
         steps.push((number, name.clone()));
     }
     steps.sort();
     for pair in steps.windows(2) {
         if pair[0].0 == pair[1].0 {
             return Err(format!(
-                "`update/` step directories `{}` and `{}` both name step {} — the walk order \
+                "{label} step directories `{}` and `{}` both name step {} — the walk order \
                  would be ambiguous",
                 pair[0].1, pair[1].1, pair[0].0
             ));
         }
     }
-    Ok(UpdateLayout::Numbered(
-        steps.into_iter().map(|(_, name)| name).collect(),
-    ))
+    Ok(steps.into_iter().map(|(_, name)| name).collect())
+}
+
+/// Validate the children of a set's `resolve/` directory and return its
+/// numbered case directories in the order of the number each names.
+///
+/// `resolve/` holds the main pair, `input.json` and `output.json`, both
+/// required, plus zero or more numbered case directories (`01`, …, `10`), each
+/// a resolution of the same DID under different options. Anything else fails
+/// loud, as an unknown `update/` child does: a case the harness never reads
+/// would otherwise pass as covered. `resolve/10` exists upstream, so the order
+/// is numeric, and `1` beside `01` names the same case twice and is rejected.
+///
+/// Pure over entry names, so every rejection path is unit-testable.
+pub(crate) fn classify_resolve_children(children: &[String]) -> Result<Vec<String>, String> {
+    let mut cases = Vec::new();
+    for child in children {
+        match child.as_str() {
+            "input.json" | "output.json" => {}
+            name if is_step_name(name) => cases.push(child.clone()),
+            offender => {
+                return Err(format!(
+                    "unrecognized `resolve/` child `{offender}`: expected `input.json` + \
+                     `output.json` plus numbered case directories"
+                ));
+            }
+        }
+    }
+    for required in ["input.json", "output.json"] {
+        if !children.iter().any(|c| c == required) {
+            return Err(format!(
+                "`resolve/` has no `{required}`: every set carries the main resolve pair \
+                 `input.json` + `output.json`"
+            ));
+        }
+    }
+    numbered_names("`resolve/`", &cases)
 }
 
 /// Sorted names of every direct child of `dir`, files and directories alike,
@@ -993,12 +1916,17 @@ fn sorted_children(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Discover every operation vector under `test-suite/`, in deterministic
-/// sorted order.
+/// Discover every operation vector in `corpus`, in deterministic sorted order.
 ///
-/// Returns an empty vector when the submodule is absent; callers pair this
-/// with `test_suite_checked_out()` so an absent submodule skips green while a
-/// present-but-empty one cannot pass vacuously.
+/// Returns an empty vector when the corpus root is absent (the test-suite
+/// submodule on a non-recursive clone); callers pair this with
+/// `test_suite_checked_out()` so an absent submodule skips green while a
+/// present-but-empty one cannot pass vacuously. There is deliberately no
+/// root-less convenience form: a caller names the corpus it walks, so the
+/// production ledger visibly walks [`Corpus::test_suite`] and nothing else.
+///
+/// Every file is read from the set's own directory, never from a path rebuilt
+/// out of the id.
 ///
 /// Deliberately uncached. Each caller walks the tree afresh (roughly a hundred
 /// small file reads per call, six callers). Caching it in a process-wide
@@ -1006,11 +1934,11 @@ fn sorted_children(dir: &Path) -> Vec<String> {
 /// observed-not-declared coverage design forbids between drivers: each driver
 /// must derive its own view of the vector set independently, so that a driver
 /// and the ledger cannot agree by construction. Do not "optimize" this.
-pub(crate) fn discover() -> Vec<Vector> {
-    let root = test_suite_root();
+pub(crate) fn discover_in(corpus: &Corpus) -> Vec<Vector> {
+    let root = &corpus.sets;
     let mut vectors = Vec::new();
 
-    for network_dir in network_dirs_with_vectors() {
+    for network_dir in network_dirs_with_vectors_in(root) {
         let network_path = root.join(&network_dir);
         let network = network_from_dir(&network_dir, "the test-suite network directory name");
 
@@ -1031,17 +1959,13 @@ pub(crate) fn discover() -> Vec<Vector> {
                 let update_layout = classify_operation_dirs(&sub_dirs, &update_children)
                     .unwrap_or_else(|msg| panic!("{id}: {msg}"));
 
-                // Discovery walked into this directory, so its fixtures exist;
-                // `read_fixture_json` returns `None` only when the whole
-                // submodule is absent, which cannot be true here. Discarding
-                // every vector found so far and returning an empty set would be
-                // read by all five drivers as "submodule absent" and pass green
-                // — the exact silent-coverage-loss failure this module exists
-                // to prevent — so this fails loud instead.
-                let create_input = read_fixture_json(&format!("{id}/create/input.json"))
-                    .unwrap_or_else(|| {
-                        panic!("{id}: discovery walked this directory, so its fixtures must be readable")
-                    });
+                // Discovery walked into this directory, so its fixtures exist.
+                // A missing one fails loud naming the file: discarding every
+                // vector found so far and returning an empty set would be read
+                // by all five drivers as "corpus absent" and pass green — the
+                // exact silent-coverage-loss failure this module exists to
+                // prevent.
+                let create_input = read_json_at(&vector_path.join("create/input.json"), &id);
                 let declared_network = field_str(&create_input, "network", &id);
                 assert_eq!(
                     network_from_dir(declared_network, &format!("{id}/create/input.json.network")),
@@ -1057,19 +1981,32 @@ pub(crate) fn discover() -> Vec<Vector> {
                      vector is filed under `{kind}` — a misfiled vector"
                 );
 
-                let resolve_output = read_fixture_json(&format!("{id}/resolve/output.json"))
-                    .unwrap_or_else(|| {
-                        panic!("{id}: discovery walked this directory, so its fixtures must be readable")
-                    });
-                let expected_version_id =
-                    field_version_id(&resolve_output, "didDocumentMetadata.versionId", &id);
-                let version_id_is_number =
-                    resolve_output["didDocumentMetadata"]["versionId"].is_number();
+                // `resolve/` is policed like `update/`: the main pair plus
+                // numbered case directories, nothing else.
+                let resolve_path = vector_path.join("resolve");
+                let case_names = classify_resolve_children(&sorted_children(&resolve_path))
+                    .unwrap_or_else(|msg| panic!("{id}: {msg}"));
+                let resolve_output = read_json_at(&resolve_path.join("output.json"), &id);
+                let outcome = parse_outcome(&resolve_output, &format!("{id}/resolve/output.json"));
+                let resolve_cases = case_names
+                    .into_iter()
+                    .map(|name| {
+                        let case_path = resolve_path.join(&name);
+                        assert!(
+                            case_path.join("input.json").is_file(),
+                            "{id}: resolve/{name}/input.json is missing — every resolve case \
+                             pairs an input with its expected output"
+                        );
+                        let ctx = format!("{id}/resolve/{name}/output.json");
+                        let output = read_json_at(&case_path.join("output.json"), &ctx);
+                        ResolveCase {
+                            outcome: parse_outcome(&output, &ctx),
+                            name,
+                        }
+                    })
+                    .collect();
 
-                let resolve_input = read_fixture_json(&format!("{id}/resolve/input.json"))
-                    .unwrap_or_else(|| {
-                        panic!("{id}: discovery walked this directory, so its fixtures must be readable")
-                    });
+                let resolve_input = read_json_at(&resolve_path.join("input.json"), &id);
                 let has_sidecar_genesis_document =
                     !resolve_input["resolutionOptions"]["sidecar"]["genesisDocument"].is_null();
 
@@ -1081,7 +2018,10 @@ pub(crate) fn discover() -> Vec<Vector> {
                 let pinned = serde_json::json!(crate::update::UPDATE_CONTEXT);
                 let mut stale_update_context = false;
                 for step in update_layout.step_prefixes() {
-                    if let Some(output) = read_fixture_json(&format!("{id}/{step}/output.json")) {
+                    let ctx = format!("{id}/{step}/output.json");
+                    if let Some(output) =
+                        read_json_opt(&vector_path.join(&step).join("output.json"), &ctx)
+                    {
                         let signed_update = &output["signedUpdate"];
                         if signed_update["@context"] != pinned
                             || signed_update["proof"]["@context"] != pinned
@@ -1100,35 +2040,8 @@ pub(crate) fn discover() -> Vec<Vector> {
                     }
                 }
 
-                let has_pending = vector_path.join("pending.json").is_file();
-
-                // The regtest vectors ship no `scenario.json`, and `delivery`
-                // is `null` on 9 mutinynet vectors — indexing `Value::Null`
-                // yields `Null`, so `.as_str()` gives `None` unaided.
-                let (delivery_genesis, delivery_announcement) = if vector_path
-                    .join("scenario.json")
-                    .is_file()
-                {
-                    let scenario = read_fixture_json(&format!("{id}/scenario.json"))
-                            .unwrap_or_else(|| {
-                                panic!("{id}: discovery walked this directory, so its fixtures must be readable")
-                            });
-                    (
-                        scenario["delivery"]["genesis"].as_str().map(str::to_string),
-                        scenario["delivery"]["announcement"]
-                            .as_str()
-                            .map(str::to_string),
-                    )
-                } else {
-                    (None, None)
-                };
-
-                let other = read_fixture_json(&format!("{id}/other.json")).unwrap_or_else(|| {
-                    panic!(
-                        "{id}: discovery walked this directory, so its fixtures must be readable"
-                    )
-                });
-                let genesis_service_types = other["genesisDocument"]["service"]
+                let other = read_json_at(&vector_path.join("other.json"), &id);
+                let genesis_service_types: Vec<String> = other["genesisDocument"]["service"]
                     .as_array()
                     .map(|services| {
                         services
@@ -1137,6 +2050,38 @@ pub(crate) fn discover() -> Vec<Vector> {
                             .collect()
                     })
                     .unwrap_or_default();
+                let scenario_id = (!other["scenarioId"].is_null())
+                    .then(|| field_str(&other, "scenarioId", &format!("{id}/other.json")))
+                    .map(str::to_string);
+
+                // Delivery comes from the files. Where a `scenario.json`
+                // declares one (the regtest sets ship none, and `delivery` is
+                // `null` on 9 mutinynet sets) the two must agree, so a silent
+                // reclassification cannot shrink the ledger.
+                let delivery = derive_delivery(
+                    id_type,
+                    matches!(outcome, Outcome::Error { .. }),
+                    has_sidecar_genesis_document,
+                    update_layout != UpdateLayout::None,
+                    resolve_input["resolutionOptions"]["sidecar"]["updates"].is_array(),
+                    vector_path.join("pending.json").is_file(),
+                );
+                if let Some(scenario) = read_json_opt(
+                    &vector_path.join("scenario.json"),
+                    &format!("{id}/scenario.json"),
+                ) {
+                    check_scenario_delivery(&delivery, &scenario, &genesis_service_types)
+                        .unwrap_or_else(|msg| panic!("{id}: {msg}"));
+                }
+
+                let signals_path = vector_path.join("signals.json");
+                let signals = signals_path.is_file().then(|| {
+                    let raw = std::fs::read_to_string(&signals_path).unwrap_or_else(|e| {
+                        panic!("{id}: {} is unreadable: {e}", signals_path.display())
+                    });
+                    parse_signals(&raw, &format!("{id}/signals.json"), &update_layout)
+                        .unwrap_or_else(|msg| panic!("{id}: {msg}"))
+                });
 
                 vectors.push(Vector {
                     id,
@@ -1145,29 +2090,34 @@ pub(crate) fn discover() -> Vec<Vector> {
                     short_id,
                     id_type,
                     network,
+                    corpus: corpus.clone(),
+                    dir: vector_path,
                     update_layout,
-                    expected_version_id,
-                    version_id_is_number,
+                    outcome,
+                    resolve_cases,
                     stale_update_context,
-                    has_pending,
-                    delivery_genesis,
-                    delivery_announcement,
+                    delivery,
                     genesis_service_types,
                     has_sidecar_genesis_document,
+                    signals,
+                    scenario_id,
                 });
             }
         }
     }
 
     vectors.sort_by(|a, b| a.id.cmp(&b.id));
+    check_cohorts(&vectors).unwrap_or_else(|msg| panic!("{msg}"));
     vectors
 }
 
-/// The five assertions the harness can make about an operation vector.
+/// The six assertions the harness can make about an operation vector.
 ///
-/// Accounting is per (vector x kind) row rather than per vector: a vector whose
-/// derivation is asserted but whose resolve cannot be driven offline must show
-/// up as one driven row and one skipped row, not as a single "covered" vector.
+/// Accounting is per row rather than per vector: a vector whose derivation is
+/// asserted but whose resolve cannot be driven offline must show up as one
+/// driven row and one skipped row, not as a single "covered" vector. A row is
+/// one (vector x kind) pair ([`RowKey::set`]), except for `ResolveOption`,
+/// which has one row per numbered resolve case ([`RowKey::case`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum AssertionKind {
     /// `create/input.json` -> the encoded DID equals `create/output.json.did`.
@@ -1183,16 +2133,21 @@ pub(crate) enum AssertionKind {
     /// Applying every update step in order to the genesis document reproduces
     /// `resolve/output.json.didDocument`.
     EndState,
+    /// One resolve case under `resolve/NN/`, driven with that case's own
+    /// options; `Resolve` stays the main `resolve/input.json`/`output.json`
+    /// pair, so its count stays comparable across corpus revisions.
+    ResolveOption,
 }
 
 impl AssertionKind {
     /// Every kind, in report order.
-    pub(crate) const ALL: [AssertionKind; 5] = [
+    pub(crate) const ALL: [AssertionKind; 6] = [
         Self::Derivation,
         Self::GenesisKey,
         Self::Resolve,
         Self::UpdateCrypto,
         Self::EndState,
+        Self::ResolveOption,
     ];
 }
 
@@ -1204,6 +2159,48 @@ impl fmt::Display for AssertionKind {
             Self::Resolve => f.write_str("resolve"),
             Self::UpdateCrypto => f.write_str("update-crypto"),
             Self::EndState => f.write_str("end-state"),
+            Self::ResolveOption => f.write_str("resolve-option"),
+        }
+    }
+}
+
+/// The ledger's unit of accounting: one row per (set, kind), except
+/// [`AssertionKind::ResolveOption`], which has one row per `resolve/NN` case of
+/// the set.
+///
+/// Drivers insert the key of every row they actually asserted against, and the
+/// ledger derives the keys it expects; the two sets are compared per kind.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct RowKey {
+    /// The set's id, e.g. `"mutinynet/x1/q5m2fh36"`.
+    pub(crate) vector: String,
+    /// The `resolve/NN` case name for a resolve-option row; `None` otherwise.
+    pub(crate) case: Option<String>,
+}
+
+impl RowKey {
+    /// The row of a set-level kind.
+    pub(crate) fn set(vector: impl Into<String>) -> Self {
+        Self {
+            vector: vector.into(),
+            case: None,
+        }
+    }
+
+    /// The row of one `resolve/{case}` case of a set.
+    pub(crate) fn case(vector: impl Into<String>, case: impl Into<String>) -> Self {
+        Self {
+            vector: vector.into(),
+            case: Some(case.into()),
+        }
+    }
+}
+
+impl fmt::Display for RowKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.case {
+            None => f.write_str(&self.vector),
+            Some(case) => write!(f, "{} resolve/{case}", self.vector),
         }
     }
 }
@@ -1247,13 +2244,20 @@ pub(crate) enum SkipReason {
     UnsupportedBeaconType,
     /// The vector's update `@context` predates the spec's pin; regenerated
     /// upstream and absorbed when the regenerated suite is bumped. Applies to
-    /// the Resolve kind only: the UpdateCrypto and EndState drivers rebuild the
+    /// the Resolve kind and the set's resolve-option cases only: the
+    /// UpdateCrypto and EndState drivers rebuild the
     /// update from `input.json` and compare document hashes, so those rows
     /// stay driven. Until the resolver rejects a non-pinned `@context`, the
     /// rows parked here would still pass; the skip lands before the reject so
     /// that no commit is ever red, and the label becomes literally true once
     /// the reject lands.
     StaleContext,
+    /// The set's main `resolve/output.json` carries
+    /// `didResolutionMetadata.error`. Applies to UpdateCrypto and EndState: the
+    /// set is built to fail resolution, so its Resolve row asserts the error
+    /// code and there is no expected end state to reproduce. Derivation and
+    /// GenesisKey stay driven, because `create/` still holds a valid DID.
+    ExpectedError,
     /// A one-off no derived rule expresses; the payload is the stated reason.
     Override(&'static str),
 }
@@ -1271,6 +2275,9 @@ impl fmt::Display for SkipReason {
                 "update @context predates the spec pin; regenerated upstream, absorbed at the \
                  test-suite bump",
             ),
+            Self::ExpectedError => f.write_str(
+                "the set's expected result is an error; its Resolve row asserts the code",
+            ),
             Self::Override(reason) => f.write_str(reason),
         }
     }
@@ -1286,16 +2293,22 @@ impl fmt::Display for SkipReason {
 /// driven. Both sides must move together or the override would turn the suite
 /// red instead of yielding a stated skip.
 pub(crate) struct SkipOverride {
-    /// Row key, e.g. `"mutinynet/x1/qh66uy2s"`.
+    /// The set's id, e.g. `"mutinynet/x1/qh66uy2s"`.
     pub(crate) vector: &'static str,
     /// The assertion this entry suppresses.
     pub(crate) kind: AssertionKind,
+    /// The `resolve/NN` case this entry suppresses, for a
+    /// [`AssertionKind::ResolveOption`] entry; `None` for every other kind.
+    /// An entry matches exactly one row, so a resolve-option entry without a
+    /// case, or a set-level entry with one, matches nothing and is reported
+    /// stale.
+    pub(crate) case: Option<&'static str>,
     /// Why, in plain domain language.
     pub(crate) reason: &'static str,
 }
 
 /// Empty by design: every skipped row on disk today is covered by a derived
-/// rule. An entry added here must match a discovered (vector, kind) or the
+/// rule. An entry added here must match a discovered row or the
 /// suite fails — additions cannot hide, and neither can removals.
 pub(crate) const SKIP_OVERRIDES: &[SkipOverride] = &[];
 
@@ -1333,6 +2346,110 @@ pub(crate) const NUMBER_ENCODED_VERSION_ID: &[&str] = &[
     "mutinynet/x1/qkrrp544",
     "mutinynet/x1/qky9e7qz",
 ];
+
+/// An error code a test vector records where the specification names a different one.
+pub(crate) struct CodeDivergence {
+    /// The code in the vector's `didResolutionMetadata.error`.
+    pub(crate) vector_code: &'static str,
+    /// The code the specification defines, which the resolver emits.
+    pub(crate) spec_code: &'static str,
+    /// The upstream issue or pull request that tracks reconciling the two.
+    pub(crate) issue: &'static str,
+}
+
+/// The error codes where a vector and the specification disagree, each with
+/// the upstream thread tracking the reconciliation.
+///
+/// Pinned in BOTH directions, like [`NUMBER_ENCODED_VERSION_ID`]:
+/// - a negative row whose emitted code differs from its vector's code and is
+///   not listed here fails as a NEW divergence, instead of being absorbed;
+/// - a listed entry that no driven negative case uses fails too
+///   ([`unused_divergences`]), telling the reader to delete the entry.
+///
+/// A listed row stays DRIVEN and asserts that the resolver emits the
+/// specification's code ([`expected_emitted_code`]). This is not a skip:
+/// `SKIP_OVERRIDES` must never be used for code drift, because a skipped row
+/// asserts nothing and a later regression in the emitted code would pass.
+///
+/// Empty on the current test-suite pin, because no vector there records an
+/// error. It is expected to gain its first entry when the regenerated test
+/// suite, which ships negative sets, is absorbed.
+pub(crate) const ERROR_CODE_DIVERGENCES: &[CodeDivergence] = &[];
+
+/// The code the resolver must emit for a row whose vector records
+/// `vector_code`: the specification's code when the pair is listed in
+/// `divergences`, the vector's own code otherwise.
+pub(crate) fn expected_emitted_code<'a>(
+    vector_code: &'a str,
+    divergences: &'a [CodeDivergence],
+) -> &'a str {
+    divergences
+        .iter()
+        .find(|d| d.vector_code == vector_code)
+        .map_or(vector_code, |d| d.spec_code)
+}
+
+/// Divergence entries no driven negative row uses.
+///
+/// A use is a row the drive gate admits — a set's main resolve pair or one of
+/// its `resolve/NN` cases — whose expected outcome is an error with the
+/// entry's `vector_code`. A matching row that is skipped does not count: it
+/// asserts nothing, so it cannot justify keeping the entry.
+pub(crate) fn unused_divergences(
+    vectors: &[Vector],
+    overrides: &[SkipOverride],
+    divergences: &[CodeDivergence],
+) -> Vec<String> {
+    let records = |outcome: &Outcome, code: &str| matches!(outcome, Outcome::Error { code: recorded } if recorded == code);
+    divergences
+        .iter()
+        .filter(|d| {
+            !vectors.iter().any(|v| {
+                let main = v.should_drive_row_with(AssertionKind::Resolve, None, overrides)
+                    && records(&v.outcome, d.vector_code);
+                let case = v.resolve_cases.iter().any(|c| {
+                    v.should_drive_row_with(AssertionKind::ResolveOption, Some(&c.name), overrides)
+                        && records(&c.outcome, d.vector_code)
+                });
+                main || case
+            })
+        })
+        .map(|d| {
+            format!(
+                "  {} -> {} ({}) — no driven negative case records this code; delete the entry",
+                d.vector_code, d.spec_code, d.issue
+            )
+        })
+        .collect()
+}
+
+/// Divergence entries that cannot be right on their face: a vector code equal
+/// to its specification code (no divergence at all), and a vector code listed
+/// more than once (two answers for one code).
+pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<String> {
+    let mut rows = Vec::new();
+    for d in divergences {
+        if d.vector_code == d.spec_code {
+            rows.push(format!(
+                "  {} -> {} ({}) — the vector and specification codes are equal; this is not a \
+                 divergence, delete the entry",
+                d.vector_code, d.spec_code, d.issue
+            ));
+        }
+    }
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for d in divergences {
+        *counts.entry(d.vector_code).or_default() += 1;
+    }
+    for (code, count) in counts {
+        if count > 1 {
+            rows.push(format!(
+                "  {code} is listed {count} times — keep one entry per vector code"
+            ));
+        }
+    }
+    rows
+}
 
 /// The vectors whose update files carry an `@context` that predates the spec's
 /// pinned BTCR2 Unsigned Update array — every vector with an `update/`
@@ -1396,6 +2513,10 @@ pub(crate) const STALE_UPDATE_CONTEXT: &[&str] = &[
 /// and [`STALE_UPDATE_CONTEXT`] empties. UpdateCrypto and EndState are
 /// unaffected: their drivers never read the vector's `@context`.
 ///
+/// ResolveOption is 0: the current test-suite pin ships no `resolve/NN` case,
+/// so there is nothing to drive yet. Raise it when the regenerated suite, which
+/// does ship such cases, is absorbed.
+///
 /// Compared with `>=`, so upstream ADDING vectors raises coverage without
 /// failing; only silent coverage LOSS fails.
 ///
@@ -1409,6 +2530,7 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
     (AssertionKind::Resolve, 4),
     (AssertionKind::UpdateCrypto, 17),
     (AssertionKind::EndState, 17),
+    (AssertionKind::ResolveOption, 0),
 ];
 
 /// Derive the reasons a vector's `resolve` row cannot be driven, from the
@@ -1418,19 +2540,22 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// 1. `pending.json` present            -> `Unanchored`
 /// 2. a `CASBeacon` / `SMTBeacon` service in the genesis document
 ///    -> `CasDelivery` / `SmtDelivery`, AND `UnsupportedBeaconType`
-/// 3. `scenario.json.delivery.genesis` or `.announcement` is `"cas"` / `"smt"`
-///    -> `CasDelivery` / `SmtDelivery`
+/// 3. the derived genesis or announcement delivery is CAS -> `CasDelivery`
 ///
-/// Rule 3 is what accounts for the one genesis-era vector whose genesis
-/// document is declared CAS-delivered while carrying no beacon-type signal at
-/// all (empty `service`, no `pending.json`, expected `versionId` 1).
+/// Rule 3 reads the delivery [`derive_delivery`] reads off the files (an
+/// external set with no sidecar genesis document; update steps with no sidecar
+/// updates), which discovery has already cross-checked against any
+/// `scenario.json` declaration. It is what accounts for the genesis-era vector
+/// whose genesis document is CAS-delivered while it carries no beacon-type
+/// signal at all (empty `service`, no `pending.json`, expected `versionId` 1).
 ///
-/// Rule 2 is what makes the aggregation milestone's target set mechanically
-/// derivable: a CAS or SMT beacon in the genesis document blocks resolve twice
-/// over — the delivery mechanism is unimplemented, and the resolver refuses to
-/// issue a request for that beacon type at all — and those are fixed in
-/// different code. Rows carrying `UnsupportedBeaconType` are the ones that stay
-/// skipped now that every anchored update can be replayed off a captured chain.
+/// Rule 2 applies to every set, negative sets included, and is what makes the
+/// aggregation milestone's target set mechanically derivable: a CAS or SMT
+/// beacon in the genesis document blocks resolve twice over — the delivery
+/// mechanism is unimplemented, and the resolver refuses to issue a request for
+/// that beacon type at all — and those are fixed in different code. Rows
+/// carrying `UnsupportedBeaconType` are the ones that stay skipped now that
+/// every anchored update can be replayed off a captured chain.
 ///
 /// The expected `versionId` is deliberately NOT read. A past-genesis vector is
 /// driven from its captured chain snapshot, so "past genesis" is no longer a
@@ -1441,18 +2566,17 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// because it reads a field this function's unit-tested signature does not
 /// carry:
 /// 4. any update step's `@context` (or its proof's) is not the pinned array
-///    -> `StaleContext` (Resolve only) — from the vector's own update files
+///    -> `StaleContext` (Resolve and resolve-option only) — from the vector's
+///    own update files
 ///    (`update/**/output.json`, `resolve/input.json` sidecar `updates`).
 pub(crate) fn derived_resolve_skip_reasons(
-    has_pending: bool,
-    delivery_genesis: Option<&str>,
-    delivery_announcement: Option<&str>,
+    delivery: &Delivery,
     genesis_service_types: &[String],
 ) -> BTreeSet<SkipReason> {
     let mut reasons = BTreeSet::new();
 
     // Rule 1: the vector's own generator recorded undelivered update steps.
-    if has_pending {
+    if delivery.pending {
         reasons.insert(SkipReason::Unanchored);
     }
 
@@ -1477,17 +2601,11 @@ pub(crate) fn derived_resolve_skip_reasons(
         }
     }
 
-    // Rule 3: the scenario's declared delivery mechanism. Any other value is
-    // generator metadata, not a delivery mechanism, and is ignored.
-    for declared in [delivery_genesis, delivery_announcement]
-        .into_iter()
-        .flatten()
+    // Rule 3: a CAS delivery the files show.
+    if delivery.genesis == GenesisDelivery::Cas
+        || delivery.announcement == Some(AnnouncementDelivery::Cas)
     {
-        match declared {
-            "cas" => reasons.insert(SkipReason::CasDelivery),
-            "smt" => reasons.insert(SkipReason::SmtDelivery),
-            _ => false,
-        };
+        reasons.insert(SkipReason::CasDelivery);
     }
 
     reasons
@@ -1495,7 +2613,8 @@ pub(crate) fn derived_resolve_skip_reasons(
 
 impl Vector {
     /// The kinds this vector has files for. `UpdateCrypto` and `EndState` exist
-    /// only for update-bearing vectors; the other three exist for every vector.
+    /// only for update-bearing vectors, `ResolveOption` only for a set with at
+    /// least one `resolve/NN` case; the other three exist for every vector.
     pub(crate) fn applicable_kinds(&self) -> Vec<AssertionKind> {
         AssertionKind::ALL
             .into_iter()
@@ -1506,8 +2625,26 @@ impl Vector {
                 AssertionKind::UpdateCrypto | AssertionKind::EndState => {
                     self.update_layout != UpdateLayout::None
                 }
+                AssertionKind::ResolveOption => !self.resolve_cases.is_empty(),
             })
             .collect()
+    }
+
+    /// This vector's rows of `kind`: none when the kind does not apply, one
+    /// per `resolve/NN` case (in case order) for `ResolveOption`, and the one
+    /// set-level row otherwise.
+    pub(crate) fn rows(&self, kind: AssertionKind) -> Vec<RowKey> {
+        if !self.applicable_kinds().contains(&kind) {
+            return Vec::new();
+        }
+        match kind {
+            AssertionKind::ResolveOption => self
+                .resolve_cases
+                .iter()
+                .map(|case| RowKey::case(self.id.as_str(), case.name.as_str()))
+                .collect(),
+            _ => vec![RowKey::set(self.id.as_str())],
+        }
     }
 
     /// Whether the harness can actually assert this kind against this vector,
@@ -1521,7 +2658,9 @@ impl Vector {
         match kind {
             AssertionKind::Derivation | AssertionKind::GenesisKey => true,
             // The resolve driver needs a genesis source and, past genesis, a
-            // captured chain fixture to feed the beacon signals from.
+            // captured chain fixture to feed the beacon signals from. A
+            // resolve case resolves the same set with other options, so it
+            // needs exactly the same inputs.
             //
             // For an external vector the genesis source is
             // `resolve/input.json.resolutionOptions.sidecar.genesisDocument`;
@@ -1530,13 +2669,22 @@ impl Vector {
             // asserting resolve logic while bypassing the delivery mechanism
             // and leaving no row marking the gap.
             //
+            // A NEGATIVE set needs no genesis source: it asserts an error,
+            // and a withheld genesis document is itself one (the resolver
+            // answers `NOT_FOUND` without it). This is the precedence
+            // `derive_delivery` applies — an expected error is read before
+            // any file-shape CAS inference — so such a set carries no CAS
+            // reason and must be driven, not left unclassified.
+            //
             // The captured fixture is NOT a drivability condition. Every
             // anchored past-genesis vector on disk has one, and an absent
             // capture for a row this says is drivable is a bug that
             // `read_chain_fixture` raises by name — not a reason to quietly
             // drop the row.
-            AssertionKind::Resolve => {
-                self.id_type != VectorIdType::External || self.has_sidecar_genesis_document
+            AssertionKind::Resolve | AssertionKind::ResolveOption => {
+                self.is_negative()
+                    || self.id_type != VectorIdType::External
+                    || self.has_sidecar_genesis_document
             }
             AssertionKind::UpdateCrypto | AssertionKind::EndState => {
                 self.update_layout != UpdateLayout::None
@@ -1544,13 +2692,9 @@ impl Vector {
         }
     }
 
-    /// Every reason this row is skipped. Empty means the row is expected to be
-    /// driven.
-    ///
-    /// The derived delivery/anchoring reasons scope to `Resolve` alone: they
-    /// say nothing about whether a patch sequence reproduces a document, so an
-    /// unanchored vector still drives derivation, genesis-key, update-crypto
-    /// and end-state. Overrides apply to whatever kind they name.
+    /// Every reason this set-level row is skipped. Empty means the row is
+    /// expected to be driven. The `case: None` form of
+    /// [`Vector::row_skip_reasons`].
     ///
     /// The override table is always explicit. There is deliberately no
     /// live-table convenience wrapper: one existed, most call sites used it out
@@ -1570,27 +2714,56 @@ impl Vector {
         kind: AssertionKind,
         overrides: &[SkipOverride],
     ) -> BTreeSet<SkipReason> {
-        let mut reasons = if kind == AssertionKind::Resolve {
-            derived_resolve_skip_reasons(
-                self.has_pending,
-                self.delivery_genesis.as_deref(),
-                self.delivery_announcement.as_deref(),
-                &self.genesis_service_types,
-            )
-        } else {
-            BTreeSet::new()
-        };
+        self.row_skip_reasons(kind, None, overrides)
+    }
 
-        // Rule 4: a pre-pin update `@context`, from the vector's own update
-        // files. Resolve only — the update-crypto and end-state drivers never
-        // read the vector's `@context` (they rebuild the update and compare
-        // document hashes), so those rows are genuinely driven.
-        if kind == AssertionKind::Resolve && self.stale_update_context {
-            reasons.insert(SkipReason::StaleContext);
+    /// Every reason one row is skipped: the set-level row when `case` is
+    /// `None`, the `resolve/{case}` row of `ResolveOption` otherwise. Empty
+    /// means the row is expected to be driven.
+    ///
+    /// Derived reasons by kind:
+    /// - `Resolve` and `ResolveOption`: the delivery, anchoring and beacon
+    ///   rules of [`derived_resolve_skip_reasons`], plus `StaleContext`. A
+    ///   resolve case inherits exactly its set's reasons: a case of a
+    ///   CAS-delivered set is as undeliverable as the main pair.
+    /// - `UpdateCrypto` and `EndState`: `ExpectedError` when the set's main
+    ///   resolve pair expects an error. The delivery reasons say nothing about
+    ///   whether a patch sequence reproduces a document, so an unanchored set
+    ///   still drives both.
+    /// - `Derivation` and `GenesisKey`: none.
+    ///
+    /// An override applies when it names this set, this kind and this case.
+    pub(crate) fn row_skip_reasons(
+        &self,
+        kind: AssertionKind,
+        case: Option<&str>,
+        overrides: &[SkipOverride],
+    ) -> BTreeSet<SkipReason> {
+        let mut reasons = BTreeSet::new();
+        match kind {
+            AssertionKind::Resolve | AssertionKind::ResolveOption => {
+                reasons.extend(derived_resolve_skip_reasons(
+                    &self.delivery,
+                    &self.genesis_service_types,
+                ));
+                // Rule 4: a pre-pin update `@context`, from the vector's own
+                // update files. The update-crypto and end-state drivers never
+                // read the vector's `@context` (they rebuild the update and
+                // compare document hashes), so those rows are genuinely driven.
+                if self.stale_update_context {
+                    reasons.insert(SkipReason::StaleContext);
+                }
+            }
+            AssertionKind::UpdateCrypto | AssertionKind::EndState => {
+                if self.is_negative() {
+                    reasons.insert(SkipReason::ExpectedError);
+                }
+            }
+            AssertionKind::Derivation | AssertionKind::GenesisKey => {}
         }
 
         for entry in overrides {
-            if entry.vector == self.id && entry.kind == kind {
+            if entry.vector == self.id && entry.kind == kind && entry.case == case {
                 reasons.insert(SkipReason::Override(entry.reason));
             }
         }
@@ -1598,7 +2771,18 @@ impl Vector {
         reasons
     }
 
-    /// Whether a driver for `kind` should assert against this vector.
+    /// Whether a driver for `kind` should assert against this vector's
+    /// set-level row. The `case: None` form of [`Vector::should_drive_row_with`].
+    pub(crate) fn should_drive_with(
+        &self,
+        kind: AssertionKind,
+        overrides: &[SkipOverride],
+    ) -> bool {
+        self.should_drive_row_with(kind, None, overrides)
+    }
+
+    /// Whether a driver for `kind` should assert against one row of this
+    /// vector (`case` names the `resolve/NN` case of a resolve-option row).
     ///
     /// The conjunction of "the harness structurally can" and "nothing says not
     /// to". Every driver loop gates on exactly this, and `expected_driven`
@@ -1617,54 +2801,65 @@ impl Vector {
     ///
     /// Takes the override table explicitly so a driver and the ledger can both
     /// be exercised against a synthetic table while the live one is empty.
-    pub(crate) fn should_drive_with(
+    pub(crate) fn should_drive_row_with(
         &self,
         kind: AssertionKind,
+        case: Option<&str>,
         overrides: &[SkipOverride],
     ) -> bool {
-        self.is_drivable(kind) && self.skip_reasons_with(kind, overrides).is_empty()
+        self.is_drivable(kind) && self.row_skip_reasons(kind, case, overrides).is_empty()
     }
 }
 
 /// The rows the ledger expects a driver for `kind` to have asserted against:
-/// applicable, and `should_drive_with` the given override table.
+/// every row of `kind` that `should_drive_row_with` admits under the given
+/// override table.
 pub(crate) fn expected_driven_with(
     kind: AssertionKind,
     vectors: &[Vector],
     overrides: &[SkipOverride],
-) -> BTreeSet<String> {
+) -> BTreeSet<RowKey> {
     vectors
         .iter()
-        .filter(|v| v.applicable_kinds().contains(&kind) && v.should_drive_with(kind, overrides))
-        .map(|v| v.id.clone())
+        .flat_map(|v| {
+            v.rows(kind)
+                .into_iter()
+                .filter(move |row| v.should_drive_row_with(kind, row.case.as_deref(), overrides))
+        })
         .collect()
 }
 
 /// Assert that a driver's observed set equals the ledger's expected set for its
 /// own kind.
 ///
-/// "Driven" is observed, not declared: the caller passes the ids it actually
+/// "Driven" is observed, not declared: the caller passes the rows it actually
 /// asserted against. A driver that skipped a row the ledger expects it to drive
 /// fails here, as does a driver that asserted against a row the ledger has
 /// classified as skipped.
 ///
-/// Sharing `should_drive_with` with the driver loop gates does not make this
-/// vacuous. The gate runs once per row at the top of the loop; `observed` is
-/// filled at the bottom, after the assertions. Any early exit in between — a
+/// Sharing `should_drive_row_with` with the driver loop gates does not make
+/// this vacuous. The gate runs once per row at the top of the loop; `observed`
+/// is filled at the bottom, after the assertions. Any early exit in between — a
 /// `continue`, a `?`, a conditional that quietly walks past a step — leaves the
-/// id out of `observed` and fails here.
+/// row out of `observed` and fails here.
 ///
 /// The override table must match the one the driver gated on, or the two tell
 /// different stories about the same run.
 pub(crate) fn reconcile_driven_with(
     kind: AssertionKind,
     vectors: &[Vector],
-    observed: &BTreeSet<String>,
+    observed: &BTreeSet<RowKey>,
     overrides: &[SkipOverride],
 ) {
     let expected = expected_driven_with(kind, vectors, overrides);
-    let missing: Vec<&String> = expected.difference(observed).collect();
-    let extra: Vec<&String> = observed.difference(&expected).collect();
+    let missing: Vec<String> = expected
+        .difference(observed)
+        .map(RowKey::to_string)
+        .collect();
+    let extra: Vec<String> = observed
+        .difference(&expected)
+        .map(RowKey::to_string)
+        .collect();
     assert!(
         missing.is_empty() && extra.is_empty(),
         "{kind} coverage diverged from the vector ledger.\n  \
@@ -1684,16 +2879,17 @@ pub(crate) fn reconcile_driven_with(
 /// upstream and that the harness cannot assert anything about must force an
 /// explicit decision rather than passing green unexercised.
 ///
-/// Scope, so this is not over-trusted as a five-kind guard: `is_drivable` is
+/// Scope, so this is not over-trusted as a six-kind guard: `is_drivable` is
 /// unconditionally `true` for `Derivation` and `GenesisKey`, and is exactly
 /// "the vector has an `update/` directory" for `UpdateCrypto` and `EndState` —
 /// which is also what makes those kinds applicable at all. So only a `Resolve`
-/// row can currently reach this report, and only in the narrow shape "external
-/// id type, expected versionId 1, no sidecar genesis document, and no delivery
-/// declaration". That shape is real — it is one upstream vector away — but a
-/// new *operation* arriving upstream is caught by `classify_operation_dirs`,
-/// not here. Widen this report if a future kind gains a conditional
-/// drivability rule.
+/// or `ResolveOption` row can currently reach this report, and only in the
+/// narrow shape "external id type, no sidecar genesis document, and no derived
+/// reason". Derived reasons now reach Resolve, ResolveOption, UpdateCrypto and
+/// EndState, but only the two resolve kinds have a conditional drivability
+/// rule. A new *operation* arriving upstream is caught by
+/// `classify_operation_dirs`, not here. Widen this report if a future kind
+/// gains a conditional drivability rule.
 ///
 /// Deliberately reads `is_drivable`, not the combined drive gate: a row with a
 /// reason is classified, and a row without one that the harness cannot drive is
@@ -1706,36 +2902,50 @@ pub(crate) fn unclassified_rows_with(
     let mut rows = Vec::new();
     for v in vectors {
         for kind in v.applicable_kinds() {
-            if !v.is_drivable(kind) && v.skip_reasons_with(kind, overrides).is_empty() {
-                rows.push(format!(
-                    "  {} :: {kind} — classify it: drive it, add a derived skip rule, \
-                     or add a SKIP_OVERRIDES entry with a reason",
-                    v.id
-                ));
+            for row in v.rows(kind) {
+                if !v.is_drivable(kind)
+                    && v.row_skip_reasons(kind, row.case.as_deref(), overrides)
+                        .is_empty()
+                {
+                    rows.push(format!(
+                        "  {row} :: {kind} — classify it: drive it, add a derived skip rule, \
+                         or add a SKIP_OVERRIDES entry with a reason"
+                    ));
+                }
             }
         }
     }
     rows
 }
 
-/// Overrides that match no discovered (vector, kind) row.
+/// Overrides that match no discovered row.
 ///
 /// The symmetric half of the set invariant: additions to the test suite cannot
 /// hide behind an unexercised harness, and removals cannot hide behind a skip
-/// entry nobody deleted.
+/// entry nobody deleted. An entry matches when a discovered set has a row of
+/// its kind with its case, so a resolve-option entry naming a case the set
+/// does not ship is stale.
 pub(crate) fn stale_overrides(overrides: &[SkipOverride], vectors: &[Vector]) -> Vec<String> {
     overrides
         .iter()
         .filter(|o| {
+            let key = RowKey {
+                vector: o.vector.to_string(),
+                case: o.case.map(str::to_string),
+            };
             !vectors
                 .iter()
-                .any(|v| v.id == o.vector && v.applicable_kinds().contains(&o.kind))
+                .any(|v| v.id == o.vector && v.rows(o.kind).contains(&key))
         })
         .map(|o| {
+            let key = RowKey {
+                vector: o.vector.to_string(),
+                case: o.case.map(str::to_string),
+            };
             format!(
-                "  {} :: {} — stale SKIP override: the vector or the assertion no longer \
-                 exists; delete the entry",
-                o.vector, o.kind
+                "  {key} :: {} — stale SKIP override: the vector, the case or the assertion no \
+                 longer exists; delete the entry",
+                o.kind
             )
         })
         .collect()
@@ -1751,31 +2961,31 @@ pub(crate) fn stale_overrides(overrides: &[SkipOverride], vectors: &[Vector]) ->
 /// gate is a conjunction precisely so that such a row yields a stated skip
 /// rather than a reconciliation failure.
 ///
-/// Scope, so this is not over-trusted as a five-kind guard: the derived reasons
-/// are `Resolve`-scoped (`skip_reasons_with` returns an empty set for every
-/// other kind), so `derived` is non-empty only for a `Resolve` row and the loop
-/// `continue`s unconditionally for the other four kinds. Iterating
-/// `applicable_kinds()` is deliberate — it costs nothing and needs no edit if a
-/// future rule gains a wider scope — but today this reports on `Resolve` alone.
+/// Scope: derived reasons now reach Resolve, ResolveOption (the delivery,
+/// anchoring, beacon and stale-context rules), and UpdateCrypto and EndState
+/// (`ExpectedError` on a negative set). `Derivation` and `GenesisKey` carry no
+/// derived reason, so the loop `continue`s for those rows unconditionally.
 pub(crate) fn redundant_overrides(vectors: &[Vector], overrides: &[SkipOverride]) -> Vec<String> {
     let mut rows = Vec::new();
     for v in vectors {
         for kind in v.applicable_kinds() {
-            let derived = v.skip_reasons_with(kind, &[]);
-            if derived.is_empty() {
-                continue;
-            }
-            let redundant: Vec<SkipReason> = v
-                .skip_reasons_with(kind, overrides)
-                .into_iter()
-                .filter(|reason| matches!(reason, SkipReason::Override(_)))
-                .collect();
-            if !redundant.is_empty() {
-                rows.push(format!(
-                    "  {} :: {kind} — hand-written skip {redundant:?} is redundant: a derived \
-                     rule already skips this row for {derived:?}; delete the entry",
-                    v.id
-                ));
+            for row in v.rows(kind) {
+                let case = row.case.as_deref();
+                let derived = v.row_skip_reasons(kind, case, &[]);
+                if derived.is_empty() {
+                    continue;
+                }
+                let redundant: Vec<SkipReason> = v
+                    .row_skip_reasons(kind, case, overrides)
+                    .into_iter()
+                    .filter(|reason| matches!(reason, SkipReason::Override(_)))
+                    .collect();
+                if !redundant.is_empty() {
+                    rows.push(format!(
+                        "  {row} :: {kind} — hand-written skip {redundant:?} is redundant: a \
+                         derived rule already skips this row for {derived:?}; delete the entry"
+                    ));
+                }
             }
         }
     }
@@ -1804,17 +3014,17 @@ pub(crate) fn render_summary_with(vectors: &[Vector], overrides: &[SkipOverride]
 
     for kind in AssertionKind::ALL {
         let (mut driven, mut skipped) = (0usize, 0usize);
-        for v in vectors
-            .iter()
-            .filter(|v| v.applicable_kinds().contains(&kind))
-        {
-            total_rows += 1;
-            if v.should_drive_with(kind, overrides) {
-                driven += 1;
-            } else {
-                skipped += 1;
-                for reason in v.skip_reasons_with(kind, overrides) {
-                    *by_reason.entry(reason).or_default() += 1;
+        for v in vectors {
+            for row in v.rows(kind) {
+                let case = row.case.as_deref();
+                total_rows += 1;
+                if v.should_drive_row_with(kind, case, overrides) {
+                    driven += 1;
+                } else {
+                    skipped += 1;
+                    for reason in v.row_skip_reasons(kind, case, overrides) {
+                        *by_reason.entry(reason).or_default() += 1;
+                    }
                 }
             }
         }
@@ -1850,7 +3060,10 @@ pub(crate) fn render_summary_with(vectors: &[Vector], overrides: &[SkipOverride]
     // didDocumentMetadata.versionId to be an ASCII string. Reported on every
     // green run so it cannot be absorbed silently, and self-clearing once the
     // fixtures are corrected.
-    let defective: Vec<&Vector> = vectors.iter().filter(|v| v.version_id_is_number).collect();
+    let defective: Vec<&Vector> = vectors
+        .iter()
+        .filter(|v| v.version_id_is_number())
+        .collect();
     if defective.is_empty() {
         out.push_str("  fixture defects: none\n");
     } else {
@@ -2366,6 +3579,200 @@ fn operation_dirs_reject_numerically_colliding_steps() {
     );
 }
 
+/// Names for the `resolve/` classification tests.
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// A `resolve/` holding only the main pair has no numbered cases.
+#[test]
+fn resolve_children_accept_the_main_pair_alone() {
+    assert_eq!(
+        classify_resolve_children(&names(&["input.json", "output.json"])),
+        Ok(Vec::new())
+    );
+}
+
+/// Numbered cases come back in the order of the number each names, verbatim:
+/// `resolve/10` walks after `resolve/9`, not between `01` and `02`.
+#[test]
+fn resolve_children_order_cases_numerically() {
+    assert_eq!(
+        classify_resolve_children(&names(&[
+            "input.json",
+            "output.json",
+            "01",
+            "02",
+            "10",
+            "9"
+        ])),
+        Ok(names(&["01", "02", "9", "10"]))
+    );
+}
+
+/// A `resolve/` child that is neither the main pair nor a numbered case is a
+/// layout the harness does not read, and fails naming the offender.
+#[test]
+fn resolve_children_reject_an_unknown_child() {
+    let err = classify_resolve_children(&names(&["input.json", "notes.md", "output.json"]))
+        .expect_err("an unrecognized resolve/ child must be rejected");
+    assert!(
+        err.contains("notes.md") && err.contains("resolve/"),
+        "message names the offender and the directory: {err}"
+    );
+}
+
+/// `1` and `01` name the same case twice.
+#[test]
+fn resolve_children_reject_numerically_colliding_cases() {
+    let err = classify_resolve_children(&names(&["input.json", "output.json", "1", "01"]))
+        .expect_err("numerically colliding case directories must be rejected");
+    assert!(
+        err.contains("`1`") && err.contains("`01`") && err.contains("resolve/"),
+        "message names both directories and the parent: {err}"
+    );
+}
+
+/// The main pair is required: numbered cases do not replace it.
+#[test]
+fn resolve_children_require_the_main_pair() {
+    let err = classify_resolve_children(&names(&["input.json", "01"]))
+        .expect_err("a resolve/ without output.json must be rejected");
+    assert!(err.contains("output.json"), "message names the file: {err}");
+
+    let err = classify_resolve_children(&names(&["output.json"]))
+        .expect_err("a resolve/ without input.json must be rejected");
+    assert!(err.contains("input.json"), "message names the file: {err}");
+}
+
+/// An output carrying `didResolutionMetadata.error` is an expected error and
+/// yields its code, with no `didDocumentMetadata` required.
+#[test]
+fn outcome_reads_an_expected_error_code() {
+    let output = serde_json::json!({
+        "didDocument": null,
+        "didResolutionMetadata": { "error": "NOT_FOUND", "errorMessage": "no such version" },
+        "didDocumentMetadata": {},
+    });
+    assert_eq!(
+        parse_outcome(&output, "ctx"),
+        Outcome::Error {
+            code: "NOT_FOUND".into()
+        }
+    );
+}
+
+/// A resolved-document output yields its string `versionId` verbatim alongside
+/// the coerced number, `deactivated`, and `confirmations`.
+#[test]
+fn outcome_reads_a_positive_document() {
+    let output = serde_json::json!({
+        "didDocument": { "id": "did:btcr2:k1q" },
+        "didResolutionMetadata": { "contentType": "application/did" },
+        "didDocumentMetadata": { "versionId": "3", "deactivated": false, "confirmations": 7 },
+    });
+    assert_eq!(
+        parse_outcome(&output, "ctx"),
+        Outcome::Positive {
+            version_id: 3,
+            version_id_string: Some("3".into()),
+            deactivated: false,
+            confirmations: Some(7),
+        }
+    );
+}
+
+/// A number-encoded `versionId` is still read, with no string recorded, and an
+/// absent `confirmations` is `None`.
+#[test]
+fn outcome_reads_a_number_encoded_version_id() {
+    let output = serde_json::json!({
+        "didDocumentMetadata": { "versionId": 2, "deactivated": true },
+    });
+    assert_eq!(
+        parse_outcome(&output, "ctx"),
+        Outcome::Positive {
+            version_id: 2,
+            version_id_string: None,
+            deactivated: true,
+            confirmations: None,
+        }
+    );
+}
+
+/// Malformed outcome fields panic naming the file and the JSON path: an error
+/// code that is not a string, a missing `deactivated`, and a non-integer
+/// `confirmations`.
+#[test]
+fn outcome_rejects_malformed_fields_by_name() {
+    let cases = [
+        (
+            serde_json::json!({ "didResolutionMetadata": { "error": 404 } }),
+            "didResolutionMetadata.error",
+        ),
+        (
+            serde_json::json!({ "didDocumentMetadata": { "versionId": "1" } }),
+            "didDocumentMetadata.deactivated",
+        ),
+        (
+            serde_json::json!({ "didDocumentMetadata": {
+                "versionId": "1", "deactivated": false, "confirmations": "7"
+            } }),
+            "didDocumentMetadata.confirmations",
+        ),
+    ];
+    for (output, path) in cases {
+        let payload = std::panic::catch_unwind(|| {
+            parse_outcome(&output, "regtest/k1/qgpakaw4/resolve/output.json")
+        })
+        .expect_err("a malformed outcome must panic, not be coerced");
+        let message = panic_message(payload);
+        assert!(
+            message.contains("regtest/k1/qgpakaw4/resolve/output.json") && message.contains(path),
+            "{path}: the message must name the file and the path: {message}"
+        );
+    }
+}
+
+/// The accessors over the main outcome: a positive set has a version and says
+/// whether it was number-encoded; a negative set has neither.
+#[test]
+fn outcome_accessors_track_the_main_pair() {
+    let mut v = synthetic_vector("regtest/k1/qgpakaw4", "k1");
+    assert_eq!(v.expected_version_id(), Some(1));
+    assert!(!v.version_id_is_number());
+    assert!(!v.is_negative());
+
+    v.outcome = positive_outcome(4, false);
+    assert_eq!(v.expected_version_id(), Some(4));
+    assert!(v.version_id_is_number());
+
+    v.outcome = Outcome::Error {
+        code: "INVALID_DID".into(),
+    };
+    assert_eq!(v.expected_version_id(), None);
+    assert!(!v.version_id_is_number());
+    assert!(v.is_negative());
+}
+
+/// The production corpus is the submodule plus this repository's captures, and
+/// a synthetic corpus sits under `fixtures/layout/`, apart from both.
+#[test]
+fn corpus_roots_name_their_sets_and_chain_trees() {
+    let live = Corpus::test_suite();
+    assert_eq!(live.sets, test_suite_root());
+    assert_eq!(live.chain, chain_fixture_root());
+
+    let shapes = Corpus::synthetic("shapes");
+    assert!(
+        shapes.sets.ends_with("fixtures/layout/shapes/sets")
+            && shapes.chain.ends_with("fixtures/layout/shapes/chain"),
+        "unexpected synthetic roots: {shapes:?}"
+    );
+    assert!(!shapes.sets.starts_with(test_suite_root()));
+    assert!(!shapes.chain.starts_with(chain_fixture_root()));
+}
+
 /// Discovery sees every vector directory on disk, in deterministic order, with
 /// every classification input populated from the vector's own files.
 #[test]
@@ -2377,7 +3784,7 @@ fn discovery_finds_every_vector_directory() {
         );
         return;
     }
-    let vectors = discover();
+    let vectors = discover_in(&Corpus::test_suite());
     // Vacuity guard: never assert over an empty discovered set.
     assert!(
         !vectors.is_empty(),
@@ -2400,6 +3807,20 @@ fn discovery_finds_every_vector_directory() {
             pair[0].id,
             pair[1].id
         );
+    }
+    // Each set owns its directory inside the corpus it was discovered in, and
+    // every numbered resolve case it lists is a directory there.
+    for v in &vectors {
+        assert_eq!(v.corpus, Corpus::test_suite(), "{}", v.id);
+        assert_eq!(v.dir, v.corpus.sets.join(&v.id), "{}", v.id);
+        for case in &v.resolve_cases {
+            assert!(
+                v.dir.join("resolve").join(&case.name).is_dir(),
+                "{}: resolve/{} is listed as a case",
+                v.id,
+                case.name
+            );
+        }
     }
 
     let by_id = |want: &str| {
@@ -2430,15 +3851,19 @@ fn discovery_finds_every_vector_directory() {
     // Genesis-only CAS-delivered vector: no update, no pending, CAS genesis,
     // and no sidecar genesis document to resolve from.
     let qh66uy2s = by_id("mutinynet/x1/qh66uy2s");
-    assert_eq!(qh66uy2s.expected_version_id, 1);
-    assert!(!qh66uy2s.has_pending);
-    assert_eq!(qh66uy2s.delivery_genesis.as_deref(), Some("cas"));
+    assert_eq!(qh66uy2s.expected_version_id(), Some(1));
+    assert!(!qh66uy2s.delivery.pending);
+    assert_eq!(qh66uy2s.delivery.genesis, GenesisDelivery::Cas);
+    assert_eq!(qh66uy2s.delivery.announcement, None);
     assert!(!qh66uy2s.has_sidecar_genesis_document);
 
     // versionId is coerced from BOTH encodings: regtest ships a string, the
     // mutinynet vectors a number.
-    assert_eq!(by_id("regtest/k1/qgpakaw4").expected_version_id, 1);
-    assert_eq!(by_id("mutinynet/x1/qky9e7qz").expected_version_id, 4);
+    assert_eq!(by_id("regtest/k1/qgpakaw4").expected_version_id(), Some(1));
+    assert_eq!(
+        by_id("mutinynet/x1/qky9e7qz").expected_version_id(),
+        Some(4)
+    );
 
     // Beacon service types are collected from other.json.genesisDocument.
     assert!(
@@ -2448,13 +3873,25 @@ fn discovery_finds_every_vector_directory() {
             .any(|t| t == "SMTBeacon"),
         "q425c5wf declares an SMT beacon in its genesis document"
     );
-    // Both scenario.json delivery fields are collected, not just `genesis`.
+    // Update steps with no sidecar updates are CAS-announced; with them, the
+    // sidecar delivers them, and a key-based genesis is deterministic.
     assert_eq!(
-        by_id("mutinynet/x1/q4x4pxl2")
-            .delivery_announcement
-            .as_deref(),
-        Some("cas")
+        by_id("mutinynet/x1/q4x4pxl2").delivery.announcement,
+        Some(AnnouncementDelivery::Cas)
     );
+    let qgppexmy = by_id("regtest/k1/qgppexmy");
+    assert_eq!(qgppexmy.delivery.genesis, GenesisDelivery::Deterministic);
+    assert_eq!(
+        qgppexmy.delivery.announcement,
+        Some(AnnouncementDelivery::Sidecar)
+    );
+    // The mutinynet sets name their scenario; the checked-out suite ships no
+    // signals.json.
+    assert!(
+        by_id("mutinynet/x1/qh66uy2s").scenario_id.is_some(),
+        "mutinynet sets carry other.json.scenarioId"
+    );
+    assert!(vectors.iter().all(|v| v.signals.is_none()));
     // The directory name maps to a Network, and the id-type segment is kept.
     assert_eq!(by_id("mutinynet/x1/q5ugrf3w").network, Network::Mutinynet);
     assert_eq!(by_id("mutinynet/x1/q5ugrf3w").kind, "x1");
@@ -2483,15 +3920,51 @@ fn synthetic_vector(id: &str, kind: &str) -> Vector {
         kind: kind.to_string(),
         short_id,
         id_type: id_type_from_kind(kind),
+        corpus: Corpus::test_suite(),
+        dir: test_suite_root().join(id),
         update_layout: UpdateLayout::None,
-        expected_version_id: 1,
-        version_id_is_number: false,
+        outcome: positive_outcome(1, true),
+        resolve_cases: Vec::new(),
         stale_update_context: false,
-        has_pending: false,
-        delivery_genesis: None,
-        delivery_announcement: None,
+        delivery: Delivery {
+            genesis: match id_type_from_kind(kind) {
+                VectorIdType::Key => GenesisDelivery::Deterministic,
+                VectorIdType::External => GenesisDelivery::Sidecar,
+            },
+            announcement: None,
+            negative: false,
+            pending: false,
+        },
+        signals: None,
+        scenario_id: None,
         genesis_service_types: Vec::new(),
         has_sidecar_genesis_document: true,
+    }
+}
+
+/// A resolved-document outcome at `version`, not deactivated, with no
+/// confirmations; `as_string` chooses the specification's ASCII-string
+/// `versionId` over the JSON-number encoding some fixtures carry.
+fn positive_outcome(version: u64, as_string: bool) -> Outcome {
+    Outcome::Positive {
+        version_id: version,
+        version_id_string: as_string.then(|| version.to_string()),
+        deactivated: false,
+        confirmations: None,
+    }
+}
+
+/// A positive set's delivery, for the classification tests.
+fn delivery_of(
+    genesis: GenesisDelivery,
+    announcement: Option<AnnouncementDelivery>,
+    pending: bool,
+) -> Delivery {
+    Delivery {
+        genesis,
+        announcement,
+        negative: false,
+        pending,
     }
 }
 
@@ -2499,27 +3972,33 @@ fn synthetic_vector(id: &str, kind: &str) -> Vector {
 /// rather than electing a first-match winner.
 #[test]
 fn derived_reasons_cover_the_three_rules() {
-    // Nothing applies: an anchored, singleton-delivered vector.
+    use AnnouncementDelivery as A;
+    use GenesisDelivery as G;
+
+    // Nothing applies: an anchored, sidecar-delivered vector.
     assert_eq!(
-        derived_resolve_skip_reasons(false, None, None, &[]),
+        derived_resolve_skip_reasons(&delivery_of(G::Sidecar, Some(A::Sidecar), false), &[]),
         BTreeSet::new()
     );
     // Rule 1 alone.
     assert_eq!(
-        derived_resolve_skip_reasons(true, None, None, &[]),
+        derived_resolve_skip_reasons(&delivery_of(G::Deterministic, None, true), &[]),
         BTreeSet::from([SkipReason::Unanchored])
     );
     // Rule 3 alone — the `qh66uy2s` shape: genesis-era, but CAS-delivered.
     assert_eq!(
-        derived_resolve_skip_reasons(false, Some("cas"), None, &[]),
+        derived_resolve_skip_reasons(&delivery_of(G::Cas, None, false), &[]),
+        BTreeSet::from([SkipReason::CasDelivery])
+    );
+    // Rule 3 on the announcements alone.
+    assert_eq!(
+        derived_resolve_skip_reasons(&delivery_of(G::Deterministic, Some(A::Cas), false), &[]),
         BTreeSet::from([SkipReason::CasDelivery])
     );
     // Rules 1, 2 and 3 together, with the duplicate CAS signal collapsing.
     assert_eq!(
         derived_resolve_skip_reasons(
-            true,
-            Some("cas"),
-            Some("cas"),
+            &delivery_of(G::Cas, Some(A::Cas), true),
             &["SingletonBeacon".into(), "CASBeacon".into()]
         ),
         BTreeSet::from([
@@ -2534,29 +4013,31 @@ fn derived_reasons_cover_the_three_rules() {
     // request for that beacon type at all.
     assert_eq!(
         derived_resolve_skip_reasons(
-            false,
-            None,
-            None,
+            &delivery_of(G::Sidecar, None, false),
             &["SingletonBeacon".into(), "SMTBeacon".into()]
         ),
         BTreeSet::from([SkipReason::SmtDelivery, SkipReason::UnsupportedBeaconType,])
     );
-    // Rule 3 reads `"smt"` as well as `"cas"`.
+    // Rule 2 applies to a negative set too: its beacons are what they are.
+    let negative = Delivery {
+        negative: true,
+        ..delivery_of(G::Sidecar, Some(A::Sidecar), false)
+    };
     assert_eq!(
-        derived_resolve_skip_reasons(false, Some("smt"), None, &[]),
-        BTreeSet::from([SkipReason::SmtDelivery])
+        derived_resolve_skip_reasons(&negative, &["SMTBeacon".into()]),
+        BTreeSet::from([SkipReason::SmtDelivery, SkipReason::UnsupportedBeaconType])
     );
 }
 
 /// The anchoring and delivery reasons say nothing about whether a patch
-/// sequence reproduces a document, so they scope to `Resolve` alone — an
+/// sequence reproduces a document, so they scope to the resolve kinds — an
 /// unanchored, CAS-delivered vector still drives its update assertions.
 #[test]
 fn delivery_reasons_scope_to_resolve_only() {
     let mut v = synthetic_vector("mutinynet/x1/q5m2fh36", "x1");
-    v.has_pending = true;
-    v.delivery_genesis = Some("cas".to_string());
-    v.expected_version_id = 3;
+    v.delivery.pending = true;
+    v.delivery.genesis = GenesisDelivery::Cas;
+    v.outcome = positive_outcome(3, true);
     v.update_layout = UpdateLayout::Numbered(vec!["01".into(), "02".into()]);
 
     assert_eq!(
@@ -2596,8 +4077,24 @@ fn applicable_kinds_track_the_update_layout() {
         UpdateLayout::Numbered(vec!["01".into(), "02".into()]),
     ] {
         v.update_layout = layout;
-        assert_eq!(v.applicable_kinds(), AssertionKind::ALL.to_vec());
+        assert_eq!(
+            v.applicable_kinds(),
+            vec![
+                AssertionKind::Derivation,
+                AssertionKind::GenesisKey,
+                AssertionKind::Resolve,
+                AssertionKind::UpdateCrypto,
+                AssertionKind::EndState,
+            ]
+        );
     }
+
+    // A numbered resolve case makes the resolve-option kind apply too.
+    v.resolve_cases = vec![ResolveCase {
+        name: "01".into(),
+        outcome: positive_outcome(1, true),
+    }];
+    assert_eq!(v.applicable_kinds(), AssertionKind::ALL.to_vec());
 }
 
 /// The resolve driver sources an external vector's genesis document from
@@ -2628,9 +4125,9 @@ fn resolve_drivability_requires_a_genesis_source_for_external_vectors() {
 
     // Past genesis is no longer a drivability condition on either id type: the
     // beacon signals come from a captured chain snapshot.
-    key_based.expected_version_id = 2;
+    key_based.outcome = positive_outcome(2, true);
     assert!(key_based.is_drivable(AssertionKind::Resolve));
-    external.expected_version_id = 2;
+    external.outcome = positive_outcome(2, true);
     assert!(external.is_drivable(AssertionKind::Resolve));
 }
 
@@ -2643,6 +4140,7 @@ fn an_override_stops_a_structurally_drivable_row_from_being_driven() {
     const OVERRIDES: &[SkipOverride] = &[SkipOverride {
         vector: "regtest/x1/q2fz9mz6",
         kind: AssertionKind::Derivation,
+        case: None,
         reason: "upstream vector encodes its genesis bytes at the wrong length",
     }];
 
@@ -2692,7 +4190,7 @@ fn live_vectors_classify_without_overrides() {
         );
         return;
     }
-    let vectors = discover();
+    let vectors = discover_in(&Corpus::test_suite());
     assert!(
         !vectors.is_empty(),
         "the submodule probe reports PRESENT, so discovery must yield vectors"
@@ -2737,7 +4235,7 @@ fn live_vectors_record_their_version_id_encoding() {
         );
         return;
     }
-    let vectors = discover();
+    let vectors = discover_in(&Corpus::test_suite());
     assert!(!vectors.is_empty());
 
     // Vacuity guard: the list describes vectors that exist.
@@ -2752,10 +4250,10 @@ fn live_vectors_record_their_version_id_encoding() {
     for v in &vectors {
         let known_bad = NUMBER_ENCODED_VERSION_ID.contains(&v.id.as_str());
         assert!(
-            v.version_id_is_number == known_bad,
+            v.version_id_is_number() == known_bad,
             "{}: {}",
             v.id,
-            if v.version_id_is_number {
+            if v.version_id_is_number() {
                 "NEW versionId encoding defect — resolve/output.json encodes versionId as a \
                  JSON number, but the specification requires an ASCII string. Fix the fixture, \
                  or add this id to NUMBER_ENCODED_VERSION_ID to record it as known-bad."
@@ -2781,7 +4279,7 @@ fn live_vectors_record_their_update_context() {
         );
         return;
     }
-    let vectors = discover();
+    let vectors = discover_in(&Corpus::test_suite());
     assert!(!vectors.is_empty());
 
     assert_eq!(
@@ -2826,18 +4324,17 @@ fn synthetic_ledger() -> Vec<Vector> {
 
     let mut multi_update = synthetic_vector("mutinynet/x1/q5m2fh36", "x1");
     multi_update.update_layout = UpdateLayout::Numbered(vec!["01".into(), "02".into()]);
-    multi_update.expected_version_id = 3;
-    multi_update.has_pending = true;
-    multi_update.delivery_genesis = Some("cas".to_string());
+    multi_update.delivery.pending = true;
+    multi_update.delivery.genesis = GenesisDelivery::Cas;
     // Both mutinynet members carry the number-encoded versionId the live
     // mutinynet fixtures carry, so the summary's defect line has a non-empty
     // case to report.
-    multi_update.version_id_is_number = true;
+    multi_update.outcome = positive_outcome(3, false);
 
     let mut cas_genesis = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
     cas_genesis.has_sidecar_genesis_document = false;
-    cas_genesis.delivery_genesis = Some("cas".to_string());
-    cas_genesis.version_id_is_number = true;
+    cas_genesis.delivery.genesis = GenesisDelivery::Cas;
+    cas_genesis.outcome = positive_outcome(1, false);
 
     vec![genesis_era, multi_update, cas_genesis]
 }
@@ -2846,7 +4343,7 @@ fn synthetic_ledger() -> Vec<Vector> {
 fn reconcile_panic_message(
     kind: AssertionKind,
     vectors: &[Vector],
-    observed: &BTreeSet<String>,
+    observed: &BTreeSet<RowKey>,
 ) -> String {
     let payload = std::panic::catch_unwind(|| reconcile_driven_with(kind, vectors, observed, &[]))
         .expect_err("reconcile_driven must panic when the sets diverge");
@@ -2859,10 +4356,13 @@ fn reconcile_panic_message(
 fn expected_driven_tracks_should_drive() {
     let vectors = synthetic_ledger();
     for kind in AssertionKind::ALL {
-        let want: BTreeSet<String> = vectors
+        let want: BTreeSet<RowKey> = vectors
             .iter()
-            .filter(|v| v.should_drive_with(kind, &[]))
-            .map(|v| v.id.clone())
+            .flat_map(|v| {
+                v.rows(kind)
+                    .into_iter()
+                    .filter(|row| v.should_drive_row_with(kind, row.case.as_deref(), &[]))
+            })
             .collect();
         assert_eq!(
             expected_driven_with(kind, &vectors, &[]),
@@ -2873,11 +4373,11 @@ fn expected_driven_tracks_should_drive() {
     // Vacuity guard: the fixture actually exercises both columns.
     assert_eq!(
         expected_driven_with(AssertionKind::Resolve, &vectors, &[]),
-        BTreeSet::from(["regtest/k1/qgpakaw4".to_string()])
+        BTreeSet::from([RowKey::set("regtest/k1/qgpakaw4")])
     );
     assert_eq!(
         expected_driven_with(AssertionKind::UpdateCrypto, &vectors, &[]),
-        BTreeSet::from(["mutinynet/x1/q5m2fh36".to_string()])
+        BTreeSet::from([RowKey::set("mutinynet/x1/q5m2fh36")])
     );
 }
 
@@ -2897,7 +4397,7 @@ fn reconcile_passes_on_an_exact_observed_set() {
 fn reconcile_fails_when_a_drivable_row_was_skipped() {
     let vectors = synthetic_ledger();
     let mut observed = expected_driven_with(AssertionKind::Derivation, &vectors, &[]);
-    let dropped = "mutinynet/x1/qh66uy2s".to_string();
+    let dropped = RowKey::set("mutinynet/x1/qh66uy2s");
     assert!(
         observed.remove(&dropped),
         "the dropped row must have been expected in the first place"
@@ -2905,7 +4405,7 @@ fn reconcile_fails_when_a_drivable_row_was_skipped() {
 
     let message = reconcile_panic_message(AssertionKind::Derivation, &vectors, &observed);
     assert!(
-        message.contains(&dropped) && message.contains("expected but not driven"),
+        message.contains(&dropped.to_string()) && message.contains("expected but not driven"),
         "the message must name the missing row: {message}"
     );
 }
@@ -2916,12 +4416,12 @@ fn reconcile_fails_when_a_drivable_row_was_skipped() {
 fn reconcile_fails_on_an_unexpected_driven_row() {
     let vectors = synthetic_ledger();
     let mut observed = expected_driven_with(AssertionKind::Resolve, &vectors, &[]);
-    let extra = "mutinynet/x1/qh66uy2s".to_string();
+    let extra = RowKey::set("mutinynet/x1/qh66uy2s");
     observed.insert(extra.clone());
 
     let message = reconcile_panic_message(AssertionKind::Resolve, &vectors, &observed);
     assert!(
-        message.contains(&extra) && message.contains("driven but not expected"),
+        message.contains(&extra.to_string()) && message.contains("driven but not expected"),
         "the message must name the unexpected row: {message}"
     );
 }
@@ -2942,7 +4442,7 @@ fn unclassified_row_is_reported_with_a_classify_message() {
         rows[0]
     );
 
-    orphan.delivery_genesis = Some("cas".to_string());
+    orphan.delivery.genesis = GenesisDelivery::Cas;
     assert!(
         unclassified_rows_with(std::slice::from_ref(&orphan), &[]).is_empty(),
         "a delivery declaration classifies the row"
@@ -2966,6 +4466,7 @@ fn stale_override_is_reported() {
     const GONE: &[SkipOverride] = &[SkipOverride {
         vector: "mutinynet/x1/__gone__",
         kind: AssertionKind::Resolve,
+        case: None,
         reason: "the vector was removed upstream",
     }];
     let rows = stale_overrides(GONE, &vectors);
@@ -2981,6 +4482,7 @@ fn stale_override_is_reported() {
     const WRONG_KIND: &[SkipOverride] = &[SkipOverride {
         vector: "regtest/k1/qgpakaw4",
         kind: AssertionKind::UpdateCrypto,
+        case: None,
         reason: "the update walk cannot be driven for this vector",
     }];
     let rows = stale_overrides(WRONG_KIND, &vectors);
@@ -2995,6 +4497,7 @@ fn stale_override_is_reported() {
     const LIVE: &[SkipOverride] = &[SkipOverride {
         vector: "mutinynet/x1/q5m2fh36",
         kind: AssertionKind::UpdateCrypto,
+        case: None,
         reason: "the update walk cannot be driven for this vector",
     }];
     assert!(stale_overrides(LIVE, &vectors).is_empty());
@@ -3025,7 +4528,7 @@ fn summary_names_every_assertion_kind() {
 #[test]
 fn summary_reports_the_version_id_fixture_defect() {
     let ledger = synthetic_ledger();
-    let defective = ledger.iter().filter(|v| v.version_id_is_number).count();
+    let defective = ledger.iter().filter(|v| v.version_id_is_number()).count();
     assert_eq!(defective, 2, "the fixture must exercise the non-empty case");
 
     let summary = render_summary_with(&ledger, &[]);
@@ -3039,7 +4542,10 @@ fn summary_reports_the_version_id_fixture_defect() {
     let clean: Vec<Vector> = ledger
         .into_iter()
         .map(|mut v| {
-            v.version_id_is_number = false;
+            let version = v
+                .expected_version_id()
+                .expect("the synthetic ledger is positive");
+            v.outcome = positive_outcome(version, true);
             v
         })
         .collect();
@@ -3105,7 +4611,7 @@ fn summary_reports_stale_context() {
 fn stale_context_applies_to_the_resolve_kind_only() {
     let mut v = synthetic_vector("regtest/k1/qgppexmy", "k1");
     v.update_layout = UpdateLayout::Flat;
-    v.expected_version_id = 2;
+    v.outcome = positive_outcome(2, true);
     v.stale_update_context = true;
 
     assert!(
@@ -3148,11 +4654,12 @@ fn redundant_override_on_a_derived_skip_row_is_reported() {
     const OVERRIDES: &[SkipOverride] = &[SkipOverride {
         vector: "mutinynet/x1/qh66uy2s",
         kind: AssertionKind::Resolve,
+        case: None,
         reason: "genesis document is delivered out of band",
     }];
 
     let mut cas_genesis = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
-    cas_genesis.delivery_genesis = Some("cas".to_string());
+    cas_genesis.delivery.genesis = GenesisDelivery::Cas;
     // Precondition: a derived rule already skips this row.
     assert!(
         !cas_genesis
@@ -3176,6 +4683,7 @@ fn override_on_a_row_no_rule_covers_is_not_redundant() {
     const OVERRIDES: &[SkipOverride] = &[SkipOverride {
         vector: "regtest/x1/q2fz9mz6",
         kind: AssertionKind::Derivation,
+        case: None,
         reason: "upstream vector encodes its genesis bytes at the wrong length",
     }];
 
@@ -3193,7 +4701,7 @@ fn override_on_a_row_no_rule_covers_is_not_redundant() {
     );
     assert!(
         !expected_driven_with(AssertionKind::Derivation, ledger, OVERRIDES)
-            .contains("regtest/x1/q2fz9mz6"),
+            .contains(&RowKey::set("regtest/x1/q2fz9mz6")),
         "and suppresses the ledger's expectation in the same step"
     );
     assert!(
@@ -3623,6 +5131,151 @@ fn chain_fixture_every_committed_capture_is_self_consistent() {
     }
 }
 
+/// Every synthetic chain snapshot is its source capture, field for field, on
+/// everything the chain says: the tip, the address histories, the block bodies,
+/// the derived signals and the DID. Only the envelope differs — the vector name,
+/// and no sidecar or expected result, because the set's own files carry those.
+/// A copy that drifted from its source, or a hand-edited transaction, fails here
+/// by name, so no chain data in a synthetic corpus can be invented.
+#[test]
+fn synthetic_chain_copies_equal_their_minted_source() {
+    assert!(
+        !SYNTHETIC_CHAIN_FIXTURES.is_empty(),
+        "the synthetic chain list must name at least the options corpus"
+    );
+    let raw = |path: &Path| -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("{} must be readable: {e}", path.display())),
+        )
+        .unwrap_or_else(|e| panic!("{} must be JSON: {e}", path.display()))
+    };
+    for (corpus, id, source) in SYNTHETIC_CHAIN_FIXTURES {
+        assert!(
+            ALL_CHAIN_FIXTURES.contains(source),
+            "{corpus}/{id}: its source {source} is not a committed capture"
+        );
+        let chain_root = Corpus::synthetic(corpus).chain;
+        // Parsed through the replay's own reader, so the copy also passes the
+        // on-read signal checks.
+        let copy = read_chain_fixture_in(&chain_root, id);
+        assert!(
+            copy.sidecar.is_none() && copy.expected.is_none(),
+            "{corpus}/{id}: a synthetic chain copy carries no sidecar or expected result; the \
+             set's own files carry those"
+        );
+
+        let copy_raw = raw(&chain_root.join(format!("{id}.json")));
+        let source_raw = raw(&chain_fixture_path(source));
+        for field in [
+            "tip_height",
+            "addresses",
+            "blocks",
+            "signals",
+            "did",
+            "network",
+        ] {
+            assert_eq!(
+                copy_raw[field], source_raw[field],
+                "{corpus}/{id}: `{field}` must equal the source capture {source}"
+            );
+        }
+        assert_eq!(
+            copy_raw["vector"], *id,
+            "{corpus}/{id}: the copy is named for its set"
+        );
+    }
+}
+
+/// A chain copy at an earlier tip equals its source on every chain field but
+/// `tip_height`, holds no transaction above that tip, and its set's
+/// `signals.json` records that tip.
+#[test]
+fn synthetic_chain_copies_at_an_earlier_tip_equal_their_source_below_it() {
+    let raw = |path: &Path| -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("{} must be readable: {e}", path.display())),
+        )
+        .unwrap_or_else(|e| panic!("{} must be JSON: {e}", path.display()))
+    };
+    for (corpus, id, source, tip) in SYNTHETIC_CHAIN_FIXTURES_AT_EARLIER_TIP {
+        assert!(
+            ALL_CHAIN_FIXTURES.contains(source),
+            "{corpus}/{id}: its source {source} is not a committed capture"
+        );
+        let synthetic = Corpus::synthetic(corpus);
+        let copy = read_chain_fixture_in(&synthetic.chain, id);
+        assert!(copy.sidecar.is_none() && copy.expected.is_none());
+        assert_eq!(copy.tip_height, *tip, "{corpus}/{id}: the copy's tip");
+
+        let source_fixture = read_chain_fixture(source);
+        assert!(
+            *tip < source_fixture.tip_height,
+            "{corpus}/{id}: {tip} is not earlier than the source's {}",
+            source_fixture.tip_height
+        );
+        for tx in source_fixture.addresses.values().flatten() {
+            let Status::Confirmed { block_height, .. } = &tx.status else {
+                panic!(
+                    "{corpus}/{id}: source transaction {} is unconfirmed",
+                    tx.txid
+                );
+            };
+            assert!(
+                block_height <= tip,
+                "{corpus}/{id}: source transaction {} confirmed at {block_height}, above the \
+                 copy's tip {tip}, so a capture at that tip would not hold it as recorded",
+                tx.txid
+            );
+        }
+
+        let copy_raw = raw(&synthetic.chain.join(format!("{id}.json")));
+        let source_raw = raw(&chain_fixture_path(source));
+        for field in ["addresses", "blocks", "signals", "did", "network"] {
+            assert_eq!(
+                copy_raw[field], source_raw[field],
+                "{corpus}/{id}: `{field}` must equal the source capture {source}"
+            );
+        }
+        assert_eq!(copy_raw["vector"], *id);
+
+        let vectors = discover_in(&synthetic);
+        let vector = vectors
+            .iter()
+            .find(|v| v.id == *id)
+            .unwrap_or_else(|| panic!("{corpus}: the set {id} is discovered"));
+        let signals = vector.signals.as_ref().expect("the set ships signals.json");
+        assert_eq!(
+            signals.recorded_tip, *tip,
+            "{corpus}/{id}: signals.json records the copy's tip"
+        );
+    }
+}
+
+/// The options corpus's `signals.json` records the tip its expected outputs
+/// were computed against, and that tip is the tip its chain copy was read at.
+/// If they differed, every recorded `confirmations` would be measured against
+/// a chain the replay does not serve.
+#[test]
+fn synthetic_signals_record_the_capture_tip() {
+    let corpus = Corpus::synthetic("options");
+    let vectors = discover_in(&corpus);
+    assert_eq!(vectors.len(), 1, "the options corpus holds one set");
+    for vector in &vectors {
+        let signals = vector
+            .signals
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}: the options set carries signals.json", vector.id));
+        let fixture = read_chain_fixture_in(&corpus.chain, &vector.id);
+        assert_eq!(
+            signals.recorded_tip, fixture.tip_height,
+            "{}: signals.json recordedTip must equal the chain copy's tip_height",
+            vector.id
+        );
+    }
+}
+
 /// The signal-block ledger is exact in both directions: every committed
 /// capture that lacks a `/block/{hash}` body for one of its announcements is
 /// listed in `FIXTURES_WITHOUT_SIGNAL_BLOCKS`, and every listed capture still
@@ -3718,15 +5371,16 @@ fn chain_fixture_signal_blocks_and_earliest_mediantime() {
 fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
     assert_eq!(
         derived_resolve_skip_reasons(
-            false,
-            None,
-            None,
+            &delivery_of(GenesisDelivery::Sidecar, None, false),
             &["SingletonBeacon".into(), "SMTBeacon".into()]
         ),
         BTreeSet::from([SkipReason::SmtDelivery, SkipReason::UnsupportedBeaconType])
     );
     assert_eq!(
-        derived_resolve_skip_reasons(false, None, None, &["CASBeacon".into()]),
+        derived_resolve_skip_reasons(
+            &delivery_of(GenesisDelivery::Sidecar, None, false),
+            &["CASBeacon".into()]
+        ),
         BTreeSet::from([SkipReason::CasDelivery, SkipReason::UnsupportedBeaconType])
     );
 }
@@ -3738,9 +5392,7 @@ fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
 fn unsupported_beacon_type_ignores_singleton_and_non_beacon_services() {
     assert_eq!(
         derived_resolve_skip_reasons(
-            false,
-            None,
-            None,
+            &delivery_of(GenesisDelivery::Sidecar, None, false),
             &[
                 "SingletonBeacon".into(),
                 "DIDCommMessaging".into(),
@@ -3757,8 +5409,11 @@ fn unsupported_beacon_type_ignores_singleton_and_non_beacon_services() {
 #[test]
 fn unsupported_beacon_type_does_not_follow_from_a_delivery_declaration() {
     assert_eq!(
-        derived_resolve_skip_reasons(false, Some("cas"), Some("smt"), &[]),
-        BTreeSet::from([SkipReason::CasDelivery, SkipReason::SmtDelivery])
+        derived_resolve_skip_reasons(
+            &delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas), false),
+            &[]
+        ),
+        BTreeSet::from([SkipReason::CasDelivery])
     );
 }
 
@@ -3775,7 +5430,7 @@ fn live_vectors_name_the_beacon_types_the_resolver_cannot_query() {
         );
         return;
     }
-    let vectors = discover();
+    let vectors = discover_in(&Corpus::test_suite());
     assert!(!vectors.is_empty());
 
     let observed: BTreeSet<String> = vectors
@@ -3846,12 +5501,12 @@ fn resolve_driven_set_is_the_expected_four_ids() {
         );
         return;
     }
-    let vectors = discover();
+    let vectors = discover_in(&Corpus::test_suite());
     assert!(!vectors.is_empty());
 
     let observed = expected_driven_with(AssertionKind::Resolve, &vectors, &[]);
 
-    let expected: BTreeSet<String> = [
+    let expected: BTreeSet<RowKey> = [
         // Genesis-era, driven since the offline harness landed.
         "mutinynet/k1/q5puld7y",
         "mutinynet/x1/q5g3smvu",
@@ -3859,11 +5514,11 @@ fn resolve_driven_set_is_the_expected_four_ids() {
         "regtest/x1/q2fz9mz6",
     ]
     .into_iter()
-    .map(str::to_string)
+    .map(RowKey::set)
     .collect();
 
-    let missing: Vec<&String> = expected.difference(&observed).collect();
-    let extra: Vec<&String> = observed.difference(&expected).collect();
+    let missing: Vec<&RowKey> = expected.difference(&observed).collect();
+    let extra: Vec<&RowKey> = observed.difference(&expected).collect();
     assert!(
         missing.is_empty() && extra.is_empty(),
         "the resolve driven set moved.\n  \
@@ -3883,6 +5538,7 @@ fn resolve_driven_set_is_the_expected_four_ids() {
 fn override_still_sorts_after_every_derived_reason() {
     let ordered: Vec<SkipReason> = BTreeSet::from([
         SkipReason::Override("a one-off"),
+        SkipReason::ExpectedError,
         SkipReason::StaleContext,
         SkipReason::UnsupportedBeaconType,
         SkipReason::SmtDelivery,
@@ -3900,7 +5556,1625 @@ fn override_still_sorts_after_every_derived_reason() {
             SkipReason::SmtDelivery,
             SkipReason::UnsupportedBeaconType,
             SkipReason::StaleContext,
+            SkipReason::ExpectedError,
             SkipReason::Override("a one-off"),
         ]
     );
+}
+
+// --- Rows, resolve cases and expected errors ----------------------------------
+
+/// A `ResolveCase` named `name` expecting a version-1 document.
+fn positive_case(name: &str) -> ResolveCase {
+    ResolveCase {
+        name: name.to_string(),
+        outcome: positive_outcome(1, true),
+    }
+}
+
+/// A set whose main resolve pair expects `NOT_FOUND`, with one update step, so
+/// every kind but the resolve-option one applies.
+fn negative_vector(id: &str, kind: &str) -> Vector {
+    let mut v = synthetic_vector(id, kind);
+    v.outcome = Outcome::Error {
+        code: "NOT_FOUND".into(),
+    };
+    v.delivery.negative = true;
+    v.delivery.announcement = Some(AnnouncementDelivery::Sidecar);
+    v.update_layout = UpdateLayout::Flat;
+    v
+}
+
+/// A set-level row prints as the set id, a case row as `{id} resolve/{NN}`,
+/// and set rows sort before the case rows of the same set.
+#[test]
+fn row_key_displays_a_set_and_a_case() {
+    assert_eq!(RowKey::set("a/k1/x").to_string(), "a/k1/x");
+    assert_eq!(
+        RowKey::case("a/k1/x", "03").to_string(),
+        "a/k1/x resolve/03"
+    );
+    assert!(RowKey::set("a/k1/x") < RowKey::case("a/k1/x", "01"));
+    assert!(RowKey::case("a/k1/x", "01") < RowKey::case("a/k1/x", "02"));
+    assert_ne!(RowKey::set("a/k1/x"), RowKey::case("a/k1/x", "01"));
+}
+
+/// One resolve-option row per `resolve/NN` case, in case order; none when the
+/// set ships only the main pair. Every other kind keeps its one set-level row.
+#[test]
+fn resolve_option_has_one_row_per_case() {
+    let mut v = synthetic_vector("mutinynet/k1/q5puld7y", "k1");
+    assert!(v.rows(AssertionKind::ResolveOption).is_empty());
+    assert!(!v.applicable_kinds().contains(&AssertionKind::ResolveOption));
+
+    v.resolve_cases = vec![positive_case("01"), positive_case("02")];
+    assert_eq!(
+        v.rows(AssertionKind::ResolveOption),
+        vec![
+            RowKey::case("mutinynet/k1/q5puld7y", "01"),
+            RowKey::case("mutinynet/k1/q5puld7y", "02"),
+        ]
+    );
+    assert_eq!(
+        v.rows(AssertionKind::Resolve),
+        vec![RowKey::set("mutinynet/k1/q5puld7y")]
+    );
+    // Not applicable: no update steps, so no rows.
+    assert!(v.rows(AssertionKind::UpdateCrypto).is_empty());
+
+    // Both cases are driven; the ledger counts each.
+    assert_eq!(
+        expected_driven_with(AssertionKind::ResolveOption, std::slice::from_ref(&v), &[]),
+        BTreeSet::from([
+            RowKey::case("mutinynet/k1/q5puld7y", "01"),
+            RowKey::case("mutinynet/k1/q5puld7y", "02"),
+        ])
+    );
+}
+
+/// A resolve case inherits exactly its set's derived Resolve reasons: a case of
+/// a set with a CAS beacon is as undeliverable as the main pair, and so is a
+/// case of a stale or pending set.
+#[test]
+fn resolve_option_inherits_the_sets_resolve_reasons() {
+    let mut v = synthetic_vector("mutinynet/x1/q4lqu6gr", "x1");
+    v.resolve_cases = vec![positive_case("01"), positive_case("02")];
+    v.genesis_service_types = vec!["CASBeacon".into()];
+
+    let set_reasons = v.skip_reasons_with(AssertionKind::Resolve, &[]);
+    assert!(set_reasons.contains(&SkipReason::CasDelivery));
+    for case in ["01", "02"] {
+        let case_reasons = v.row_skip_reasons(AssertionKind::ResolveOption, Some(case), &[]);
+        assert!(case_reasons.contains(&SkipReason::CasDelivery), "{case}");
+        assert_eq!(
+            case_reasons, set_reasons,
+            "case {case} inherits the set's reasons"
+        );
+        assert!(!v.should_drive_row_with(AssertionKind::ResolveOption, Some(case), &[]));
+    }
+
+    v.genesis_service_types.clear();
+    v.stale_update_context = true;
+    v.delivery.pending = true;
+    assert_eq!(
+        v.row_skip_reasons(AssertionKind::ResolveOption, Some("01"), &[]),
+        BTreeSet::from([SkipReason::Unanchored, SkipReason::StaleContext])
+    );
+
+    // Summary: two skipped resolve-option rows, each counted under both reasons.
+    let summary = render_summary_with(std::slice::from_ref(&v), &[]);
+    assert!(
+        summary
+            .lines()
+            .any(|line| line.trim_start().starts_with("resolve-option")
+                && line.split_whitespace().collect::<Vec<_>>() == ["resolve-option", "0", "2"]),
+        "{summary}"
+    );
+}
+
+/// A resolve case needs the same inputs as the main pair: an external set with
+/// no sidecar genesis document cannot drive either, and with no derived reason
+/// both rows are reported unclassified, the case row by its case key.
+#[test]
+fn resolve_option_drivability_follows_resolve() {
+    let mut v = synthetic_vector("mutinynet/x1/__orphan__", "x1");
+    v.resolve_cases = vec![positive_case("01")];
+    assert!(v.is_drivable(AssertionKind::ResolveOption));
+
+    v.has_sidecar_genesis_document = false;
+    assert!(!v.is_drivable(AssertionKind::Resolve));
+    assert!(!v.is_drivable(AssertionKind::ResolveOption));
+
+    let rows = unclassified_rows_with(std::slice::from_ref(&v), &[]);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("mutinynet/x1/__orphan__ resolve/01 :: resolve-option")),
+        "{rows:?}"
+    );
+}
+
+/// A driver that walked past one resolve case fails reconciliation naming the
+/// case, not just the set.
+#[test]
+fn resolve_option_reconcile_names_the_missing_case() {
+    let mut v = synthetic_vector("regtest/k1/qgpakaw4", "k1");
+    v.resolve_cases = vec![positive_case("01"), positive_case("02")];
+    let vectors = vec![v];
+
+    let observed = BTreeSet::from([RowKey::case("regtest/k1/qgpakaw4", "01")]);
+    let message = reconcile_panic_message(AssertionKind::ResolveOption, &vectors, &observed);
+    assert!(
+        message.contains("regtest/k1/qgpakaw4 resolve/02")
+            && message.contains("expected but not driven"),
+        "{message}"
+    );
+    // A set-level key is not a resolve-option row.
+    let mut observed = expected_driven_with(AssertionKind::ResolveOption, &vectors, &[]);
+    observed.insert(RowKey::set("regtest/k1/qgpakaw4"));
+    let message = reconcile_panic_message(AssertionKind::ResolveOption, &vectors, &observed);
+    assert!(message.contains("driven but not expected"), "{message}");
+}
+
+/// An override naming one resolve case skips that case alone. One naming a
+/// case the set does not ship, a resolve-option entry without a case, and a
+/// set-level entry with a case all match nothing and are reported stale.
+#[test]
+fn resolve_option_override_names_one_case() {
+    const REASON: &str = "the case's options exercise an unimplemented feature";
+    const ONE_CASE: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/k1/qgpakaw4",
+        kind: AssertionKind::ResolveOption,
+        case: Some("02"),
+        reason: REASON,
+    }];
+    let mut v = synthetic_vector("regtest/k1/qgpakaw4", "k1");
+    v.resolve_cases = vec![positive_case("01"), positive_case("02")];
+    let vectors = vec![v.clone()];
+
+    assert!(v.should_drive_row_with(AssertionKind::ResolveOption, Some("01"), ONE_CASE));
+    assert!(!v.should_drive_row_with(AssertionKind::ResolveOption, Some("02"), ONE_CASE));
+    assert_eq!(
+        v.row_skip_reasons(AssertionKind::ResolveOption, Some("02"), ONE_CASE),
+        BTreeSet::from([SkipReason::Override(REASON)])
+    );
+    assert!(
+        v.should_drive_with(AssertionKind::Resolve, ONE_CASE),
+        "the main pair is untouched"
+    );
+    assert_eq!(
+        expected_driven_with(AssertionKind::ResolveOption, &vectors, ONE_CASE),
+        BTreeSet::from([RowKey::case("regtest/k1/qgpakaw4", "01")])
+    );
+    assert!(stale_overrides(ONE_CASE, &vectors).is_empty());
+    assert!(unclassified_rows_with(&vectors, ONE_CASE).is_empty());
+    assert!(redundant_overrides(&vectors, ONE_CASE).is_empty());
+
+    const MISSING_CASE: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/k1/qgpakaw4",
+        kind: AssertionKind::ResolveOption,
+        case: Some("99"),
+        reason: REASON,
+    }];
+    let rows = stale_overrides(MISSING_CASE, &vectors);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("regtest/k1/qgpakaw4 resolve/99") && rows[0].contains("stale SKIP"),
+        "{}",
+        rows[0]
+    );
+
+    const NO_CASE: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/k1/qgpakaw4",
+        kind: AssertionKind::ResolveOption,
+        case: None,
+        reason: REASON,
+    }];
+    assert_eq!(stale_overrides(NO_CASE, &vectors).len(), 1);
+
+    const CASE_ON_SET_KIND: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/k1/qgpakaw4",
+        kind: AssertionKind::Resolve,
+        case: Some("01"),
+        reason: REASON,
+    }];
+    assert_eq!(stale_overrides(CASE_ON_SET_KIND, &vectors).len(), 1);
+    assert!(
+        v.should_drive_with(AssertionKind::Resolve, CASE_ON_SET_KIND),
+        "a case-bearing entry never matches the set-level row"
+    );
+}
+
+/// On a negative set, the update-crypto and end-state rows skip with
+/// `ExpectedError`; the Resolve row carries the assertion, and derivation and
+/// genesis-key stay driven because `create/` still holds a valid DID.
+#[test]
+fn expected_error_skips_the_update_rows_of_a_negative_set() {
+    let v = negative_vector("regtest/k1/qgppexmy", "k1");
+    assert!(v.is_negative());
+
+    for kind in [AssertionKind::UpdateCrypto, AssertionKind::EndState] {
+        assert_eq!(
+            v.skip_reasons_with(kind, &[]),
+            BTreeSet::from([SkipReason::ExpectedError]),
+            "{kind}"
+        );
+        assert!(!v.should_drive_with(kind, &[]), "{kind}");
+    }
+    for kind in [
+        AssertionKind::Derivation,
+        AssertionKind::GenesisKey,
+        AssertionKind::Resolve,
+    ] {
+        assert!(
+            v.skip_reasons_with(kind, &[]).is_empty(),
+            "{kind}: {:?}",
+            v.skip_reasons_with(kind, &[])
+        );
+        assert!(v.should_drive_with(kind, &[]), "{kind}");
+    }
+
+    // A derived reason, so the summary counts it and a hand-written skip on
+    // the same row is redundant.
+    let summary = render_summary_with(std::slice::from_ref(&v), &[]);
+    assert!(
+        summary.contains(&SkipReason::ExpectedError.to_string()),
+        "{summary}"
+    );
+    const OVERRIDES: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/k1/qgppexmy",
+        kind: AssertionKind::EndState,
+        case: None,
+        reason: "the set fails resolution",
+    }];
+    let rows = redundant_overrides(std::slice::from_ref(&v), OVERRIDES);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("end-state") && rows[0].contains("redundant"));
+}
+
+/// A positive set never carries `ExpectedError`, on any kind, whatever else
+/// applies to it.
+#[test]
+fn expected_error_never_applies_to_a_positive_set() {
+    let mut v = synthetic_vector("mutinynet/x1/q5m2fh36", "x1");
+    v.update_layout = UpdateLayout::Numbered(vec!["01".into(), "02".into()]);
+    v.resolve_cases = vec![positive_case("01")];
+    v.delivery.pending = true;
+    v.stale_update_context = true;
+    v.genesis_service_types = vec!["CASBeacon".into()];
+    // A negative resolve CASE does not make the set negative: only the main
+    // pair decides.
+    v.resolve_cases.push(ResolveCase {
+        name: "02".into(),
+        outcome: Outcome::Error {
+            code: "INVALID_DID".into(),
+        },
+    });
+    assert!(!v.is_negative());
+
+    for kind in AssertionKind::ALL {
+        for row in v.rows(kind) {
+            assert!(
+                !v.row_skip_reasons(kind, row.case.as_deref(), &[])
+                    .contains(&SkipReason::ExpectedError),
+                "{row} :: {kind}"
+            );
+        }
+    }
+}
+
+/// The resolve-option kind is the last line of the kind table, after end-state.
+#[test]
+fn resolve_option_is_listed_after_end_state_in_the_summary() {
+    let summary = render_summary_with(&synthetic_ledger(), &[]);
+    let end_state = summary.find("  end-state ").expect("end-state line");
+    let resolve_option = summary
+        .find("  resolve-option ")
+        .expect("resolve-option line");
+    assert!(end_state < resolve_option, "{summary}");
+    assert!(
+        summary.contains("  resolve-option       0        0\n"),
+        "no case in the synthetic ledger:\n{summary}"
+    );
+}
+
+// --- Error-code divergences ---------------------------------------------------
+
+/// A one-entry divergence table for the guard tests.
+const LATE: &[CodeDivergence] = &[CodeDivergence {
+    vector_code: "LATE_PUBLISHING_ERROR",
+    spec_code: "LATE_PUBLISHING",
+    issue: "x",
+}];
+
+/// A driven set whose main resolve pair expects `code`.
+fn negative_main(id: &str, kind: &str, code: &str) -> Vector {
+    let mut v = synthetic_vector(id, kind);
+    v.outcome = Outcome::Error {
+        code: code.to_string(),
+    };
+    v.delivery.negative = true;
+    v
+}
+
+/// A listed vector code maps to the specification's code.
+#[test]
+fn divergence_maps_a_listed_code_to_the_spec_code() {
+    assert_eq!(
+        expected_emitted_code("LATE_PUBLISHING_ERROR", LATE),
+        "LATE_PUBLISHING"
+    );
+}
+
+/// An unlisted code is expected verbatim, and an empty table changes nothing.
+#[test]
+fn divergence_leaves_an_unlisted_code_alone() {
+    assert_eq!(expected_emitted_code("NOT_FOUND", LATE), "NOT_FOUND");
+    assert_eq!(
+        expected_emitted_code("LATE_PUBLISHING_ERROR", &[]),
+        "LATE_PUBLISHING_ERROR"
+    );
+}
+
+/// An entry no vector records is reported by name and told to go.
+#[test]
+fn divergence_unused_by_any_negative_case_is_reported() {
+    let vectors = vec![synthetic_vector("regtest/k1/qgpakaw4", "k1")];
+    let rows = unused_divergences(&vectors, &[], LATE);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("LATE_PUBLISHING_ERROR")
+            && rows[0].contains("LATE_PUBLISHING (x)")
+            && rows[0].contains("delete the entry"),
+        "{}",
+        rows[0]
+    );
+
+    // A negative set with a different code does not use it either.
+    let other = vec![negative_main("regtest/k1/qgpakaw4", "k1", "NOT_FOUND")];
+    assert_eq!(unused_divergences(&other, &[], LATE).len(), 1);
+}
+
+/// A driven main pair recording the vector code is a use.
+#[test]
+fn divergence_used_by_a_driven_main_pair_is_not_reported() {
+    let vectors = vec![negative_main(
+        "regtest/k1/qgpakaw4",
+        "k1",
+        "LATE_PUBLISHING_ERROR",
+    )];
+    assert!(vectors[0].should_drive_with(AssertionKind::Resolve, &[]));
+    assert!(unused_divergences(&vectors, &[], LATE).is_empty());
+}
+
+/// A driven `resolve/NN` case recording the vector code is a use, even when
+/// the set's main pair is positive.
+#[test]
+fn divergence_used_by_a_driven_resolve_case_is_not_reported() {
+    let mut v = synthetic_vector("regtest/k1/qgpakaw4", "k1");
+    v.resolve_cases = vec![
+        ResolveCase {
+            name: "01".into(),
+            outcome: positive_outcome(1, true),
+        },
+        ResolveCase {
+            name: "02".into(),
+            outcome: Outcome::Error {
+                code: "LATE_PUBLISHING_ERROR".into(),
+            },
+        },
+    ];
+    let vectors = vec![v];
+    assert!(unused_divergences(&vectors, &[], LATE).is_empty());
+
+    // Skipping that case by hand removes the only use.
+    const SKIP_CASE: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/k1/qgpakaw4",
+        kind: AssertionKind::ResolveOption,
+        case: Some("02"),
+        reason: "stands in for a hand-written skip",
+    }];
+    assert_eq!(unused_divergences(&vectors, SKIP_CASE, LATE).len(), 1);
+}
+
+/// A matching outcome on a skipped row asserts nothing, so it does not keep
+/// the entry alive: a CAS-delivered set's main pair, and the same set's case.
+#[test]
+fn divergence_on_a_skipped_row_does_not_count_as_a_use() {
+    let mut v = negative_main("mutinynet/x1/q4lqu6gr", "x1", "LATE_PUBLISHING_ERROR");
+    v.genesis_service_types = vec!["CASBeacon".into()];
+    v.resolve_cases = vec![ResolveCase {
+        name: "01".into(),
+        outcome: Outcome::Error {
+            code: "LATE_PUBLISHING_ERROR".into(),
+        },
+    }];
+    assert!(
+        v.skip_reasons_with(AssertionKind::Resolve, &[])
+            .contains(&SkipReason::CasDelivery)
+    );
+    let rows = unused_divergences(std::slice::from_ref(&v), &[], LATE);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+
+    // The same set, driven, uses it.
+    v.genesis_service_types.clear();
+    assert!(unused_divergences(std::slice::from_ref(&v), &[], LATE).is_empty());
+}
+
+/// An entry whose two codes are equal is not a divergence, and two entries for
+/// one vector code give two answers; both are reported. A well-formed table
+/// reports nothing.
+#[test]
+fn divergence_table_malformations_are_reported() {
+    assert!(malformed_divergences(LATE).is_empty());
+    assert!(malformed_divergences(&[]).is_empty());
+
+    const EQUAL: &[CodeDivergence] = &[CodeDivergence {
+        vector_code: "NOT_FOUND",
+        spec_code: "NOT_FOUND",
+        issue: "y",
+    }];
+    let rows = malformed_divergences(EQUAL);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("NOT_FOUND") && rows[0].contains("equal"),
+        "{}",
+        rows[0]
+    );
+
+    const DUPLICATE: &[CodeDivergence] = &[
+        CodeDivergence {
+            vector_code: "LATE_PUBLISHING_ERROR",
+            spec_code: "LATE_PUBLISHING",
+            issue: "x",
+        },
+        CodeDivergence {
+            vector_code: "LATE_PUBLISHING_ERROR",
+            spec_code: "INVALID_DID_UPDATE",
+            issue: "z",
+        },
+    ];
+    let rows = malformed_divergences(DUPLICATE);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("LATE_PUBLISHING_ERROR is listed 2 times"),
+        "{}",
+        rows[0]
+    );
+}
+
+/// The live table is well formed and every entry in it is used by a driven
+/// negative case of the checked-out suite.
+#[test]
+fn live_error_code_divergences_are_used_and_well_formed() {
+    let malformed = malformed_divergences(ERROR_CODE_DIVERGENCES);
+    assert!(
+        malformed.is_empty(),
+        "malformed ERROR_CODE_DIVERGENCES entries:\n{}",
+        malformed.join("\n")
+    );
+
+    if !test_suite_checked_out() {
+        eprintln!(
+            "SKIP: test-suite submodule absent; \
+             run `git submodule update --init --recursive` to enable"
+        );
+        return;
+    }
+    let vectors = discover_in(&Corpus::test_suite());
+    assert!(!vectors.is_empty());
+    let unused = unused_divergences(&vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+    assert!(
+        unused.is_empty(),
+        "unused ERROR_CODE_DIVERGENCES entries:\n{}",
+        unused.join("\n")
+    );
+}
+
+// --- signals.json -------------------------------------------------------------
+
+/// One well-formed `signals.json` entry. `update` and `cohort` are the members
+/// the rules key on; each test perturbs the rest by hand.
+fn signal_entry(
+    update: Option<u64>,
+    block_height: u32,
+    cohort: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "beaconId": "did:btcr2:k1qsynthetic#initialP2WPKH",
+        "address": "bcrt1qsyntheticbeacon",
+        "txid": "a1".repeat(32),
+        "blockHeight": block_height,
+        "blockHash": "b2".repeat(32),
+        "blockTime": 1_789_000_000i64,
+        "mediantime": 1_788_999_900i64,
+        "signalBytes": "c3".repeat(32),
+        "recordedTip": 601,
+    });
+    if let Some(update) = update {
+        entry["update"] = serde_json::json!(update);
+    }
+    if let Some(cohort) = cohort {
+        entry["cohort"] = cohort;
+    }
+    entry
+}
+
+/// A two-member cohort object.
+fn cohort_json() -> serde_json::Value {
+    serde_json::json!({ "id": "cas-09", "members": ["09a-first", "09b-second"] })
+}
+
+/// `parse_signals` over `entries`, with the context the tests look for.
+fn signals_from(entries: serde_json::Value, layout: &UpdateLayout) -> Result<Signals, String> {
+    parse_signals(
+        &entries.to_string(),
+        "regtest/k1/synthetic/signals.json",
+        layout,
+    )
+}
+
+/// Two numbered update steps.
+fn two_steps() -> UpdateLayout {
+    UpdateLayout::Numbered(vec!["01".into(), "02".into()])
+}
+
+/// A single well-formed entry parses, every member lands in its field, and the
+/// file's tip is the entry's `recordedTip`.
+#[test]
+fn signals_parse_a_single_entry() {
+    let signals = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None)]),
+        &two_steps(),
+    )
+    .expect("a well-formed entry parses");
+    assert_eq!(signals.recorded_tip, 601);
+    assert_eq!(signals.entries.len(), 1);
+    let entry = &signals.entries[0];
+    assert_eq!(entry.update, Some(1));
+    assert!(!entry.duplicate);
+    assert_eq!(entry.beacon_id, "did:btcr2:k1qsynthetic#initialP2WPKH");
+    assert_eq!(entry.address, "bcrt1qsyntheticbeacon");
+    assert_eq!(entry.txid, "a1".repeat(32));
+    assert_eq!(entry.block_height, 300);
+    assert_eq!(entry.block_hash, "b2".repeat(32));
+    assert_eq!(entry.block_time, 1_789_000_000);
+    assert_eq!(entry.mediantime, 1_788_999_900);
+    assert_eq!(entry.signal_bytes, "c3".repeat(32));
+    assert_eq!(entry.recorded_tip, 601);
+    assert_eq!(entry.cohort, None);
+}
+
+/// The file is a bare array; the wrapper object an earlier proposal used is
+/// rejected by name.
+#[test]
+fn signals_reject_an_object() {
+    let err = signals_from(serde_json::json!({ "entries": [] }), &two_steps())
+        .expect_err("an object is not the file's shape");
+    assert!(
+        err.contains("bare array") && err.contains("regtest/k1/synthetic/signals.json"),
+        "{err}"
+    );
+}
+
+/// An empty array has no entry to carry `recordedTip`.
+#[test]
+fn signals_reject_an_empty_array() {
+    let err = signals_from(serde_json::json!([]), &two_steps())
+        .expect_err("an empty file records nothing");
+    assert!(err.contains("recordedTip"), "{err}");
+}
+
+/// Every entry of one file is recorded against one tip.
+#[test]
+fn signals_reject_disagreeing_recorded_tips() {
+    let mut second = signal_entry(Some(2), 326, None);
+    second["recordedTip"] = serde_json::json!(602);
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None), second]),
+        &two_steps(),
+    )
+    .expect_err("two tips in one file must be rejected");
+    assert!(err.contains("601") && err.contains("602"), "{err}");
+}
+
+/// `recordedTip` is required on every entry.
+#[test]
+fn signals_reject_an_entry_without_recorded_tip() {
+    let mut entry = signal_entry(Some(1), 300, None);
+    entry
+        .as_object_mut()
+        .expect("an entry is an object")
+        .remove("recordedTip");
+    let err = signals_from(serde_json::json!([entry]), &two_steps())
+        .expect_err("an entry without recordedTip must be rejected");
+    assert!(err.contains("recordedTip"), "{err}");
+}
+
+/// An `update` number the set ships no step for is named as the missing step.
+#[test]
+fn signals_reject_an_update_with_no_matching_step() {
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(3), 300, None)]),
+        &two_steps(),
+    )
+    .expect_err("update 3 names no step of a two-step set");
+    assert!(err.contains("update/03"), "{err}");
+}
+
+/// A flat `update/` is update 1.
+#[test]
+fn signals_accept_update_one_under_a_flat_layout() {
+    signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None)]),
+        &UpdateLayout::Flat,
+    )
+    .expect("update 1 is the flat step");
+}
+
+/// A flat `update/` has no second step.
+#[test]
+fn signals_reject_update_two_under_a_flat_layout() {
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(2), 300, None)]),
+        &UpdateLayout::Flat,
+    )
+    .expect_err("a flat layout has only update 1");
+    assert!(err.contains("update/02"), "{err}");
+}
+
+/// The cohort-only shape: a set with no `update/` whose entry names its cohort
+/// and no update.
+#[test]
+fn signals_accept_a_cohort_entry_without_update() {
+    let signals = signals_from(
+        serde_json::json!([signal_entry(None, 300, Some(cohort_json()))]),
+        &UpdateLayout::None,
+    )
+    .expect("a cohort member with no update of its own parses");
+    let cohort = signals.entries[0]
+        .cohort
+        .as_ref()
+        .expect("the cohort is carried");
+    assert_eq!(cohort.id, "cas-09");
+    assert_eq!(cohort.members, vec!["09a-first", "09b-second"]);
+}
+
+/// An entry that announces no update must say which cohort it belongs to.
+#[test]
+fn signals_reject_an_entry_with_neither_update_nor_cohort() {
+    let err = signals_from(
+        serde_json::json!([signal_entry(None, 300, None)]),
+        &UpdateLayout::None,
+    )
+    .expect_err("an entry with neither update nor cohort must be rejected");
+    assert!(err.contains("update") && err.contains("cohort"), "{err}");
+}
+
+/// A set with no `update/` directory has no step for any `update` to name.
+#[test]
+fn signals_reject_an_update_under_no_update_directory() {
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None)]),
+        &UpdateLayout::None,
+    )
+    .expect_err("update 1 names no step of an update-less set");
+    assert!(err.contains("update/01"), "{err}");
+}
+
+/// Only a repeated announcement of an update can be a duplicate.
+#[test]
+fn signals_reject_duplicate_without_update() {
+    let mut entry = signal_entry(None, 300, Some(cohort_json()));
+    entry["duplicate"] = serde_json::json!(true);
+    let err = signals_from(serde_json::json!([entry]), &UpdateLayout::None)
+        .expect_err("duplicate without update must be rejected");
+    assert!(err.contains("duplicate"), "{err}");
+}
+
+/// Entries without `update` are never duplicates of one another, even when they
+/// push the same bytes.
+#[test]
+fn signals_never_pair_entries_without_update() {
+    let mut second = signal_entry(None, 300, Some(cohort_json()));
+    second["txid"] = serde_json::json!("a9".repeat(32));
+    let signals = signals_from(
+        serde_json::json!([signal_entry(None, 300, Some(cohort_json())), second]),
+        &UpdateLayout::None,
+    )
+    .expect("two update-less cohort entries are independent");
+    assert_eq!(signals.entries.len(), 2);
+}
+
+/// `txid`, `blockHash` and `signalBytes` are 64 lowercase hex, each named when
+/// it is not.
+#[test]
+fn signals_reject_malformed_hex() {
+    for (member, bad) in [
+        ("signalBytes", "c3".repeat(31)),
+        ("signalBytes", "C3".repeat(32)),
+        ("txid", "zz".repeat(32)),
+        ("blockHash", "b2".repeat(33)),
+    ] {
+        let mut entry = signal_entry(Some(1), 300, None);
+        entry[member] = serde_json::json!(bad);
+        let err = signals_from(serde_json::json!([entry]), &two_steps())
+            .expect_err("malformed hex must be rejected");
+        assert!(err.contains(member), "{member}: {err}");
+    }
+}
+
+/// A later announcement of the same update, flagged, with the same bytes, in a
+/// higher block, is accepted.
+#[test]
+fn signals_accept_a_flagged_duplicate() {
+    let mut repeat = signal_entry(Some(1), 326, None);
+    repeat["duplicate"] = serde_json::json!(true);
+    repeat["txid"] = serde_json::json!("a9".repeat(32));
+    let signals = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None), repeat]),
+        &two_steps(),
+    )
+    .expect("a flagged later duplicate parses");
+    assert!(signals.entries[1].duplicate);
+}
+
+/// The same repeat without the flag is rejected.
+/// Two entries recording one transaction are malformed, named by both
+/// indices, whatever else they carry — a repeated announcement is a later
+/// transaction, so even a flagged duplicate needs its own txid.
+#[test]
+fn signals_reject_a_repeated_txid() {
+    let mut repeat = signal_entry(Some(1), 326, None);
+    repeat["duplicate"] = serde_json::json!(true);
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None), repeat]),
+        &two_steps(),
+    )
+    .expect_err("two entries cannot record one transaction");
+    assert!(
+        err.contains("entries 0 and 1") && err.contains(&"a1".repeat(32)),
+        "the message names both entries and the transaction: {err}"
+    );
+
+    let err = signals_from(
+        serde_json::json!([
+            signal_entry(None, 300, Some(cohort_json())),
+            signal_entry(None, 300, Some(cohort_json())),
+        ]),
+        &UpdateLayout::None,
+    )
+    .expect_err("cohort entries cannot share a transaction either");
+    assert!(err.contains("entries 0 and 1"), "{err}");
+}
+
+#[test]
+fn signals_reject_an_unflagged_repeat() {
+    let mut repeat = signal_entry(Some(1), 326, None);
+    repeat["txid"] = serde_json::json!("a9".repeat(32));
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None), repeat]),
+        &two_steps(),
+    )
+    .expect_err("a repeated update needs duplicate: true");
+    assert!(err.contains("duplicate"), "{err}");
+}
+
+/// `duplicate: true` on the only announcement of an update is rejected.
+#[test]
+fn signals_reject_duplicate_on_a_first_occurrence() {
+    let mut entry = signal_entry(Some(1), 300, None);
+    entry["duplicate"] = serde_json::json!(true);
+    let err = signals_from(serde_json::json!([entry]), &two_steps())
+        .expect_err("a first announcement cannot be a duplicate");
+    assert!(
+        err.contains("duplicate") && err.contains("first announcement"),
+        "{err}"
+    );
+}
+
+/// A duplicate pushes the same signal bytes as the first announcement.
+#[test]
+fn signals_reject_a_duplicate_with_different_signal_bytes() {
+    let mut repeat = signal_entry(Some(1), 326, None);
+    repeat["duplicate"] = serde_json::json!(true);
+    repeat["txid"] = serde_json::json!("a9".repeat(32));
+    repeat["signalBytes"] = serde_json::json!("d4".repeat(32));
+    let err = signals_from(
+        serde_json::json!([signal_entry(Some(1), 300, None), repeat]),
+        &two_steps(),
+    )
+    .expect_err("a duplicate with other bytes must be rejected");
+    assert!(err.contains("signalBytes"), "{err}");
+}
+
+/// A duplicate sits strictly above the first announcement.
+#[test]
+fn signals_reject_a_duplicate_not_above_the_first() {
+    for height in [300, 299] {
+        let mut repeat = signal_entry(Some(1), height, None);
+        repeat["duplicate"] = serde_json::json!(true);
+        repeat["txid"] = serde_json::json!("a9".repeat(32));
+        let err = signals_from(
+            serde_json::json!([signal_entry(Some(1), 300, None), repeat]),
+            &two_steps(),
+        )
+        .expect_err("a duplicate not above the first must be rejected");
+        assert!(err.contains("blockHeight"), "{height}: {err}");
+    }
+}
+
+/// Upstream extends entries additively; an unknown member is ignored.
+#[test]
+fn signals_tolerate_unknown_members() {
+    let mut entry = signal_entry(Some(1), 300, None);
+    entry["futureField"] = serde_json::json!({ "anything": true });
+    signals_from(serde_json::json!([entry]), &two_steps())
+        .expect("an unknown member is not an error");
+}
+
+// --- cohorts -----------------------------------------------------------------
+
+/// A set on `network` named `scenario` whose one signal belongs to `cohort` in
+/// `txid`.
+fn cohort_member(id: &str, scenario: &str, cohort: &serde_json::Value, txid: &str) -> Vector {
+    let mut v = synthetic_vector(id, "x1");
+    v.scenario_id = Some(scenario.to_string());
+    let mut entry = signal_entry(None, 1000, Some(cohort.clone()));
+    entry["txid"] = serde_json::json!(txid);
+    v.signals = Some(
+        signals_from(serde_json::json!([entry]), &UpdateLayout::None)
+            .expect("the cohort member's entry parses"),
+    );
+    v
+}
+
+/// The two members of `cohort_json()` on mutinynet, sharing one transaction.
+fn cohort_pair() -> Vec<Vector> {
+    let txid = "e5".repeat(32);
+    vec![
+        cohort_member("mutinynet/x1/qfirst00", "09a-first", &cohort_json(), &txid),
+        cohort_member("mutinynet/x1/qsecond0", "09b-second", &cohort_json(), &txid),
+    ]
+}
+
+/// Both members found, each recording the cohort in the shared transaction.
+#[test]
+fn cohorts_accept_a_matching_pair() {
+    check_cohorts(&cohort_pair()).expect("a consistent pair passes");
+}
+
+/// A member scenario id no set carries is named.
+#[test]
+fn cohorts_reject_an_unmatched_member() {
+    let pair = cohort_pair();
+    let err = check_cohorts(&pair[..1]).expect_err("a missing partner must be rejected");
+    assert!(err.contains("09b-second"), "{err}");
+}
+
+/// A member scenario id two sets carry is ambiguous.
+#[test]
+fn cohorts_reject_a_member_matching_two_sets() {
+    let mut vectors = cohort_pair();
+    let mut twin = vectors[1].clone();
+    twin.id = "mutinynet/x1/qtwin000".to_string();
+    vectors.push(twin);
+    let err = check_cohorts(&vectors).expect_err("an ambiguous member must be rejected");
+    assert!(
+        err.contains("09b-second") && err.contains("matches 2"),
+        "{err}"
+    );
+}
+
+/// A set on another network is not a sibling, even with the right scenario id.
+#[test]
+fn cohorts_ignore_a_sibling_on_another_network() {
+    let mut vectors = cohort_pair();
+    vectors[1].id = "regtest/x1/qsecond0".to_string();
+    vectors[1].network_dir = "regtest".to_string();
+    let err = check_cohorts(&vectors).expect_err("a cross-network partner does not count");
+    assert!(err.contains("09b-second"), "{err}");
+}
+
+/// The partner's own `signals.json` must record the cohort: here it has no
+/// signals at all.
+#[test]
+fn cohorts_reject_a_member_without_the_cohort_entry() {
+    let mut vectors = cohort_pair();
+    vectors[1].signals = None;
+    let err = check_cohorts(&vectors).expect_err("the partner must record the cohort");
+    assert!(
+        err.contains("09b-second") && err.contains("cas-09"),
+        "{err}"
+    );
+}
+
+/// The partner records the cohort, but in another transaction.
+#[test]
+fn cohorts_reject_a_member_recording_another_txid() {
+    let mut vectors = cohort_pair();
+    vectors[1] = cohort_member(
+        "mutinynet/x1/qsecond0",
+        "09b-second",
+        &cohort_json(),
+        &"f6".repeat(32),
+    );
+    let err = check_cohorts(&vectors).expect_err("the partner must share the transaction");
+    assert!(err.contains(&"e5".repeat(32)), "{err}");
+}
+
+// --- delivery ----------------------------------------------------------------
+
+/// A negative set is read by id type alone: the file-shape CAS inferences that
+/// would otherwise fire on an external set with no sidecar genesis document and
+/// updates with no sidecar copies do not.
+#[test]
+fn delivery_negative_skips_the_file_shape_cas_rules() {
+    let external = derive_delivery(VectorIdType::External, true, false, true, false, false);
+    assert!(external.negative);
+    assert_eq!(external.genesis, GenesisDelivery::Sidecar);
+    assert_eq!(external.announcement, Some(AnnouncementDelivery::Sidecar));
+
+    let key = derive_delivery(VectorIdType::Key, true, false, false, false, false);
+    assert_eq!(key.genesis, GenesisDelivery::Deterministic);
+    assert_eq!(key.announcement, None);
+}
+
+/// A positive external set with no sidecar genesis document has a CAS genesis;
+/// with one, the sidecar delivers it.
+#[test]
+fn delivery_external_genesis_follows_the_sidecar() {
+    let cas = derive_delivery(VectorIdType::External, false, false, false, false, false);
+    assert_eq!(cas.genesis, GenesisDelivery::Cas);
+    assert!(!cas.negative);
+
+    let sidecar = derive_delivery(VectorIdType::External, false, true, false, false, false);
+    assert_eq!(sidecar.genesis, GenesisDelivery::Sidecar);
+}
+
+/// Update steps with no sidecar `updates` are CAS-announced; with them, the
+/// sidecar delivers them; with no update steps there is no announcement.
+#[test]
+fn delivery_announcement_follows_the_sidecar_updates() {
+    let cas = derive_delivery(VectorIdType::Key, false, false, true, false, false);
+    assert_eq!(cas.announcement, Some(AnnouncementDelivery::Cas));
+
+    let sidecar = derive_delivery(VectorIdType::Key, false, false, true, true, false);
+    assert_eq!(sidecar.announcement, Some(AnnouncementDelivery::Sidecar));
+
+    let none = derive_delivery(VectorIdType::Key, false, false, false, true, false);
+    assert_eq!(none.announcement, None);
+}
+
+/// A key-based genesis is deterministic whatever the sidecar says, and
+/// `pending` is carried through.
+#[test]
+fn delivery_key_genesis_is_deterministic() {
+    for has_sidecar_genesis in [false, true] {
+        let d = derive_delivery(
+            VectorIdType::Key,
+            false,
+            has_sidecar_genesis,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(d.genesis, GenesisDelivery::Deterministic);
+        assert!(d.pending);
+    }
+}
+
+/// A declared CAS genesis the files do not show, and a CAS genesis the files
+/// show but the scenario does not declare, both disagree.
+#[test]
+fn delivery_cross_check_rejects_a_genesis_disagreement() {
+    use GenesisDelivery as G;
+    for derived in [G::Deterministic, G::Sidecar] {
+        let err = cross_check_scenario(&delivery_of(derived, None, false), Some("cas"), None, &[])
+            .expect_err("declared CAS genesis vs a non-CAS derivation");
+        assert!(err.contains("disagree") && err.contains("cas"), "{err}");
+    }
+    cross_check_scenario(&delivery_of(G::Cas, None, false), None, None, &[])
+        .expect_err("a derived CAS genesis the scenario does not declare");
+    cross_check_scenario(&delivery_of(G::Cas, None, false), Some("cas"), None, &[])
+        .expect("agreement passes");
+}
+
+/// On an anchored set a declared CAS announcement must be what the files show.
+#[test]
+fn delivery_cross_check_rejects_an_announcement_disagreement_when_anchored() {
+    let derived = delivery_of(GenesisDelivery::Cas, None, false);
+    let err = cross_check_scenario(&derived, Some("cas"), Some("cas"), &[])
+        .expect_err("declared CAS announcement vs no announcement");
+    assert!(
+        err.contains("announcement") && err.contains("disagree"),
+        "{err}"
+    );
+}
+
+/// A pending set never anchored its updates, so only its genesis delivery is
+/// cross-checked: the same disagreement passes, and a genesis disagreement
+/// still fails.
+#[test]
+fn delivery_cross_check_checks_genesis_only_when_pending() {
+    let derived = delivery_of(GenesisDelivery::Cas, None, true);
+    cross_check_scenario(&derived, Some("cas"), Some("cas"), &[])
+        .expect("the announcement of a pending set is not cross-checked");
+    let derived = delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas), true);
+    cross_check_scenario(&derived, Some("cas"), None, &[]).expect("nor is an undeclared one");
+    let derived = delivery_of(GenesisDelivery::Sidecar, None, true);
+    cross_check_scenario(&derived, Some("cas"), None, &[])
+        .expect_err("the genesis of a pending set still is");
+}
+
+/// A null or absent `delivery` declares nothing and is not checked, even where
+/// the files show CAS delivery.
+#[test]
+fn delivery_cross_check_skips_a_null_declaration() {
+    let derived = delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas), false);
+    for scenario in [
+        serde_json::json!({ "delivery": null }),
+        serde_json::json!({}),
+    ] {
+        check_scenario_delivery(&derived, &scenario, &[]).expect("nothing is declared");
+    }
+    check_scenario_delivery(
+        &derived,
+        &serde_json::json!({ "delivery": { "genesis": "cas", "announcement": "cas" } }),
+        &[],
+    )
+    .expect("a matching declaration passes through the whole-file entry point");
+    check_scenario_delivery(
+        &delivery_of(GenesisDelivery::Sidecar, None, false),
+        &serde_json::json!({ "delivery": { "genesis": "cas" } }),
+        &[],
+    )
+    .expect_err("a disagreeing one fails through it");
+}
+
+/// A declared SMT delivery needs an SMT beacon in the genesis document.
+#[test]
+fn delivery_cross_check_smt_requires_an_smt_beacon() {
+    let derived = delivery_of(
+        GenesisDelivery::Sidecar,
+        Some(AnnouncementDelivery::Sidecar),
+        false,
+    );
+    let err = cross_check_scenario(&derived, None, Some("smt"), &["SingletonBeacon".into()])
+        .expect_err("SMT declared with no SMT beacon");
+    assert!(err.contains("SMTBeacon"), "{err}");
+    cross_check_scenario(&derived, None, Some("smt"), &["SMTBeacon".into()])
+        .expect("SMT declared with an SMT beacon");
+}
+
+/// The derived CAS delivery set on the checked-out suite, pinned by id: the
+/// seven external sets whose files show a CAS genesis, plus the two whose
+/// genesis document declares a `CASBeacon`. Every declaring `scenario.json` was
+/// cross-checked against these at discovery, so this pin is the cross-check's
+/// observable result.
+#[test]
+fn live_vectors_derive_exactly_the_cas_delivery_set() {
+    if !test_suite_checked_out() {
+        eprintln!(
+            "SKIP: test-suite submodule absent; \
+             run `git submodule update --init --recursive` to enable"
+        );
+        return;
+    }
+    let vectors = discover_in(&Corpus::test_suite());
+    assert!(!vectors.is_empty());
+
+    let observed: BTreeSet<String> = vectors
+        .iter()
+        .filter(|v| {
+            v.skip_reasons_with(AssertionKind::Resolve, &[])
+                .contains(&SkipReason::CasDelivery)
+        })
+        .map(|v| v.id.clone())
+        .collect();
+    let expected: BTreeSet<String> = [
+        "mutinynet/x1/q4lqu6gr",
+        "mutinynet/x1/q4rnhfhv",
+        "mutinynet/x1/q4x4pxl2",
+        "mutinynet/x1/q550pp4e",
+        "mutinynet/x1/q59jnwfs",
+        "mutinynet/x1/q5m2fh36",
+        "mutinynet/x1/qh66uy2s",
+        "mutinynet/x1/qkrrp544",
+        "mutinynet/x1/qky9e7qz",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(
+        observed, expected,
+        "the sets whose files (or genesis beacons) show CAS delivery"
+    );
+}
+
+/// No set of the checked-out suite expects an error, so a negative set leaking
+/// in fails here by name rather than as a driver failure.
+#[test]
+fn no_live_vector_is_negative() {
+    if !test_suite_checked_out() {
+        eprintln!(
+            "SKIP: test-suite submodule absent; \
+             run `git submodule update --init --recursive` to enable"
+        );
+        return;
+    }
+    let vectors = discover_in(&Corpus::test_suite());
+    assert!(!vectors.is_empty());
+    let negative: Vec<&str> = vectors
+        .iter()
+        .filter(|v| v.is_negative())
+        .map(|v| v.id.as_str())
+        .collect();
+    assert!(
+        negative.is_empty(),
+        "the checked-out suite ships no negative set, but these expect an error: {negative:?}"
+    );
+}
+
+// --- Synthetic shape corpora ---------------------------------------------------
+//
+// These corpora live in this repository under `fixtures/layout/`, so the tests
+// below never skip: an absent corpus is a bug.
+
+/// The panic message of a discovery walk over a synthetic corpus that must fail.
+fn discovery_panic(corpus: &str) -> String {
+    let payload = std::panic::catch_unwind(|| discover_in(&Corpus::synthetic(corpus)))
+        .expect_err("discovery over this corpus must fail");
+    panic_message(payload)
+}
+
+/// The passing shapes corpus classifies every set from its files alone: a CAS
+/// genesis, a CAS-announced update, and an SMT cohort whose second member ships
+/// no `update/` and names no update in its signal.
+#[test]
+fn shapes_corpus_classifies_from_files() {
+    let corpus = Corpus::synthetic("shapes");
+    let vectors = discover_in(&corpus);
+    let ids: Vec<&str> = vectors.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "mutinynet/x1/q425c5wf",
+            "mutinynet/x1/q5cfewep",
+            "mutinynet/x1/qh66uy2s",
+            "regtest/k1/qgppexmy",
+        ]
+    );
+    for v in &vectors {
+        assert_eq!(v.corpus, corpus, "{}", v.id);
+        assert!(v.dir.starts_with(&corpus.sets), "{}", v.id);
+        assert!(
+            !v.delivery.pending,
+            "{}: the layout ships no pending.json",
+            v.id
+        );
+        assert!(!v.is_negative(), "{}", v.id);
+    }
+    let by_id = |want: &str| {
+        vectors
+            .iter()
+            .find(|v| v.id == want)
+            .unwrap_or_else(|| panic!("{want} must be discovered"))
+    };
+
+    // The exact reasons each set's files derive. The copied update @context
+    // predates the pin, so the two sets with update steps also carry
+    // StaleContext.
+    let reasons = |id: &str| by_id(id).skip_reasons_with(AssertionKind::Resolve, &[]);
+    assert_eq!(
+        reasons("mutinynet/x1/qh66uy2s"),
+        BTreeSet::from([SkipReason::CasDelivery])
+    );
+    assert_eq!(
+        reasons("regtest/k1/qgppexmy"),
+        BTreeSet::from([SkipReason::CasDelivery, SkipReason::StaleContext])
+    );
+    assert_eq!(
+        reasons("mutinynet/x1/q5cfewep"),
+        BTreeSet::from([
+            SkipReason::SmtDelivery,
+            SkipReason::UnsupportedBeaconType,
+            SkipReason::StaleContext,
+        ])
+    );
+    assert_eq!(
+        reasons("mutinynet/x1/q425c5wf"),
+        BTreeSet::from([SkipReason::SmtDelivery, SkipReason::UnsupportedBeaconType])
+    );
+
+    // Delivery as the files show it.
+    assert_eq!(
+        by_id("mutinynet/x1/qh66uy2s").delivery.genesis,
+        GenesisDelivery::Cas
+    );
+    let k1 = by_id("regtest/k1/qgppexmy");
+    assert_eq!(k1.delivery.genesis, GenesisDelivery::Deterministic);
+    assert_eq!(k1.delivery.announcement, Some(AnnouncementDelivery::Cas));
+    assert!(k1.signals.is_none());
+
+    // The cohort pair: one member with a flat update/ announcing update 1, one
+    // cohort-only member with no update/ and no `update` in its entry.
+    let a = by_id("mutinynet/x1/q5cfewep");
+    assert_eq!(a.scenario_id.as_deref(), Some("shape-cohort-a"));
+    assert_eq!(a.update_layout, UpdateLayout::Flat);
+    let a_signals = a
+        .signals
+        .as_ref()
+        .expect("shape-cohort-a ships signals.json");
+    assert_eq!(a_signals.recorded_tip, 1010);
+    assert_eq!(a_signals.entries[0].update, Some(1));
+
+    let b = by_id("mutinynet/x1/q425c5wf");
+    assert_eq!(b.scenario_id.as_deref(), Some("shape-cohort-b"));
+    assert_eq!(b.update_layout, UpdateLayout::None);
+    assert_eq!(b.delivery.announcement, None);
+    let b_signals = b
+        .signals
+        .as_ref()
+        .expect("shape-cohort-b ships signals.json");
+    assert_eq!(b_signals.entries.len(), 1);
+    assert_eq!(b_signals.entries[0].update, None);
+    assert_eq!(
+        b_signals.entries[0].cohort.as_ref().map(|c| c.id.as_str()),
+        Some("shape-cohort")
+    );
+    assert_eq!(a_signals.entries[0].txid, b_signals.entries[0].txid);
+    check_cohorts(&vectors).expect("the pair is a consistent cohort");
+}
+
+/// A `resolve/` child that is neither the main pair nor a numbered case fails
+/// discovery, naming the child.
+#[test]
+fn shapes_unknown_resolve_child_fails_discovery() {
+    let message = discovery_panic("shapes-unknown-resolve-child");
+    assert!(
+        message.contains("unrecognized `resolve/` child")
+            && message.contains("notes.md")
+            && message.contains("regtest/k1/qgpakaw4"),
+        "{message}"
+    );
+}
+
+/// A `signals.json` that is an object rather than a bare array fails discovery.
+#[test]
+fn shapes_malformed_signals_fail_discovery() {
+    let message = discovery_panic("shapes-malformed-signals");
+    assert!(
+        message.contains("bare array") && message.contains("regtest/k1/qgpakaw4/signals.json"),
+        "{message}"
+    );
+}
+
+/// A cohort whose member matches no set fails discovery, naming the member.
+#[test]
+fn shapes_bad_cohort_member_fails_discovery() {
+    let message = discovery_panic("shapes-bad-cohort-member");
+    assert!(
+        message.contains("shape-cohort-b") && message.contains("shape-cohort"),
+        "{message}"
+    );
+}
+
+// --- resolve comparison rules ---------------------------------------------------
+
+#[test]
+fn confirmations_at_least_accepts_equal_and_above() {
+    assert_eq!(confirmations_at_least(Some(7), Some(7)), Ok(()));
+    assert_eq!(confirmations_at_least(Some(8), Some(7)), Ok(()));
+}
+
+#[test]
+fn confirmations_at_least_rejects_below_naming_both_values() {
+    let err = confirmations_at_least(Some(6), Some(7)).expect_err("6 is below the recorded 7");
+    assert!(
+        err.contains("confirmations") && err.contains('6') && err.contains('7'),
+        "the message names both values: {err}"
+    );
+}
+
+#[test]
+fn confirmations_at_least_rejects_an_absent_resolved_value() {
+    let err = confirmations_at_least(None, Some(7)).expect_err("absent is not at least 7");
+    assert!(
+        err.contains('7'),
+        "the message names the recorded value: {err}"
+    );
+}
+
+#[test]
+fn confirmations_at_least_asserts_nothing_without_a_recorded_value() {
+    assert_eq!(confirmations_at_least(None, None), Ok(()));
+    assert_eq!(confirmations_at_least(Some(3), None), Ok(()));
+}
+
+#[test]
+fn exact_confirmations_reject_above_and_below() {
+    assert_eq!(confirmations_exact(Some(6), Some(6)), Ok(()));
+    let above = confirmations_exact(Some(6), Some(5)).expect_err("6 is not 5");
+    assert!(
+        above.contains("confirmations") && above.contains('6') && above.contains('5'),
+        "{above}"
+    );
+    assert!(confirmations_exact(Some(4), Some(5)).is_err());
+    assert!(confirmations_exact(None, Some(0)).is_err());
+}
+
+/// A positive outcome with the given `versionId` encodings.
+fn positive(version_id: u64, version_id_string: Option<&str>) -> Outcome {
+    Outcome::Positive {
+        version_id,
+        version_id_string: version_id_string.map(str::to_string),
+        deactivated: false,
+        confirmations: None,
+    }
+}
+
+#[test]
+fn version_id_matches_compares_the_string_encoding() {
+    assert_eq!(version_id_matches(3, &positive(3, Some("3"))), Ok(()));
+}
+
+#[test]
+fn version_id_matches_does_not_coerce_a_string() {
+    // `version_id` 3 is what a numeric read of "03" yields; the string compare
+    // must still refuse it.
+    let err = version_id_matches(3, &positive(3, Some("03"))).expect_err("\"3\" is not \"03\"");
+    assert!(err.contains("\"03\"") && err.contains("\"3\""), "{err}");
+}
+
+#[test]
+fn version_id_matches_keeps_the_number_path() {
+    assert_eq!(version_id_matches(2, &positive(2, None)), Ok(()));
+    assert!(version_id_matches(3, &positive(2, None)).is_err());
+}
+
+#[test]
+fn version_id_matches_refuses_an_error_outcome() {
+    let err = version_id_matches(
+        2,
+        &Outcome::Error {
+            code: "NOT_FOUND".to_string(),
+        },
+    )
+    .expect_err("an expected error never matches a resolved version");
+    assert!(err.contains("NOT_FOUND"), "{err}");
+}
+
+/// A parsed `signals.json` entry for `update`, announced in `txid` at
+/// `block_height`, pushing `bytes`.
+fn parsed_entry(update: u64, duplicate: bool, txid: &str, block_height: u32) -> SignalEntry {
+    let mut json = signal_entry(Some(update), block_height, None);
+    json["txid"] = serde_json::json!(txid);
+    json["duplicate"] = serde_json::json!(duplicate);
+    serde_json::from_value(json).expect("the synthetic entry deserializes")
+}
+
+/// The announcement an entry claims, as the chain would serve it at the
+/// address the entry names.
+fn announcement_of(entry: &SignalEntry) -> ChainAnnouncement {
+    ChainAnnouncement {
+        announcement: Announcement::from(entry),
+        addresses: BTreeSet::from([entry.address.clone()]),
+    }
+}
+
+#[test]
+fn signals_match_accepts_equal_sets_in_any_order() {
+    let first = parsed_entry(1, false, &"a1".repeat(32), 300);
+    let second = parsed_entry(2, false, &"a2".repeat(32), 310);
+    let chain = vec![announcement_of(&second), announcement_of(&first)];
+    assert_eq!(signals_match(&[first, second], &chain), Ok(()));
+}
+
+#[test]
+fn signals_match_accepts_a_flagged_duplicate_matched_on_chain() {
+    let first = parsed_entry(1, false, &"a1".repeat(32), 300);
+    let again = parsed_entry(1, true, &"a9".repeat(32), 326);
+    let chain = vec![announcement_of(&first), announcement_of(&again)];
+    assert_eq!(signals_match(&[first, again], &chain), Ok(()));
+}
+
+#[test]
+fn signals_match_rejects_a_chain_announcement_the_file_lacks() {
+    let first = parsed_entry(1, false, &"a1".repeat(32), 300);
+    let again = parsed_entry(1, true, &"a9".repeat(32), 326);
+    let chain = vec![announcement_of(&first), announcement_of(&again)];
+    let err = signals_match(&[first], &chain).expect_err("the duplicate is unrecorded");
+    assert!(
+        err.contains("signals.json") && err.contains(&"a9".repeat(32)) && err.contains("326"),
+        "the message names the extra announcement: {err}"
+    );
+}
+
+#[test]
+fn signals_match_rejects_an_entry_the_chain_does_not_serve() {
+    let first = parsed_entry(1, false, &"a1".repeat(32), 300);
+    let second = parsed_entry(2, false, &"a2".repeat(32), 310);
+    let chain = vec![announcement_of(&first)];
+    let err = signals_match(&[first, second], &chain).expect_err("entry 2 is not on chain");
+    assert!(
+        err.contains("signals.json") && err.contains(&"a2".repeat(32)),
+        "the message names the missing announcement: {err}"
+    );
+}
+
+#[test]
+fn signals_match_compares_the_block_hash_too() {
+    let entry = parsed_entry(1, false, &"a1".repeat(32), 300);
+    let mut moved = announcement_of(&entry);
+    moved.announcement.block_hash = "ff".repeat(32);
+    assert!(signals_match(&[entry], &[moved]).is_err());
+}
+
+#[test]
+fn fixture_announcements_reads_every_address_and_only_signals() {
+    let hash_a = "7a".repeat(32);
+    let hash_b = "7b".repeat(32);
+    let mut unconfirmed = chain_signal_tx_json(&"7c".repeat(32), &"c3".repeat(32), 0, 0);
+    unconfirmed["status"] = serde_json::json!({ "confirmed": false });
+    let mut not_a_signal = chain_signal_tx_json(&hash_a, &"c4".repeat(32), 661, 1_774_015_990);
+    not_a_signal["vout"] = serde_json::json!([
+        { "scriptpubkey": format!("6a20{hash_a}"), "value": 0 },
+        { "scriptpubkey": "0014441b9e2ed446093690fb5cb19cb58932c5b1a3ea", "value": 1000 },
+    ]);
+    let fixture = chain_fixture_envelope(
+        serde_json::json!([]),
+        serde_json::json!({
+            "bcrt1qfirst": [chain_signal_tx_json(&hash_a, &"a1".repeat(32), 660, 1_774_015_945)],
+            "bcrt1qsecond": [
+                chain_signal_tx_json(&hash_b, &"b1".repeat(32), 662, 1_774_016_000),
+                unconfirmed,
+                not_a_signal,
+            ],
+            "bcrt1qempty": [],
+        }),
+    );
+    let got = fixture_announcements(&fixture);
+    assert_eq!(
+        got,
+        vec![
+            ChainAnnouncement {
+                announcement: Announcement {
+                    txid: "a1".repeat(32),
+                    block_height: 660,
+                    block_hash: "00".repeat(32),
+                    signal_bytes: hash_a,
+                },
+                addresses: BTreeSet::from(["bcrt1qfirst".to_string()]),
+            },
+            ChainAnnouncement {
+                announcement: Announcement {
+                    txid: "b1".repeat(32),
+                    block_height: 662,
+                    block_hash: "00".repeat(32),
+                    signal_bytes: hash_b,
+                },
+                addresses: BTreeSet::from(["bcrt1qsecond".to_string()]),
+            },
+        ],
+        "one announcement per confirmed OP_RETURN-last transaction, across addresses"
+    );
+}
+
+/// The capture tool's written shape for one announcing transaction that sits in
+/// two captured address histories — it spends from one beacon and pays change
+/// to another: the transaction body under both addresses, and one `signals`
+/// record naming the address `signals.json` names. The capture tool is a
+/// binary crate, so its writer cannot be called from here; this builds the same
+/// envelope and reads it through the replay's own deserializer.
+fn fixture_with_one_tx_at_two_addresses(extra: Option<serde_json::Value>) -> ChainFixture {
+    let hash = "7d".repeat(32);
+    let txid = "d1".repeat(32);
+    let tx = chain_signal_tx_json(&hash, &txid, 660, 1_774_015_945);
+    let mut change_history = vec![tx.clone()];
+    change_history.extend(extra);
+    chain_fixture_envelope(
+        serde_json::json!([{
+            "address": "bcrt1qbeacon",
+            "txid": txid,
+            "block_height": 660,
+            "block_time": 1_774_015_945,
+            "update_hash": hash,
+        }]),
+        serde_json::json!({
+            "bcrt1qbeacon": [tx],
+            "bcrt1qchange": change_history,
+        }),
+    )
+}
+
+/// The `signals.json` entry recording the announcement of
+/// [`fixture_with_one_tx_at_two_addresses`].
+fn entry_for_one_tx_at_two_addresses() -> SignalEntry {
+    let mut json = signal_entry(Some(1), 660, None);
+    json["address"] = serde_json::json!("bcrt1qbeacon");
+    json["txid"] = serde_json::json!("d1".repeat(32));
+    json["blockHash"] = serde_json::json!("00".repeat(32));
+    json["signalBytes"] = serde_json::json!("7d".repeat(32));
+    serde_json::from_value(json).expect("the synthetic entry deserializes")
+}
+
+#[test]
+fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
+    let fixture = fixture_with_one_tx_at_two_addresses(None);
+    assert_signals_consistent(&fixture, "regtest/k1/synthetic");
+    let announcements = fixture_announcements(&fixture);
+    assert_eq!(
+        announcements.len(),
+        1,
+        "one transaction is one announcement, however many histories list it: \
+         {announcements:?}"
+    );
+    assert_eq!(
+        signals_match(&[entry_for_one_tx_at_two_addresses()], &announcements),
+        Ok(()),
+        "the one signals.json entry the capture gate accepted must match the replay too"
+    );
+}
+
+#[test]
+fn signals_match_accepts_an_entry_naming_the_change_address() {
+    let fixture = fixture_with_one_tx_at_two_addresses(None);
+    let announcements = fixture_announcements(&fixture);
+    assert_eq!(
+        announcements[0].addresses,
+        BTreeSet::from(["bcrt1qbeacon".to_string(), "bcrt1qchange".to_string()]),
+        "both histories that list the transaction are carried"
+    );
+    let mut entry = entry_for_one_tx_at_two_addresses();
+    entry.address = "bcrt1qchange".to_string();
+    assert_eq!(signals_match(&[entry], &announcements), Ok(()));
+}
+
+#[test]
+fn signals_match_rejects_an_entry_naming_an_address_that_does_not_carry_it() {
+    let fixture = fixture_with_one_tx_at_two_addresses(None);
+    let announcements = fixture_announcements(&fixture);
+    let mut entry = entry_for_one_tx_at_two_addresses();
+    entry.address = "bcrt1qelsewhere".to_string();
+    let err = signals_match(&[entry], &announcements)
+        .expect_err("the named address does not carry the transaction");
+    for part in [
+        "bcrt1qelsewhere",
+        "bcrt1qbeacon",
+        "bcrt1qchange",
+        "d1".repeat(32).as_str(),
+    ] {
+        assert!(err.contains(part), "the message must carry {part}: {err}");
+    }
+}
+
+#[test]
+fn fixture_announcements_still_count_a_second_transaction_at_a_shared_address() {
+    let second = chain_signal_tx_json(&"7e".repeat(32), &"d2".repeat(32), 661, 1_774_016_000);
+    let fixture = fixture_with_one_tx_at_two_addresses(Some(second));
+    let announcements = fixture_announcements(&fixture);
+    assert_eq!(announcements.len(), 2, "{announcements:?}");
+    let err = signals_match(&[entry_for_one_tx_at_two_addresses()], &announcements)
+        .expect_err("the second transaction is unrecorded");
+    assert!(
+        err.contains(&"d2".repeat(32)) && err.contains("661"),
+        "the message names the unrecorded announcement: {err}"
+    );
+}
+
+#[test]
+fn fixture_announcements_of_the_options_chain_equal_its_signals_json() {
+    let corpus = Corpus::synthetic("options");
+    let vectors = discover_in(&corpus);
+    let vector = &vectors[0];
+    let fixture = read_chain_fixture_in(&corpus.chain, &vector.id);
+    let announcements = fixture_announcements(&fixture);
+    assert_eq!(
+        announcements.len(),
+        3,
+        "the minted chain announces three updates"
+    );
+    let entries = &vector.signals.as_ref().expect("signals.json").entries;
+    assert_eq!(signals_match(entries, &announcements), Ok(()));
 }
