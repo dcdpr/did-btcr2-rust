@@ -784,8 +784,15 @@ mod tests {
 
     #[test]
     fn old_mapbeacon_string_rejected() {
-        // The old-spec on-wire string "MapBeacon" must NOT parse — wire-level rename
-        assert!("MapBeacon".parse::<BeaconType>().is_err());
+        // The old on-wire string "MapBeacon" must NOT parse — the wire string
+        // was renamed to "CASBeacon".
+        assert!(
+            matches!(
+                "MapBeacon".parse::<BeaconType>(),
+                Err(Error::InvalidBeaconType)
+            ),
+            "the old-spec MapBeacon string must be refused as an invalid beacon type"
+        );
     }
 
     #[test]

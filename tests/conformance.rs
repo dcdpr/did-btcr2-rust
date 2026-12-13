@@ -2,7 +2,7 @@
 //!
 //! This integration test is the single source of truth for which did:btcr2
 //! method-spec MUST/SHALL requirements the Singleton-only milestone covers. It
-//! has five interlocking guards so the matrix cannot silently rot:
+//! has seven interlocking guards so the matrix cannot silently rot:
 //!
 //! 1. [`index_guard`] parses the vendored method-spec INDEX snapshot and FAILS
 //!    if any MUST/SHALL row is not accounted for in the curated table. A new
@@ -12,10 +12,12 @@
 //!    typo'd join key that `index_guard` might otherwise accept as a "different"
 //!    row (an off-by-one with no obvious miss).
 //! 3. [`every_covered_row_names_a_real_test`] resolves every test a `Covered`
-//!    row cites against the crate's own `src/` and FAILS, naming the row and
-//!    the citation, unless a `#[test] fn` of that name sits at that module
-//!    path and is not `#[ignore]`d. The supported citation form is a library
-//!    unit test in an inline module, `<module>::<inline mod>…::<fn>` (see
+//!    or `Partial` row cites against the crate's own `src/` and FAILS, naming
+//!    the row and the citation, unless a `#[test] fn` of that name sits at
+//!    that module path and is not `#[ignore]`d. A `Partial` row must also cite
+//!    at least one test and name its missing clause. The supported citation
+//!    form is a library unit test in an inline module,
+//!    `<module>::<inline mod>…::<fn>` (see
 //!    [`check_citation`]); any other form (an integration test, a doctest, a
 //!    test in another crate, an out-of-line module) fails loud rather than
 //!    passing.
@@ -28,12 +30,27 @@
 //!    so a regenerated parent index cannot leave a stale snapshot passing guard
 //!    1 green; `BLESS=1` re-vendors the snapshot from the parent. When the
 //!    parent is absent the test prints `SKIP: …` and passes.
+//! 6. [`every_rejection_row_is_asserted_by_a_cited_test_naming_its_error`]
+//!    FAILS, naming the row and the test, when a `Covered` or `Partial` row
+//!    that declares a rejection does not show it: a blank error, no `by` test,
+//!    a `by` test the row does not cite, or a `by` test whose body names the
+//!    error neither in code (string literals and comments are stripped first,
+//!    so a message or a comment does not count; a literal equal to the error,
+//!    such as a problem-details type URI, does) nor through a helper on
+//!    [`TOKEN_HELPERS`] whose own body names it. A positive-only row must say
+//!    why.
+//! 7. [`no_row_rests_only_on_tests_that_skip_without_the_test_suite`] computes,
+//!    from `src/`, every fn that can skip when the `test-suite` submodule is
+//!    absent (see [`skip_reaching`]) and FAILS on a `Covered` or `Partial` row
+//!    whose every citation is one of them. There is no escape hatch; CI's
+//!    `BTCR2_REQUIRE_TEST_SUITE` does not change the result.
 //!
 //! Hermeticity: the snapshot is VENDORED at
 //! `specs-snapshot/method-spec-index.md` inside the crate and embedded with
 //! `include_str!`, so guards 1, 2 and 4 need no I/O and no parent repository.
-//! Guard 3 reads the crate's own `src/` at run time, which is present wherever
-//! these tests run, a standalone checkout and the packaged crate included. Guard 5
+//! Guards 3, 6 and 7 read the crate's own `src/` at run time, which is present
+//! wherever these tests run, a standalone checkout and the packaged crate
+//! included. Guard 5
 //! is the only reader of the parent's `../specs/INDEX.md`, and it does so with a
 //! runtime `std::fs` probe that skips (loudly) when the path does not exist —
 //! `cargo package` and a standalone checkout of this crate stay green.
@@ -340,6 +357,31 @@ fn cross_check_parent(parent_path: &str, snapshot_path: &str) -> ProbeOutcome {
 // Curated requirement table (human-judged Singleton applicability)
 // ---------------------------------------------------------------------------
 
+/// Whether the MUST a Covered or Partial row indexes prescribes a refusal.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "`NotARejection` reads as the negation of a rejection, which is what it means"
+)]
+enum Rejection {
+    /// The MUST is a refusal. `error` is the error it names, in the form the
+    /// tests assert at the resolution boundary: a `Btcr2Error::Variant`, or
+    /// the problem-details `type` URI when the crate reports the error as
+    /// more than one Rust value; or the crate's typed error when the MUST
+    /// names none. Each `by` test is cited by the row and asserts it.
+    Rejects {
+        error: &'static str,
+        by: &'static [&'static str],
+    },
+    /// The MUST reads as a refusal, but no input reaches it in this crate; the
+    /// string says why.
+    PositiveOnly(&'static str),
+    /// The MUST constrains what the crate produces or how it processes. This
+    /// includes a "MUST NOT process" rule whose input the crate skips rather
+    /// than refuses with an error.
+    NotARejection,
+}
+
 /// Coverage status of a single method-spec MUST/SHALL row for the Singleton-only
 /// milestone.
 #[derive(Clone, Copy)]
@@ -347,7 +389,18 @@ enum Status {
     /// Exercised by one or more real, currently-asserting `#[test]`s, each
     /// checked against the crate source by
     /// [`every_covered_row_names_a_real_test`].
-    Covered(&'static [&'static str]),
+    Covered {
+        tests: &'static [&'static str],
+        rejection: Rejection,
+    },
+    /// The crate implements some clauses of the MUST and not others. `tests`
+    /// cover the implemented clauses; `missing` names the missing clause and
+    /// who owns it.
+    Partial {
+        tests: &'static [&'static str],
+        missing: &'static str,
+        rejection: Rejection,
+    },
     /// Applies only to CAS / SMT / aggregation beacons, deferred to a future
     /// milestone. Not a gap for the Singleton scope.
     DeferredAggregation,
@@ -388,76 +441,170 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "any errors encountered during this algorithm must raise an [`invalid_did`] error",
-        status: Status::Covered(&["identifier::tests::test_invalid_prefix"]),
+        // The boundary table drives every identifier failure class, encode and
+        // decode, through the resolution boundary and asserts each one reports
+        // INVALID_DID, not the identifier module's local variant.
+        status: Status::Covered {
+            tests: &[
+                "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDid",
+                by: &[
+                    "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:key-or-hash-genesis-bytes-variant",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "`key_or_hash` must be one of the supported [genesis bytes] variants defined in t",
-        status: Status::Covered(&["identifier::tests::test_id_type_hrps"]),
+        // One pinned encode per genesis bytes variant: the external (hash) form
+        // reproduces the mutinynet vector, and the key form reproduces the spec's
+        // generator-point example, so a truncated hash or a key without its
+        // parity prefix changes the string.
+        status: Status::Covered {
+            tests: &[
+                "identifier::pinned_mutinynet_vector_tests::encode_reproduces_spec_string",
+                "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "algorithms.md:version-number-must-be-1",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "the `version_number` value must be `1`, declaring the encoding follows this spec",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_key_based"]),
+        status: Status::Covered {
+            tests: &["identifier::tests::test_encode_decode_key_based"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "algorithms.md:reserved-network-values-not-encoded",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST NOT",
         prefix: "`reserved` network values must not be encoded until this specification assigns t",
-        status: Status::Covered(&[
-            "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
-        ]),
+        // Both places a network value enters encoding refuse a reserved one:
+        // building the components and the encoder itself.
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
+                "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidNetwork",
+                by: &[
+                    "identifier::tests::did_components_new_rejects_out_of_range_custom_network",
+                    "identifier::tests::encode_did_identifier_rejects_out_of_range_custom_network",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:encode-method-specific-id-lowercase",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "encode the unencoded data bytes with bech32m [^3] to produce the `method-specifi",
-        status: Status::Covered(&[
-            "identifier::pinned_mutinynet_vector_tests::encode_reproduces_spec_string",
-        ]),
+        status: Status::Covered {
+            tests: &["identifier::pinned_mutinynet_vector_tests::encode_reproduces_spec_string"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "algorithms.md:method-specific-id-bech32m-conformant",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "[^3]: the `method-specific-id` must be conformant to bech32m , which extends bec",
-        status: Status::Covered(&["identifier::tests::test_from_str_rejects_malformed_bech32"]),
+        // Malformed strings, a Bech32 (not Bech32m) checksum, non-zero padding
+        // bits and a dangling final 5-bit group are each refused; the checksum
+        // test asserts the typed Bech32-versus-Bech32m refusal.
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_from_str_rejects_malformed_bech32",
+                "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted",
+                "identifier::tests::non_zero_padding_bits_are_rejected",
+                "identifier::tests::final_group_of_five_bits_is_rejected",
+            ],
+            rejection: Rejection::Rejects {
+                error: "NotBech32m",
+                by: &["identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted"],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:decode-invalid-did-on-error",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "any errors encountered during this algorithm must raise an [`invalid_did`] error",
-        status: Status::Covered(&["identifier::tests::test_invalid_genesis_length"]),
+        // The boundary table and the error bridge both assert that a decode
+        // failure reaches the caller as INVALID_DID.
+        status: Status::Covered {
+            tests: &[
+                "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDid",
+                by: &[
+                    "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                    "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:identifier-processed-per-resolution",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "a **did:btcr2** identifier must be processed according to the did resolution alg",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_key_based"]),
+        // The DID Resolution split between a DID that is not `did:btcr2` and a
+        // malformed one: the prefix and DID Core ABNF checks, and the suite
+        // inputs that must give `methodNotSupported` versus `invalidDid`.
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_invalid_prefix",
+                "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+                "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "algorithms.md:decode-method-specific-id-lowercase",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "the `method-specific-id` must be lowercase. decode it as a bech32m encoded strin",
-        status: Status::Covered(&[
-            "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id",
-        ]),
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidDidFormat",
+                by: &[
+                    "identifier::tests::parse_did_identifier_rejects_uppercase_method_specific_id",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:btcr2-version-zero-version-number",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "* `btcr2_version` must be `0`. introduce `version_number` as `btcr2_version + 1`",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_key_based"]),
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_encode_decode_key_based",
+                "identifier::tests::test_id_type_rejects_invalid_version",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidVersion",
+                by: &["identifier::tests::test_id_type_rejects_invalid_version"],
+            },
+        },
     },
     // The cited test maps every row of Table 1 (bitcoin=0 .. mutinynet=5 and
     // custom 12..=15) in both directions, and rejects reserved 6..=11 and
@@ -467,49 +614,118 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "the `network_name` value declares which bitcoin network anchors the identifier.",
-        status: Status::Covered(&["identifier::tests::test_network_conversion"]),
+        status: Status::Covered {
+            tests: &["identifier::tests::test_network_conversion"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "algorithms.md:network-value-handled-per-table",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "* `network_value` must be handled according to its row in table 1: network value",
-        status: Status::Covered(&["identifier::tests::test_network_conversion"]),
+        // Table 1 in both directions, and a reserved network nibble refused
+        // when it arrives inside a DID string rather than as a bare value.
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_network_conversion",
+                "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidNetwork",
+                by: &[
+                    "identifier::tests::test_network_conversion",
+                    "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:reserved-network-value-rejected-on-decode",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "* a `reserved` value (`6`..`11`) must be rejected until this specification assig",
-        status: Status::Covered(&["identifier::tests::test_custom_network"]),
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_custom_network",
+                "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidNetwork",
+                by: &[
+                    "identifier::tests::test_custom_network",
+                    "identifier::tests::reserved_network_nibble_is_rejected_through_parse",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:hrp-k-or-x",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "* the `hrp` must be either `\"k\"` or `\"x\"`.",
-        status: Status::Covered(&["identifier::tests::test_id_type_hrps"]),
+        status: Status::Covered {
+            tests: &["identifier::tests::hrp_other_than_k_or_x_is_rejected"],
+            rejection: Rejection::Rejects {
+                error: "InvalidHrp",
+                by: &["identifier::tests::hrp_other_than_k_or_x_is_rejected"],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:hrp-k-genesis-bytes-33-byte",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "if the `hrp` is `\"k\"` (key-based **btcr2:did** identifier), `key_or_hash` must b",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_key_based"]),
+        // A `k` payload of any length but 33 bytes is refused, 33 bytes that
+        // are not a curve point are refused, and the spec example decodes to
+        // the exact compressed generator point.
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_encode_decode_key_based",
+                "identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected",
+                "identifier::tests::did_with_non_curve_point_payload_is_rejected",
+                "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidGenesisLength",
+                by: &["identifier::tests::hrp_k_genesis_bytes_other_than_33_are_rejected"],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:hrp-x-genesis-bytes",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "if the `hrp` is `\"x\"` ([genesis document]-based **btcr2:did** identifier), `key_",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_external"]),
+        status: Status::Covered {
+            tests: &[
+                "identifier::tests::test_encode_decode_external",
+                "identifier::tests::hrp_x_genesis_bytes_other_than_32_are_rejected",
+                "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidGenesisLength",
+                by: &["identifier::tests::hrp_x_genesis_bytes_other_than_32_are_rejected"],
+            },
+        },
     },
     ConformanceRow {
         id: "algorithms.md:decoding-inverts-encoding",
         file: "did-btcr2/src/algorithms.md",
         keyword: "MUST",
         prefix: "decoding inverts encoding exactly: passing the `version_number`, `network_name`,",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_key_based"]),
+        // Decode then re-encode returns the input string for every spec example
+        // and every test-suite DID; a string that is not the encoder's output
+        // (a Bech32 checksum) is refused rather than decoded.
+        status: Status::Covered {
+            tests: &[
+                "identifier::decoding_round_trip_tests::decoding_inverts_encoding_for_every_spec_example",
+                "identifier::decoding_round_trip_tests::decoding_inverts_encoding_for_every_test_suite_did",
+                "identifier::tests::bech32_checksum_is_rejected_and_bech32m_is_accepted",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "algorithms.md:smt-proof-fields-decoded-before-hashing",
@@ -556,27 +772,53 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/appendix/security-considerations.md",
         keyword: "MUST",
         prefix: "**did:btcr2** was designed to avoid [late publishing] such that, independent of",
-        status: Status::Covered(&[
-            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-        ]),
+        // Late publishing is avoided by processing every signal in block order
+        // and refusing to skip one: a signal without its update ends
+        // resolution (also when the requested version is the genesis one and
+        // when the sidecar's update hashes to something else), and a version
+        // gap is refused even after a key rotation.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "security-considerations.md:invalidation-attacks",
         file: "did-btcr2/src/appendix/security-considerations.md",
         keyword: "MUST",
         prefix: "invalidation attacks are where adversaries are able to publish [beacon signals][",
-        status: Status::Covered(&[
-            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-        ]),
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::MissingUpdateData",
+                by: &[
+                    "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                    "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                    "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "security-considerations.md:updates-available-at-resolution",
         file: "did-btcr2/src/appendix/security-considerations.md",
         keyword: "MUST",
         prefix: "[btcr2 updates][btcr2 update] must be available to resolver at the time of resol",
-        status: Status::Covered(&[
-            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-        ]),
+        status: Status::NotApplicable(
+            "an obligation on DID controllers (\"It is the responsibility of DID controllers to \
+             persist this data\"); the resolver side, that missing data fails resolution, is \
+             covered by `terminology.md:must-not-complete-resolution-if-data-missing` and \
+             `security-considerations.md:invalidation-attacks`",
+        ),
     },
     // ---- beacons/aggregate-beacons.md (aggregation, deferred) -------------
     ConformanceRow {
@@ -621,12 +863,12 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "the resolver must process each [beacon signal] that find beacon signals fin",
         // The first test is the positive half: a signal Find Beacon Signals
-        // finds is processed. The other two are the negative half: a
+        // finds is processed. The next two are the negative half: a
         // transaction below the `current_block_height` in force when its beacon
         // is scanned is not found, so it is not processed. The same line's
         // "the Beacon Type defines how Beacon Signals MUST be processed" is
-        // exercised by the Singleton path only; the CAS and SMT arms are
-        // DeferredAggregation elsewhere in this table.
+        // exercised by the Singleton path only; the CAS and SMT arms are the
+        // missing clause of `beacons.md:resolvers-support-beacon-types`.
         //
         // What Find Beacon Signals finds is only a transaction that spends
         // from the Beacon Address (resolve.md:136): the four acceptance tests
@@ -638,33 +880,63 @@ const CURATED: &[ConformanceRow] = &[
         // beacons is one update. The tie test pins that the processing order
         // does not depend on the order the driver supplies the histories in;
         // resolve.md:188's sort has no MUST row of its own, so it is cited here.
-        status: Status::Covered(&[
-            "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
-            "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
-            "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
-            "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
-            "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
-            "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
-            "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
-            "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
-            "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
-            "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
-            "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
-        ]),
+        // The parked-update test pins that every found signal is processed,
+        // not only the first: an update found below the height at which its
+        // beacon was introduced is still applied once its turn comes.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
+                "resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height",
+                "resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal",
+                "resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations",
+                "resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one",
+                "resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal",
+                "resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error",
+                "resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal",
+                "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+                "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+                "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "beacons.md:active-beacons-in-service",
         file: "did-btcr2/src/beacons.md",
         keyword: "MUST",
         prefix: "the current, active, [btcr2 beacons][btcr2 beacon] of a did document are specifi",
-        status: Status::Covered(&["document::tests::beacons_accessor"]),
+        // The resolver scans the beacons the current document lists, and only
+        // those: a beacon an update introduces is scanned from then on, a
+        // removed one is not, and with two beacons in service both are scanned.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::a_signal_from_a_removed_beacon_is_ignored",
+                "resolver::tests::a_parked_update_below_the_introducing_height_still_applies",
+                "resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "beacons.md:resolvers-support-beacon-types",
         file: "did-btcr2/src/beacons.md",
         keyword: "MUST",
         prefix: "all **did:btcr2** did resolvers must support the [beacon types][beacon type] def",
-        status: Status::Covered(&["beacon::tests::beacon_type_serde_round_trips_spec_strings"]),
+        // The Singleton clause: the cited tests resolve through Singleton
+        // Beacons end to end and fail when the Singleton arm stops processing.
+        status: Status::Partial {
+            tests: &[
+                "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
+                "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
+                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+            ],
+            missing: "CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document \
+                 with either service type; their resolution is deferred to the future CAS/SMT \
+                 milestone",
+            rejection: Rejection::NotARejection,
+        },
     },
     // ---- conformance.md ----------------------------------------------------
     ConformanceRow {
@@ -703,101 +975,249 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "must be encoded as a string using `\"base64url\"` encoding without padding.",
-        status: Status::Covered(&["update::tests::unsigned_update_hashes_are_base64url_no_pad"]),
+        // The url-safe alphabet test serializes a hash whose encoding holds `-`
+        // and `_`, so the standard alphabet or padding changes the literal; the
+        // golden pins the hashes of a whole signed update byte for byte.
+        status: Status::Covered {
+            tests: &[
+                "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+                "identifier::sha256_hash_serde_tests::sha256_hash_round_trips_as_base64url_no_pad",
+                "identifier::sha256_hash_serde_tests::sha256_hash_serializes_with_the_url_safe_alphabet",
+                "document::tests::golden_signed_update_bytes",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:did-doc-required-properties",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "the following properties must be included:",
-        status: Status::Covered(&["document::tests::test_document_validation_missing_elements"]),
+        status: Status::Partial {
+            tests: &[
+                "document::tests::missing_or_null_context_is_rejected",
+                "document::tests::missing_top_level_id_is_rejected",
+            ],
+            missing: "`@context` membership: the parse requires `@context` but does not check that it \
+                 holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet \
+                 implemented, tracked for a later release",
+            rejection: Rejection::Rejects {
+                error: "JsonMissingKey",
+                by: &[
+                    "document::tests::missing_or_null_context_is_rejected",
+                    "document::tests::missing_top_level_id_is_rejected",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:relative-did-url-resolved-against-id",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "verification method references in this document may be relative did urls. did co",
-        status: Status::Covered(&["document::tests::apply_update_resolves_relative_did_url"]),
+        status: Status::Covered {
+            tests: &["document::tests::apply_update_resolves_relative_did_url"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:source-target-hash-json-document-hashing",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "sha-256 hashes (`targethash` and `sourcehash`) must be produced using the [json",
-        status: Status::Covered(&[
-            "document::tests::golden_signed_update_bytes",
-            "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly",
-        ]),
+        // A document holding an exponent float and keys outside the Basic
+        // Multilingual Plane, where JCS and plain serialization disagree, pins
+        // the hash to the JCS form; the cross-implementation golden and the
+        // RFC 8785 vectors pin the canonicalization itself.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::golden_cross_implementation_signed_update_bytes",
+                "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
+                "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:update-context-pinned-array",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `@context`: a context array. it must contain exactly the following context url",
-        status: Status::Covered(&["document::tests::apply_update_rejects_unpinned_context"]),
+        status: Status::Covered {
+            tests: &[
+                "document::tests::apply_update_rejects_unpinned_context",
+                "update::tests::unsigned_update_has_four_contexts",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &["document::tests::apply_update_rejects_unpinned_context"],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:patch-result-conformant-doc",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "result of applying the patch must be a conformant did document according to the",
-        status: Status::Covered(&["document::tests::construct_signed_update_round_trips"]),
+        // Two patches whose result is not a conformant document, each signed
+        // by hand so resolution sees it: one retypes a Multikey method, one
+        // empties `capabilityInvocation`.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &[
+                    "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                    "document::tests::apply_update_rejects_a_patch_that_empties_capability_invocation",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:target-version-id-plus-one",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "document. the `targetversionid` must be one more than the integer form of the `v",
-        status: Status::Covered(&["resolver::tests::metadata_version_id_is_an_ascii_string"]),
+        // An update whose `targetVersionId` skips a version is refused as late
+        // publishing. The resolver reports that through its own walk error,
+        // which maps to the late-publishing problem-details type the tests
+        // compare.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+            ],
+            rejection: Rejection::Rejects {
+                error: "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                by: &[
+                    "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                    "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:source-hash-applied-to",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `sourcehash`: sha-256 hash of the did document that the patch must be applied",
-        status: Status::Covered(&["document::tests::construct_signed_update_round_trips"]),
+        status: Status::Covered {
+            tests: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &["resolver::tests::source_hash_mismatch_raises_invalid_did_update"],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:target-hash-result-of-patch",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `targethash`: sha-256 hash of the did document that results from applying the",
-        status: Status::Covered(&["document::tests::construct_signed_update_round_trips"]),
+        // Construction writes the hash of the patched document; application
+        // refuses an update whose patched document does not hash to it.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::construct_signed_update_round_trips",
+                "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &[
+                    "document::tests::apply_update_failure_after_patch_leaves_document_unchanged",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:data-integrity-config-properties",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "the following properties must be included in the data integrity config:",
-        status: Status::Covered(&["document::tests::data_integrity_config_shape"]),
+        status: Status::Partial {
+            tests: &[
+                "document::tests::data_integrity_config_shape",
+                "document::tests::data_integrity_config_is_the_full_literal",
+            ],
+            missing: "`invocationTarget`, the DID: `construct_signed_update` writes the other seven \
+                 members and not this one (did-btcr2#379; the Gap row \
+                 `data-structures.md:invocation-target-is-the-did`)",
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:proof-context-equals-update-context",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `@context`: a context array. it must contain the same context urls, in the sam",
-        status: Status::Covered(&["document::tests::apply_update_rejects_proof_context_mismatch"]),
+        status: Status::Covered {
+            tests: &["document::tests::apply_update_rejects_proof_context_mismatch"],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &["document::tests::apply_update_rejects_proof_context_mismatch"],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:capability-action-write",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "string must be set to `\"write\"`.",
-        status: Status::Covered(&["document::tests::data_integrity_config_shape"]),
+        status: Status::Covered {
+            tests: &[
+                "document::tests::data_integrity_config_shape",
+                "document::tests::apply_update_rejects_non_write_capability_action",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &["document::tests::apply_update_rejects_non_write_capability_action"],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:proof-purpose-capability-invocation",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "a [data integrity proof] with the `proofpurpose` set to `\"capabilityinvocation\"`",
-        status: Status::Covered(&["document::tests::construct_signed_update_round_trips"]),
+        // Construction writes the purpose; application refuses another
+        // purpose, a capability other than the DID's root capability, and a
+        // proof that does not verify.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::construct_signed_update_round_trips",
+                "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+                "document::tests::apply_update_rejects_foreign_root_capability",
+                "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &[
+                    "document::tests::apply_update_rejects_non_capability_invocation_proof_purpose",
+                    "document::tests::apply_update_rejects_foreign_root_capability",
+                    "document::tests::apply_update_bad_proof_surfaces_invalid_did_update",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:proof-value-detached-schnorr",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `proofvalue`: must be a detached schnorr signature produced according to schno",
-        status: Status::Covered(&["document::tests::proof_value_is_base58btc_64_bytes"]),
+        // The proof value is a base58btc multibase of 64 bytes, and the
+        // cryptosuite's BIP340 signature over the hashed data verifies against
+        // the signing key, so a signature over other bytes is caught.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::proof_value_is_base58btc_64_bytes",
+                "cryptosuite::tests::verify_proof_round_trips_locally_signed",
+                "cryptosuite::tests::test_bip340_sign_verify_round_trip",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:smt-proofs-one-per-smt-signal",
@@ -839,37 +1259,57 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "a **did:btcr2** resolver returning a bare did document must use the media type `",
-        status: Status::Covered(&[
-            "resolver::tests::content_type_is_application_did_whatever_accept_holds",
-        ]),
+        status: Status::Covered {
+            tests: &["resolver::tests::content_type_is_application_did_whatever_accept_holds"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:sidecar-maps-dids-to-update-hashes",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "a data structure that maps dids to [btcr2 signed update] hashes. all [btcr2 sign",
-        status: Status::Covered(&["resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash"]),
+        status: Status::DeferredAggregation,
     },
     ConformanceRow {
         id: "data-structures.md:root-capability-map-only-properties",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "the root capability must be a map containing only the following properties:",
-        status: Status::Covered(&["zcap::tests::test_round_trip"]),
+        status: Status::NotApplicable(
+            "the crate builds no Root Capability object: deriving one is a MAY \
+             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             derived URN (cited on `data-structures.md:root-capability-id-urn` and \
+             `data-structures.md:proof-purpose-capability-invocation`)",
+        ),
     },
     ConformanceRow {
         id: "data-structures.md:root-capability-context",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `@context`: must be the context string `\"https://w3id.org/zcap/v1\"`",
-        status: Status::Covered(&["zcap::tests::test_round_trip"]),
+        status: Status::NotApplicable(
+            "the crate builds no Root Capability object: deriving one is a MAY \
+             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             derived URN (cited on `data-structures.md:root-capability-id-urn` and \
+             `data-structures.md:proof-purpose-capability-invocation`)",
+        ),
     },
     ConformanceRow {
         id: "data-structures.md:root-capability-id-urn",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `id`: must be a urn of the following format: `urn:zcap:root:${encodeuricompone",
-        status: Status::Covered(&["zcap::tests::test_dereference_root_capability"]),
+        // The derived URN of two known DIDs equals a literal with the `:`
+        // percent-encoded, and the signed-update golden carries the URN in its
+        // proof.
+        status: Status::Covered {
+            tests: &[
+                "zcap::tests::derive_root_capability_of_a_known_did_is_the_known_urn",
+                "document::tests::golden_signed_update_bytes",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "data-structures.md:invocation-target-is-the-did",
@@ -888,14 +1328,26 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `invocationtarget`: must be the `did`.",
-        status: Status::Covered(&["zcap::tests::test_dereference_root_capability"]),
+        status: Status::NotApplicable(
+            "the crate builds no Root Capability object: deriving one is a MAY \
+             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             derived URN (cited on `data-structures.md:root-capability-id-urn` and \
+             `data-structures.md:proof-purpose-capability-invocation`); the proof-level \
+             `invocationTarget` is the Gap row \
+             `data-structures.md:invocation-target-is-the-did`",
+        ),
     },
     ConformanceRow {
         id: "data-structures.md:root-capability-controller",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `controller`: must be the `did`.",
-        status: Status::Covered(&["zcap::tests::test_dereference_root_capability"]),
+        status: Status::NotApplicable(
+            "the crate builds no Root Capability object: deriving one is a MAY \
+             (resolve.md:253); `proof.capability` is compared by string equality with the \
+             derived URN (cited on `data-structures.md:root-capability-id-urn` and \
+             `data-structures.md:proof-purpose-capability-invocation`)",
+        ),
     },
     // ---- operations/create.md ----------------------------------------------
     ConformanceRow {
@@ -903,14 +1355,28 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/create.md",
         keyword: "MUST",
         prefix: "an secp256k1 public key can be used as the [genesis bytes]. the key must be",
-        status: Status::Covered(&["document::tests::deterministically_generate"]),
+        // The genesis bytes are the 33-byte compressed key: the spec's
+        // generator-point example encodes to its pinned DID, and the create
+        // vectors derive their expected DIDs from their keys.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::deterministically_generate",
+                "identifier::tests::test_encode_decode_key_based",
+                "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_encodes_from_the_generator_point",
+                "resolver::tests::op_vectors_create_derives_expected_did",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "create.md:genesis-document-hashed",
         file: "did-btcr2/src/operations/create.md",
         keyword: "MUST",
         prefix: "a [genesis document] can be used as the [genesis bytes], but must be hashed",
-        status: Status::Covered(&["document::tests::test_from_external_intermediate"]),
+        status: Status::Covered {
+            tests: &["document::tests::test_from_external_intermediate"],
+            rejection: Rejection::NotARejection,
+        },
     },
     // ---- operations/deactivate.md ------------------------------------------
     ConformanceRow {
@@ -918,7 +1384,16 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/deactivate.md",
         keyword: "MUST",
         prefix: "to deactivate a **did:btcr2** identifier, the did controller must add the proper",
-        status: Status::Covered(&["resolver::tests::metadata_deactivated_follows_the_document"]),
+        // The deactivate update adds `deactivated: true` to the document, and
+        // the resolver stops at a deactivated document even when signals
+        // follow it.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::deactivate_update_round_trip",
+                "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     // ---- operations/resolve.md ---------------------------------------------
     ConformanceRow {
@@ -926,7 +1401,17 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "input values must first go through decoding the did and [processing sidecar data",
-        status: Status::Covered(&["resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash"]),
+        // Resolution reads its updates from the sidecar lookup table and its
+        // genesis document from the sidecar, refusing one whose hash is not
+        // the DID's genesis bytes.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
+                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+                "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "resolve.md:version-id-parsed-as-integer-invalid-options",
@@ -948,35 +1433,76 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "the `did` must be parsed with the [did-btcr2 identifier decoding] algorithm to r",
-        status: Status::Covered(&["identifier::tests::test_encode_decode_key_based"]),
+        status: Status::Covered {
+            tests: &[
+                "identifier::pinned_mutinynet_vector_tests::decode_matches_spec_version_network_genesis",
+                "identifier::pinned_key_based_spec_example_tests::key_based_spec_example_decodes_to_the_generator_point",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "resolve.md:invalid-did-on-decode-error",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "`network`, and `genesis_bytes`. an [`invalid_did`] error must be raised in respo",
-        status: Status::Covered(&["identifier::tests::test_invalid_prefix"]),
+        status: Status::Covered {
+            tests: &[
+                "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+                "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+                "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDid",
+                by: &[
+                    "error::tests::identifier_errors_bridge_to_the_resolution_vocabulary",
+                    "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+                    "identifier::invalid_did_boundary_tests::identifier_encode_and_decode_failures_surface_as_invalid_did",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "resolve.md:process-genesis-document-placeholder",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "process the [genesis document] provided in `sidecar.genesisdocument` by replacin",
-        status: Status::Covered(&["document::tests::test_from_external_intermediate"]),
+        // Every placeholder is replaced by the DID; a genesis document that
+        // names another DID, or does not conform once rendered, is refused.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::test_from_external_intermediate",
+                "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidDocument",
+                by: &[
+                    "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+                    "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "resolve.md:render-initial-did-document-bitcoin-uri",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "render the [initial did document] template with these values (bitcoin addresses",
-        status: Status::Covered(&["document::tests::beacons_accessor"]),
+        status: Status::Covered {
+            tests: &["document::tests::beacons_accessor"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "resolve.md:parse-rendered-template-conformant-doc",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "parse the rendered template as json to form `current_document`. the resulting [d",
-        status: Status::Covered(&["document::tests::test_document_parse"]),
+        status: Status::Covered {
+            tests: &["document::tests::deterministically_generate"],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "resolve.md:signal-confirmed-min-conf",
@@ -986,14 +1512,19 @@ const CURATED: &[ConformanceRow] = &[
         // The 5-vs-6 boundary under the default `minConf`, the `minConf: 1`
         // override, and the unconfirmed-mempool half. A block above the
         // caller's chain tip has zero confirmations, so it is not a signal
-        // even at `minConf: 1`.
-        status: Status::Covered(&[
-            "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
-            "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
-            "resolver::tests::unconfirmed_needed_signal_is_skipped",
-            "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
-            "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
-        ]),
+        // even at `minConf: 1`, and a mempool transaction is not processed at
+        // `minConf: 1` while the same transaction confirmed at the tip is.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::signal_below_min_conf_is_skipped_and_at_min_conf_applies",
+                "resolver::tests::min_conf_one_applies_a_one_confirmation_signal",
+                "resolver::tests::unconfirmed_needed_signal_is_skipped",
+                "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one",
+                "resolver::tests::an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "resolve.md:update-hash-compared-to-signal",
@@ -1007,31 +1538,65 @@ const CURATED: &[ConformanceRow] = &[
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.
         // Test code that inserts under a foreign hash (e.g.
         // `unconfirmed_needed_signal_is_skipped`) is test-only. The
-        // CAS-retrieval arm is DeferredAggregation (CAS retrieval returns
-        // Unsupported); INVALID_SIGNAL_DATA lands with it. MISSING_UPDATE_DATA
-        // is raised even when the requested version is the genesis one.
-        status: Status::Covered(&[
-            "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
-            "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
-        ]),
+        // CAS-retrieval arm, where INVALID_SIGNAL_DATA applies, is the row's
+        // missing clause.
+        status: Status::Partial {
+            tests: &[
+                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
+            ],
+            missing: "INVALID_SIGNAL_DATA for an update retrieved from CAS that does not hash to the \
+                 signal: CAS retrieval returns `Unsupported`, so that arm is deferred to the future \
+                 CAS/SMT milestone",
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::MissingUpdateData",
+                by: &[
+                    "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "resolve.md:late-publishing-raised",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "* [`late_publishing`] error must be raised.",
-        status: Status::Covered(&[
-            "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
-        ]),
+        // The line's condition is a `targetVersionId` beyond the next version;
+        // both tests reach it and compare the late-publishing problem-details
+        // type.
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+            ],
+            rejection: Rejection::Rejects {
+                error: "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                by: &[
+                    "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
+                    "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "resolve.md:capability-invocation-entry-identifies-proof-vm",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "the resolver must find the entry of `current_document.capabilityinvocation` that",
-        status: Status::Covered(&[
-            "document::tests::apply_update_accepts_embedded_capability_invocation",
-        ]),
+        status: Status::Covered {
+            tests: &[
+                "document::tests::apply_update_accepts_embedded_capability_invocation",
+                "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
+                "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &[
+                    "document::tests::apply_update_rejects_vm_not_in_capability_invocation",
+                    "document::tests::apply_update_rejects_embedded_object_with_foreign_id",
+                ],
+            },
+        },
     },
     // ---- operations/update.md ----------------------------------------------
     ConformanceRow {
@@ -1039,9 +1604,24 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "apply `jsonpatch` to `sourcediddocument` to create `targetdiddocument`. an [`inv",
-        status: Status::Covered(&[
-            "document::tests::construct_signed_update_rejects_failing_patch",
-        ]),
+        // The line's three refusals: a patch that fails to apply, a patch
+        // that changes the document `id`, and a patch whose result is not a
+        // conformant document.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::construct_signed_update_rejects_failing_patch",
+                "document::tests::update_rejects_id_change",
+                "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &[
+                    "document::tests::construct_signed_update_rejects_failing_patch",
+                    "document::tests::update_rejects_id_change",
+                    "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "update.md:target-version-id-from-fresh-resolution",
@@ -1082,25 +1662,51 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "resulting [btcr2 unsigned update (data structure)] must be conformant to this sp",
-        status: Status::Covered(&["update::tests::unsigned_update_has_four_contexts"]),
+        // The whole Unsigned Update equals a literal, so a missing, extra or
+        // retyped member is caught; the update vectors pin the hashes.
+        status: Status::Covered {
+            tests: &[
+                "update::tests::unsigned_update_has_four_contexts",
+                "update::tests::unsigned_update_field_set",
+                "update::tests::unsigned_update_hashes_are_base64url_no_pad",
+                "resolver::tests::op_vectors_update_signs_to_expected_hashes",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "update.md:invalid-did-update-capability-invocation-lacks-id",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "an [`invalid_did_update`] error must be raised if no entry of the `sourcediddocu",
-        status: Status::Covered(&[
-            "document::tests::update_rejects_vm_not_in_capability_invocation",
-        ]),
+        status: Status::Covered {
+            tests: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &["document::tests::update_rejects_vm_not_in_capability_invocation"],
+            },
+        },
     },
     ConformanceRow {
         id: "update.md:invalid-did-update-referenced-vm-missing",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "if that entry is a reference, find the verification method in the `sourcediddocu",
-        status: Status::Covered(&[
-            "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
-        ]),
+        // Both construction and application refuse a dangling reference, with
+        // no methods and beside another method that carries the same key.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
+                "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::InvalidDidUpdate",
+                by: &[
+                    "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
+                    "document::tests::apply_update_rejects_reference_to_missing_verification_method",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "update.md:invalid-did-update-signing-method-checks",
@@ -1121,7 +1727,15 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "resulting [data integrity config (data structure)] must be conformant to verifia",
-        status: Status::Covered(&["document::tests::data_integrity_config_shape"]),
+        status: Status::Partial {
+            tests: &[
+                "document::tests::data_integrity_config_shape",
+                "document::tests::data_integrity_config_is_the_full_literal",
+            ],
+            missing: "`invocationTarget`, the DID (did-btcr2#379; the Gap row \
+                 `data-structures.md:invocation-target-is-the-did`)",
+            rejection: Rejection::NotARejection,
+        },
     },
     // ---- terminology.md ----------------------------------------------------
     ConformanceRow {
@@ -1129,30 +1743,74 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/terminology.md",
         keyword: "MUST",
         prefix: "did. it must be either a [singleton beacon], [smt beacon], or a [cas beacon].",
-        status: Status::Covered(&["beacon::tests::beacon_type_serde_round_trips_spec_strings"]),
+        status: Status::Covered {
+            tests: &[
+                "beacon::tests::beacon_type_serde_round_trips_spec_strings",
+                "beacon::tests::old_mapbeacon_string_rejected",
+            ],
+            rejection: Rejection::Rejects {
+                error: "InvalidBeaconType",
+                by: &["beacon::tests::old_mapbeacon_string_rejected"],
+            },
+        },
     },
     ConformanceRow {
         id: "terminology.md:must-not-complete-resolution-if-data-missing",
         file: "did-btcr2/src/terminology.md",
         keyword: "MUST NOT",
         prefix: "if some data is needed but not available, the did method must not allow did reso",
-        status: Status::Covered(&[
-            "resolver::tests::unknown_signal_hash_raises_missing_update_data",
-        ]),
+        status: Status::Covered {
+            tests: &[
+                "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+            ],
+            rejection: Rejection::Rejects {
+                error: "Btcr2Error::MissingUpdateData",
+                by: &[
+                    "resolver::tests::unknown_signal_hash_raises_missing_update_data",
+                    "resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data",
+                    "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "terminology.md:history-changes-detected",
         file: "did-btcr2/src/terminology.md",
         keyword: "MUST",
         prefix: "any changes to the history, such as may occur if a website edits a file, must be",
-        status: Status::Covered(&["document::tests::wrong_target_version_id_fails_round_trip"]),
+        // A second, different update for a version already applied is late
+        // publishing: on the duplicate check itself, on a minted fork, and on
+        // a conflicting announcement at the height a beacon is introduced.
+        // The duplicate arm and the version-gap arm report late publishing as
+        // different Rust values that map to one problem-details type, which
+        // every cited test compares.
+        status: Status::Covered {
+            tests: &[
+                "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
+                "resolver::tests::minted_fork_raises_late_publishing",
+                "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+            ],
+            rejection: Rejection::Rejects {
+                error: "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                by: &[
+                    "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
+                    "resolver::tests::minted_fork_raises_late_publishing",
+                    "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                ],
+            },
+        },
     },
     ConformanceRow {
         id: "terminology.md:carry-did-document-history",
         file: "did-btcr2/src/terminology.md",
         keyword: "MUST",
         prefix: "vehicle, the same way the did controller must bring along the did document histo",
-        status: Status::Covered(&["resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash"]),
+        status: Status::NotApplicable(
+            "an obligation on the DID controller (bring along the DID document history); the \
+             resolver side is `resolve.md:input-through-decode-and-sidecar`",
+        ),
     },
     // ---- update-data-distribution.md (CAS/IPFS, deferred) -----------------
     ConformanceRow {
@@ -1206,6 +1864,33 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
 const SPEC_PIN: &str = "de584dc9";
 
+/// `tests` as a comma-separated list of code spans.
+fn backticked(tests: &[&str]) -> String {
+    tests
+        .iter()
+        .map(|t| format!("`{t}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The Rejection column of a row: what a Covered or Partial row's MUST refuses
+/// and which cited tests assert it, why no input reaches the refusal, or `—`.
+fn rejection_cell(status: &Status) -> String {
+    let rejection = match status {
+        Status::Covered { rejection, .. } | Status::Partial { rejection, .. } => rejection,
+        Status::DeferredAggregation | Status::NotApplicable(_) | Status::Gap(_) => {
+            return String::from("—");
+        }
+    };
+    match rejection {
+        Rejection::Rejects { error, by } => {
+            format!("rejects `{error}`, asserted by {}", backticked(by))
+        }
+        Rejection::PositiveOnly(reason) => format!("positive only: {reason}"),
+        Rejection::NotARejection => String::from("—"),
+    }
+}
+
 /// Render the curated table into the `CONFORMANCE.md` markdown document: a
 /// status matrix, a gap list, and the self-check scope note.
 fn render_matrix() -> String {
@@ -1222,28 +1907,55 @@ fn render_matrix() -> String {
          coverage status:\n\n",
     );
     out.push_str(
-        "- **Covered** — exercised by one or more named, currently-asserting `#[test]`s in the crate.\n\
+        "- **Covered** — exercised by one or more named, currently-asserting `#[test]`s in the crate,\n  \
+         which fail when the requirement is broken.\n\
+         - **Partial** — the crate implements some clauses of the MUST and not others; the row cites the\n  \
+         tests for the implemented clauses and names the missing clause.\n\
          - **DeferredAggregation** — applies only to CAS / SMT / aggregation beacons; deferred to a future\n  \
          milestone (not a Singleton gap).\n\
          - **NotApplicable** — out of scope for this method implementation, with a reason.\n\
          - **Gap** — applies to the Singleton scope and is not implemented; the reason names what is\n  \
          missing.\n\n",
     );
+    out.push_str(
+        "The Rejection column says whether a Covered or Partial MUST prescribes a refusal: `rejects`\n\
+         names the error the MUST names (or the crate's typed error where it names none) and the cited\n\
+         tests that assert it; `positive only` gives the reason no input reaches the refusal in this\n\
+         crate; `—` means the MUST constrains what the crate produces or how it processes, including a\n\
+         MUST NOT process rule whose input the crate skips rather than refuses (an unconfirmed Beacon\n\
+         Signal, for example). A `rejects` entry names a problem-details `type` URI where the crate\n\
+         reports one specification error as more than one Rust value; the cited tests compare that\n\
+         URI.\n\n",
+    );
+    out.push_str(
+        "This matrix covers the `did-btcr2` crate, the library published to crates.io. Its citations\n\
+         are that crate's own library unit tests, which need no other workspace member. Every Covered\n\
+         or Partial row cites at least one test that runs without the `test-suite` submodule; a test\n\
+         that also checks the submodule's vectors skips when it is absent. The HTTP binding\n\
+         (`crates/did-btcr2-resolver-http`) keeps its own W3C-suite matrix in its `CONFORMANCE.md`.\n\
+         For `data-structures.md:resolver-media-types` the crate's share is the `contentType` it\n\
+         reports; the binding's media-type headers are tested there\n\
+         (`did_representation_accept_returns_only_the_document` for the bare document,\n\
+         `content_type_header_contains_did_resolution_metadata_content_type` for the full result).\n\n",
+    );
 
     // Counts
-    let (mut covered, mut deferred, mut na, mut gap) = (0usize, 0usize, 0usize, 0usize);
+    let (mut covered, mut partial, mut deferred, mut na, mut gap) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     for row in CURATED {
         match row.status {
-            Status::Covered(_) => covered += 1,
+            Status::Covered { .. } => covered += 1,
+            Status::Partial { .. } => partial += 1,
             Status::DeferredAggregation => deferred += 1,
             Status::NotApplicable(_) => na += 1,
             Status::Gap(_) => gap += 1,
         }
     }
     out.push_str(&format!(
-        "**Totals:** {} requirements — {} Covered, {} DeferredAggregation, {} NotApplicable, {} Gap.\n\n",
+        "**Totals:** {} requirements — {} Covered, {} Partial, {} DeferredAggregation, {} NotApplicable, {} Gap.\n\n",
         CURATED.len(),
         covered,
+        partial,
         deferred,
         na,
         gap,
@@ -1259,7 +1971,8 @@ fn render_matrix() -> String {
     ));
     out.push_str(
         "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
-         DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below.\n\
+         DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below; the two Data\n  \
+         Integrity Config rows are Partial until it lands.\n\
          - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
          contains the Beacon Signal of the last applied update (resolve.md:62,\n  \
          data-structures.md:401). The resolver does not emit `updated` yet; the line carries no\n  \
@@ -1280,16 +1993,14 @@ fn render_matrix() -> String {
 
     // Matrix table
     out.push_str("## Requirement Matrix\n\n");
-    out.push_str("| ID | Keyword | Status | Test / Reason |\n");
-    out.push_str("|----|---------|--------|---------------|\n");
+    out.push_str("| ID | Keyword | Status | Test / Reason | Rejection |\n");
+    out.push_str("|----|---------|--------|---------------|-----------|\n");
     for row in CURATED {
         let (status, detail) = match row.status {
-            Status::Covered(ts) => (
-                "Covered",
-                ts.iter()
-                    .map(|t| format!("`{t}`"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
+            Status::Covered { tests, .. } => ("Covered", backticked(tests)),
+            Status::Partial { tests, missing, .. } => (
+                "Partial",
+                format!("{}; missing: {missing}", backticked(tests)),
             ),
             Status::DeferredAggregation => (
                 "DeferredAggregation",
@@ -1299,23 +2010,30 @@ fn render_matrix() -> String {
             Status::Gap(r) => ("Gap", r.to_string()),
         };
         out.push_str(&format!(
-            "| `{}` | {} | {} | {} |\n",
-            row.id, row.keyword, status, detail,
+            "| `{}` | {} | {} | {} | {} |\n",
+            row.id,
+            row.keyword,
+            status,
+            detail,
+            rejection_cell(&row.status),
         ));
     }
     out.push('\n');
 
     // Gap list: Gap rows are the genuine gaps — Singleton-applicable MUSTs the
     // crate does not implement — and are listed first so the matrix cannot
-    // overstate conformance. DeferredAggregation/NotApplicable rows are
-    // explicitly-justified non-gaps and follow under their own sentence.
+    // overstate conformance. Partial rows, which the crate implements only in
+    // part, follow with their missing clause. DeferredAggregation/NotApplicable
+    // rows are explicitly-justified non-gaps and follow under their own
+    // sentence.
     out.push_str("## Gap List\n\n");
-    if gap == 0 {
+    if gap == 0 && partial == 0 {
         out.push_str(
             "No Singleton-applicable MUST/SHALL is left uncovered: every requirement above is either\n\
              Covered by a test or explicitly justified as DeferredAggregation / NotApplicable.\n\n",
         );
-    } else {
+    }
+    if gap > 0 {
         out.push_str(&format!(
             "{gap} Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so\n\
              this matrix does not overstate conformance:\n\n",
@@ -1323,6 +2041,21 @@ fn render_matrix() -> String {
         for row in CURATED {
             if let Status::Gap(r) = row.status {
                 out.push_str(&format!("- `{}` ({}) — Gap: {}\n", row.id, row.keyword, r));
+            }
+        }
+        out.push('\n');
+    }
+    if partial > 0 {
+        out.push_str(&format!(
+            "{partial} row(s) are Partial: the crate implements the cited clauses of the MUST and not \
+             the one named here:\n\n",
+        ));
+        for row in CURATED {
+            if let Status::Partial { missing, .. } = row.status {
+                out.push_str(&format!(
+                    "- `{}` ({}) — Partial: missing {missing}\n",
+                    row.id, row.keyword,
+                ));
             }
         }
         out.push('\n');
@@ -1342,7 +2075,7 @@ fn render_matrix() -> String {
                     row.id, row.keyword, r,
                 ));
             }
-            Status::Covered(_) | Status::Gap(_) => {}
+            Status::Covered { .. } | Status::Partial { .. } | Status::Gap(_) => {}
         }
     }
     out.push('\n');
@@ -1442,10 +2175,15 @@ fn render_matrix() -> String {
         "This matrix detects NEW or drifted spec MUST/SHALL rows: the INDEX cross-check guard\n\
          (`index_guard`) fails CI on any unaccounted row, and `curated_len_matches_parsed_must_rows`\n\
          fails on a row-count drift. `every_covered_row_names_a_real_test` reads the library source and\n\
-         fails on any Covered citation that names no `#[test] fn` at that module path, or one that is\n\
-         `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix itself. Its limit:\n\
+         fails on any test a Covered or Partial row cites that names no `#[test] fn` at that module\n\
+         path, or one that is `#[ignore]`d, so a deleted, renamed or ignored test fails the matrix\n\
+         itself; it also fails on a Partial row that cites no test or names no missing clause. Its limit:\n\
          citations must be library unit tests in inline modules (`<module>::<inline mod>::<fn>`); any\n\
-         other form fails the check rather than passing it.\n",
+         other form fails the check rather than passing it.\n\
+         A Covered or Partial row that declares a rejection must cite tests whose bodies name the error\n\
+         it declares, directly or through an allowlisted helper; a row whose every cited test skips\n\
+         when the `test-suite` submodule is absent fails, so each row cites at least one test that\n\
+         runs without it.\n",
     );
 
     out.trim_end().to_string()
@@ -1507,24 +2245,122 @@ fn at_indent(line: &str, indent: usize) -> Option<&str> {
     (line[..indent].bytes().all(|b| b == b' ') && !rest.starts_with(' ')).then_some(rest)
 }
 
-/// `item` with an optional `pub ` or `pub(crate) ` visibility stripped.
+/// `item` with an optional `pub `, `pub(crate) ` or `pub(super) ` visibility
+/// stripped.
 fn strip_visibility(item: &str) -> &str {
     item.strip_prefix("pub(crate) ")
+        .or_else(|| item.strip_prefix("pub(super) "))
         .or_else(|| item.strip_prefix("pub "))
         .unwrap_or(item)
 }
 
-/// Whether `name` is a `#[test] fn` directly inside the inline module path
-/// `modules` of `source`, which must be in rustfmt layout.
+/// Every `.rs` file of a crate's `src/`, keyed by its path relative to `src/`
+/// with `/` separators and sorted by that path. The citation, rejection and
+/// skip checks all read source through it, so their self-tests can run on
+/// source text held in memory.
+struct SourceTree {
+    files: Vec<(String, String)>,
+}
+
+impl SourceTree {
+    /// Every `.rs` file under `src_dir`, read recursively. Panics, naming the
+    /// path, on an I/O error: `src/` ships with the packaged crate, so a
+    /// failure here is loud rather than a silent pass.
+    fn read(src_dir: &Path) -> SourceTree {
+        fn walk(dir: &Path, prefix: &str, files: &mut Vec<(String, String)>) {
+            let entries = std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+            for entry in entries {
+                let entry = entry.unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    walk(&path, &format!("{prefix}{name}/"), files);
+                } else if name.ends_with(".rs") {
+                    let text = std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+                    files.push((format!("{prefix}{name}"), text));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(src_dir, "", &mut files);
+        files.sort();
+        SourceTree { files }
+    }
+
+    /// A tree of the given `(path, text)` files, for self-tests.
+    fn from_memory(files: &[(&str, &str)]) -> SourceTree {
+        let mut files: Vec<(String, String)> = files
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect();
+        files.sort();
+        SourceTree { files }
+    }
+
+    /// The source of module `top`: `{top}.rs`, else `{top}/mod.rs`.
+    fn module_source(&self, top: &str) -> Option<&str> {
+        let file = |path: String| {
+            self.files
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, text)| text.as_str())
+        };
+        file(format!("{top}.rs")).or_else(|| file(format!("{top}/mod.rs")))
+    }
+}
+
+/// The 0-based, inclusive line span of a function, from its `fn` line to the
+/// line that closes its body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FnSpan {
+    start: usize,
+    end: usize,
+}
+
+/// The span of the fn whose `fn` line is `lines[start]`, at `indent`, or
+/// `None` for a body-less declaration (`fn x();`, a trait method).
 ///
-/// That layout makes the scan exact without a Rust lexer: a module body ends
-/// at the first later line equal to its own indent plus `}`, its items sit at
-/// exactly that indent plus four, and a test's attributes sit on the lines
-/// directly above its `fn`. A layout the scan does not expect makes the test
-/// *not found*; it never makes an absent test pass, because a pass needs a
-/// `#[test] fn <name>(` at the exact item indent inside the exact module body.
-fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(), CitationProblem> {
-    let lines: Vec<&str> = source.lines().collect();
+/// The header ends at the first line, from `start` on, that ends in `{`, `}`
+/// or `;`. A `;` means no body; a `}` means the body sits on the header line
+/// (`fn x() {}`); otherwise the body closes at the first later line equal to
+/// `indent` spaces plus `}`. This relies on rustfmt layout, like
+/// [`find_test_in_source`], and needs no Rust lexer: braces inside the body,
+/// string literals holding braces included, sit deeper than `indent`. The one
+/// way to fool it is a multi-line string literal holding a line that is
+/// exactly the fn's indent plus `}`; `cargo fmt --check` in CI keeps the
+/// layout, and no such literal occurs in the crate. A body that never closes
+/// is `None` too.
+fn fn_span(lines: &[&str], start: usize, indent: usize) -> Option<FnSpan> {
+    let header_end = (start..lines.len()).find(|&i| {
+        let t = lines[i].trim_end();
+        t.ends_with('{') || t.ends_with('}') || t.ends_with(';')
+    })?;
+    let t = lines[header_end].trim_end();
+    if t.ends_with(';') {
+        return None;
+    }
+    if t.ends_with('}') {
+        return Some(FnSpan {
+            start,
+            end: header_end,
+        });
+    }
+    let close = format!("{}}}", " ".repeat(indent));
+    (header_end + 1..lines.len())
+        .find(|&i| lines[i] == close)
+        .map(|end| FnSpan { start, end })
+}
+
+/// Where a `fn {name}(` sits directly inside the inline module path `modules`
+/// of `source`: the module body's first line, the `fn` line and the item
+/// indent. The descent is the one [`find_test_in_source`] documents.
+fn locate_fn(
+    lines: &[&str],
+    modules: &[&str],
+    name: &str,
+) -> Result<(usize, usize, usize), CitationProblem> {
     let (mut from, mut to, mut indent) = (0, lines.len(), 0);
     for m in modules {
         let open = format!("mod {m} {{");
@@ -1559,6 +2395,26 @@ fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(),
     }) else {
         return Err(CitationProblem::NoSuchFunction);
     };
+    Ok((from, fn_line, indent))
+}
+
+/// The span of `name` if it is a `#[test] fn` directly inside the inline
+/// module path `modules` of `source`, which must be in rustfmt layout.
+///
+/// That layout makes the scan exact without a Rust lexer: a module body ends
+/// at the first later line equal to its own indent plus `}`, its items sit at
+/// exactly that indent plus four, and a test's attributes sit on the lines
+/// directly above its `fn`. A layout the scan does not expect makes the test
+/// *not found*; it never makes an absent test pass, because a pass needs a
+/// `#[test] fn <name>(` at the exact item indent inside the exact module body.
+/// The span is the one [`fn_span`] gives.
+fn find_test_in_source(
+    source: &str,
+    modules: &[&str],
+    name: &str,
+) -> Result<FnSpan, CitationProblem> {
+    let lines: Vec<&str> = source.lines().collect();
+    let (from, fn_line, indent) = locate_fn(&lines, modules, name)?;
 
     let attributes: Vec<&str> = lines[from..fn_line]
         .iter()
@@ -1578,10 +2434,61 @@ fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(),
     if attributes.iter().any(|line| line.starts_with("#[ignore")) {
         return Err(CitationProblem::Ignored);
     }
-    Ok(())
+    fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
 }
 
-/// Resolve one citation against the crate source under `src_dir`.
+/// The span of `name` if it is a `fn` with a body directly inside the inline
+/// module path `modules` of `source`, test or not: how a test helper is found.
+fn find_fn_in_source(
+    source: &str,
+    modules: &[&str],
+    name: &str,
+) -> Result<FnSpan, CitationProblem> {
+    let lines: Vec<&str> = source.lines().collect();
+    let (_, fn_line, indent) = locate_fn(&lines, modules, name)?;
+    fn_span(&lines, fn_line, indent).ok_or(CitationProblem::NoSuchFunction)
+}
+
+/// The finder [`resolve_path`] applies inside the module: [`find_test_in_source`]
+/// or [`find_fn_in_source`].
+type FindFn = fn(&str, &[&str], &str) -> Result<FnSpan, CitationProblem>;
+
+/// Resolve `path`, `<top>::<inline mod>…::<fn>`, in `tree` with `find`,
+/// returning the module source and the fn's span.
+fn resolve_path<'a>(
+    tree: &'a SourceTree,
+    path: &str,
+    find: FindFn,
+) -> Result<(&'a str, FnSpan), CitationProblem> {
+    let segments: Vec<&str> = path.split("::").collect();
+    let identifier =
+        |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if segments.len() < 2 || !segments.iter().all(identifier) {
+        return Err(CitationProblem::Malformed);
+    }
+    let top = segments[0];
+    let source = tree
+        .module_source(top)
+        .ok_or_else(|| CitationProblem::NoSourceFile(top.to_string()))?;
+    let (name, modules) = segments[1..].split_last().expect("at least two segments");
+    find(source, modules, name).map(|span| (source, span))
+}
+
+/// The lines of the fn at `path` in `tree`, found with `find`, or `None` if
+/// it does not resolve.
+fn fn_body<'a>(tree: &'a SourceTree, path: &str, find: FindFn) -> Option<Vec<&'a str>> {
+    let (source, span) = resolve_path(tree, path, find).ok()?;
+    Some(
+        source
+            .lines()
+            .skip(span.start)
+            .take(span.end - span.start + 1)
+            .collect(),
+    )
+}
+
+/// Resolve one citation against the crate source in `tree`, returning the
+/// cited test's span.
 ///
 /// Supported form: `<top>::<inline mod>…::<fn>`, a library unit test in one or
 /// more inline modules of `src/<top>.rs` or `src/<top>/mod.rs`. Every other
@@ -1589,37 +2496,457 @@ fn find_test_in_source(source: &str, modules: &[&str], name: &str) -> Result<(),
 /// crate, a test in an out-of-line module) fails with a problem naming the
 /// supported form; none is skipped. Supporting another form means a new arm
 /// here, with a test.
-fn check_citation(src_dir: &Path, citation: &str) -> Result<(), CitationProblem> {
-    let segments: Vec<&str> = citation.split("::").collect();
-    let identifier =
-        |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if segments.len() < 2 || !segments.iter().all(identifier) {
-        return Err(CitationProblem::Malformed);
-    }
-    let top = segments[0];
-    let source = std::fs::read_to_string(src_dir.join(format!("{top}.rs")))
-        .or_else(|_| std::fs::read_to_string(src_dir.join(top).join("mod.rs")))
-        .map_err(|_| CitationProblem::NoSourceFile(top.to_string()))?;
-    let (name, modules) = segments[1..].split_last().expect("at least two segments");
-    find_test_in_source(&source, modules, name)
+fn check_citation(tree: &SourceTree, citation: &str) -> Result<FnSpan, CitationProblem> {
+    resolve_path(tree, citation, find_test_in_source).map(|(_, span)| span)
 }
 
-/// One line per citation of a `Covered` row in `rows` that does not resolve
-/// under `src_dir`, naming the row and the citation, plus one per `Covered`
-/// row that cites no test at all: such a row claims coverage it does not have.
-fn citation_problems(rows: &[ConformanceRow], src_dir: &Path) -> Vec<String> {
+/// One line per citation of a `Covered` or `Partial` row in `rows` that does
+/// not resolve in `tree`, naming the row and the citation, plus one per
+/// `Covered` or `Partial` row that cites no test at all (such a row claims
+/// coverage it does not have) and one per `Partial` row whose missing clause
+/// is blank.
+fn citation_problems(rows: &[ConformanceRow], tree: &SourceTree) -> Vec<String> {
     let mut problems = Vec::new();
     for row in rows {
-        let Status::Covered(tests) = row.status else {
+        let (Status::Covered { tests, .. } | Status::Partial { tests, .. }) = row.status else {
             continue;
         };
-        if tests.is_empty() {
-            problems.push(format!("  row `{}`: Covered but cites no test", row.id));
+        match row.status {
+            Status::Covered { .. } if tests.is_empty() => {
+                problems.push(format!("  row `{}`: Covered but cites no test", row.id));
+            }
+            Status::Partial { missing, .. } => {
+                if tests.is_empty() {
+                    problems.push(format!("  row `{}`: Partial but cites no test", row.id));
+                }
+                if missing.trim().is_empty() {
+                    problems.push(format!(
+                        "  row `{}`: Partial but names no missing clause",
+                        row.id
+                    ));
+                }
+            }
+            _ => {}
         }
         for citation in tests {
-            if let Err(problem) = check_citation(src_dir, citation) {
+            if let Err(problem) = check_citation(tree, citation) {
                 problems.push(format!("  row `{}` -> `{citation}`: {problem}", row.id));
             }
+        }
+    }
+    problems
+}
+
+// ---------------------------------------------------------------------------
+// Rejection check: every rejection row's tests name the error the row declares
+// ---------------------------------------------------------------------------
+
+/// Where [`strip_strings_and_comments`] is at the end of a character.
+#[derive(Clone, Copy, PartialEq)]
+enum LexState {
+    Code,
+    Str,
+    RawStr(usize),
+    Block(usize),
+}
+
+/// `body` with its string literals and comments taken out: the code lines,
+/// each with every string literal replaced by `""` and every comment removed
+/// (a block comment by one space), right-trimmed; and the text of every
+/// complete string literal, the characters between its delimiters with
+/// escapes left as written and the lines of a multi-line literal joined with
+/// `\n`.
+///
+/// One pass, with the state carried from line to line:
+/// - in code, `//` drops the rest of the line (doc comments and a trailing
+///   comment after code included); `/*` opens a block comment; `"` opens a
+///   string (a `b` or `c` prefix stays in the code); an `r` that does not
+///   follow an identifier character, or follows a lone `b` or `c`, and is
+///   followed by zero or more `#` and a `"` opens a raw string closed by `"`
+///   and as many `#` (`r#ident` has no `"` and stays code); a `'` that does
+///   not follow an identifier character, or follows a lone `b`, starts a char
+///   or byte literal when the next character is `\` (it ends at the next `'`
+///   after the escape) or the one after next is `'`, and is replaced by
+///   `' '`; any other `'` is a lifetime or a label and stays code;
+/// - in a string, `\` skips the next character (a `\` ending a line
+///   continues the literal on the next) and `"` closes it;
+/// - block comments nest.
+///
+/// A token in an assert message, a panic message or a comment is not an
+/// assertion of that error, which is why [`names_token`] looks only at what
+/// this leaves.
+fn strip_strings_and_comments(body: &[&str]) -> (Vec<String>, Vec<String>) {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut state = LexState::Code;
+    let mut code_lines = Vec::new();
+    let mut literals = Vec::new();
+    let mut literal = String::new();
+    for line in body {
+        let chars: Vec<char> = line.chars().collect();
+        let at = |i: usize| chars.get(i).copied();
+        let mut code = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            match state {
+                LexState::Code => {
+                    let prev = i.checked_sub(1).and_then(at);
+                    let prev2 = i.checked_sub(2).and_then(at);
+                    let free = !prev.is_some_and(ident);
+                    let lone_prefix = |prefixes: &[char]| {
+                        prev.is_some_and(|p| prefixes.contains(&p)) && !prev2.is_some_and(ident)
+                    };
+                    if c == '/' && at(i + 1) == Some('/') {
+                        break;
+                    }
+                    if c == '/' && at(i + 1) == Some('*') {
+                        state = LexState::Block(1);
+                        code.push(' ');
+                        i += 2;
+                        continue;
+                    }
+                    if c == '"' {
+                        state = LexState::Str;
+                        code.push_str("\"\"");
+                        i += 1;
+                        continue;
+                    }
+                    if c == 'r' && (free || lone_prefix(&['b', 'c'])) {
+                        let hashes = chars[i + 1..].iter().take_while(|&&h| h == '#').count();
+                        if at(i + 1 + hashes) == Some('"') {
+                            state = LexState::RawStr(hashes);
+                            code.push_str("\"\"");
+                            i += hashes + 2;
+                            continue;
+                        }
+                    }
+                    if c == '\'' && (free || lone_prefix(&['b'])) {
+                        let end = if at(i + 1) == Some('\\') {
+                            (i + 3..chars.len()).find(|&j| chars[j] == '\'')
+                        } else if at(i + 2) == Some('\'') {
+                            Some(i + 2)
+                        } else {
+                            None
+                        };
+                        if let Some(end) = end {
+                            code.push_str("' '");
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                    code.push(c);
+                    i += 1;
+                }
+                LexState::Str => {
+                    if c == '\\' {
+                        literal.extend(chars[i..].iter().take(2));
+                        i += 2;
+                    } else if c == '"' {
+                        literals.push(std::mem::take(&mut literal));
+                        state = LexState::Code;
+                        i += 1;
+                    } else {
+                        literal.push(c);
+                        i += 1;
+                    }
+                }
+                LexState::RawStr(hashes) => {
+                    if c == '"'
+                        && chars[i + 1..].iter().take_while(|&&h| h == '#').count() >= hashes
+                    {
+                        literals.push(std::mem::take(&mut literal));
+                        state = LexState::Code;
+                        i += hashes + 1;
+                    } else {
+                        literal.push(c);
+                        i += 1;
+                    }
+                }
+                LexState::Block(depth) => {
+                    if c == '/' && at(i + 1) == Some('*') {
+                        state = LexState::Block(depth + 1);
+                        i += 2;
+                    } else if c == '*' && at(i + 1) == Some('/') {
+                        state = if depth == 1 {
+                            LexState::Code
+                        } else {
+                            LexState::Block(depth - 1)
+                        };
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        if matches!(state, LexState::Str | LexState::RawStr(_)) {
+            literal.push('\n');
+        }
+        code_lines.push(code.trim_end().to_string());
+    }
+    (code_lines, literals)
+}
+
+/// Whether `body` names `token` as code: once [`strip_strings_and_comments`]
+/// has taken out string literals and comments, some code line holds `token`
+/// with a non-identifier character, or the line edge, on both sides
+/// (identifier characters are ASCII alphanumerics and `_`); or some string
+/// literal's whole content equals `token`.
+///
+/// A token that appears only in an assert or panic message, or in a comment,
+/// does not count: the message does not assert the error. A sentence-style
+/// message never equals a token exactly, so the literal arm admits only a
+/// compared value such as a problem-details type URI.
+fn names_token(body: &[&str], token: &str) -> bool {
+    let (code, literals) = strip_strings_and_comments(body);
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.iter().any(|l| {
+        l.match_indices(token).any(|(i, _)| {
+            !l[..i].chars().next_back().is_some_and(ident)
+                && !l[i + token.len()..].chars().next().is_some_and(ident)
+        })
+    }) || literals.iter().any(|l| l == token)
+}
+
+/// Test helpers a `by` test may assert through, as `<top>::<inline mod>…::<fn>`.
+/// Each must resolve to a fn at that path, and a call to one counts only if
+/// the helper's own body names the row's error. `expect_invalid_did_document`
+/// is not listed because no `by` test asserts through it.
+const TOKEN_HELPERS: &[&str] = &["document::tests::invalid_did_update_detail"];
+
+/// The last `::` segment of a path: the fn name.
+fn last_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// One line per way a `Covered` or `Partial` row in `rows` declares a
+/// rejection it does not show, naming the row and, where there is one, the
+/// test or helper:
+/// - `Rejects` with a blank `error`, or with no `by` test;
+/// - a `by` test the row does not cite;
+/// - a `by` test whose body does not name `error` (see [`names_token`]) and
+///   calls no helper in `helpers` that does;
+/// - `PositiveOnly` with a blank justification.
+///
+/// A `by` citation that does not resolve is left to [`citation_problems`].
+fn rejection_problems(rows: &[ConformanceRow], tree: &SourceTree, helpers: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for row in rows {
+        let (Status::Covered { tests, rejection }
+        | Status::Partial {
+            tests, rejection, ..
+        }) = row.status
+        else {
+            continue;
+        };
+        let id = row.id;
+        match rejection {
+            Rejection::NotARejection => {}
+            Rejection::PositiveOnly(reason) => {
+                if reason.trim().is_empty() {
+                    problems.push(format!(
+                        "  row `{id}`: positive only, with no justification"
+                    ));
+                }
+            }
+            Rejection::Rejects { error, by } => {
+                if error.trim().is_empty() {
+                    problems.push(format!("  row `{id}`: rejects but names no error"));
+                    continue;
+                }
+                if by.is_empty() {
+                    problems.push(format!(
+                        "  row `{id}`: rejects `{error}` but names neither a `by` test \
+                         nor a positive-only justification"
+                    ));
+                    continue;
+                }
+                for b in by {
+                    if !tests.contains(b) {
+                        problems.push(format!(
+                            "  row `{id}` -> `{b}`: a `by` test the row does not cite"
+                        ));
+                        continue;
+                    }
+                    let Some(body) = fn_body(tree, b, find_test_in_source) else {
+                        continue;
+                    };
+                    if names_token(&body, error) {
+                        continue;
+                    }
+                    let called: Vec<&str> = helpers
+                        .iter()
+                        .copied()
+                        .filter(|h| names_token(&body, last_segment(h)))
+                        .collect();
+                    if called.is_empty() {
+                        problems.push(format!(
+                            "  row `{id}` -> `{b}`: its body does not name `{error}`"
+                        ));
+                        continue;
+                    }
+                    let helper_names = |h: &&str| {
+                        fn_body(tree, h, find_fn_in_source)
+                            .is_some_and(|helper_body| names_token(&helper_body, error))
+                    };
+                    if !called.iter().any(helper_names) {
+                        for h in called {
+                            problems.push(format!(
+                                "  row `{id}` -> `{b}`: asserts through helper `{h}`, \
+                                 whose body does not name `{error}`"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// One line per helper in `helpers` that does not resolve to a fn with a body
+/// at its path in `tree`.
+fn helper_problems(tree: &SourceTree, helpers: &[&str]) -> Vec<String> {
+    helpers
+        .iter()
+        .filter_map(|h| {
+            resolve_path(tree, h, find_fn_in_source)
+                .err()
+                .map(|problem| format!("  helper `{h}`: {problem}"))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Skip check: no row rests only on tests that skip without the test suite
+// ---------------------------------------------------------------------------
+
+/// Every fn with a body in `tree`: its name and its body lines (the lines
+/// after the `fn` line, or the `fn` line itself for a one-line fn). A line is
+/// a fn when, with its indent, visibility (`pub`, `pub(crate)`, `pub(super)`)
+/// and `const ` or `async ` stripped, it starts with `fn `; the name runs to
+/// the first `(` or `<`, and the body is the span [`fn_span`] gives at that
+/// indent. Body-less declarations are left out. A fn nested in another is
+/// collected on its own, and its text is part of the outer body too.
+fn all_functions(tree: &SourceTree) -> Vec<(String, Vec<String>)> {
+    let mut functions = Vec::new();
+    for (_, text) in &tree.files {
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let item = line.trim_start_matches(' ');
+            let indent = line.len() - item.len();
+            let item = strip_visibility(item);
+            let item = item.strip_prefix("const ").unwrap_or(item);
+            let item = item.strip_prefix("async ").unwrap_or(item);
+            let Some(rest) = item.strip_prefix("fn ") else {
+                continue;
+            };
+            let name: String = rest.chars().take_while(|&c| c != '(' && c != '<').collect();
+            let Some(span) = fn_span(&lines, i, indent) else {
+                continue;
+            };
+            let body = if span.start == span.end {
+                &lines[span.start..=span.end]
+            } else {
+                &lines[span.start + 1..=span.end]
+            };
+            functions.push((
+                name.trim().to_string(),
+                body.iter().map(|l| l.to_string()).collect(),
+            ));
+        }
+    }
+    functions
+}
+
+/// The functions that decide, by checking for the `test-suite` submodule,
+/// whether a test runs or skips.
+const SKIP_ROOTS: &[&str] = &["test_suite_checked_out", "read_fixture_or_skip"];
+
+/// The names of every fn in `tree` that can skip without the `test-suite`
+/// submodule: the [`SKIP_ROOTS`], every fn with a non-`//` body line holding
+/// `"SKIP:` (the prints put that literal at the start of a line after
+/// `eprintln!(`), and, to a fixpoint, every fn whose non-`//` body lines hold
+/// an identifier (a maximal run of ASCII alphanumerics and `_`) other than
+/// its own name that is already in the set. Matching is by bare name, so a
+/// name shared by two fns pulls both in; that over-approximates, which only
+/// makes the guard stricter.
+///
+/// Every fn that prints a `SKIP:` line is a root, including the one in
+/// `jcs.rs` that skips when the workspace's `crates/` directory is absent (a
+/// packaged crate). That makes this stricter than a reading limited to the
+/// `test-suite` submodule, by design: a row resting only on a test that skips
+/// for any reason fails.
+///
+/// `test_suite_root` and `network_dirs_with_vectors` are not roots. Making
+/// them roots pulls in every in-memory classifier test that names them
+/// without ever skipping: on the tree this was written against the set grows
+/// from 30 names to 78, and no cited test is among the added ones.
+///
+/// The one way to evade the set: a new test that reads the submodule through
+/// `network_dirs_with_vectors()` or `Corpus::test_suite()` without the
+/// presence check passes vacuously when the submodule is absent and does not
+/// join the set. Review such a reader by hand.
+fn skip_reaching(tree: &SourceTree) -> std::collections::BTreeSet<String> {
+    let functions = all_functions(tree);
+    let code = |body: &[String]| -> Vec<String> {
+        body.iter()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .cloned()
+            .collect()
+    };
+    let functions: Vec<(String, Vec<String>)> = functions
+        .into_iter()
+        .map(|(name, body)| {
+            let body = code(&body);
+            (name, body)
+        })
+        .collect();
+    let mut set: std::collections::BTreeSet<String> =
+        SKIP_ROOTS.iter().map(|r| r.to_string()).collect();
+    for (name, body) in &functions {
+        if body.iter().any(|l| l.contains("\"SKIP:")) {
+            set.insert(name.clone());
+        }
+    }
+    loop {
+        let mut grew = false;
+        for (name, body) in &functions {
+            if set.contains(name) {
+                continue;
+            }
+            let reaches = body.iter().any(|l| {
+                l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .any(|word| !word.is_empty() && word != name && set.contains(word))
+            });
+            if reaches {
+                set.insert(name.clone());
+                grew = true;
+            }
+        }
+        if !grew {
+            return set;
+        }
+    }
+}
+
+/// One line per `Covered` or `Partial` row in `rows` with at least one
+/// citation whose every citation is a test in [`skip_reaching`]: with the
+/// `test-suite` submodule absent, nothing the row cites would run.
+fn skip_problems(rows: &[ConformanceRow], tree: &SourceTree) -> Vec<String> {
+    let skipping = skip_reaching(tree);
+    let mut problems = Vec::new();
+    for row in rows {
+        let (Status::Covered { tests, .. } | Status::Partial { tests, .. }) = row.status else {
+            continue;
+        };
+        if !tests.is_empty() && tests.iter().all(|t| skipping.contains(last_segment(t))) {
+            problems.push(format!(
+                "  row `{}`: every cited test skips when the test-suite submodule is absent \
+                 ({}); cite a test that runs without it",
+                row.id,
+                backticked(tests)
+            ));
         }
     }
     problems
@@ -1674,13 +3001,15 @@ fn curated_len_matches_parsed_must_rows() {
     );
 }
 
-/// Every test a `Covered` row cites is a `#[test] fn` of that name at that
-/// module path in the library source, and is not `#[ignore]`d. FAILS, naming
-/// the row and the citation, on a test that was deleted, renamed, is not a
-/// `#[test]`, or is ignored, and on a `Covered` row that cites no test.
+/// Every test a `Covered` or `Partial` row cites is a `#[test] fn` of that
+/// name at that module path in the library source, and is not `#[ignore]`d.
+/// FAILS, naming the row and the citation, on a test that was deleted,
+/// renamed, is not a `#[test]`, or is ignored, on a `Covered` or `Partial`
+/// row that cites no test, and on a `Partial` row that names no missing
+/// clause.
 #[test]
 fn every_covered_row_names_a_real_test() {
-    let problems = citation_problems(CURATED, Path::new(SRC_DIR));
+    let problems = citation_problems(CURATED, &SourceTree::read(Path::new(SRC_DIR)));
     assert!(
         problems.is_empty(),
         "{} Covered citation(s) name no real, currently-asserting test \
@@ -1691,21 +3020,21 @@ fn every_covered_row_names_a_real_test() {
 
     // Sanity: the check actually looked at something, so an empty problem
     // list is not the degenerate result of checking nothing.
-    let covered_rows = CURATED
+    let cited_rows = CURATED
         .iter()
-        .filter(|row| matches!(row.status, Status::Covered(_)))
+        .filter(|row| matches!(row.status, Status::Covered { .. } | Status::Partial { .. }))
         .count();
     let citations: usize = CURATED
         .iter()
         .map(|row| match row.status {
-            Status::Covered(tests) => tests.len(),
+            Status::Covered { tests, .. } | Status::Partial { tests, .. } => tests.len(),
             _ => 0,
         })
         .sum();
-    assert!(covered_rows > 0, "no Covered rows to check");
+    assert!(cited_rows > 0, "no Covered or Partial rows to check");
     assert!(
-        citations >= covered_rows,
-        "{citations} citations checked across {covered_rows} Covered rows"
+        citations >= cited_rows,
+        "{citations} citations checked across {cited_rows} Covered and Partial rows"
     );
 }
 
@@ -1714,21 +3043,27 @@ fn every_covered_row_names_a_real_test() {
 #[test]
 fn find_test_in_source_accepts_a_test_in_an_inline_module() {
     let plain = "fn helper() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn name() {\n        assert!(true);\n    }\n}\n";
-    assert_eq!(find_test_in_source(plain, &["tests"], "name"), Ok(()));
+    assert_eq!(
+        find_test_in_source(plain, &["tests"], "name"),
+        Ok(FnSpan { start: 7, end: 9 })
+    );
 
     let documented = "mod tests {\n    /// What it checks.\n    ///\n    /// More detail.\n    #[test]\n    fn name() {}\n}\n";
-    assert_eq!(find_test_in_source(documented, &["tests"], "name"), Ok(()));
+    assert_eq!(
+        find_test_in_source(documented, &["tests"], "name"),
+        Ok(FnSpan { start: 5, end: 5 })
+    );
 
     let should_panic = "mod tests {\n    fn other() {}\n\n    #[test]\n    #[should_panic(\n        expected = \"a long expected message\"\n    )]\n    fn name() {}\n}\n";
     assert_eq!(
         find_test_in_source(should_panic, &["tests"], "name"),
-        Ok(())
+        Ok(FnSpan { start: 7, end: 7 })
     );
 
     let nested = "pub(crate) mod outer {\n    mod inner {\n        #[test]\n        fn name() {}\n    }\n}\n";
     assert_eq!(
         find_test_in_source(nested, &["outer", "inner"], "name"),
-        Ok(())
+        Ok(FnSpan { start: 3, end: 3 })
     );
 }
 
@@ -1834,7 +3169,7 @@ fn find_test_in_source_reports_missing_and_out_of_line_modules() {
 /// missing, and a real cited test resolves.
 #[test]
 fn check_citation_resolves_against_the_crate_source() {
-    let src = Path::new(SRC_DIR);
+    let src = &SourceTree::read(Path::new(SRC_DIR));
     assert_eq!(
         check_citation(src, "nosuchmodule::tests::x"),
         Err(CitationProblem::NoSourceFile("nosuchmodule".into()))
@@ -1851,12 +3186,12 @@ fn check_citation_resolves_against_the_crate_source() {
         check_citation(src, "resolver::tests::no_such_test_anywhere"),
         Err(CitationProblem::NoSuchFunction)
     );
-    assert_eq!(
+    assert!(
         check_citation(
             src,
             "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied"
-        ),
-        Ok(())
+        )
+        .is_ok()
     );
 }
 
@@ -1873,7 +3208,10 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
             file: "synthetic.md",
             keyword: "MUST",
             prefix: "",
-            status: Status::Covered(&[GOOD, BOGUS]),
+            status: Status::Covered {
+                tests: &[GOOD, BOGUS],
+                rejection: Rejection::NotARejection,
+            },
         },
         ConformanceRow {
             id: "synthetic.md:not-covered",
@@ -1883,7 +3221,7 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
             status: Status::Gap("not implemented"),
         },
     ];
-    let problems = citation_problems(&rows, Path::new(SRC_DIR));
+    let problems = citation_problems(&rows, &SourceTree::read(Path::new(SRC_DIR)));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:good-and-bogus") && problems[0].contains(BOGUS),
@@ -1896,12 +3234,846 @@ fn citation_problems_names_the_row_and_the_bad_citation() {
         file: "synthetic.md",
         keyword: "MUST",
         prefix: "",
-        status: Status::Covered(&[]),
+        status: Status::Covered {
+            tests: &[],
+            rejection: Rejection::NotARejection,
+        },
     }];
-    let problems = citation_problems(&empty, Path::new(SRC_DIR));
+    let problems = citation_problems(&empty, &SourceTree::read(Path::new(SRC_DIR)));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("synthetic.md:empty") && problems[0].contains("cites no test"),
+        "{problems:?}"
+    );
+}
+
+/// A Partial row must cite a test for the clauses the crate implements and
+/// name the clause it does not: one with no test, or with a blank missing
+/// clause, is reported by row; a well-formed one is not.
+#[test]
+fn citation_problems_flags_a_partial_row_without_tests_or_missing_clause() {
+    const GOOD: &str =
+        "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied";
+    let rows = [
+        ConformanceRow {
+            id: "synthetic.md:partial-without-tests",
+            file: "synthetic.md",
+            keyword: "MUST",
+            prefix: "",
+            status: Status::Partial {
+                tests: &[],
+                missing: "x",
+                rejection: Rejection::NotARejection,
+            },
+        },
+        ConformanceRow {
+            id: "synthetic.md:partial-without-missing-clause",
+            file: "synthetic.md",
+            keyword: "MUST",
+            prefix: "",
+            status: Status::Partial {
+                tests: &[GOOD],
+                missing: "  ",
+                rejection: Rejection::NotARejection,
+            },
+        },
+        ConformanceRow {
+            id: "synthetic.md:partial-well-formed",
+            file: "synthetic.md",
+            keyword: "MUST",
+            prefix: "",
+            status: Status::Partial {
+                tests: &[GOOD],
+                missing: "the clause the crate does not implement",
+                rejection: Rejection::NotARejection,
+            },
+        },
+    ];
+    let problems = citation_problems(&rows, &SourceTree::read(Path::new(SRC_DIR)));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:partial-without-tests")
+            && problems[0].contains("Partial but cites no test"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:partial-without-missing-clause")
+            && problems[1].contains("names no missing clause"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.contains("synthetic.md:partial-well-formed")),
+        "{problems:?}"
+    );
+}
+
+/// The Rejection column renders each kind: the error and the asserting tests
+/// for a refusal, the reason for a positive-only row, and a dash for a row
+/// that is not a refusal or that has no rejection kind.
+#[test]
+fn rejection_cell_renders_each_kind() {
+    let rejects = Status::Covered {
+        tests: &["document::tests::x"],
+        rejection: Rejection::Rejects {
+            error: "Btcr2Error::InvalidDidUpdate",
+            by: &["document::tests::x"],
+        },
+    };
+    assert_eq!(
+        rejection_cell(&rejects),
+        "rejects `Btcr2Error::InvalidDidUpdate`, asserted by `document::tests::x`"
+    );
+    let positive_only = Status::Covered {
+        tests: &["document::tests::x"],
+        rejection: Rejection::PositiveOnly("no input reaches it"),
+    };
+    assert_eq!(
+        rejection_cell(&positive_only),
+        "positive only: no input reaches it"
+    );
+    let not_a_rejection = Status::Covered {
+        tests: &["document::tests::x"],
+        rejection: Rejection::NotARejection,
+    };
+    assert_eq!(rejection_cell(&not_a_rejection), "—");
+    assert_eq!(rejection_cell(&Status::Gap("g")), "—");
+}
+
+/// Every `Covered` or `Partial` row that declares a rejection shows it: each
+/// `by` test is cited by the row and names the declared error in code (or as
+/// a string literal equal to it), directly or through a helper on
+/// [`TOKEN_HELPERS`] whose body names it; a positive-only row says why; and
+/// every allowlisted helper resolves.
+#[test]
+fn every_rejection_row_is_asserted_by_a_cited_test_naming_its_error() {
+    let tree = SourceTree::read(Path::new(SRC_DIR));
+    let mut problems = helper_problems(&tree, TOKEN_HELPERS);
+    problems.extend(rejection_problems(CURATED, &tree, TOKEN_HELPERS));
+    assert!(
+        problems.is_empty(),
+        "{} rejection row problem(s) (fix the `by` list or the token, or strengthen \
+         the test):\n{}",
+        problems.len(),
+        problems.join("\n"),
+    );
+
+    // Sanity: the check looked at real rejection rows and their tests.
+    let rejects: Vec<usize> = CURATED
+        .iter()
+        .filter_map(|row| match row.status {
+            Status::Covered {
+                rejection: Rejection::Rejects { by, .. },
+                ..
+            }
+            | Status::Partial {
+                rejection: Rejection::Rejects { by, .. },
+                ..
+            } => Some(by.len()),
+            _ => None,
+        })
+        .collect();
+    let by_tests: usize = rejects.iter().sum();
+    assert!(!rejects.is_empty(), "no Rejects rows to check");
+    assert!(
+        by_tests >= rejects.len(),
+        "{by_tests} `by` tests checked across {} Rejects rows",
+        rejects.len()
+    );
+}
+
+/// A body closes at the first later line equal to the fn's indent plus `}`,
+/// whatever braces sit deeper (a raw string holding braces included); a
+/// one-line fn is its own span; a declaration with no body, or a body that
+/// never closes, has none.
+#[test]
+fn fn_span_closes_bodies_at_the_indent_brace() {
+    let lines = |s: &'static str| -> Vec<&'static str> { s.lines().collect() };
+
+    assert_eq!(
+        fn_span(&lines("fn x() {}"), 0, 0),
+        Some(FnSpan { start: 0, end: 0 })
+    );
+    assert_eq!(
+        fn_span(&lines("fn x() {\n    let a = 1;\n}\nfn y() {}\n"), 0, 0),
+        Some(FnSpan { start: 0, end: 2 })
+    );
+    let raw_braces = r##"    fn x() {
+        let s = r#"{ }"#;
+        if s.is_empty() {
+            f(s);
+        }
+    }
+    fn y() {}
+"##;
+    assert_eq!(
+        fn_span(&lines(raw_braces), 0, 4),
+        Some(FnSpan { start: 0, end: 5 })
+    );
+    assert_eq!(
+        fn_span(&lines("fn x(\n    a: u8,\n) -> u8 {\n    a\n}\n"), 0, 0),
+        Some(FnSpan { start: 0, end: 4 })
+    );
+    assert_eq!(fn_span(&lines("fn x();\nfn y() {}\n"), 0, 0), None);
+    assert_eq!(fn_span(&lines("fn x() {\n    a\n"), 0, 0), None);
+}
+
+/// The lexer keeps code and drops comments (trailing, nested blocks over
+/// several lines), replaces string literals (raw with `#`, continued across
+/// lines) by `""` and char and byte literals by `' '`, leaves lifetimes as
+/// code, and collects each literal's text.
+#[test]
+fn strip_strings_and_comments_keeps_code_and_collects_literals() {
+    let source = r###"let a = f(x); // trailing comment
+/* outer /* inner
+   still inside */ still outer
+*/ let b = 2;
+let c = r##"a "# b"##;
+let d = "first \
+    second";
+let q = '"'; let y = b'"'; let z = '\'';
+fn g<'a>(s: &'a str) -> &'a str { s }"###;
+    let body: Vec<&str> = source.lines().collect();
+    let (code, literals) = strip_strings_and_comments(&body);
+    assert_eq!(
+        code,
+        [
+            "let a = f(x);",
+            "",
+            "",
+            " let b = 2;",
+            r#"let c = "";"#,
+            r#"let d = """#,
+            ";",
+            "let q = ' '; let y = b' '; let z = ' ';",
+            "fn g<'a>(s: &'a str) -> &'a str { s }",
+        ]
+    );
+    assert_eq!(
+        literals,
+        [
+            r##"a "# b"##.to_string(),
+            [r"first \", "    second"].join("\n")
+        ]
+    );
+}
+
+/// The token matches as code at identifier boundaries, or as a string literal
+/// equal to it; never inside a longer identifier, a comment of any kind, a
+/// message, a raw string or a string continued across lines. Char and byte
+/// literals holding `"` and lifetimes do not throw the lexer off.
+#[test]
+fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
+    let names = |source: &str, token: &str| {
+        let body: Vec<&str> = source.lines().collect();
+        names_token(&body, token)
+    };
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    for source in [
+        "let _ = Btcr2Error::InvalidDidUpdate(m);",
+        r#"let q = '"'; let e = Btcr2Error::InvalidDidUpdate(m);"#,
+        r#"let b = b'"'; let e = Btcr2Error::InvalidDidUpdate(m);"#,
+        "fn f<'a>(x: &'a str) -> Btcr2Error { Btcr2Error::InvalidDidUpdate(x.into()) }",
+    ] {
+        assert!(names(source, T), "{source}");
+    }
+    for source in [
+        "let e = Btcr2Error::InvalidDidUpdateX;",
+        "// Btcr2Error::InvalidDidUpdate",
+        "let x = 1; // Btcr2Error::InvalidDidUpdate",
+        "/* Btcr2Error::InvalidDidUpdate */",
+        "let a = 1; /* opened\nBtcr2Error::InvalidDidUpdate\nclosed */ let b = 2;",
+        "/* a /* b */ Btcr2Error::InvalidDidUpdate */",
+        r#"panic!("expected Btcr2Error::InvalidDidUpdate, got {e:?}")"#,
+        r#"assert!(ok, "must be Btcr2Error::InvalidDidUpdate")"#,
+        r##"let s = r#"see Btcr2Error::InvalidDidUpdate"#;"##,
+        concat!(
+            r#"let s = "first \"#,
+            "\n",
+            r#"    Btcr2Error::InvalidDidUpdate";"#
+        ),
+    ] {
+        assert!(!names(source, T), "{source}");
+    }
+
+    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
+    let compared = r#"assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");"#;
+    let raw = r##"let t = r#"https://btcr2.dev/context/v1#LATE_PUBLISHING"#;"##;
+    assert!(names(compared, URI));
+    assert!(names(raw, URI));
+    assert!(!names(
+        r#"let s = "see https://btcr2.dev/context/v1#LATE_PUBLISHING";"#,
+        URI
+    ));
+    assert!(!names(compared, "LATE_PUBLISHING"));
+    assert!(!names(raw, "LATE_PUBLISHING"));
+    assert!(!names("let c = INVALID_DID_UPDATE;", "INVALID_DID"));
+    assert!(names("let c = INVALID_DID;", "INVALID_DID"));
+}
+
+/// A synthetic `Covered` row rejecting `error`, asserted by `by`.
+fn rejects_row(
+    id: &'static str,
+    tests: &'static [&'static str],
+    error: &'static str,
+    by: &'static [&'static str],
+) -> ConformanceRow {
+    ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Covered {
+            tests,
+            rejection: Rejection::Rejects { error, by },
+        },
+    }
+}
+
+/// A rejection row with no `by` test, a blank error or a blank positive-only
+/// justification is reported by row; a justified positive-only row is not.
+#[test]
+fn rejection_problems_flag_a_rejection_with_no_by_test_or_justification() {
+    const SRC: &str = "mod tests {\n    #[test]\n    fn t() {\n        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));\n    }\n}\n";
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let positive_only = |id, reason| ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Partial {
+            tests: &["m::tests::t"],
+            missing: "x",
+            rejection: Rejection::PositiveOnly(reason),
+        },
+    };
+    let rows = [
+        rejects_row(
+            "synthetic.md:no-by",
+            &["m::tests::t"],
+            "Btcr2Error::InvalidDidUpdate",
+            &[],
+        ),
+        rejects_row(
+            "synthetic.md:blank-error",
+            &["m::tests::t"],
+            " ",
+            &["m::tests::t"],
+        ),
+        positive_only("synthetic.md:blank-justification", ""),
+        positive_only("synthetic.md:justified", "no input reaches it"),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:no-by")
+            && problems[0].contains("neither a `by` test nor a positive-only justification"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:blank-error") && problems[1].contains("names no error"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[2].contains("synthetic.md:blank-justification")
+            && problems[2].contains("no justification"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.contains("synthetic.md:justified")),
+        "{problems:?}"
+    );
+}
+
+/// A `by` test the row does not cite is reported, naming the row and that
+/// test; the cited `by` test is not named.
+#[test]
+fn rejection_problems_flag_a_by_test_the_row_does_not_cite() {
+    const SRC: &str = r#"mod tests {
+    #[test]
+    fn names_it() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+
+    #[test]
+    fn uncited() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let rows = [rejects_row(
+        "synthetic.md:uncited-by",
+        &["m::tests::names_it"],
+        "Btcr2Error::InvalidDidUpdate",
+        &["m::tests::names_it", "m::tests::uncited"],
+    )];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:uncited-by")
+            && problems[0].contains("m::tests::uncited")
+            && problems[0].contains("does not cite"),
+        "{problems:?}"
+    );
+    assert!(!problems[0].contains("names_it"), "{problems:?}");
+}
+
+/// A cited `by` test whose body does not name the token, names only a longer
+/// identifier, or names it only in a `//` line, is reported by row and test;
+/// one that names it is not.
+#[test]
+fn rejection_problems_flag_a_by_test_whose_body_lacks_the_token() {
+    const SRC: &str = r#"mod tests {
+    #[test]
+    fn names_it() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))));
+    }
+
+    #[test]
+    fn lacks_it() {
+        assert!(run().is_err());
+    }
+
+    #[test]
+    fn near_miss() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdateX(_))));
+    }
+
+    #[test]
+    fn comment_only() {
+        // Btcr2Error::InvalidDidUpdate
+        assert!(run().is_err());
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    let rows = [
+        rejects_row(
+            "synthetic.md:names-it",
+            &["m::tests::names_it"],
+            T,
+            &["m::tests::names_it"],
+        ),
+        rejects_row(
+            "synthetic.md:lacks-it",
+            &["m::tests::lacks_it"],
+            T,
+            &["m::tests::lacks_it"],
+        ),
+        rejects_row(
+            "synthetic.md:near-miss",
+            &["m::tests::near_miss"],
+            T,
+            &["m::tests::near_miss"],
+        ),
+        rejects_row(
+            "synthetic.md:comment-only",
+            &["m::tests::comment_only"],
+            T,
+            &["m::tests::comment_only"],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for (problem, (row, test)) in problems.iter().zip([
+        ("synthetic.md:lacks-it", "m::tests::lacks_it"),
+        ("synthetic.md:near-miss", "m::tests::near_miss"),
+        ("synthetic.md:comment-only", "m::tests::comment_only"),
+    ]) {
+        assert!(
+            problem.contains(row)
+                && problem.contains(test)
+                && problem.contains("does not name `Btcr2Error::InvalidDidUpdate`"),
+            "{problems:?}"
+        );
+    }
+    assert!(
+        problems.iter().all(|p| !p.contains("names_it")),
+        "{problems:?}"
+    );
+}
+
+/// A token that appears only in an assert or panic message, after a trailing
+/// `//`, or inside a block comment does not show the rejection; the same
+/// token in a `matches!` pattern does. A problem-details type URI counts as
+/// a string literal equal to it, and not inside a longer message.
+#[test]
+fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
+    const SRC: &str = r##"mod tests {
+    #[test]
+    fn message_only() {
+        let r = run();
+        assert!(r.is_err(), "expected Btcr2Error::InvalidDidUpdate, got {r:?}");
+    }
+
+    #[test]
+    fn panic_only() {
+        match run() {
+            Err(_) => {}
+            other => panic!("expected Btcr2Error::InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trailing_comment() {
+        assert!(run().is_err()); // Btcr2Error::InvalidDidUpdate
+    }
+
+    #[test]
+    fn block_comment() {
+        /* the refusal is
+           Btcr2Error::InvalidDidUpdate */
+        assert!(run().is_err());
+    }
+
+    #[test]
+    fn in_code() {
+        assert!(matches!(run(), Err(Btcr2Error::InvalidDidUpdate(_))), "the refusal is typed");
+    }
+
+    #[test]
+    fn uri_literal() {
+        assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");
+    }
+
+    #[test]
+    fn uri_in_message() {
+        assert!(ok, "expected https://btcr2.dev/context/v1#LATE_PUBLISHING");
+    }
+}
+"##;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    let rows = [
+        rejects_row(
+            "synthetic.md:message-only",
+            &["m::tests::message_only"],
+            T,
+            &["m::tests::message_only"],
+        ),
+        rejects_row(
+            "synthetic.md:panic-only",
+            &["m::tests::panic_only"],
+            T,
+            &["m::tests::panic_only"],
+        ),
+        rejects_row(
+            "synthetic.md:trailing-comment",
+            &["m::tests::trailing_comment"],
+            T,
+            &["m::tests::trailing_comment"],
+        ),
+        rejects_row(
+            "synthetic.md:block-comment",
+            &["m::tests::block_comment"],
+            T,
+            &["m::tests::block_comment"],
+        ),
+        rejects_row(
+            "synthetic.md:in-code",
+            &["m::tests::in_code"],
+            T,
+            &["m::tests::in_code"],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    for (problem, (row, test)) in problems.iter().zip([
+        ("synthetic.md:message-only", "m::tests::message_only"),
+        ("synthetic.md:panic-only", "m::tests::panic_only"),
+        (
+            "synthetic.md:trailing-comment",
+            "m::tests::trailing_comment",
+        ),
+        ("synthetic.md:block-comment", "m::tests::block_comment"),
+    ]) {
+        assert!(
+            problem.contains(row) && problem.contains(test),
+            "{problems:?}"
+        );
+    }
+    assert!(
+        problems.iter().all(|p| !p.contains("in_code")),
+        "{problems:?}"
+    );
+
+    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
+    let rows = [
+        rejects_row(
+            "synthetic.md:uri-literal",
+            &["m::tests::uri_literal"],
+            URI,
+            &["m::tests::uri_literal"],
+        ),
+        rejects_row(
+            "synthetic.md:uri-in-message",
+            &["m::tests::uri_in_message"],
+            URI,
+            &["m::tests::uri_in_message"],
+        ),
+    ];
+    let problems = rejection_problems(&rows, &tree, &[]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:uri-in-message")
+            && problems[0].contains("m::tests::uri_in_message"),
+        "{problems:?}"
+    );
+}
+
+/// A `by` test that asserts through an allowlisted helper passes only when
+/// the helper's body names the token; a helper that lacks it is named, and a
+/// helper that names the token but is not on the allowlist does not count.
+#[test]
+fn rejection_problems_flag_an_allowlisted_helper_that_lacks_the_token() {
+    const SRC: &str = r#"mod tests {
+    fn good_helper(err: Btcr2Error) -> String {
+        match err {
+            Btcr2Error::InvalidDidUpdate(detail) => detail,
+            other => panic!("expected InvalidDidUpdate, got {other:?}"),
+        }
+    }
+
+    fn bad_helper(err: Btcr2Error) -> String {
+        format!("{err:?}")
+    }
+
+    fn unlisted_helper(err: Btcr2Error) -> bool {
+        matches!(err, Btcr2Error::InvalidDidUpdate(_))
+    }
+
+    #[test]
+    fn calls_good() {
+        let detail = good_helper(run().unwrap_err());
+        assert!(detail.contains("id"));
+    }
+
+    #[test]
+    fn calls_bad() {
+        let detail = bad_helper(run().unwrap_err());
+        assert!(detail.contains("id"));
+    }
+
+    #[test]
+    fn calls_unlisted() {
+        assert!(unlisted_helper(run().unwrap_err()));
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    const T: &str = "Btcr2Error::InvalidDidUpdate";
+    let helpers = ["m::tests::good_helper", "m::tests::bad_helper"];
+    let rows = [
+        rejects_row(
+            "synthetic.md:calls-good",
+            &["m::tests::calls_good"],
+            T,
+            &["m::tests::calls_good"],
+        ),
+        rejects_row(
+            "synthetic.md:calls-bad",
+            &["m::tests::calls_bad"],
+            T,
+            &["m::tests::calls_bad"],
+        ),
+        rejects_row(
+            "synthetic.md:calls-unlisted",
+            &["m::tests::calls_unlisted"],
+            T,
+            &["m::tests::calls_unlisted"],
+        ),
+    ];
+    assert!(helper_problems(&tree, &helpers).is_empty());
+    let problems = rejection_problems(&rows, &tree, &helpers);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("synthetic.md:calls-bad")
+            && problems[0].contains("m::tests::calls_bad")
+            && problems[0].contains("helper `m::tests::bad_helper`"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("synthetic.md:calls-unlisted")
+            && problems[1].contains("m::tests::calls_unlisted")
+            && problems[1].contains("its body does not name"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| !p.contains("calls-good") && !p.contains("good_helper")),
+        "{problems:?}"
+    );
+}
+
+/// An allowlisted helper that names no fn at its path is reported; one that
+/// resolves, test or not, is not.
+#[test]
+fn helper_problems_flag_an_allowlisted_helper_that_does_not_resolve() {
+    const SRC: &str = "mod tests {\n    fn present(err: Btcr2Error) -> bool {\n        matches!(err, Btcr2Error::InvalidDidUpdate(_))\n    }\n}\n";
+    let tree = SourceTree::from_memory(&[("m.rs", SRC)]);
+    let problems = helper_problems(
+        &tree,
+        &[
+            "m::tests::present",
+            "m::tests::renamed_away",
+            "nomodule::tests::present",
+        ],
+    );
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("m::tests::renamed_away")
+            && problems[0].contains("no fn of that name"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("nomodule::tests::present")
+            && problems[1].contains("no src/nomodule.rs"),
+        "{problems:?}"
+    );
+}
+
+/// No `Covered` or `Partial` row rests only on tests that skip when the
+/// `test-suite` submodule is absent: each cites at least one test that runs
+/// without it. `BTCR2_REQUIRE_TEST_SUITE` does not change the result.
+#[test]
+fn no_row_rests_only_on_tests_that_skip_without_the_test_suite() {
+    let problems = skip_problems(CURATED, &SourceTree::read(Path::new(SRC_DIR)));
+    assert!(
+        problems.is_empty(),
+        "{} row(s) cite only tests that skip without the test-suite submodule \
+         (cite a test that runs without it):\n{}",
+        problems.len(),
+        problems.join("\n"),
+    );
+}
+
+/// On the crate source, the skip set holds both roots, a test that prints
+/// its own `SKIP:` line, tests that reach a root through helpers, and the
+/// packaged-crate `SKIP:` printer; it does not hold a submodule-free test,
+/// an in-memory resolver test, or the path helpers that are not roots.
+#[test]
+fn skip_reaching_set_on_the_crate_source() {
+    let set = skip_reaching(&SourceTree::read(Path::new(SRC_DIR)));
+    for name in [
+        "test_suite_checked_out",
+        "read_fixture_or_skip",
+        "decoding_inverts_encoding_for_every_test_suite_did",
+        "op_vectors_create_derives_expected_did",
+        "no_other_workspace_source_names_the_canonicalizer_crate",
+    ] {
+        assert!(set.contains(name), "{name} missing from {set:?}");
+    }
+    for name in [
+        "decoding_inverts_encoding_for_every_spec_example",
+        "a_later_update_at_the_introducing_height_is_found_and_applied",
+        "test_suite_root",
+        "network_dirs_with_vectors",
+    ] {
+        assert!(!set.contains(name), "{name} unexpectedly in {set:?}");
+    }
+}
+
+/// A row whose every citation skips, directly, through a wrapper, or through
+/// a `SKIP:` printer, is reported by row; a row with one citation that runs
+/// without the submodule is not. A test that calls nothing stays out of the
+/// set.
+#[test]
+fn skip_problems_flag_a_row_whose_citations_all_skip() {
+    const TEST_VECTORS: &str = "pub(crate) fn test_suite_checked_out() -> bool {\n    true\n}\n";
+    const M: &str = r#"mod tests {
+    #[test]
+    fn direct() {
+        if !test_suite_checked_out() {
+            return;
+        }
+        assert!(true);
+    }
+
+    fn wrapper() -> bool {
+        test_suite_checked_out()
+    }
+
+    #[test]
+    fn wrapped() {
+        if !wrapper() {
+            return;
+        }
+        assert!(true);
+    }
+
+    fn printer() -> Option<String> {
+        eprintln!(
+            "SKIP: absent"
+        );
+        None
+    }
+
+    #[test]
+    fn printed() {
+        let Some(_) = printer() else {
+            return;
+        };
+    }
+
+    #[test]
+    fn free() {
+        assert_eq!(1 + 1, 2);
+    }
+}
+"#;
+    let tree = SourceTree::from_memory(&[("test_vectors.rs", TEST_VECTORS), ("m.rs", M)]);
+    let set = skip_reaching(&tree);
+    for name in [
+        "test_suite_checked_out",
+        "direct",
+        "wrapper",
+        "wrapped",
+        "printer",
+        "printed",
+    ] {
+        assert!(set.contains(name), "{name} missing from {set:?}");
+    }
+    assert!(!set.contains("free"), "{set:?}");
+
+    let row = |id, tests| ConformanceRow {
+        id,
+        file: "synthetic.md",
+        keyword: "MUST",
+        prefix: "",
+        status: Status::Covered {
+            tests,
+            rejection: Rejection::NotARejection,
+        },
+    };
+    let rows = [
+        row("synthetic.md:direct", &["m::tests::direct"]),
+        row("synthetic.md:wrapped", &["m::tests::wrapped"]),
+        row("synthetic.md:printed", &["m::tests::printed"]),
+        row(
+            "synthetic.md:mixed",
+            &["m::tests::direct", "m::tests::free"],
+        ),
+    ];
+    let problems = skip_problems(&rows, &tree);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for (problem, id) in problems.iter().zip([
+        "synthetic.md:direct",
+        "synthetic.md:wrapped",
+        "synthetic.md:printed",
+    ]) {
+        assert!(
+            problem.contains(id) && problem.contains("skips when the test-suite submodule"),
+            "{problems:?}"
+        );
+    }
+    assert!(
+        problems.iter().all(|p| !p.contains("synthetic.md:mixed")),
         "{problems:?}"
     );
 }

@@ -642,6 +642,7 @@ mod tests {
     /// `InvalidDidUpdate` path asserted above.
     #[test]
     fn confirm_duplicate_in_range_mismatch_is_late_publishing() {
+        use crate::error::ProblemDetails as _;
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
         let value: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
         let first_update_json = value["updates"][0].clone();
@@ -657,6 +658,12 @@ mod tests {
             .confirm_duplicate(&hash_history)
             .expect_err("an in-range hash mismatch must raise LatePublishingError");
 
+        assert_eq!(
+            err.details()
+                .expect("a duplicate-arm conflict has a problem-details body")["type"],
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "a conflicting update at the same version reports the late-publishing problem type"
+        );
         match err {
             Btcr2Error::LatePublishingError(_) => {}
             other => panic!("expected LatePublishingError, got {other:?}"),
@@ -799,6 +806,10 @@ mod tests {
     /// the constructed unsigned update carries the expected field
     /// set — `targetVersionId` as the numeric version, `patch` round-tripping
     /// back to the input, and the two hashes serialized as JSON strings.
+    ///
+    /// The whole object is also compared with a literal, so a missing, extra
+    /// or retyped member fails (data-structures.md, BTCR2 Unsigned Update).
+    /// The hash literals are base64url of `[0x11; 32]` and `[0x22; 32]`.
     #[test]
     fn unsigned_update_field_set() {
         let patch = sample_patch();
@@ -822,6 +833,22 @@ mod tests {
         assert!(
             json["targetHash"].is_string(),
             "targetHash must serialize as a JSON string"
+        );
+
+        assert_eq!(
+            u.as_ref(),
+            &serde_json::json!({
+                "@context": [
+                    "https://w3id.org/json-ld-patch/v1",
+                    "https://w3id.org/zcap/v1",
+                    "https://w3id.org/security/data-integrity/v2",
+                    "https://btcr2.dev/context/v1"
+                ],
+                "patch": [{"op": "add", "path": "/x", "value": 1}],
+                "sourceHash": "ERERERERERERERERERERERERERERERERERERERERERE",
+                "targetHash": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+                "targetVersionId": 2
+            })
         );
     }
 
