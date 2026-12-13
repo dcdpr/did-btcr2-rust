@@ -377,7 +377,7 @@ struct ConformanceRow {
 
 /// The curated Singleton conformance table.
 ///
-/// One row per method-spec MUST/SHALL line in the vendored snapshot (91 rows).
+/// One row per method-spec MUST/SHALL line in the vendored snapshot (92 rows).
 /// `prefix` values are the normalized 80-char join keys; they MUST match the
 /// INDEX guard's `normalize_prefix` output for the corresponding snippet (the
 /// `index_guard` + `curated_len_matches_parsed_must_rows` tests enforce this).
@@ -629,7 +629,7 @@ const CURATED: &[ConformanceRow] = &[
         // DeferredAggregation elsewhere in this table.
         //
         // What Find Beacon Signals finds is only a transaction that spends
-        // from the Beacon Address (resolve.md:135): the four acceptance tests
+        // from the Beacon Address (resolve.md:136): the four acceptance tests
         // pin that a payment to the beacon, a copy of a known announcement by
         // a third party, a signal spending from another beacon and a coinbase
         // input are not found, while an announcement whose spend a missing
@@ -637,7 +637,7 @@ const CURATED: &[ConformanceRow] = &[
         // beacon prevout hides nothing. One transaction spending from two
         // beacons is one update. The tie test pins that the processing order
         // does not depend on the order the driver supplies the histories in;
-        // resolve.md:183's sort has no MUST row of its own, so it is cited here.
+        // resolve.md:188's sort has no MUST row of its own, so it is cited here.
         status: Status::Covered(&[
             "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
             "resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found",
@@ -879,7 +879,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Gap(
             "did-btcr2#379 requires the Data Integrity Config of an update proof to carry \
              `invocationTarget` equal to the DID: `construct_signed_update` does not write it and \
-             `apply_update` does not check it (resolve.md:245). Blocked on the re-recorded test \
+             `apply_update` does not check it (resolve.md:251). Blocked on the re-recorded test \
              suite, whose update vectors carry no `invocationTarget`",
         ),
     },
@@ -1103,6 +1103,20 @@ const CURATED: &[ConformanceRow] = &[
         ]),
     },
     ConformanceRow {
+        id: "update.md:invalid-did-update-signing-method-checks",
+        file: "did-btcr2/src/operations/update.md",
+        keyword: "MUST",
+        prefix: "an [`invalid_did_update`] error must be raised if any of the following condition",
+        status: Status::Gap(
+            "did-btcr2#389 requires the method that signs an update, embedded or referenced, to have \
+             `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` \
+             (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:259-263) both \
+             reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level \
+             method that carries `publicKeyMultibase` under another type, so a referenced method is a \
+             `Multikey`; neither checks the `controller`, nor the `type` of an embedded method",
+        ),
+    },
+    ConformanceRow {
         id: "update.md:data-integrity-config-conformant",
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
@@ -1190,7 +1204,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 
 /// The did-btcr2 commit the matrix was triaged against; the parent repository's
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
-const SPEC_PIN: &str = "5737df39";
+const SPEC_PIN: &str = "de584dc9";
 
 /// Render the curated table into the `CONFORMANCE.md` markdown document: a
 /// status matrix, a gap list, and the self-check scope note.
@@ -1245,11 +1259,23 @@ fn render_matrix() -> String {
     ));
     out.push_str(
         "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
-         DID (data-structures.md:220, checked at resolve.md:245). Listed as a Gap below.\n\
+         DID (data-structures.md:220, checked at resolve.md:251). Listed as a Gap below.\n\
          - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
-         contains the Beacon Signal of the last applied update (resolve.md:61,\n  \
+         contains the Beacon Signal of the last applied update (resolve.md:62,\n  \
          data-structures.md:401). The resolver does not emit `updated` yet; the line carries no\n  \
          RFC 2119 keyword, so it has no row.\n\n",
+    );
+    out.push_str(
+        "`53fc640c` and `de584dc9` add two more that the crate does not implement yet:\n\n\
+         - did-btcr2#389: the method that signs an update, embedded or referenced, has `type`\n  \
+         `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase`\n  \
+         (update.md:94-98, checked at resolve.md:259-263). The update.md line is listed as a Gap\n  \
+         below; the resolve.md checks carry no RFC 2119 keyword.\n\
+         - did-btcr2#391: a `versionId` or `versionTime` request processes the whole history and keeps\n  \
+         the requested version in `requested_state` (resolve.md:41, :180-187, :190-194), so a\n  \
+         conflicting update announced later still ends resolution. The resolver still resolves as\n  \
+         soon as it reaches the requested version. The lines carry no RFC 2119 keyword, so they have\n  \
+         no row.\n\n",
     );
 
     // Matrix table
@@ -1346,7 +1372,7 @@ fn render_matrix() -> String {
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
          including the round that follows an update which is the requested `versionId` or \
          deactivates the DID (that round precedes those stops, \
-         did-btcr2/src/operations/resolve.md:42-48), so such an update past the limit fails \
+         did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails \
          resolution. Also when creating an x1 DID and when constructing an update, which are \
          refused before the DID is returned or the update is signed, so this implementation never \
          produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |\n\
