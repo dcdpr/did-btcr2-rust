@@ -1138,15 +1138,14 @@ impl<T: BtcTransport> MintSession<'_, T> {
         update: Update,
         signing_key: secp256k1::SecretKey,
     ) -> Result<(), MintError> {
-        let address = doc
+        let beacon = doc
             .beacons()
             .nth(step.beacon_index)
             .ok_or_else(|| MintError::NoBeacon {
                 name: step.name.to_string(),
                 index: step.beacon_index,
-            })?
-            .address()
-            .clone();
+            })?;
+        let address = beacon.address().clone();
 
         // Announcements select CONFIRMED outputs only, so each rotated beacon
         // needs its own already-mined funding. On a chain this tool mines that is
@@ -1174,7 +1173,7 @@ impl<T: BtcTransport> MintSession<'_, T> {
         let tx = self.client.build_update_tx(
             doc,
             update,
-            step.beacon_index,
+            beacon.id(),
             Fee::Absolute(self.fee),
             None,
             signing_key,
@@ -4359,7 +4358,9 @@ mod tests {
                 address: "bc1qexample".to_string(),
             })
         )));
-        assert!(!is_late_publishing(&did_btcr2_client::Error::NoBeacon));
+        assert!(!is_late_publishing(&did_btcr2_client::Error::NoBeacon {
+            id: "did:btcr2:k1x#initialP2WPKH".to_string()
+        }));
     }
 
     #[test]

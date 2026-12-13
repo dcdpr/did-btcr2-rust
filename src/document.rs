@@ -305,6 +305,10 @@ pub(crate) trait DocumentMode:
     /// parse as a did:btcr2 DID; a failure is a member error of the document
     /// (`JsonError::DidMember`), never the `INVALID_DID` of the DID itself.
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError>;
+
+    /// A service `id` as the document declares it, with the form it is
+    /// compared in.
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId;
 }
 
 impl DocumentMode for crate::identifier::Did {
@@ -315,6 +319,13 @@ impl DocumentMode for crate::identifier::Did {
 
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
         s.parse::<Did>().map_err(json_tools::JsonError::DidMember)
+    }
+
+    /// did:btcr2 resolves a relative DID URL against the document's `id`
+    /// before comparing it, so the compared form is resolved here, once.
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
+        let resolved = absolutize_did_url(&declared, self);
+        crate::beacon::ServiceId::new(declared, resolved)
     }
 }
 
@@ -327,6 +338,14 @@ impl DocumentMode for String {
     /// An intermediate document's `id` is a placeholder, kept as text.
     fn parse_id(s: &str) -> Result<Self, json_tools::JsonError> {
         Ok(s.to_owned())
+    }
+
+    /// An intermediate document's `id` is a placeholder, not a DID, so there
+    /// is nothing to resolve against. Its beacons are never handed out: the
+    /// initial document is parsed again after the placeholder is replaced,
+    /// and its ids are resolved then.
+    fn service_id(&self, declared: String) -> crate::beacon::ServiceId {
+        crate::beacon::ServiceId::new(declared.clone(), declared)
     }
 }
 
@@ -511,12 +530,12 @@ where
                     // any other beacon error is a real parse fault — propagate.
                     Err(e) => return Err(JsonError::from(e).into()),
                 };
-                let id = string_from_object(service, "id")?.to_string();
+                let declared = string_from_object(service, "id")?.to_string();
                 let descriptor =
                     Address::from_bip21(string_from_object(service, "serviceEndpoint")?, network)
                         .map_err(JsonError::from)?;
 
-                service_vec.push(Beacon::new(id, ty, descriptor));
+                service_vec.push(Beacon::new(id.service_id(declared), ty, descriptor));
             }
         }
 
@@ -1621,6 +1640,28 @@ impl Document {
     pub fn beacons(&self) -> impl Iterator<Item = &Beacon> {
         self.fields.service.iter()
     }
+
+    /// The beacon services whose `id` is `id`, a service id as a person would
+    /// type it.
+    ///
+    /// `id` is resolved against this document's DID (RFC 3986 §5.2 with the
+    /// DID as the base, as did:btcr2 requires before comparing a relative DID
+    /// URL) and compared with each beacon's resolved id, so `#initialP2WPKH`
+    /// and `<did>#initialP2WPKH` name the same service; an `id` with a scheme
+    /// of its own, such as `urn:uuid:…`, is taken as written. The comparison
+    /// is otherwise exact: a bare `initialP2WPKH` is the relative path
+    /// `<did>/initialP2WPKH`, and fragments are case-sensitive. A document may
+    /// declare one id twice; every match is yielded, so a caller can refuse the
+    /// ambiguity instead of taking the first. A caller holding a
+    /// [`ServiceId`](crate::beacon::ServiceId) compares it with `==` instead. No
+    /// I/O is performed.
+    pub fn beacons_with_id<'d>(&'d self, id: &str) -> impl Iterator<Item = &'d Beacon> + use<'d> {
+        let wanted = absolutize_did_url(id, &self.fields.id);
+        self.fields
+            .service
+            .iter()
+            .filter(move |beacon| beacon.id().resolved() == wanted)
+    }
 }
 
 impl From<InitialDocument> for Document {
@@ -2225,9 +2266,12 @@ fn document_value(json: &str) -> Result<Value, Btcr2Error> {
 /// Resolve a DID URL reference against the document's DID.
 ///
 /// DID Core 1.1 §3.2.1 applies RFC 3986 §5.2 with the DID as the base URI:
-/// scheme `did`, authority `method:method-specific-id`, empty path. An
-/// absolute reference (one starting with `did:`) is returned unchanged. A
-/// relative one is re-composed onto the DID: `#f` and `?q` append; a path
+/// scheme `did`, authority `method:method-specific-id`, empty path. A
+/// reference with a scheme of its own (`did:…`, `urn:uuid:…`, `https://…`;
+/// see `has_scheme`) is absolute and returned unchanged (§5.2.2): it is
+/// neither case-normalised nor parsed, so a DID of another method passes
+/// through as written. A relative one is re-composed onto the DID: `#f` and
+/// `?q` append; a path
 /// merges as `/` + path (§5.2.3, base has an authority and an empty path)
 /// and is dot-normalised (§5.2.4), so `key-1`, `./key-1` and `../key-1`
 /// all resolve to `<did>/key-1` and no reference can climb above the DID.
@@ -2238,7 +2282,7 @@ fn document_value(json: &str) -> Result<Value, Btcr2Error> {
 /// proof or the capability, so an update cannot choose what a relative
 /// reference resolves against.
 pub(crate) fn absolutize_did_url(reference: &str, base: &Did) -> String {
-    if reference.starts_with("did:") {
+    if has_scheme(reference) {
         return reference.to_owned();
     }
     let (before_fragment, fragment) = match reference.split_once('#') {
@@ -2267,6 +2311,22 @@ pub(crate) fn absolutize_did_url(reference: &str, base: &Did) -> String {
         target.push_str(fragment);
     }
     target
+}
+
+/// Whether `reference` begins with an RFC 3986 §3.1 scheme followed by `:`
+/// (`scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`).
+///
+/// Such a reference is absolute. The test is exact for a well-formed
+/// reference, since §4.2 forbids a `:` in the first segment of a
+/// relative-path reference (`./a:b` is how one is written), and a `/`, `?`
+/// or `#` before the first `:` cannot appear in a scheme.
+fn has_scheme(reference: &str) -> bool {
+    let Some((scheme, _)) = reference.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// RFC 3986 §5.2.4 `remove_dot_segments`, rule for rule (A–E).
@@ -2353,9 +2413,17 @@ fn generate_beacons(
 
     // TODO: Allow overriding the default minimum confirmations required in `ResolutionOptions`?
     Ok(vec![
-        Beacon::new(p2pkh_id, BeaconType::Singleton, p2pkh_beacon),
-        Beacon::new(p2wpkh_id, BeaconType::Singleton, p2wpkh_beacon),
-        Beacon::new(p2tr_id, BeaconType::Singleton, p2tr_beacon),
+        Beacon::new(
+            did.service_id(p2pkh_id),
+            BeaconType::Singleton,
+            p2pkh_beacon,
+        ),
+        Beacon::new(
+            did.service_id(p2wpkh_id),
+            BeaconType::Singleton,
+            p2wpkh_beacon,
+        ),
+        Beacon::new(did.service_id(p2tr_id), BeaconType::Singleton, p2tr_beacon),
     ])
 }
 
@@ -2393,6 +2461,18 @@ mod tests {
         assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         json_cause(err)
     }
+
+    /// A raw JSON value hashed through the crate's canonical hash, for a
+    /// target document that cannot parse as a `Document`.
+    struct RawDocument(Value);
+
+    impl AsRef<Value> for RawDocument {
+        fn as_ref(&self) -> &Value {
+            &self.0
+        }
+    }
+
+    impl CanonicalHash for RawDocument {}
 
     /// The spec's "simple string replacement": every occurrence of the
     /// placeholder text is rewritten — a whole value, a `#fragment` id, a
@@ -2498,15 +2578,23 @@ mod tests {
     /// DID Core 1.1 §3.2.1 / RFC 3986 §5.2 with the DID as the base: fragment
     /// and query references append; path references (with or without a
     /// leading `/`, `./` or `../`) become `<did>/` + the dot-normalised path,
-    /// so no reference can climb above the DID; an absolute `did:` reference
-    /// is returned unchanged (and is never parsed, so a foreign DID passes
-    /// through as-is).
+    /// so no reference can climb above the DID; a reference with a scheme of
+    /// its own (RFC 3986 §3.1, any case) is returned unchanged (and is never
+    /// parsed, so a foreign DID passes through as-is). A `:` after a `/`, `?`
+    /// or `#`, or in a `./`-prefixed first segment, starts no scheme.
     #[test]
     fn absolutize_did_url_resolves_relative_references_against_the_document_id() {
         let (base, _vm_id, _initial, _document) = source_documents();
         let did = base.encode().to_owned();
         let foreign = "did:btcr2:x1qother#key-0".to_owned();
-        let table: Vec<(String, String)> = vec![
+        let absolute = [
+            "urn:uuid:6e8bc430-9c3a-11d9-9669-0800200c9a66",
+            "https://example.com/beacon#p2wpkh",
+            "DID:btcr2:x1qother#key-0",
+            "Urn:x",
+            "a+b-c.9:rest",
+        ];
+        let mut table: Vec<(String, String)> = vec![
             ("#key-0".into(), format!("{did}#key-0")),
             ("?versionId=2".into(), format!("{did}?versionId=2")),
             ("/path".into(), format!("{did}/path")),
@@ -2518,7 +2606,12 @@ mod tests {
             ("".into(), did.clone()),
             (format!("{did}#key-0"), format!("{did}#key-0")),
             (foreign.clone(), foreign),
+            ("./a:b".into(), format!("{did}/a:b")),
+            ("a/b:c".into(), format!("{did}/a/b:c")),
+            ("#x:y".into(), format!("{did}#x:y")),
+            ("?q=a:b".into(), format!("{did}?q=a:b")),
         ];
+        table.extend(absolute.map(|uri| (uri.to_owned(), uri.to_owned())));
         for (reference, expected) in table {
             assert_eq!(
                 absolutize_did_url(&reference, &base),
@@ -3713,16 +3806,6 @@ mod tests {
     /// `METHOD_NOT_SUPPORTED`; those stay for the DID an operation is given.
     #[test]
     fn document_failures_have_one_code_per_cause() {
-        /// A raw JSON value hashed through the crate's canonical hash, for a
-        /// target document that cannot parse as a `Document`.
-        struct RawDocument(Value);
-        impl AsRef<Value> for RawDocument {
-            fn as_ref(&self) -> &Value {
-                &self.0
-            }
-        }
-        impl CanonicalHash for RawDocument {}
-
         let (_did, vm_id, initial, document) = source_documents();
         let with_id = |id: &str| {
             let mut json = document.as_ref().clone();
@@ -4622,12 +4705,17 @@ mod tests {
 
         let suffixes = ["initialP2PKH", "initialP2WPKH", "initialP2TR"];
         for (beacon, suffix) in beacons.iter().zip(suffixes) {
-            assert!(!beacon.id().is_empty(), "beacon id must be non-empty");
             assert!(
-                beacon.id().ends_with(suffix),
+                !beacon.id().as_str().is_empty(),
+                "beacon id must be non-empty"
+            );
+            assert!(
+                beacon.id().as_str().ends_with(suffix),
                 "beacon id {:?} must end with {suffix}",
                 beacon.id()
             );
+            // Generated ids are absolute, so both forms are the same text.
+            assert_eq!(beacon.id().as_str(), beacon.id().to_string());
             assert_eq!(
                 beacon.beacon_type(),
                 BeaconType::Singleton,
@@ -4651,6 +4739,145 @@ mod tests {
                 "beacon address must be valid for the DID's network: {addr_str}"
             );
         }
+    }
+
+    /// The generated key-based Mutinynet document of the key `[byte; 32]`,
+    /// with a `SingletonBeacon` service appended for each id in `extra` (on
+    /// the document's own P2WPKH address), parsed again.
+    fn generated_document_with_services(byte: u8, extra: &[&str]) -> (Did, Document) {
+        let secp = Secp256k1::new();
+        let secret_key = SecretKey::try_from([byte; 32]).expect("a valid secp256k1 secret key");
+        let public_key = secret_key.as_inner().public_key(&secp);
+        let did: Did = DidComponents::new(
+            DidVersion::One,
+            Network::Mutinynet,
+            IdType::from(public_key),
+        )
+        .expect("mutinynet is a valid network")
+        .try_into()
+        .expect("default version + mutinynet + key id type encode to a valid did");
+        let initial = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("key-based DID deterministically generates its initial document");
+        let mut json = Document::from(initial).json_data;
+        let endpoint = json["service"][1]["serviceEndpoint"].clone();
+        let services = json["service"].as_array_mut().expect("service is an array");
+        for id in extra {
+            services.push(serde_json::json!({
+                "id": id, "type": "SingletonBeacon", "serviceEndpoint": endpoint
+            }));
+        }
+        let document =
+            Document::from_json_value(json).expect("the extended document is conformant");
+        (did, document)
+    }
+
+    /// The one beacon of `document` whose declared id is `declared`.
+    fn beacon_declared<'d>(document: &'d Document, declared: &str) -> &'d crate::beacon::Beacon {
+        let mut found = document.beacons().filter(|b| b.id().as_str() == declared);
+        let beacon = found.next().expect("the document declares the id");
+        assert!(
+            found.next().is_none(),
+            "the document declares {declared} once"
+        );
+        beacon
+    }
+
+    /// A `ServiceId` is compared, hashed and printed in the form resolved
+    /// against the DID of the document that declared it, and written back in
+    /// the form the document declared: `#rel` from one DID's document is not
+    /// `#rel` from another's, and `#dup` and `<did>#dup` in one document name
+    /// the same service.
+    #[test]
+    fn service_ids_compare_their_resolved_form() {
+        use std::collections::HashSet;
+
+        let (did, document) = generated_document_with_services(7, &["#rel"]);
+        let rel = beacon_declared(&document, "#rel");
+        assert_eq!(rel.id().as_str(), "#rel");
+        assert_eq!(rel.id().to_string(), format!("{}#rel", did.encode()));
+        assert_eq!(
+            rel.clone().into_json()["id"],
+            "#rel",
+            "the document is written back with the declared id"
+        );
+
+        let (did2, document2) = generated_document_with_services(8, &["#rel"]);
+        assert_ne!(did.encode(), did2.encode(), "two keys, two DIDs");
+        let rel2 = beacon_declared(&document2, "#rel");
+        assert_eq!(rel.id().as_str(), rel2.id().as_str());
+        assert_ne!(
+            rel.id(),
+            rel2.id(),
+            "#rel of another DID's document is another service"
+        );
+        let distinct: HashSet<&crate::beacon::ServiceId> =
+            [rel.id(), rel2.id()].into_iter().collect();
+        assert_eq!(distinct.len(), 2);
+
+        let full = format!("{}#dup", did.encode());
+        let (_, with_both) = generated_document_with_services(7, &["#dup", &full]);
+        let relative = beacon_declared(&with_both, "#dup");
+        let absolute = beacon_declared(&with_both, &full);
+        assert_ne!(relative.id().as_str(), absolute.id().as_str());
+        assert_eq!(relative.id(), absolute.id());
+        let same: HashSet<&crate::beacon::ServiceId> =
+            [relative.id(), absolute.id()].into_iter().collect();
+        assert_eq!(same.len(), 1, "equal ids hash alike");
+
+        let urn = "urn:uuid:6e8bc430-9c3a-11d9-9669-0800200c9a66";
+        let (_, with_urn) = generated_document_with_services(7, &[urn]);
+        let (_, with_urn2) = generated_document_with_services(8, &[urn]);
+        let urn1 = beacon_declared(&with_urn, urn);
+        let urn2 = beacon_declared(&with_urn2, urn);
+        assert_eq!(
+            urn1.id().to_string(),
+            urn,
+            "an absolute id resolves to itself"
+        );
+        assert_eq!(
+            urn1.id(),
+            urn2.id(),
+            "one absolute id names one service in any DID's document"
+        );
+        let one: HashSet<&crate::beacon::ServiceId> = [urn1.id(), urn2.id()].into_iter().collect();
+        assert_eq!(one.len(), 1);
+    }
+
+    /// `Document::beacons_with_id` resolves the requested id against the
+    /// document's DID before comparing, matches exactly otherwise, and yields
+    /// every service declaring the id.
+    #[test]
+    fn beacons_with_id_resolves_the_request_against_the_document_did() {
+        let https = "https://example.com/beacon";
+        let (did, document) = generated_document_with_services(7, &["#rel", "#dup", "#dup", https]);
+        let (did2, _) = generated_document_with_services(8, &[]);
+        let ids = |requested: &str| -> Vec<String> {
+            document
+                .beacons_with_id(requested)
+                .map(|b| b.id().as_str().to_owned())
+                .collect()
+        };
+
+        let p2wpkh = format!("{}#initialP2WPKH", did.encode());
+        assert_eq!(ids("#initialP2WPKH"), [p2wpkh.as_str()]);
+        assert_eq!(ids(&p2wpkh), [p2wpkh.as_str()]);
+        assert_eq!(ids("#rel"), ["#rel"]);
+        assert_eq!(ids(&format!("{}#rel", did.encode())), ["#rel"]);
+        assert_eq!(ids(https), [https]);
+
+        for nothing in [
+            "initialP2WPKH".to_owned(),
+            "#initialp2wpkh".to_owned(),
+            format!("{}#initialP2WPKH", did2.encode()),
+            format!("{}/{https}", did.encode()),
+        ] {
+            assert!(
+                ids(&nothing).is_empty(),
+                "{nothing} names no service of the document"
+            );
+        }
+
+        assert_eq!(document.beacons_with_id("#dup").count(), 2);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -5849,20 +6076,9 @@ mod tests {
             .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
             .expect("a valid signed update is produced");
 
-        let secp = Secp256k1::new();
-        let same_key = source_secret_key()
-            .as_inner()
-            .public_key(&secp)
-            .to_multikey();
-        let other_method = serde_json::json!([{
-            "id": format!("{}#other", did.encode()),
-            "type": "Multikey",
-            "controller": did.encode(),
-            "publicKeyMultibase": same_key,
-        }]);
         for (label, methods) in [
             ("empty", serde_json::json!([])),
-            ("another method", other_method),
+            ("another method", signing_key_under_another_id(&did)),
         ] {
             let mut json = document_json(&did, &vm_id);
             json["verificationMethod"] = methods;
@@ -5895,20 +6111,9 @@ mod tests {
         let (did, vm_id, _initial, _document) = source_documents();
         let version = NonZeroU64::new(2).expect("2 is non-zero");
 
-        let secp = Secp256k1::new();
-        let same_key = source_secret_key()
-            .as_inner()
-            .public_key(&secp)
-            .to_multikey();
-        let other_method = serde_json::json!([{
-            "id": format!("{}#other", did.encode()),
-            "type": "Multikey",
-            "controller": did.encode(),
-            "publicKeyMultibase": same_key,
-        }]);
         for (label, methods) in [
             ("empty", serde_json::json!([])),
-            ("another method", other_method),
+            ("another method", signing_key_under_another_id(&did)),
         ] {
             let mut json = document_json(&did, &vm_id);
             json["verificationMethod"] = methods;
@@ -6548,16 +6753,6 @@ mod tests {
     /// The update is built by hand because construction would refuse it.
     #[test]
     fn apply_update_rejects_a_patch_that_retypes_a_multikey_method() {
-        /// A raw JSON value hashed through the crate's canonical hash, for a
-        /// target document that cannot parse as a `Document`.
-        struct RawDocument(Value);
-        impl AsRef<Value> for RawDocument {
-            fn as_ref(&self) -> &Value {
-                &self.0
-            }
-        }
-        impl CanonicalHash for RawDocument {}
-
         let (_did, vm_id, initial, document) = source_documents();
         let retype_patch: Patch = serde_json::from_value(serde_json::json!([
             {"op": "replace", "path": "/verificationMethod/0/type", "value": "JsonWebKey2020"}
@@ -6610,16 +6805,6 @@ mod tests {
     /// signed by hand because construction refuses it.
     #[test]
     fn apply_update_rejects_a_patch_that_empties_capability_invocation() {
-        /// A raw JSON value hashed through the crate's canonical hash, for a
-        /// target document that cannot parse as a `Document`.
-        struct RawDocument(Value);
-        impl AsRef<Value> for RawDocument {
-            fn as_ref(&self) -> &Value {
-                &self.0
-            }
-        }
-        impl CanonicalHash for RawDocument {}
-
         let (_did, vm_id, initial, document) = source_documents();
         let empty_patch: Patch = serde_json::from_value(serde_json::json!([
             {"op": "replace", "path": "/capabilityInvocation", "value": []}
@@ -7544,6 +7729,50 @@ mod tests {
         crate::error::assert_keeps_cause::<crate::key::Error>(&err);
     }
 
+    /// A `publicKeyMultibase` whose base58 does not decode is
+    /// `INVALID_DID_UPDATE` with the key decoder's refusal as the source, and
+    /// the chain and the wire detail reach the character that is not a base58
+    /// digit.
+    #[test]
+    fn an_undecodable_public_key_multibase_keeps_the_base58_failure_in_the_chain() {
+        let err = decode_invoking_multikey(Some("z0OIl")).expect_err("`0` is not a base58 digit");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "the invoking verification method's publicKeyMultibase is not a secp256k1 Multikey"
+        );
+        let key_error = crate::error::assert_keeps_cause::<crate::key::Error>(&err);
+        assert!(
+            matches!(key_error, crate::key::Error::MultikeyBase58(_)),
+            "{key_error:?}"
+        );
+        assert_eq!(
+            cause_of::<crate::key::Base58Error>(&err),
+            Some(&crate::key::Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            })
+        );
+        let detail = err.problem_details()["detail"].clone();
+        let detail = detail.as_str().expect("the detail is a string");
+        assert!(
+            detail.ends_with(
+                "failed to decode base58: character '0' at byte 1 is not a base58 digit"
+            ),
+            "{detail}"
+        );
+    }
+
+    /// A `publicKeyMultibase` whose base58 decodes to more than any key
+    /// encoding is refused as an update error, not a panic, before any
+    /// signature is checked.
+    #[test]
+    fn a_hostile_public_key_multibase_is_refused_without_panicking() {
+        let err = decode_invoking_multikey(Some(&format!("z{}", "1".repeat(133))))
+            .expect_err("too long for a Multikey");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+    }
+
     /// the deterministically generated genesis document is
     /// spec-conformant on `@context`/`controller`, matching the migrated
     /// test-suite resolve vectors (the interop oracle) and the
@@ -7625,6 +7854,24 @@ mod tests {
             "capabilityDelegation": [vm_id],
             "service": did_service_entries(did),
         })
+    }
+
+    /// A `verificationMethod` list holding one method, `#other`, with the key
+    /// of [`source_secret_key`]: a document holding it in place of the
+    /// method `capabilityInvocation` names has the signing key under another
+    /// id, so only the dangling-reference check can refuse an update.
+    fn signing_key_under_another_id(did: &Did) -> Value {
+        let secp = Secp256k1::new();
+        let same_key = source_secret_key()
+            .as_inner()
+            .public_key(&secp)
+            .to_multikey();
+        serde_json::json!([{
+            "id": format!("{}#other", did.encode()),
+            "type": "Multikey",
+            "controller": did.encode(),
+            "publicKeyMultibase": same_key,
+        }])
     }
 
     /// The three default beacon services for `did`, in JSON form — reused so a

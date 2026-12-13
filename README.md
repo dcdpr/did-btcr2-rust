@@ -26,22 +26,125 @@ mapping spec requirements to implementation status.
 - **Specification:** [did:btcr2 method spec](https://github.com/dcdpr/did-btcr2)
 - **Conformance matrix + gap list:** [CONFORMANCE.md](./CONFORMANCE.md)
 - **Test-suite map:** [TESTING.md](./TESTING.md)
-- **Resolve usage:** the `did-btcr2-cli` `resolve` subcommand (below)
+- **Command-line client:** the `did-btcr2` binary ([below](#command-line-client))
 
-## Resolving a DID
+## Command-line client
 
-The `did-btcr2-cli` crate ships a `resolve` subcommand that drives the resolver
-FSM over an Esplora endpoint and prints the DID resolution result as JSON:
+The `did-btcr2-cli` crate builds the `did-btcr2` binary, a thin shell over the
+`did-btcr2-client` facade. From a checkout, install it, or run it in place:
 
 ```bash
-cargo run -p did-btcr2-cli -- resolve <did>
+cargo install --path crates/did-btcr2-cli   # installs did-btcr2
+cargo run -p did-btcr2-cli -- <command>
 ```
 
-Flags (run `did-btcr2-cli --help` for the authoritative list):
+`did-btcr2 --help` prints every command and flag, and `did-btcr2 --version`
+the version.
 
-- `--network <net>` — `testnet` (default), `signet`, `mainnet`, or `mutinynet`
-- `--esplora-url <url>` — Esplora base URL override (no trailing slash)
-- `--sidecar <file>` — path to a sidecar data JSON file
+For `resolve`, `update` and `deactivate`, `--network` defaults to the network
+the DID is anchored to, and a `--network` that names another chain is an
+error. `create` has no DID to read it from and defaults to `testnet`. The
+networks are `testnet`, `testnet4`, `signet`, `mainnet`, `mutinynet` and
+`regtest`; `regtest` has no hosted Esplora endpoint, so it needs
+`--esplora-url`.
+
+Secret keys are never command-line arguments. The update key comes from
+`--key-file`, `--key-stdin` or the `DIDBTCR2_KEY` environment variable; the
+beacon key, which funds and signs the announcing transaction, comes from
+`--beacon-key-file`, `--beacon-key-stdin` or `DIDBTCR2_BEACON_KEY`, and
+defaults to the update key.
+
+For a full walk through creating a DID, funding its beacon, then updating and
+deactivating it with this binary, see the CLI's
+[RUNBOOK](https://github.com/dcdpr/did-btcr2-rust/blob/main/crates/did-btcr2-cli/RUNBOOK.md);
+[chain-capture's RUNBOOK](https://github.com/dcdpr/did-btcr2-rust/blob/main/crates/chain-capture/RUNBOOK.md)
+mints the same create-then-update lifecycle as test fixtures.
+
+### create
+
+`create` mints a `did:btcr2` document offline and prints the DID and the
+document as JSON; it makes no network calls. It mints a key-based `k1` DID by
+default, or an external `x1` DID from an intermediate document.
+
+- `--generate` — mint a fresh secp256k1 key; the generated secret is printed,
+  and it controls the DID.
+- `--key-file <file>` — derive the public key from the secret key in this file
+  (raw 32-byte lowercase hex); no secret is echoed.
+- `--key-stdin` — read that secret key from stdin instead (or set
+  `DIDBTCR2_KEY`).
+- `--intermediate-document <file>` — mint an external `x1` DID from this
+  intermediate document; it takes no signing key, so it excludes `--generate`
+  and the key sources.
+- `--sidecar-out <file>` — with `--intermediate-document`, write a
+  `{"genesisDocument": ...}` sidecar for a later `resolve --sidecar <file>`.
+- `--network <net>` — the network to mint on; default `testnet`.
+
+### resolve
+
+`resolve <did>` resolves a DID over an Esplora endpoint and prints the DID
+resolution result as JSON.
+
+- `--network <net>` — default: the DID's network.
+- `--esplora-url <url>` — Esplora base URL override, no trailing slash;
+  required for `regtest`.
+- `--sidecar <file>` — sidecar data JSON file.
+- `--min-conf <n>` — confirmations a beacon signal needs before it is
+  processed; default 6, at least 1.
+
+### update
+
+`update <did>` signs a JSON Patch to the DID document and announces it in a
+transaction spent from one of the document's Singleton beacons.
+
+- `--patch <file>` — required; the RFC 6902 JSON Patch to apply.
+- `--vm <id>` — the verification method to sign with; default
+  `<did>#initialKey`.
+- `--key-file <file>` — update secret key file (raw 32-byte lowercase hex).
+- `--key-stdin` — read the update secret key from stdin.
+- `--beacon-key-file <file>` — beacon secret key file.
+- `--beacon-key-stdin` — read the beacon secret key from stdin.
+- `--fee <sats>` — absolute fee in satoshis; default 1000 sats when neither
+  fee flag is given.
+- `--feerate <sat/vB>` — fee rate; the transaction may then spend one funding
+  input only.
+- `--change <addr>` — change address; default: the beacon's address. It must
+  be on the DID's network.
+- `--beacon <type|id>` — the beacon to announce on. `P2PKH`, `P2WPKH` or
+  `P2TR`, in any case, names the one Singleton beacon whose address has that
+  type; a service id such as `#initialP2WPKH`, or the full DID URL, names that
+  service. A request that matches two beacons or none is refused. Default
+  `P2WPKH`.
+- `--dry-run` — build and print the transaction without broadcasting it; it
+  still queries the beacon's UTXOs.
+- `--yes` — broadcast without the confirmation prompt.
+- `--network <net>` — as for `resolve`.
+- `--esplora-url <url>` — as for `resolve`.
+- `--sidecar <file>` — as for `resolve`.
+- `--sidecar-out <file>` — after a broadcast, write the `--sidecar` input plus
+  the new update to this file.
+- `--min-conf <n>` — as for `resolve`.
+
+### deactivate
+
+`deactivate <did>` signs and announces a deactivation as `update` announces a
+patch, and takes no patch of its own.
+
+- `--vm <id>` — as for `update`.
+- `--key-file <file>` — as for `update`.
+- `--key-stdin` — as for `update`.
+- `--beacon-key-file <file>` — as for `update`.
+- `--beacon-key-stdin` — as for `update`.
+- `--fee <sats>` — as for `update`.
+- `--feerate <sat/vB>` — as for `update`.
+- `--change <addr>` — as for `update`.
+- `--beacon <type|id>` — as for `update`.
+- `--dry-run` — as for `update`.
+- `--yes` — as for `update`.
+- `--network <net>` — as for `update`.
+- `--esplora-url <url>` — as for `update`.
+- `--sidecar <file>` — as for `update`.
+- `--sidecar-out <file>` — as for `update`.
+- `--min-conf <n>` — as for `update`.
 
 ## One-time Setup
 

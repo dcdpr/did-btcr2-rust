@@ -252,6 +252,67 @@ mod tests {
         }
     }
 
+    /// Set (non-empty) by the CI job that builds this crate with serde_json's
+    /// `arbitrary_precision` feature. Without it, the tests whose assertions
+    /// depend on that feature take their default-build arm and pass either way,
+    /// so a job that lost the feature would still go green.
+    const EXPECT_ARBITRARY_PRECISION_VAR: &str = "DIDBTCR2_EXPECT_ARBITRARY_PRECISION";
+
+    /// Whether the run may go ahead: always when the variable is unset or
+    /// empty, otherwise only when the build parses a number no double holds.
+    fn expect_arbitrary_precision(
+        var: Option<&std::ffi::OsStr>,
+        out_of_range_parses: bool,
+    ) -> Result<(), String> {
+        if out_of_range_parses || var.is_none_or(|v| v.is_empty()) {
+            return Ok(());
+        }
+        Err(format!(
+            "{EXPECT_ARBITRARY_PRECISION_VAR} is set but serde_json refuses `1e400`, so this build lacks the \
+             `arbitrary_precision` feature: run with `-F serde_json/arbitrary_precision`, or unset \
+             {EXPECT_ARBITRARY_PRECISION_VAR}"
+        ))
+    }
+
+    /// The job that sets the variable fails unless the build parses `1e400`,
+    /// which only serde_json's `arbitrary_precision` feature does.
+    #[test]
+    fn arbitrary_precision_is_on_when_expected() {
+        if let Err(message) = expect_arbitrary_precision(
+            std::env::var_os(EXPECT_ARBITRARY_PRECISION_VAR).as_deref(),
+            serde_json::from_str::<Value>("1e400").is_ok(),
+        ) {
+            panic!("{message}");
+        }
+    }
+
+    #[test]
+    fn expect_arbitrary_precision_decides_from_the_variable_and_the_build() {
+        use std::ffi::OsStr;
+        for (var, parses) in [
+            (None, false),
+            (Some(""), false),
+            (Some("1"), true),
+            (None, true),
+        ] {
+            assert_eq!(
+                expect_arbitrary_precision(var.map(OsStr::new), parses),
+                Ok(()),
+                "{var:?}, {parses}"
+            );
+        }
+        let message = expect_arbitrary_precision(Some(OsStr::new("1")), false)
+            .expect_err("the variable is set and the feature is missing");
+        assert!(
+            message.contains("DIDBTCR2_EXPECT_ARBITRARY_PRECISION"),
+            "{message}"
+        );
+        assert!(
+            message.contains("-F serde_json/arbitrary_precision"),
+            "{message}"
+        );
+    }
+
     /// RFC 8785 §3.2.3: members sort by the UTF-16 code units of their
     /// unescaped names.
     #[test]

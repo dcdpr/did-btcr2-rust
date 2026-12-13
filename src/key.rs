@@ -1,7 +1,6 @@
 //! secp256k1 key types and BIP340 Multikey encoding used by did:btcr2
 //! identifiers and Data Integrity proofs.
 
-use base58::ToBase58;
 pub use secp256k1::PublicKey;
 use secp256k1::SecretKey as Secp256k1SecretKey;
 use secp256k1::{Secp256k1, constants::PUBLIC_KEY_SIZE};
@@ -10,6 +9,12 @@ use secp256k1::{Secp256k1, constants::PUBLIC_KEY_SIZE};
 ///
 /// [Data Integrity BIP340 Cryptosuites]: https://dcdpr.github.io/data-integrity-schnorr-secp256k1/#multikey
 const MULTIKEY_PREFIX: [u8; 2] = [0xe7, 0x01];
+
+/// The length of a Multikey payload: the prefix and a compressed key, the
+/// only key encoding the cryptosuite allows. The base58 text is decoded
+/// into a buffer this long, so a text that decodes to more is refused while
+/// it decodes and decoding takes time linear in the text.
+const MULTIKEY_PAYLOAD_LEN: usize = MULTIKEY_PREFIX.len() + PUBLIC_KEY_SIZE;
 
 /// Errors arising while constructing keys from bytes or decoding BIP340
 /// Multikey strings.
@@ -25,7 +30,7 @@ const MULTIKEY_PREFIX: [u8; 2] = [0xe7, 0x01];
 ///         Error::InvalidBytesForPublicKey(_) => 0,
 ///         Error::InvalidBytesForSecretKey(_) => 1,
 ///         Error::MultibasePrefix => 2,
-///         Error::MultikeyBase58 => 3,
+///         Error::MultikeyBase58(_) => 3,
 ///         Error::MultikeyPrefix => 4,
 ///     }
 /// }
@@ -39,7 +44,7 @@ const MULTIKEY_PREFIX: [u8; 2] = [0xe7, 0x01];
 ///         Error::InvalidBytesForPublicKey(_) => 0,
 ///         Error::InvalidBytesForSecretKey(_) => 1,
 ///         Error::MultibasePrefix => 2,
-///         Error::MultikeyBase58 => 3,
+///         Error::MultikeyBase58(_) => 3,
 ///         Error::MultikeyPrefix => 4,
 ///         _ => 5,
 ///     }
@@ -59,8 +64,9 @@ pub enum Error {
     /// Multikey must start with 'z' (base58-btc)
     MultibasePrefix,
 
-    /// Failed to decode base58
-    MultikeyBase58,
+    /// The base58 text did not decode. The reason is the
+    /// [`source()`](std::error::Error::source).
+    MultikeyBase58(Base58Error),
 
     /// Invalid Multikey prefix or length for a secp256k1 compressed public key
     MultikeyPrefix,
@@ -72,7 +78,7 @@ impl std::fmt::Display for Error {
             Self::InvalidBytesForPublicKey(_) => "failed to create a public key from bytes",
             Self::InvalidBytesForSecretKey(_) => "failed to create a secret key from bytes",
             Self::MultibasePrefix => "a Multikey must start with 'z' (base58-btc)",
-            Self::MultikeyBase58 => "failed to decode base58",
+            Self::MultikeyBase58(_) => "failed to decode base58",
             Self::MultikeyPrefix => {
                 "invalid Multikey prefix or length for a secp256k1 compressed public key"
             }
@@ -84,9 +90,106 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidBytesForPublicKey(e) | Self::InvalidBytesForSecretKey(e) => Some(&**e),
-            Self::MultibasePrefix | Self::MultikeyBase58 | Self::MultikeyPrefix => None,
+            Self::MultikeyBase58(e) => Some(e),
+            Self::MultibasePrefix | Self::MultikeyPrefix => None,
         }
     }
+}
+
+/// Why the base58 text of a Multikey did not decode.
+///
+/// Non-exhaustive: new refusals may be added if the decoder changes, so a
+/// match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::key::Base58Error;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &Base58Error) -> u8 {
+///     match value {
+///         Base58Error::InvalidCharacter { .. } => 0,
+///         Base58Error::Unrecognized => 1,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::key::Base58Error;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &Base58Error) -> u8 {
+///     match value {
+///         Base58Error::InvalidCharacter { .. } => 0,
+///         Base58Error::Unrecognized => 1,
+///         _ => 2,
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Base58Error {
+    /// A character that is not a base58 digit. The message quotes it as a
+    /// Rust `char` literal, so a control or bidi character from the
+    /// document is printed as its escape (`'\u{1b}'`), never raw.
+    InvalidCharacter {
+        /// The character as written in the Multikey.
+        character: char,
+        /// Its offset in the Multikey, counting the `z` prefix. Every
+        /// character before it is ASCII, so this is both a byte and a
+        /// character offset.
+        position: usize,
+    },
+
+    /// The decoder refused the text for a reason this crate does not
+    /// translate: one that a later release of the decoder adds.
+    Unrecognized,
+}
+
+impl std::fmt::Display for Base58Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidCharacter {
+                character,
+                position,
+            } => write!(
+                f,
+                "character {character:?} at byte {position} is not a base58 digit"
+            ),
+            Self::Unrecognized => f.write_str("the base58 decoder refused the text"),
+        }
+    }
+}
+
+impl std::error::Error for Base58Error {}
+
+/// The decoder's refusal of `payload` (the Multikey after its `z`), with
+/// offsets counted in the whole Multikey. A text that outgrows the decode
+/// buffer is a payload of the wrong length, refused like any other. bs58
+/// reports a non-ASCII character by its byte offset only, so the character
+/// is read from `payload`: every byte before that offset is ASCII, so it is
+/// a character boundary.
+fn decode_error(e: bs58::decode::Error, payload: &str) -> Error {
+    let base58 = match e {
+        bs58::decode::Error::BufferTooSmall => return Error::MultikeyPrefix,
+        bs58::decode::Error::InvalidCharacter { character, index } => {
+            Base58Error::InvalidCharacter {
+                character,
+                position: index + 1,
+            }
+        }
+        bs58::decode::Error::NonAsciiCharacter { index } => Base58Error::InvalidCharacter {
+            character: payload
+                .get(index..)
+                .and_then(|rest| rest.chars().next())
+                .unwrap_or(char::REPLACEMENT_CHARACTER),
+            position: index + 1,
+        },
+        // bs58's error is non-exhaustive and the dependency accepts any
+        // later 0.5 release, so a refusal such a release adds lands here
+        // until it is translated. An unchecked decode into a buffer returns
+        // none of bs58's current other errors (checksum errors, which only
+        // a checked decode returns).
+        _ => Base58Error::Unrecognized,
+    };
+    Error::MultikeyBase58(base58)
 }
 
 /// Extension trait adding BIP340 Multikey encode/decode to [`PublicKey`].
@@ -108,14 +211,19 @@ impl PublicKeyExt for PublicKey {
         }
 
         // Remove 'z' prefix and decode base58
-        let data =
-            base58::FromBase58::from_base58(&multikey[1..]).map_err(|_| Error::MultikeyBase58)?;
+        let payload = &multikey[1..];
+        let mut buffer = [0u8; MULTIKEY_PAYLOAD_LEN];
+        let len = bs58::decode(payload)
+            .onto(&mut buffer)
+            .map_err(|e| decode_error(e, payload))?;
+        let data = &buffer[..len];
 
         // Cryptosuite §2.1.1: bip340-jcs multikeys MUST be the 2-byte prefix +
         // a 33-byte COMPRESSED secp256k1 key. Any other encoding (e.g. a
-        // 65-byte uncompressed key) MUST NOT be allowed, so enforce the exact
-        // total length before handing bytes to from_slice.
-        if data.len() != 2 + PUBLIC_KEY_SIZE {
+        // 65-byte uncompressed key) MUST NOT be allowed. A longer payload
+        // outgrew the buffer above; a shorter one is refused here, before
+        // the bytes reach from_slice.
+        if data.len() != MULTIKEY_PAYLOAD_LEN {
             return Err(Error::MultikeyPrefix);
         }
 
@@ -135,13 +243,13 @@ impl PublicKeyExt for PublicKey {
         let key_bytes = self.serialize();
 
         // Prepend Multikey prefix for secp256k1 compressed public key
-        let mut data = [0; PREFIX_LEN + PUBLIC_KEY_SIZE];
+        let mut data = [0; MULTIKEY_PAYLOAD_LEN];
 
         data[..PREFIX_LEN].copy_from_slice(&MULTIKEY_PREFIX);
         data[PREFIX_LEN..].copy_from_slice(&key_bytes);
 
         // Encode with base58-btc
-        let encoded = data.to_base58();
+        let encoded = bs58::encode(data).into_string();
 
         // Prepend 'z' for base58-btc
         format!("z{encoded}")
@@ -405,8 +513,72 @@ mod tests {
         let err =
             PublicKey::from_multikey("z0OIl").expect_err("non-base58 payload must be rejected");
         match err {
-            Error::MultikeyBase58 => {}
-            other => panic!("expected MultikeyBase58, got {other:?}"),
+            Error::MultikeyBase58(Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            }) => {}
+            other => panic!("expected MultikeyBase58 naming `0` at byte 1, got {other:?}"),
+        }
+    }
+
+    /// The decoder's refusal is the `source()` of `MultikeyBase58`, not part
+    /// of its message, and names the character as written, a non-ASCII one
+    /// included, with its offset in the whole Multikey.
+    #[test]
+    fn a_multikey_that_is_not_base58_keeps_the_decoder_failure_as_its_source() {
+        use std::error::Error as _;
+        let err = PublicKey::from_multikey("z0OIl").expect_err("`0` is not a base58 digit");
+        assert_eq!(err.to_string(), "failed to decode base58");
+        let expected = Base58Error::InvalidCharacter {
+            character: '0',
+            position: 1,
+        };
+        let source = err
+            .source()
+            .and_then(|s| s.downcast_ref::<Base58Error>())
+            .expect("the decoder's failure is the source");
+        assert_eq!(source, &expected);
+        assert_eq!(
+            source.to_string(),
+            "character '0' at byte 1 is not a base58 digit"
+        );
+        assert!(source.source().is_none(), "{source:?}");
+
+        let err = PublicKey::from_multikey("z1é").expect_err("`é` is not a base58 digit");
+        assert!(
+            matches!(
+                err,
+                Error::MultikeyBase58(Base58Error::InvalidCharacter {
+                    character: 'é',
+                    position: 2,
+                })
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// The refused character comes from an untrusted document, so its message
+    /// prints a control, bidi or quote character as an escape: it cannot
+    /// break the line, reorder it, or end the quoting early.
+    #[test]
+    fn a_refused_character_is_printed_escaped() {
+        use std::error::Error as _;
+        for (multikey, expected) in [
+            (
+                "z1\u{1b}[2J",
+                r"character '\u{1b}' at byte 2 is not a base58 digit",
+            ),
+            ("z1\n", r"character '\n' at byte 2 is not a base58 digit"),
+            (
+                "z1\u{202e}",
+                r"character '\u{202e}' at byte 2 is not a base58 digit",
+            ),
+            ("z1'", r"character '\'' at byte 2 is not a base58 digit"),
+            ("z1é", "character 'é' at byte 2 is not a base58 digit"),
+        ] {
+            let err = PublicKey::from_multikey(multikey).expect_err("not a base58 digit");
+            let source = err.source().expect("the decoder's failure is the source");
+            assert_eq!(source.to_string(), expected, "{multikey:?}");
         }
     }
 
@@ -414,7 +586,7 @@ mod tests {
     fn test_from_multikey_rejects_short_decoded() {
         // Rule: decoded len < 2 -> Error::MultikeyPrefix (key.rs:58-60).
         // 'z' + base58 of a 1-byte payload decodes to len 1.
-        let multikey = format!("z{}", [0x00u8].to_base58());
+        let multikey = format!("z{}", bs58::encode([0x00u8]).into_string());
         let err =
             PublicKey::from_multikey(&multikey).expect_err("decoded length < 2 must be rejected");
         match err {
@@ -429,7 +601,7 @@ mod tests {
         // (key.rs:58-60). Length is valid (>= 2), only the prefix is wrong.
         let mut bytes = vec![0x00u8, 0x00u8];
         bytes.extend_from_slice(&[0x02u8; 33]);
-        let multikey = format!("z{}", bytes.to_base58());
+        let multikey = format!("z{}", bs58::encode(&bytes).into_string());
         let err = PublicKey::from_multikey(&multikey)
             .expect_err("wrong 2-byte multikey prefix must be rejected");
         match err {
@@ -446,7 +618,7 @@ mod tests {
         let mut bytes = MULTIKEY_PREFIX.to_vec();
         bytes.push(0x02);
         bytes.extend_from_slice(&[0xffu8; 32]);
-        let multikey = format!("z{}", bytes.to_base58());
+        let multikey = format!("z{}", bs58::encode(&bytes).into_string());
         let err = PublicKey::from_multikey(&multikey)
             .expect_err("non-curve-point key bytes must be rejected");
         match err {
@@ -465,13 +637,70 @@ mod tests {
         let mut bytes = MULTIKEY_PREFIX.to_vec();
         bytes.extend_from_slice(&pk.serialize_uncompressed()); // 65 bytes
         assert_eq!(bytes.len(), 2 + 65);
-        let multikey = format!("z{}", bytes.to_base58());
+        let multikey = format!("z{}", bs58::encode(&bytes).into_string());
         let err = PublicKey::from_multikey(&multikey)
             .expect_err("a 65-byte uncompressed key multikey must be rejected");
         match err {
             Error::MultikeyPrefix => {}
             other => panic!("expected MultikeyPrefix (length gate), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_long_run_of_leading_ones_is_refused_without_panicking() {
+        // Each leading `1` is a zero byte, so 133 of them outgrow any key
+        // encoding; a decoder sized to a fixed buffer must refuse, not panic.
+        let multikey = format!("z{}", "1".repeat(133));
+        let err = PublicKey::from_multikey(&multikey).expect_err("too long for a Multikey");
+        assert!(matches!(err, Error::MultikeyPrefix), "{err:?}");
+    }
+
+    #[test]
+    fn leading_ones_then_high_digits_are_refused_without_panicking() {
+        let multikey = format!("z{}{}", "1".repeat(120), "z".repeat(20));
+        let err = PublicKey::from_multikey(&multikey).expect_err("too long for a Multikey");
+        assert!(matches!(err, Error::MultikeyPrefix), "{err:?}");
+    }
+
+    #[test]
+    fn every_payload_length_but_a_compressed_key_is_refused_as_the_wrong_length() {
+        // A shorter payload is refused by the length check, a longer one
+        // while it decodes; both are the same refusal, whether or not the
+        // text is valid base58 and whatever the prefix.
+        for len in [0, 1, 2, 34, 36, 67, 68, 1024] {
+            let mut bytes = vec![0x02u8; len];
+            if len >= 2 {
+                bytes[..2].copy_from_slice(&MULTIKEY_PREFIX);
+            }
+            let multikey = format!("z{}", bs58::encode(&bytes).into_string());
+            let err = PublicKey::from_multikey(&multikey)
+                .expect_err("only a 35-byte payload is a compressed key Multikey");
+            assert!(matches!(err, Error::MultikeyPrefix), "{len} bytes: {err:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_refused_at_whichever_fault_the_decoder_reaches_first() {
+        // The decoder reads left to right: a character that is not a base58
+        // digit within the first 35 bytes' worth of text is reported as
+        // such, and one past the point where the payload outgrows a
+        // compressed key is not reached.
+        let err = PublicKey::from_multikey(&format!("z0{}", "2".repeat(100)))
+            .expect_err("'0' is not a base58 digit");
+        assert!(
+            matches!(
+                err,
+                Error::MultikeyBase58(Base58Error::InvalidCharacter {
+                    character: '0',
+                    position: 1,
+                })
+            ),
+            "{err:?}"
+        );
+
+        let err = PublicKey::from_multikey(&format!("z{}0", "2".repeat(100)))
+            .expect_err("100 digits outgrow a compressed key");
+        assert!(matches!(err, Error::MultikeyPrefix), "{err:?}");
     }
 
     #[test]
@@ -484,9 +713,10 @@ mod tests {
         assert_eq!(decoded, pk);
     }
 
-    /// A byte-decoding failure keeps the secp256k1 error as its source and
-    /// does not repeat it in its own message; the other refusals have no
-    /// source. Every message is lowercase with no trailing period.
+    /// A byte-decoding failure keeps the secp256k1 error, and a base58
+    /// failure the decoder's refusal, as its source and does not repeat it in
+    /// its own message; the other refusals have no source. Every message is
+    /// lowercase with no trailing period.
     #[test]
     fn key_errors_keep_their_cause_as_source() {
         use std::error::Error as _;
@@ -503,13 +733,17 @@ mod tests {
                 "failed to create a secret key from bytes",
             ),
             (
-                PublicKey::from_multikey(&format!("z{}", not_a_point.to_base58()))
+                PublicKey::from_multikey(&format!("z{}", bs58::encode(&not_a_point).into_string()))
                     .expect_err("not a curve point"),
                 "failed to create a public key from bytes",
             ),
+            (
+                Error::MultikeyBase58(Base58Error::Unrecognized),
+                "failed to decode base58",
+            ),
         ];
         for (err, message) in &with_source {
-            let source = err.source().expect("the secp256k1 error is the source");
+            let source = err.source().expect("the cause is the source");
             assert_eq!(err.to_string(), *message);
             assert!(
                 !err.to_string().contains(&source.to_string()),
@@ -530,7 +764,6 @@ mod tests {
                 Error::MultibasePrefix,
                 "a Multikey must start with 'z' (base58-btc)",
             ),
-            (Error::MultikeyBase58, "failed to decode base58"),
             (
                 Error::MultikeyPrefix,
                 "invalid Multikey prefix or length for a secp256k1 compressed public key",
@@ -539,10 +772,31 @@ mod tests {
             assert!(err.source().is_none(), "{err:?}");
             assert_eq!(err.to_string(), message);
         }
+        for (err, message) in [
+            (
+                Base58Error::InvalidCharacter {
+                    character: '0',
+                    position: 1,
+                },
+                "character '0' at byte 1 is not a base58 digit",
+            ),
+            (
+                Base58Error::Unrecognized,
+                "the base58 decoder refused the text",
+            ),
+        ] {
+            assert!(err.source().is_none(), "{err:?}");
+            assert_eq!(err.to_string(), message);
+        }
         for message in with_source.iter().map(|(err, _)| err.to_string()).chain([
             Error::MultibasePrefix.to_string(),
-            Error::MultikeyBase58.to_string(),
             Error::MultikeyPrefix.to_string(),
+            Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            }
+            .to_string(),
+            Base58Error::Unrecognized.to_string(),
         ]) {
             assert!(message.starts_with(|c: char| c.is_lowercase()), "{message}");
             assert!(!message.ends_with('.'), "{message}");

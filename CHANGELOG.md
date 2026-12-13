@@ -142,6 +142,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   error carries.
 - `did-btcr2-resolver-http`: `OptionsError::error`, the coded error a refused
   query string or body reports.
+- `did-btcr2`: `Document::beacons_with_id` looks a beacon service up by a
+  service id as a person would type it, resolving a relative DID URL such as
+  `#initialP2WPKH` against the document's DID before comparing, and yields
+  every match.
 
 ### Changed
 
@@ -422,6 +426,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `json::first_repeats` still return `serde_json::Error`: they are serde
   adapters, and each caller decides how to report the failure (the HTTP
   binding answers `INVALID_OPTIONS` without echoing the body's text).
+- `did-btcr2`: `IdType::from_sha256_hash` refuses a slice that is not 32 bytes
+  with the cause `invalid genesis bytes length: 31 (expected 32)`, as a
+  parsed `x` identifier of the wrong length is refused, in place of
+  `invalid hash length`, which gave no length. `IdType` is documented as the
+  specification's genesis bytes (`key_or_hash`), typed by kind.
+- `did-btcr2`: a `sourceHash` or `targetHash` that decodes to other than 32
+  bytes is refused with the cause `invalid SHA256 hash: targetHash decodes
+  to 31 bytes, not 32`. It printed `invalid SHA256 hash: targetHash`, the
+  message of text that is not base64url, with no reason.
 - `did-btcr2`: the `METHOD_NOT_SUPPORTED` detail is the sentence
   ``DID method `<method>` is not supported`` (it was the bare method name), so
   it reads on its own in a cause chain and in the problem-details `detail`;
@@ -518,6 +531,46 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   refused`; it printed that the minted sidecar could not be hashed, which
   blamed the sidecar when the fault was an endpoint body that does not parse or
   an announcement a missing prevout leaves undecided.
+- `did-btcr2`: Multikey base58-btc is decoded and encoded with `bs58` 0.5 in
+  place of `base58` 0.2. The text is decoded into a buffer that holds a
+  prefix and a compressed key (35 bytes), so a longer payload is refused while
+  it decodes and decoding takes time linear in the text. A payload of any
+  length but 35 bytes is `key::Error::MultikeyPrefix`, as a shorter one was
+  before.
+- `did-btcr2`: `key::Error::MultikeyBase58` carries the new
+  `key::Base58Error` (the character that is not a base58 digit and its offset
+  in the Multikey, or a refusal the decoder adds in a later release) and
+  returns it from `source()`. Its message quotes the character as an escaped Rust
+  `char` literal, so a control or bidi character prints as its escape. It was a unit variant, so a pattern `MultikeyBase58`
+  becomes `MultikeyBase58(_)`.
+- `did-btcr2`: `resolver::EsploraUrlError::NotAUri` carries the URI parser's
+  failure as its `source()`, the new opaque `resolver::UriError`, in place of
+  the field `reason: String`, and its message names the URL only.
+  `EsploraUrlError` no longer implements `Clone`, `PartialEq` or `Eq`.
+- `did-btcr2`: `Beacon::id()` returns the new `beacon::ServiceId` instead of
+  `&str`. A `ServiceId` holds the id as the document declares it (`as_str()`)
+  and resolved against that document's DID (`Display`); two are equal when
+  their resolved forms are, so a relative `#rel` from one DID's document does
+  not equal `#rel` from another's. An id with a URI scheme of its own, such
+  as `urn:uuid:…` or `https://…`, resolves to itself (RFC 3986 §5.2.2); so
+  does such a verification method reference, which used to be resolved as a
+  path under the DID. It has no public constructor: one
+  comes only from a parsed document.
+- `did-btcr2-client`: `Client::build_update_tx`, `Client::update` and
+  `Client::deactivate` take the announcing beacon as a
+  `&did_btcr2::beacon::ServiceId`, taken from a beacon of the document passed,
+  instead of its index among the document's beacons. Ids are compared as
+  resolved against the DID of the document that declared them, so a relative
+  id from another DID's document names no beacon here. `Error::NoBeacon` is
+  now `NoBeacon { id }` and names that id, and the new
+  `Error::DuplicateBeacon { id }` refuses an id the document declares twice;
+  both are raised before any request.
+- `did-btcr2-cli`: `--help` and `--version` name the binary, `did-btcr2`,
+  where they named the package, `did-btcr2-cli`, and both print to stdout
+  (`--version` printed to stderr), ending in one newline with no blank line
+  after the text. `--help` lists every flag each command
+  accepts: `update --sidecar-out`, each of `deactivate`'s flags, and the
+  `regtest` network were missing.
 
 ### Deprecated
 
@@ -542,6 +595,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `beacon::Error::IdentifierParse` (see `NoBitcoinNetwork`).
 - `did-btcr2-client`: the `Core`, `Resolver` and `Identifier` variants of
   `Error`; every core failure is `Error::Btcr2`.
+- `did-btcr2-client`: `Error::UnknownBeaconType`, which nothing raised once
+  the CLI stopped mapping a beacon type to an index.
 - `did-btcr2-resolver-http`: `Problem` (the binding builds a `Btcr2Error` for
   each of its own codes) and `OptionsError::details` (use `error()`).
 - The `smt-sim` benchmark crate (its history stays at the `archive/smt-sim`
@@ -568,9 +623,21 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   announced to with a signal no resolver reads as the DID's update
   (did-btcr2 update.md:135). The CLI's `update --beacon` and
   `deactivate --beacon` print the refusal, with no code, before any funding
-  request or broadcast (the CLI resolves the DID first, to learn which beacon
-  sits at the index). `UnsupportedBeacon` is a new variant, so an exhaustive
+  request or broadcast (the CLI resolves the DID first and selects the beacon
+  from that document). `UnsupportedBeacon` is a new variant, so an exhaustive
   `match` on `did_btcr2_client::Error` needs an arm for it.
+- `did-btcr2-cli`: `update --beacon` and `deactivate --beacon` select the
+  beacon from the resolved document. An address type (`P2PKH`, `P2WPKH`,
+  `P2TR`) names the one Singleton beacon whose address has that type, and a
+  service id (`#initialP2WPKH` or the full DID URL) names that service. The
+  type used to map to a fixed position in the genesis beacon order, so after
+  an update that added, removed or reordered beacon services the CLI could
+  announce on another beacon. A request that matches two beacons is refused
+  with every matching id listed, once per service, in a form `--beacon`
+  accepts; an id the document declares more than once is listed more than
+  once and names none of its beacons. One that matches nothing is refused. The refusals quote
+  the value and the ids as escaped string literals. Without the flag
+  the type is `P2WPKH`, and the refusals say the value was the default.
 - `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
   feature, a number with no finite double value (such as `1e400`) in a signed
   update, sidecar data or a DID document is refused as not I-JSON
@@ -632,21 +699,28 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (the failure kind is the source; the operation and the path stay in the own
   detail, and the wire `detail` is unchanged), assembling a signed update,
   decoding a `proofValue`, decoding a base64url hash member of an update,
-  reading a `targetVersionId` that is not a positive integer, and indexing the
-  update hash history past the host's `usize`. Four failures keep no cause: a
-  BIP340 signature that does not verify, on purpose, because secp256k1
-  reports every failure, a valid signature under another key included, as a
-  malformed signature; a hash of the wrong length, where the length is the
-  whole failure; a `publicKeyMultibase` whose base58 does not decode, because
-  the public `key::Error::MultikeyBase58` holds no cause; and an `esplora_url`
-  that is not a URI, because the public `EsploraUrlError::NotAUri` holds the
-  parser's reason as text.
+  reading a `targetVersionId` that is not a positive integer, indexing the
+  update hash history past the host's `usize`, decoding the base58 of the
+  `publicKeyMultibase` an update proof invokes, and parsing an
+  `esplora_url`. Two failures keep no cause: a BIP340 signature that does not
+  verify, on purpose, because secp256k1 reports every failure, a valid
+  signature under another key included, as a malformed signature; and a hash
+  of the wrong length, where the length is the whole failure.
 - Eight error messages no longer print their cause twice, once in their own
   text and again as `source()`: the identifier's Bech32 failure, the client's
   `InvalidEsploraUrl`, the CLI's two I/O errors, and chain-capture's three I/O
   errors and its sidecar error. The CLI's note that a broadcast succeeded but
   its `--sidecar-out` file could not be written no longer repeats the error; the
   reason is printed once, as the `Caused by:` line of the error that follows.
+- `did-btcr2`: `PublicKeyExt::from_multikey` no longer panics on base58 text
+  with a long run of leading `1`s, such as `z` followed by 133 `1`s. The
+  `base58` 0.2 decoder it used underflowed a slice bound there, so a DID
+  document carrying such a `publicKeyMultibase` panicked resolution as soon as
+  an update proof invoked that verification method, before any signature was
+  checked. The text is now refused as `key::Error::MultikeyPrefix`: it
+  decodes to more bytes than a compressed key Multikey holds.
+- `did-btcr2-cli`: `deactivate --patch` is refused as an unknown argument; it
+  was accepted and ignored.
 
 ### Security
 

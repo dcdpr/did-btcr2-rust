@@ -974,7 +974,7 @@ mod tests {
         );
         assert!(err.source().is_some(), "{err:?}");
 
-        let err = Btcr2Error::from(IdError::InvalidHashLength);
+        let err = Btcr2Error::from(IdError::InvalidGenesisLength(31, 32));
         assert_eq!(
             err.code(),
             ErrorCode::InvalidDid,
@@ -1389,7 +1389,6 @@ mod tests {
             crate::identifier::Error::Bech32(bech32_rust::Bech32Error::InvalidChecksum),
             crate::identifier::Error::NotBech32m,
             crate::identifier::Error::InvalidPublicKeyPoint(secp256k1::Error::InvalidPublicKey),
-            crate::identifier::Error::InvalidHashLength,
             crate::identifier::Error::MethodNotSupported("example".into()),
             crate::identifier::Error::DidUrl,
         ];
@@ -1397,14 +1396,22 @@ mod tests {
             [
                 JsonError::UnexpectedJsonType("id".into(), ExpectedType::Number),
                 JsonError::JsonMissingKey("id".into()),
-                JsonError::InvalidHash("sourceHash".into()),
+                JsonError::HashLength {
+                    key: "sourceHash".into(),
+                    len: 31,
+                },
                 JsonError::InvalidHashEncoding {
                     key: "sourceHash".into(),
                     source: base64_error(),
                 },
                 JsonError::ExpectedJsonStr,
                 JsonError::InvalidControllerDid("x".into()),
-                JsonError::Key(crate::key::Error::MultikeyBase58),
+                JsonError::Key(crate::key::Error::MultikeyBase58(
+                    crate::key::Base58Error::InvalidCharacter {
+                        character: '0',
+                        position: 1,
+                    },
+                )),
                 JsonError::DidMember(Btcr2Error::invalid_did("x")),
                 JsonError::Beacon(crate::beacon::Error::InvalidBip21),
             ]
@@ -1426,8 +1433,18 @@ mod tests {
             crate::key::Error::InvalidBytesForPublicKey(boxed()),
             crate::key::Error::InvalidBytesForSecretKey(boxed()),
             crate::key::Error::MultibasePrefix,
-            crate::key::Error::MultikeyBase58,
+            crate::key::Error::MultikeyBase58(crate::key::Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            }),
             crate::key::Error::MultikeyPrefix,
+        ];
+        let base58 = [
+            crate::key::Base58Error::InvalidCharacter {
+                character: '0',
+                position: 1,
+            },
+            crate::key::Base58Error::Unrecognized,
         ];
         let beacon = [
             crate::beacon::Error::InvalidBeaconType,
@@ -1500,6 +1517,10 @@ mod tests {
         .into_iter()
         .map(|url| esplora_base_url(url).expect_err("an unusable Esplora base URL"))
         .collect();
+        let uri_refusal = esplora_base_url("http://h/a b").expect_err("a space is not a URI");
+        let uri_error = std::error::Error::source(&uri_refusal)
+            .and_then(|s| s.downcast_ref::<crate::resolver::UriError>())
+            .expect("the parser's failure is the source");
 
         let messages: Vec<String> = identifier
             .iter()
@@ -1508,6 +1529,7 @@ mod tests {
             .chain(document.iter().map(ToString::to_string))
             .chain(jcs().iter().map(ToString::to_string))
             .chain(key.iter().map(ToString::to_string))
+            .chain(base58.iter().map(ToString::to_string))
             .chain(beacon.iter().map(ToString::to_string))
             .chain(announce.iter().map(ToString::to_string))
             .chain(update.iter().map(ToString::to_string))
@@ -1518,6 +1540,7 @@ mod tests {
             .chain(member_name.iter().map(ToString::to_string))
             .chain(limits.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
+            .chain(std::iter::once(uri_error.to_string()))
             .collect();
         let breaking: Vec<&String> = messages
             .iter()

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "MPL-2.0"
 description = "Implementation of DID:BTCR2"
-repository = "https://github.com/dcdpr/did-btcr2.git"
+repository = "https://github.com/dcdpr/did-btcr2-rust"
 authors = ["Dan Pape <dpape@dpape.com>", "Jay Oster <jay@blipjoy.com>"]
 keywords = ["did", "did-btcr2", "decentralized"]
 categories = ["cryptography::cryptocurrencies", "authentication", "encoding"]
@@ -66,7 +66,8 @@ ryu-js = { version = "0.2", default-features = false }
 base64 = "0.22"
 
 # Cryptography
-base58 = "0.2"
+# Multikey base58-btc (src/key.rs). Decodes into a caller's buffer, so a long text is refused while it decodes.
+bs58 = "0.5.1"
 multibase = "0.9"
 secp256k1 = { version = "0.27", features = ["rand"] }
 sha2 = "0.10"
