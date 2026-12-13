@@ -59,6 +59,24 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   filters, matched no supplied prevout to the beacon while an input other
   than a coinbase input came without its prevout. Both are
   driver preconditions and carry no problem-details body.
+- `did-btcr2`: the `limits` module: `MAX_DOCUMENT_BYTES` (262 144),
+  `MAX_DOCUMENT_DEPTH` (64), `MAX_PATCH_OPERATIONS` (1 000), `jcs_len`,
+  `depth`, `check_document` and `LimitBreach`. Size is the UTF-8 length of the
+  JCS serialization the document hash is computed over; depth counts
+  containers with the root at 1.
+- `Btcr2Error::ResourceLimitExceeded`
+  (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`): a resolution past
+  a limit of this resolver, not a fault of the DID.
+- `resolver::MAX_BEACONS` (32), `beacon::signal_bytes`, and problem details for
+  update parse errors (`update::Error::TooManyPatchOperations` is
+  `INVALID_DID_UPDATE`). `ryu-js` becomes a direct dependency; it was already
+  in the dependency graph through `serde_jcs`.
+- `did-btcr2-client`: `DEFAULT_REQUEST_BUDGET` (1 000),
+  `Client::with_request_budget` and `Client::request_budget`.
+- `did-btcr2-resolver-http`: `--request-budget <n>` (default 1 000; 0 is
+  refused).
+- `CONFORMANCE.md` gains an "Implementation limits" section rendered from the
+  constants.
 
 ### Changed
 
@@ -176,6 +194,33 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   checked in CI.
 - `bech32-rust` is a vendored path dependency (`vendor/bech32-rust`); building
   needs no access to a private git host.
+- Update patches apply one operation at a time, and the document is checked
+  against `MAX_DOCUMENT_BYTES` and `MAX_DOCUMENT_DEPTH` after each operation,
+  both when resolving and when constructing an update; a breach is
+  `INVALID_DID_UPDATE`, raised before `targetHash` is compared. Before
+  rejection a document can exceed the size limit by one operation's effect: a
+  `copy` at most doubles it, an `add` or `replace` adds the value the update
+  carries. Patch error messages name the index of the failing operation.
+- A genesis document past either bound is `INVALID_DID_DOCUMENT`; an x1
+  genesis is checked before placeholder substitution and again after it. x1
+  creation (`InitialDocument::from_external_intermediate`,
+  `Client::create_external`) refuses such a genesis with the same error
+  instead of minting a DID that cannot resolve.
+- A DID document declaring more than 32 beacons fails resolution with
+  `RESOURCE_LIMIT_EXCEEDED` (HTTP 503 from the binding) instead of being
+  scanned. The cap is checked before every Find Beacon Signals round, so this
+  holds also when the update that added the beacons is the requested
+  `versionId` or deactivates the DID.
+- `did-btcr2-client` keeps only signal-shaped transactions that spend from the
+  beacon (or whose spend it cannot judge) from each address-history page;
+  payments to the address and ordinary spends from it are dropped as the page
+  arrives. The resolver ignored them already, so no result changes.
+- `Client::resolve` makes at most 1 000 upstream requests in total by default
+  (the chain tip, every history page and every block count); it used to allow
+  up to 1 000 pages per beacon address. A resolve of a heavily used address
+  can now fail with `RESOURCE_LIMIT_EXCEEDED` where it used to succeed slowly.
+- `did-btcr2-resolver-http` answers `RESOURCE_LIMIT_EXCEEDED` with 503 (no
+  `Retry-After`) and logs the diagnostic chain for a 503 as it does for a 500.
 
 ### Deprecated
 
@@ -206,8 +251,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   driver's contract is unchanged.
 - `did-btcr2-client`: the Esplora address-history pager rejects any repeated
   continuation key (a cycle of any length, not only an immediate self-repeat)
-  and stops after `MAX_ADDRESS_PAGES` (1 000) pages; both are
-  `TransportError::Malformed`, instead of looping on a server that re-serves
-  pages or never ends its history.
+  as `TransportError::Malformed`, instead of looping on a server that
+  re-serves pages; a history that never ends exhausts the request budget
+  (`RESOURCE_LIMIT_EXCEEDED`).
 
 ### Security
+
+- A signed update can no longer exhaust memory or stack through JSON Patch
+  `copy` amplification or `move` nesting.
+- A resolution request can no longer make the resolver scan an unbounded
+  number of beacons or follow an unbounded history.
+- Payments to a beacon address and ordinary spends from it no longer
+  accumulate in memory, including when an x1 genesis names a busy third-party
+  address as a beacon.

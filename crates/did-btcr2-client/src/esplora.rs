@@ -1,14 +1,18 @@
-//! Hand-built Esplora endpoint helpers used by the facade.
+//! Esplora endpoint helpers used by the facade's resolve.
 //!
 //! Each helper builds a typed `http::Request<Vec<u8>>`, runs it through the
-//! injected [`BtcTransport`], inspects the status, and parses the body. Only the
-//! endpoints this plan needs live here; `/address/{a}/utxo`, `/fee-estimates`,
-//! and `POST /tx` land in a later plan.
+//! injected [`BtcTransport`], inspects the status, and parses the body: the
+//! chain-tip height, a beacon address's paged history, and a block's
+//! `mediantime`. [`RequestBudget`] counts the transport calls one resolve
+//! makes.
 
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 
 use chrono::{DateTime, Utc};
-use esploda::bitcoin::{BlockHash, Txid};
+use did_btcr2::beacon::BeaconSpend;
+use did_btcr2::error::Btcr2Error;
+use esploda::bitcoin::{Address, BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
 
 use crate::error::{Error, TransportError};
@@ -21,13 +25,39 @@ use crate::transport::BtcTransport;
 /// confirmed ones.
 pub const ESPLORA_PAGE_SIZE: usize = 25;
 
-/// Upper bound on the pages one address-history walk will fetch. The
-/// terminating page (the first one short of [`ESPLORA_PAGE_SIZE`]) counts, so
-/// the largest history the walk accepts is 999 full pages plus a 24-entry
-/// page: 24 999 confirmed transactions on a single beacon address. A server
-/// that keeps answering with full pages past this is reported as a malformed
-/// history, not walked forever.
-pub const MAX_ADDRESS_PAGES: usize = 1_000;
+/// Upstream requests one resolve may still make. Spent before each transport
+/// call; the call that would exceed the limit is not made. One counted call
+/// is one `BtcTransport::execute`; the production transport follows HTTP
+/// redirects inside it (up to ten), so one counted call can be several HTTP
+/// requests to the configured endpoint.
+pub struct RequestBudget {
+    limit: usize,
+    used: usize,
+}
+
+impl RequestBudget {
+    /// A budget of `limit` requests, none spent.
+    pub fn new(limit: NonZeroUsize) -> Self {
+        Self {
+            limit: limit.get(),
+            used: 0,
+        }
+    }
+
+    /// Account for one request about to be made. Fails with
+    /// `RESOURCE_LIMIT_EXCEEDED`, naming the budget, once every request has
+    /// been spent; the caller must then not make the request.
+    pub fn spend(&mut self) -> Result<(), Error> {
+        if self.used >= self.limit {
+            return Err(Error::Btcr2(Btcr2Error::ResourceLimitExceeded(format!(
+                "the resolve needed more than {} upstream requests (the request budget)",
+                self.limit
+            ))));
+        }
+        self.used += 1;
+        Ok(())
+    }
+}
 
 /// Execute a `GET` for a JSON transaction list, mapping a non-2xx status to
 /// [`TransportError::Status`].
@@ -46,8 +76,28 @@ fn fetch_txs<T: BtcTransport>(
     Ok(serde_json::from_slice(resp.body())?)
 }
 
-/// Fetch the COMPLETE confirmed history behind a core `GET
-/// {base}/address/{a}/txs` request, following Esplora's pagination.
+/// Whether a history entry can matter to the resolver: it has the shape of a
+/// signal ([`did_btcr2::beacon::signal_bytes`]) and it spends from the beacon
+/// or cannot be judged (an input without its prevout), so the resolver can
+/// still refuse it as a missing prevout. The resolver skips every transaction
+/// that is not signal-shaped before it judges spends, and skips those that do
+/// not spend from the beacon after, so dropping them here changes no
+/// resolution. They are dropped as the page arrives: payments to the beacon
+/// and ordinary spends from a busy address cost no retained memory. The
+/// resolver applies its own filter too.
+fn keep(tx: &Transaction, beacon: &Address) -> bool {
+    // The shape test reads only the last output, so it runs first and spares
+    // most traffic the scan over the inputs.
+    did_btcr2::beacon::signal_bytes(tx).is_some()
+        && !matches!(
+            did_btcr2::beacon::classify_spend(tx, beacon),
+            BeaconSpend::DoesNotSpend
+        )
+}
+
+/// Fetch the signal-bearing part of the COMPLETE confirmed history behind a
+/// core `GET {base}/address/{a}/txs` request for `beacon`, following
+/// Esplora's pagination.
 ///
 /// The sans-I/O core asks for an address once and treats the answer as the
 /// whole history; Esplora answers the first page only. A beacon address that
@@ -58,17 +108,25 @@ fn fetch_txs<T: BtcTransport>(
 /// history, or resolve to the genesis document. So: page on
 /// `/txs/chain/{last_seen_txid}` from the oldest confirmed transaction of each
 /// page until a page carries fewer than [`ESPLORA_PAGE_SIZE`] confirmed
-/// transactions. Mempool entries (first page only) are carried through
-/// unchanged; the core skips them itself. A continuation whose oldest
+/// transactions. Each page is filtered as it arrives: only transactions that
+/// are signal-shaped and spend from `beacon`, or cannot be judged, are
+/// returned (see `keep`); mempool entries (first page only) pass the same
+/// filter, and the core skips them itself. Paging is decided on the page the
+/// indexer served, before filtering, so a page that filters to empty still
+/// continues. A continuation whose oldest
 /// confirmed txid was ALREADY used as a continuation key — its own page, or
-/// any earlier page: a cycle of any length — is a malformed history; so is a
-/// walk that would exceed [`MAX_ADDRESS_PAGES`]. Both are reported as
-/// [`TransportError::Malformed`], not an infinite walk.
+/// any earlier page: a cycle of any length — is a malformed history, reported
+/// as [`TransportError::Malformed`]. A history that never ends is bounded by
+/// `budget`: every page fetched spends one request from it, and the page that
+/// would exceed it is not fetched.
 pub fn address_history<T: BtcTransport>(
     transport: &T,
     first: http::Request<Vec<u8>>,
+    beacon: &Address,
+    budget: &mut RequestBudget,
 ) -> Result<Vec<Transaction>, Error> {
     let txs_uri = first.uri().to_string();
+    budget.spend()?;
     let mut page = fetch_txs(transport, first)?;
     let mut history = Vec::new();
     // Every continuation key used so far; one per fetched full page.
@@ -90,18 +148,14 @@ pub fn address_history<T: BtcTransport>(
                 "address history continuation from {txid} was already served"
             ))));
         }
-        history.append(&mut page);
+        history.extend(page.into_iter().filter(|tx| keep(tx, beacon)));
         let (Some(last_seen), true) = (last_seen, confirmed >= ESPLORA_PAGE_SIZE) else {
             return Ok(history);
         };
-        if seen.len() >= MAX_ADDRESS_PAGES {
-            return Err(Error::Transport(TransportError::Malformed(format!(
-                "address history exceeded {MAX_ADDRESS_PAGES} pages"
-            ))));
-        }
         let next = http::Request::get(format!("{txs_uri}/chain/{last_seen}"))
             .body(Vec::new())
             .map_err(|e| TransportError::Io(std::io::Error::other(e.to_string())))?;
+        budget.spend()?;
         page = fetch_txs(transport, next)?;
     }
 }
@@ -109,12 +163,18 @@ pub fn address_history<T: BtcTransport>(
 /// Fetch the current chain-tip height via `GET {base}/blocks/tip/height`.
 ///
 /// The Esplora response body is a bare ASCII integer. A non-2xx status is mapped
-/// to [`TransportError::Status`]; the body is parsed as a `u32`.
-pub fn chain_tip_height<T: BtcTransport>(transport: &T, base_url: &str) -> Result<u32, Error> {
+/// to [`TransportError::Status`]; the body is parsed as a `u32`. The request
+/// spends one from `budget`.
+pub fn chain_tip_height<T: BtcTransport>(
+    transport: &T,
+    base_url: &str,
+    budget: &mut RequestBudget,
+) -> Result<u32, Error> {
     let req = http::Request::get(format!("{base_url}/blocks/tip/height"))
         .body(Vec::new())
         .map_err(|e| TransportError::Io(std::io::Error::other(e.to_string())))?;
 
+    budget.spend()?;
     let resp = transport.execute(req)?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {

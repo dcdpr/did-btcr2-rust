@@ -7,7 +7,7 @@
 //! half so a `--dry-run` / offline path can stop after build).
 
 use std::collections::HashMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
@@ -16,6 +16,7 @@ use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
 use did_btcr2::key::PublicKey;
 use did_btcr2::resolver::ResolverState;
 use did_btcr2::{SignedBeaconTx, Update};
+use esploda::bitcoin::address::NetworkUnchecked;
 use esploda::bitcoin::{Address, Txid};
 use esploda::esplora::Transaction;
 use json_patch::Patch;
@@ -28,23 +29,51 @@ use crate::signing::sign_beacon_tx;
 use crate::transport::BtcTransport;
 use crate::url::{network_base_url, network_from_name, network_name, resolve_base_url};
 
+/// Upstream requests one [`Client::resolve`] may make by default: the
+/// chain-tip fetch, every address-history page and every block request each
+/// count one. A typical resolve makes a handful.
+pub const DEFAULT_REQUEST_BUDGET: NonZeroUsize = match NonZeroUsize::new(1000) {
+    Some(n) => n,
+    None => panic!("the default request budget is non-zero"),
+};
+
 /// The `did:btcr2` client facade.
 ///
-/// Holds the Esplora base URL and an injected [`BtcTransport`]. The transport is
-/// a type parameter so a production [`UreqTransport`](crate::transport::UreqTransport)
-/// and an in-process fake share one code path.
+/// Holds the Esplora base URL, an injected [`BtcTransport`] and the
+/// per-resolve request budget. The transport is a type parameter so a
+/// production [`UreqTransport`](crate::transport::UreqTransport) and an
+/// in-process fake share one code path.
 pub struct Client<T: BtcTransport> {
     base_url: String,
     transport: T,
+    request_budget: NonZeroUsize,
 }
 
 impl<T: BtcTransport> Client<T> {
-    /// Create a client against an explicit Esplora base URL.
+    /// Create a client against an explicit Esplora base URL, with the
+    /// [`DEFAULT_REQUEST_BUDGET`].
     pub fn new(base_url: String, transport: T) -> Self {
         Self {
             base_url,
             transport,
+            request_budget: DEFAULT_REQUEST_BUDGET,
         }
+    }
+
+    /// Set the per-resolve request budget (default [`DEFAULT_REQUEST_BUDGET`]).
+    ///
+    /// It is operational policy: a resolve that needs more upstream requests
+    /// fails with `RESOURCE_LIMIT_EXCEEDED`; it never changes which document a
+    /// successful resolve returns. It bounds one resolve, not the total
+    /// traffic of many.
+    pub fn with_request_budget(mut self, budget: NonZeroUsize) -> Self {
+        self.request_budget = budget;
+        self
+    }
+
+    /// The per-resolve request budget.
+    pub fn request_budget(&self) -> NonZeroUsize {
+        self.request_budget
     }
 
     /// Create a client by selecting the Esplora base URL from a network name,
@@ -122,7 +151,8 @@ impl<T: BtcTransport> Client<T> {
     /// intermediate document is nonconforming as an initial document — e.g. an
     /// empty `service` or `capabilityInvocation` array, which is permitted for an
     /// intermediate document but violates the initial document's non-empty
-    /// invariants.
+    /// invariants — or past the size or nesting bound in `did_btcr2::limits`,
+    /// which resolution would reject as `INVALID_DID_DOCUMENT`.
     ///
     /// The resulting `x1` DID is NOT deterministically resolvable: resolving it
     /// requires the genesis (intermediate) document to be supplied as sidecar
@@ -148,18 +178,29 @@ impl<T: BtcTransport> Client<T> {
     /// sans-I/O resolver FSM to completion, issuing each beacon request —
     /// and, when an update's proof carries `expires`, each block request —
     /// through the injected transport.
+    ///
+    /// Every transport call it makes — the chain-tip fetch, each page of each
+    /// beacon address's history, each block request — spends one request from
+    /// the [request budget](Client::with_request_budget). The call that would
+    /// exceed it is not made; the resolve fails with
+    /// [`Btcr2Error::ResourceLimitExceeded`](did_btcr2::error::Btcr2Error::ResourceLimitExceeded)
+    /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
     pub fn resolve(
         &self,
         did: &Did,
         mut opts: ResolutionOptions,
     ) -> Result<ResolutionResult, Error> {
+        let mut budget = esplora::RequestBudget::new(self.request_budget);
         // Chain-tip GET, only when the caller did not pin one: a pinned tip is
         // what makes a capture's `confirmations` reproducible, and fetching a
         // value that would then be discarded would still fail the whole
         // resolve on an endpoint that cannot answer it.
         if opts.chain_tip_height.is_none() {
-            opts.chain_tip_height =
-                Some(esplora::chain_tip_height(&self.transport, &self.base_url)?);
+            opts.chain_tip_height = Some(esplora::chain_tip_height(
+                &self.transport,
+                &self.base_url,
+                &mut budget,
+            )?);
         }
         if opts.esplora_url.is_none() {
             opts.esplora_url = Some(self.base_url.clone());
@@ -183,8 +224,18 @@ impl<T: BtcTransport> Client<T> {
                     let mut responses: HashMap<String, Vec<Transaction>> = HashMap::new();
                     for req in beacons.into_values().flatten() {
                         let address = address_segment(req.uri().path())?.to_string();
-                        let txs =
-                            esplora::address_history(&self.transport, req.map(|()| Vec::new()))?;
+                        // Only the beacon's script is compared, so the
+                        // network the address encodes plays no part here.
+                        let beacon = address
+                            .parse::<Address<NetworkUnchecked>>()
+                            .map_err(|_| Error::UnroutableRequest(req.uri().path().to_string()))?
+                            .assume_checked();
+                        let txs = esplora::address_history(
+                            &self.transport,
+                            req.map(|()| Vec::new()),
+                            &beacon,
+                            &mut budget,
+                        )?;
                         responses.entry(address).or_default().extend(txs);
                     }
                     fsm = next_state.process_responses(responses);
@@ -199,6 +250,7 @@ impl<T: BtcTransport> Client<T> {
                     let mut mediantimes = HashMap::new();
                     for req in requests {
                         let requested = block_hash_segment(req.uri().path()).to_string();
+                        budget.spend()?;
                         let resp = self.transport.execute(req.map(|()| Vec::new()))?;
                         let status = resp.status().as_u16();
                         if !(200..300).contains(&status) {
@@ -794,7 +846,12 @@ mod tests {
     /// vector); inlined so the client-crate test does not depend on the
     /// `did-btcr2` crate's test-suite submodule.
     fn x1_intermediate_document() -> IntermediateDocument {
-        let json = serde_json::json!({
+        IntermediateDocument::from_json_value(x1_intermediate_json(), Network::Regtest)
+            .expect("the inline intermediate document is structurally valid")
+    }
+
+    fn x1_intermediate_json() -> serde_json::Value {
+        serde_json::json!({
             "id": "did:btcr2:_",
             "@context": [
                 "https://www.w3.org/ns/did/v1.1",
@@ -815,9 +872,25 @@ mod tests {
                 "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF",
                 "type": "SingletonBeacon"
             }]
-        });
-        IntermediateDocument::from_json_value(json, Network::Regtest)
-            .expect("the inline intermediate document is structurally valid")
+        })
+    }
+
+    /// Creation refuses a genesis that resolution would reject as
+    /// INVALID_DID_DOCUMENT, so no unresolvable DID is ever minted.
+    #[test]
+    fn create_external_refuses_a_genesis_past_the_size_bound() {
+        let transport = FakeTransport::new("[]");
+        let client = Client::new("http://unused".to_string(), transport);
+        let mut json = x1_intermediate_json();
+        json["padding"] = serde_json::json!("p".repeat(270_000));
+        let intermediate = IntermediateDocument::from_json_value(json, Network::Regtest)
+            .expect("the padded document parses as an intermediate document");
+
+        let err = client
+            .create_external(intermediate, Network::Regtest)
+            .expect_err("an oversized genesis must not mint a DID");
+        assert_eq!(err.spec_code().as_deref(), Some("INVALID_DID_DOCUMENT"));
+        assert_eq!(client.transport.call_count(), 0);
     }
 
     #[test]
@@ -1270,6 +1343,13 @@ mod tests {
     /// yields the beacon tx whose last output commits to the update, and that
     /// tx is served back as the beacon's history.
     fn announced_expiring_update() -> (Did, Update, String) {
+        let (did, update, txs, _beacon) = announced_expiring_update_with_beacon();
+        (did, update, txs)
+    }
+
+    /// [`announced_expiring_update`] plus the beacon address the announcement
+    /// spends from.
+    fn announced_expiring_update_with_beacon() -> (Did, Update, String, Address) {
         let update = Update::from_json_string(SIGNED_UPDATE_WITH_EXPIRES)
             .expect("the committed fixture parses as an Update");
 
@@ -1308,7 +1388,7 @@ mod tests {
             1_700_000_000,
         )])
         .to_string();
-        (did, update, txs)
+        (did, update, txs, beacon)
     }
 
     /// The proof's `expires` as the fixture spells it, parsed rather than
@@ -1396,6 +1476,137 @@ mod tests {
                 "block_time": 1_700_000_000 + i64::from(block_height),
             },
         })
+    }
+
+    /// One input whose prevout is locked to `prevout_spk`, in the shape the
+    /// Esplora JSON API serves.
+    fn vin_json(seed: u32, prevout_spk: &str) -> serde_json::Value {
+        serde_json::json!({
+            "txid": format!("{seed:08x}").repeat(8),
+            "vout": 0,
+            "is_coinbase": false,
+            "scriptsig": "",
+            "sequence": 0xffff_fffdu32,
+            "prevout": { "scriptpubkey": prevout_spk, "value": 10_000 },
+        })
+    }
+
+    /// A confirmed third-party payment TO the beacon: its one input spends
+    /// from a foreign script, its one output pays `beacon_spk`. It does not
+    /// spend from the beacon and announces nothing.
+    fn incoming_payment_tx_json(
+        seed: u32,
+        block_height: u32,
+        beacon_spk: &str,
+    ) -> serde_json::Value {
+        let mut tx = filler_tx_json(seed, block_height);
+        tx["vin"] = serde_json::json!([vin_json(seed, &("0014".to_string() + &"cd".repeat(20)))]);
+        tx["vout"] = serde_json::json!([{ "scriptpubkey": beacon_spk, "value": 546 }]);
+        tx
+    }
+
+    /// A confirmed ordinary spend FROM the beacon: its one input spends
+    /// `beacon_spk`, its one output is a plain payment, so it carries no
+    /// signal.
+    fn non_signal_spend_tx_json(
+        seed: u32,
+        block_height: u32,
+        beacon_spk: &str,
+    ) -> serde_json::Value {
+        let mut tx = filler_tx_json(seed, block_height);
+        tx["vin"] = serde_json::json!([vin_json(seed, beacon_spk)]);
+        tx
+    }
+
+    /// The txid each entry of a returned history carries, in order.
+    fn txids(history: &[Transaction]) -> Vec<String> {
+        history.iter().map(|tx| tx.txid.to_string()).collect()
+    }
+
+    /// The oldest txid of a served page, the key of its continuation.
+    fn oldest_txid(page: &[serde_json::Value]) -> String {
+        page.last()
+            .and_then(|tx| tx["txid"].as_str())
+            .expect("the page's oldest transaction has a txid")
+            .to_string()
+    }
+
+    /// Serve `pages` as one beacon's history: the first as `/txs`, each later
+    /// one as the continuation keyed on the previous page's oldest txid.
+    fn chained_history(pages: Vec<Vec<serde_json::Value>>) -> FakeTransport {
+        let mut chain_pages = HashMap::new();
+        for pair in pages.windows(2) {
+            chain_pages.insert(
+                oldest_txid(&pair[0]),
+                serde_json::Value::Array(pair[1].clone())
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+        FakeTransport {
+            chain_pages,
+            ..FakeTransport::new(&serde_json::Value::Array(pages[0].clone()).to_string())
+        }
+    }
+
+    /// The `/txs` request for `beacon`, as the core builds it.
+    fn history_request(beacon: &Address) -> http::Request<Vec<u8>> {
+        http::Request::get(format!("http://fake/address/{beacon}/txs"))
+            .body(Vec::new())
+            .expect("an address URI builds")
+    }
+
+    /// An unrelated, well-formed testnet address, for the walks whose filter
+    /// result does not matter.
+    fn some_address() -> Address {
+        "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+            .parse::<Address<NetworkUnchecked>>()
+            .expect("the BIP 173 test address parses")
+            .assume_checked()
+    }
+
+    /// Thirty full pages of `filler(seed, height, beacon_spk)` above the
+    /// announcement, then a short page holding only the announcement.
+    fn thirty_pages_then_the_announcement(
+        filler: fn(u32, u32, &str) -> serde_json::Value,
+        beacon: &Address,
+        announcement: serde_json::Value,
+    ) -> Vec<Vec<serde_json::Value>> {
+        let spk = beacon.script_pubkey().to_hex_string();
+        let mut pages: Vec<Vec<serde_json::Value>> = (0..30u32)
+            .map(|p| {
+                (0..esplora::ESPLORA_PAGE_SIZE as u32)
+                    .map(|i| {
+                        let n = p * esplora::ESPLORA_PAGE_SIZE as u32 + i;
+                        filler(0x7000 + n, 1_000 - n, &spk)
+                    })
+                    .collect()
+            })
+            .collect();
+        pages.push(vec![announcement]);
+        pages
+    }
+
+    /// The announcement served by [`announced_expiring_update_with_beacon`],
+    /// with the beacon it spends from.
+    fn announcement_and_beacon() -> (serde_json::Value, Address) {
+        let (_did, _update, txs, beacon) = announced_expiring_update_with_beacon();
+        let announcement = serde_json::from_str::<serde_json::Value>(&txs)
+            .expect("the served body is JSON")[0]
+            .clone();
+        (announcement, beacon)
+    }
+
+    /// `tx` with the prevout removed from every input, as an indexer that
+    /// does not serve prevouts would answer.
+    fn without_prevouts(mut tx: serde_json::Value) -> serde_json::Value {
+        for input in tx["vin"].as_array_mut().expect("vin is an array") {
+            input
+                .as_object_mut()
+                .expect("an input is an object")
+                .remove("prevout");
+        }
+        tx
     }
 
     /// The facade reads a beacon address's COMPLETE confirmed history, not
@@ -1494,7 +1705,7 @@ mod tests {
             .body(Vec::new())
             .expect("a static URI builds");
 
-        let err = esplora::address_history(&transport, req)
+        let err = esplora::address_history(&transport, req, &some_address(), &mut fresh_budget())
             .expect_err("a continuation that repeats its own page is malformed");
         assert!(
             matches!(&err, Error::Transport(TransportError::Malformed(msg)) if msg.contains(&last_seen)),
@@ -1549,7 +1760,7 @@ mod tests {
             .body(Vec::new())
             .expect("a static URI builds");
 
-        let err = esplora::address_history(&transport, req)
+        let err = esplora::address_history(&transport, req, &some_address(), &mut fresh_budget())
             .expect_err("a continuation that revisits an earlier page is malformed");
         assert!(
             matches!(&err, Error::Transport(TransportError::Malformed(msg)) if msg.contains(&a)),
@@ -1573,39 +1784,390 @@ mod tests {
         );
     }
 
-    /// A server that answers every continuation with another full page of
-    /// never-before-seen transactions defeats the cycle guard. The walk is
-    /// bounded by [`esplora::MAX_ADDRESS_PAGES`]: having fetched that many
-    /// pages it refuses to ask for one more and reports the history as
-    /// malformed, naming the cap.
-    #[test]
-    fn address_history_stops_at_the_page_cap() {
+    /// A budget of the default size, for driving `address_history` directly.
+    fn fresh_budget() -> esplora::RequestBudget {
+        esplora::RequestBudget::new(DEFAULT_REQUEST_BUDGET)
+    }
+
+    /// A k1 signet DID with no announced updates, created through the facade.
+    fn fresh_k1_did() -> Did {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let doc = client
+            .create(&test_public_key(), Network::Signet)
+            .expect("create succeeds");
+        doc.as_ref()["id"]
+            .as_str()
+            .expect("document has a string id")
+            .parse()
+            .expect("document id parses as a Did")
+    }
+
+    /// A transport whose every address history is endless: a full first page,
+    /// then a fresh full page for every continuation.
+    fn endless_history_transport() -> FakeTransport {
         let first_page: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
             .map(|i| filler_tx_json(0x6000 + i, 150 - i))
             .collect();
-        let transport = FakeTransport {
+        FakeTransport {
             synthesize_full_pages: true,
             ..FakeTransport::new(&serde_json::Value::Array(first_page).to_string())
-        };
-        let req = http::Request::get("http://fake/address/tb1qtest/txs")
-            .body(Vec::new())
-            .expect("a static URI builds");
+        }
+    }
 
-        let err =
-            esplora::address_history(&transport, req).expect_err("an endless history is malformed");
+    /// Unwrap a resolve error as `RESOURCE_LIMIT_EXCEEDED` and return its
+    /// detail.
+    fn resource_limit_detail(err: Error) -> String {
+        let details = err.details().expect("a resource-limit error has details");
+        assert_eq!(
+            details["type"], "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
+            "{details}"
+        );
+        match err {
+            Error::Btcr2(Btcr2Error::ResourceLimitExceeded(detail)) => detail,
+            other => panic!("expected ResourceLimitExceeded, got {other:?}"),
+        }
+    }
+
+    /// A server that answers every continuation with another full page of
+    /// never-before-seen transactions defeats the cycle guard. The default
+    /// request budget bounds the walk: the tip fetch and 999 pages are made,
+    /// the next page is refused, and the resolve fails as
+    /// `RESOURCE_LIMIT_EXCEEDED` naming the budget.
+    #[test]
+    fn resolve_stops_at_the_default_request_budget() {
+        let did = fresh_k1_did();
+        let client = Client::new("http://fake".to_string(), endless_history_transport());
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("an endless history exhausts the budget");
+        let detail = resource_limit_detail(err);
         assert!(
-            matches!(
-                &err,
-                Error::Transport(TransportError::Malformed(msg))
-                    if msg.contains(&esplora::MAX_ADDRESS_PAGES.to_string())
-            ),
-            "the error names the page cap: {err:?}"
+            detail.contains("1000") && detail.contains("request budget"),
+            "the detail names the budget and its value: {detail}"
         );
         assert_eq!(
-            transport.call_count(),
-            esplora::MAX_ADDRESS_PAGES,
-            "the first page plus {} continuations were fetched; the next was refused",
-            esplora::MAX_ADDRESS_PAGES - 1
+            client.transport.call_count(),
+            DEFAULT_REQUEST_BUDGET.get(),
+            "exactly the budget's number of calls is made"
+        );
+    }
+
+    /// A configured budget replaces the default: seven calls are made, the
+    /// eighth is refused, and the detail names seven.
+    #[test]
+    fn resolve_honours_a_configured_request_budget() {
+        let did = fresh_k1_did();
+        let budget = NonZeroUsize::new(7).expect("7 is non-zero");
+        let client = Client::new("http://fake".to_string(), endless_history_transport())
+            .with_request_budget(budget);
+        assert_eq!(client.request_budget(), budget);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("an endless history exhausts the budget");
+        let detail = resource_limit_detail(err);
+        assert!(
+            detail.contains(" 7 ") && detail.contains("request budget"),
+            "{detail}"
+        );
+        assert_eq!(client.transport.call_count(), 7);
+    }
+
+    /// The chain-tip fetch counts: with a budget of one and no pinned tip, the
+    /// tip is fetched and the first history page is refused.
+    #[test]
+    fn request_budget_counts_the_tip_fetch() {
+        let did = fresh_k1_did();
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_request_budget(NonZeroUsize::MIN);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("a budget of one covers only the tip");
+        resource_limit_detail(err);
+        let paths = client.transport.seen_paths();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert!(paths[0].ends_with("/blocks/tip/height"), "{paths:?}");
+    }
+
+    /// The budget is an exact bound, not an approximate one: a resolve that
+    /// needs K calls (tip, every history page, the block request) succeeds
+    /// with a budget of K and fails after exactly K - 1 calls with K - 1.
+    #[test]
+    fn resolve_fits_a_budget_equal_to_its_requests_and_fails_one_below() {
+        let (did, update, txs) = announced_expiring_update();
+        let opts = || ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update.clone()], None, None)),
+            ..Default::default()
+        };
+
+        let measured = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
+        let result = measured.resolve(&did, opts()).expect("the update applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        let needed = measured.transport.call_count();
+        let paths = measured.transport.seen_paths();
+        assert!(
+            paths.iter().any(|p| p.ends_with("/blocks/tip/height"))
+                && paths.iter().any(|p| p.ends_with("/txs"))
+                && paths.iter().any(|p| p.contains("/block/")),
+            "the measured resolve exercises all three kinds of call: {paths:?}"
+        );
+
+        let exact = Client::new("http://fake".to_string(), FakeTransport::new(&txs))
+            .with_request_budget(NonZeroUsize::new(needed).expect("a resolve makes calls"));
+        let result = exact
+            .resolve(&did, opts())
+            .expect("a budget equal to the calls needed suffices");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(exact.transport.call_count(), needed);
+
+        let short = Client::new("http://fake".to_string(), FakeTransport::new(&txs))
+            .with_request_budget(NonZeroUsize::new(needed - 1).expect("more than one call"));
+        let err = short
+            .resolve(&did, opts())
+            .expect_err("one request short of the need fails");
+        let detail = resource_limit_detail(err);
+        assert!(detail.contains(&(needed - 1).to_string()), "{detail}");
+        assert_eq!(short.transport.call_count(), needed - 1);
+    }
+
+    #[test]
+    fn client_defaults_to_the_default_request_budget() {
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        assert_eq!(client.request_budget(), DEFAULT_REQUEST_BUDGET);
+        assert_eq!(DEFAULT_REQUEST_BUDGET.get(), 1000);
+    }
+
+    /// Thirty full pages of third-party payments to the beacon, then the real
+    /// announcement: every page is fetched, and only the announcement is
+    /// retained.
+    #[test]
+    fn address_history_keeps_one_signal_among_thirty_pages_of_payments() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let want = announcement["txid"].as_str().expect("txid").to_string();
+        let transport = chained_history(thirty_pages_then_the_announcement(
+            incoming_payment_tx_json,
+            &beacon,
+            announcement,
+        ));
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("the history walks to its end");
+        assert_eq!(txids(&history), vec![want]);
+        assert_eq!(transport.seen_paths().len(), 31, "every page is fetched");
+    }
+
+    /// Thirty full pages of ordinary spends FROM the beacon (a busy address
+    /// named as a beacon), then the real announcement: the spends carry no
+    /// signal and are dropped; only the announcement is retained.
+    #[test]
+    fn address_history_keeps_one_signal_among_thirty_pages_of_non_signal_spends() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let want = announcement["txid"].as_str().expect("txid").to_string();
+        let pages =
+            thirty_pages_then_the_announcement(non_signal_spend_tx_json, &beacon, announcement);
+        let spend: Transaction =
+            serde_json::from_value(pages[0][0].clone()).expect("the spend deserializes");
+        assert!(
+            did_btcr2::beacon::spends_from(&spend, &beacon),
+            "the filler does spend from the beacon"
+        );
+        let transport = chained_history(pages);
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("the history walks to its end");
+        assert_eq!(txids(&history), vec![want]);
+        assert_eq!(transport.seen_paths().len(), 31, "every page is fetched");
+    }
+
+    /// Paging is decided on the page the indexer served: a full first page
+    /// that filters to nothing is still followed by its continuation.
+    #[test]
+    fn address_history_pages_past_a_page_that_filters_to_empty() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let want = announcement["txid"].as_str().expect("txid").to_string();
+        let first: Vec<serde_json::Value> = (0..esplora::ESPLORA_PAGE_SIZE as u32)
+            .map(|i| filler_tx_json(0x8000 + i, 150 - i))
+            .collect();
+        let key = oldest_txid(&first);
+        let transport = chained_history(vec![first, vec![announcement]]);
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("the history walks to its end");
+        assert_eq!(txids(&history), vec![want]);
+        let paths = transport.seen_paths();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert!(
+            paths[1].ends_with(&format!("/txs/chain/{key}")),
+            "{paths:?}"
+        );
+    }
+
+    /// A signal-shaped transaction whose inputs carry no prevout cannot be
+    /// judged; it is kept, so the resolver can refuse it.
+    #[test]
+    fn address_history_keeps_an_undecidable_signal_shaped_transaction() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let undecidable = without_prevouts(announcement);
+        let want = undecidable["txid"].as_str().expect("txid").to_string();
+        let transport = chained_history(vec![vec![undecidable]]);
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("a one-page history");
+        assert_eq!(txids(&history), vec![want]);
+    }
+
+    /// A transaction without prevouts but also without a signal is dropped:
+    /// the resolver skips it on its shape before it would judge its spends.
+    #[test]
+    fn address_history_drops_an_undecidable_transaction_without_a_signal() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let want = announcement["txid"].as_str().expect("txid").to_string();
+        let spk = beacon.script_pubkey().to_hex_string();
+        let undecidable = without_prevouts(incoming_payment_tx_json(0x9000, 150, &spk));
+        let tx: Transaction =
+            serde_json::from_value(undecidable.clone()).expect("the payment deserializes");
+        assert_eq!(
+            did_btcr2::beacon::classify_spend(&tx, &beacon),
+            did_btcr2::beacon::BeaconSpend::Undecidable
+        );
+        let transport = chained_history(vec![vec![undecidable, announcement]]);
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("a one-page history");
+        assert_eq!(txids(&history), vec![want]);
+    }
+
+    /// A payment TO the beacon whose last output is a well-formed signal is
+    /// still dropped: it does not spend from the beacon.
+    #[test]
+    fn address_history_drops_a_signal_shaped_payment_to_the_beacon() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let spk = beacon.script_pubkey().to_hex_string();
+        let mut payment = incoming_payment_tx_json(0xa000, 150, &spk);
+        let signal_output = announcement["vout"]
+            .as_array()
+            .and_then(|outs| outs.last())
+            .expect("the announcement has outputs")
+            .clone();
+        payment["vout"]
+            .as_array_mut()
+            .expect("vout is an array")
+            .push(signal_output);
+        let tx: Transaction =
+            serde_json::from_value(payment.clone()).expect("the payment deserializes");
+        assert!(
+            did_btcr2::beacon::signal_bytes(&tx).is_some(),
+            "signal-shaped"
+        );
+        assert_eq!(
+            did_btcr2::beacon::classify_spend(&tx, &beacon),
+            did_btcr2::beacon::BeaconSpend::DoesNotSpend
+        );
+        let transport = chained_history(vec![vec![payment]]);
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("a one-page history");
+        assert!(history.is_empty(), "{:?}", txids(&history));
+    }
+
+    /// Mempool entries on the first page pass the same filter: an
+    /// unconfirmed payment and an unconfirmed ordinary spend are dropped, an
+    /// unconfirmed signal-shaped spend from the beacon is kept.
+    #[test]
+    fn address_history_filters_mempool_entries_by_the_same_rule() {
+        let (announcement, beacon) = announcement_and_beacon();
+        let spk = beacon.script_pubkey().to_hex_string();
+        let unconfirmed = |mut tx: serde_json::Value| {
+            tx["status"] = serde_json::json!({ "confirmed": false });
+            tx
+        };
+        let pending_signal = unconfirmed(announcement);
+        let want = pending_signal["txid"].as_str().expect("txid").to_string();
+        let page = vec![
+            unconfirmed(incoming_payment_tx_json(0xb000, 0, &spk)),
+            unconfirmed(non_signal_spend_tx_json(0xb001, 0, &spk)),
+            pending_signal,
+        ];
+        let transport = chained_history(vec![page]);
+
+        let history = esplora::address_history(
+            &transport,
+            history_request(&beacon),
+            &beacon,
+            &mut fresh_budget(),
+        )
+        .expect("a one-page history");
+        assert_eq!(txids(&history), vec![want]);
+        assert_eq!(
+            transport.seen_paths().len(),
+            1,
+            "no confirmed entry, no continuation"
+        );
+    }
+
+    /// End to end: the announcement served without prevouts survives the
+    /// driver's filter, and the core refuses to judge it rather than resolve
+    /// to the older document.
+    #[test]
+    fn resolve_refuses_an_undecidable_signal_that_survives_the_filter() {
+        let (did, update, txs) = announced_expiring_update();
+        let page: Vec<serde_json::Value> = serde_json::from_str::<Vec<serde_json::Value>>(&txs)
+            .expect("the served body is JSON")
+            .into_iter()
+            .map(without_prevouts)
+            .collect();
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&serde_json::Value::Array(page).to_string()),
+        );
+
+        let err = client
+            .resolve(
+                &did,
+                ResolutionOptions {
+                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
+                    ..Default::default()
+                },
+            )
+            .expect_err("an announcement without prevouts cannot be judged");
+        assert!(
+            matches!(
+                err,
+                Error::Resolver(did_btcr2::resolver::Error::MissingPrevout { .. })
+            ),
+            "got {err:?}"
         );
     }
 

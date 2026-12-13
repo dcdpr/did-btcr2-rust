@@ -16,13 +16,13 @@ use crate::zcap::proof::{CryptoSuiteName, ProofInner, ProofType};
 use crate::zcap::{derive_root_capability, proof::ProofPurpose};
 use crate::{
     identifier::TryNetworkExt,
-    json_tools,
+    json_tools, limits,
     resolver::Resolver,
     update::{UnsecuredUpdate, Update},
 };
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::Address;
-use json_patch::Patch;
+use json_patch::{Patch, PatchOperation};
 use nonempty::NonEmpty;
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -150,6 +150,57 @@ fn check_id_unchanged(before: &Value, after: &Value) -> Result<(), Btcr2Error> {
         ));
     }
     Ok(())
+}
+
+/// Apply `ops` to `doc` one operation at a time, refusing a patch over
+/// [`limits::MAX_PATCH_OPERATIONS`] and any operation that leaves `doc` past
+/// the document bounds ([`limits::check_document`]). `doc` is always the
+/// caller's clone.
+///
+/// Checking after each operation bounds what a hostile patch can allocate:
+/// the document can exceed the size limit by at most one operation's effect
+/// (a `copy` at most doubles it; an `add` or `replace` adds the size of the
+/// value the update carried). One call with a check afterwards would already
+/// have built the 2^n-fold document.
+///
+/// Every failure is `INVALID_DID_UPDATE` (did-btcr2/src/operations/update.md:
+/// the patch must apply; did-btcr2/src/operations/resolve.md applies it the
+/// same way).
+fn apply_patch_bounded(doc: &mut Value, ops: &[PatchOperation]) -> Result<(), Btcr2Error> {
+    if ops.len() > limits::MAX_PATCH_OPERATIONS {
+        return Err(Btcr2Error::InvalidDidUpdate(format!(
+            "the update's JSON Patch has {} operations; the limit is {}",
+            ops.len(),
+            limits::MAX_PATCH_OPERATIONS
+        )));
+    }
+    for (i, op) in ops.iter().enumerate() {
+        json_patch::patch(doc, std::slice::from_ref(op)).map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!(
+                "Unable to apply JSON Patch: operation '/{i}' failed at path '{}': {}",
+                e.path, e.kind
+            ))
+        })?;
+        // remove and test never grow a document, so the walk after them is skipped.
+        if !matches!(op, PatchOperation::Remove(_) | PatchOperation::Test(_)) {
+            limits::check_document(doc).map_err(|breach| {
+                Btcr2Error::InvalidDidUpdate(format!("JSON Patch operation {i}: {breach}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an initial document past the document bounds
+/// ([`limits::check_document`]). Resolution and x1 creation both call this on
+/// the same post-substitution document, so creation never returns a DID that
+/// resolution rejects.
+fn check_genesis_bounds(initial: &InitialDocument) -> Result<(), Btcr2Error> {
+    limits::check_document(&initial.json_data).map_err(|breach| {
+        Btcr2Error::InvalidDidDocument(format!(
+            "the genesis document is past a document bound: {breach}"
+        ))
+    })
 }
 
 /// Sealed marker trait that selects the sequence type for fields constrained
@@ -1040,12 +1091,12 @@ impl Document {
         let source_hash = self.hash();
 
         // Apply the patch to a clone so `self` is left untouched. The resolver's
-        // apply_update applies the identical call to its own json_data, so the
-        // two target documents canonicalize to the same JCS bytes.
+        // apply_update applies the identical call (the same bounded helper) to
+        // its own json_data, so the two target documents canonicalize to the
+        // same JCS bytes and an update the resolver would refuse on a limit is
+        // never constructed.
         let mut target_value = self.json_data.clone();
-        json_patch::patch(&mut target_value, patch).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("Unable to apply JSON Patch: {e}"))
-        })?;
+        apply_patch_bounded(&mut target_value, patch)?;
 
         check_id_unchanged(&self.json_data, &target_value)?;
 
@@ -1320,6 +1371,10 @@ impl InitialDocument {
     // Spec section 7.1.2
     /// Create a document from an external intermediate DID Document that has been prepared
     /// externally.
+    ///
+    /// Returns a typed error, and no DID, when the genesis is nonconforming as
+    /// an initial document or past the size or nesting bound in
+    /// [`crate::limits`] (`INVALID_DID_DOCUMENT`, as resolution would report it).
     pub fn from_external_intermediate(
         doc: IntermediateDocument,
         version: Option<DidVersion>,
@@ -1347,6 +1402,9 @@ impl InitialDocument {
         // genesis document (e.g. an empty `service` array) must surface as a typed
         // error here rather than panic.
         let initial_document = doc.into_initial(&did)?;
+        // Resolution refuses a genesis past the document bounds as
+        // INVALID_DID_DOCUMENT; refuse it here too, before the DID is returned.
+        check_genesis_bounds(&initial_document)?;
 
         // Step 9 is unimplemented (this is the caller's responsibility)
         // Optionally store canonicalBytes on a Content Addressable Storage (CAS) system like the
@@ -1357,11 +1415,17 @@ impl InitialDocument {
 
     // Spec section 7.2.1
     /// Create an initial document from an existing DID.
+    ///
+    /// The initial document, generated (k1) or supplied by the sidecar (x1),
+    /// must be within the bounds in [`crate::limits`]; past either one it is
+    /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first.
     pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Error> {
-        match did.components().id_type() {
-            IdType::Key(_) => Self::deterministically_generate(did, resolution_options),
-            IdType::External(hash) => Self::resolve_external(did, hash, resolution_options),
-        }
+        let initial = match did.components().id_type() {
+            IdType::Key(_) => Self::deterministically_generate(did, resolution_options)?,
+            IdType::External(hash) => Self::resolve_external(did, hash, resolution_options)?,
+        };
+        check_genesis_bounds(&initial)?;
+        Ok(initial)
     }
 
     // Spec section 7.2.1.1
@@ -1445,6 +1509,10 @@ impl InitialDocument {
         };
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
+        // The document bounds are checked twice: `into_initial` refuses an
+        // intermediate document already past them before substitution, and
+        // `from_did` checks the initial document returned here exactly
+        // (`check_genesis_bounds`, also covering the in-memory shortcut).
 
         // todo: Add a function to validate DID document conformance
 
@@ -1591,10 +1659,11 @@ impl InitialDocument {
         // Apply the patch to a clone and commit only after every check below
         // passes, so a rejected update never leaves a half-mutated document
         // behind for the resolver to keep iterating with.
+        // The patch is applied one operation at a time under the document
+        // bounds, so a hostile patch is refused before it can grow the clone
+        // without bound, and before the targetHash comparison below.
         let mut patched = self.json_data.clone();
-        json_patch::patch(&mut patched, &update.patch).map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("Unable to apply JSON Patch: {e}"))
-        })?;
+        apply_patch_bounded(&mut patched, &update.patch)?;
 
         // The post-patch document id MUST still equal this DID (resolve.md:222).
         // Checked on the raw JSON before the typed parse, so an id change is
@@ -1698,7 +1767,19 @@ impl IntermediateDocument {
     /// `sourceHash` will see a mismatch that is not a defect. Pinned over every
     /// external vector with updates by
     /// `external_source_hash_is_the_initial_document_after_placeholder_substitution`.
+    ///
+    /// A document past the size or nesting bound in [`crate::limits`] is
+    /// refused before substitution, as `INVALID_DID_DOCUMENT`.
     pub(crate) fn into_initial(self, did: &Did) -> Result<InitialDocument, Btcr2Error> {
+        // Substitution only lengthens strings and never changes nesting, so an
+        // intermediate document past a bound is past it after substitution too.
+        // Refuse it before the serialized, substituted copy is built (each
+        // placeholder grows about sixfold). The exact check runs on the result.
+        limits::check_document(&self.json_data).map_err(|breach| {
+            Btcr2Error::InvalidDidDocument(format!(
+                "the genesis document is past a document bound before placeholder substitution: {breach}"
+            ))
+        })?;
         let json_data = replace_text(&self.json_data, DID_PLACEHOLDER, did.encode())?;
 
         // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
@@ -2504,6 +2585,153 @@ mod tests {
             "empty-service genesis must surface a typed InvalidDidDocument (no panic), got: {:?}",
             result.map(|(did, _)| did)
         );
+    }
+
+    /// The endpoint-placeholder genesis with one extra top-level `padding`
+    /// member, parsed as an intermediate document (so a failure below is
+    /// isolated to the bound, not to the intermediate document's shape).
+    fn padded_intermediate(padding: Value) -> (Value, IntermediateDocument) {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        genesis["padding"] = padding;
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the padded genesis parses as an intermediate document");
+        (genesis, intermediate)
+    }
+
+    /// An intermediate whose own JCS serialization is past the size bound.
+    fn oversized_intermediate() -> (Value, IntermediateDocument) {
+        let (genesis, intermediate) = padded_intermediate(json!("p".repeat(270_000)));
+        assert!(crate::limits::jcs_len(&genesis) > crate::limits::MAX_DOCUMENT_BYTES);
+        (genesis, intermediate)
+    }
+
+    /// An intermediate under the size bound that placeholder substitution
+    /// pushes past it: each `did:btcr2:_` (11 bytes) becomes the full x1 DID.
+    fn substitution_pushed_intermediate() -> (Value, IntermediateDocument) {
+        let (genesis, intermediate) = padded_intermediate(json!(DID_PLACEHOLDER.repeat(5000)));
+        assert!(crate::limits::jcs_len(&genesis) < crate::limits::MAX_DOCUMENT_BYTES);
+        (genesis, intermediate)
+    }
+
+    /// The x1 DID that commits to `intermediate`, computed the way
+    /// `from_external_intermediate` does (which now refuses these geneses).
+    fn x1_did_for(intermediate: &IntermediateDocument) -> Did {
+        DidComponents::new(
+            DidVersion::default(),
+            Network::Regtest,
+            IdType::External(intermediate.hash()),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an External hash encodes to a valid DID")
+    }
+
+    fn resolve_genesis(did: &Did, genesis: Value) -> Result<InitialDocument, Error> {
+        let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": genesis }))
+            .expect("the sidecar deserializes");
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..Default::default()
+        };
+        InitialDocument::from_did(did, &resolution_options)
+    }
+
+    fn expect_invalid_did_document(result: Result<InitialDocument, Error>) -> String {
+        let err = result.expect_err("the genesis is past a document bound");
+        let details = err.details().expect("the error has a spec code");
+        assert_eq!(
+            details["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+            "{err:?}"
+        );
+        details["detail"]
+            .as_str()
+            .expect("detail is a string")
+            .to_owned()
+    }
+
+    #[test]
+    fn from_did_rejects_an_external_genesis_past_the_size_bound_before_substitution() {
+        let (genesis, intermediate) = oversized_intermediate();
+        let did = x1_did_for(&intermediate);
+        let msg = expect_invalid_did_document(resolve_genesis(&did, genesis));
+        assert!(msg.contains("before placeholder substitution"), "{msg}");
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+    }
+
+    #[test]
+    fn from_did_rejects_an_external_genesis_that_substitution_pushes_past_the_size_bound() {
+        let (genesis, intermediate) = substitution_pushed_intermediate();
+        let did = x1_did_for(&intermediate);
+        let msg = expect_invalid_did_document(resolve_genesis(&did, genesis));
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+        assert!(!msg.contains("before placeholder substitution"), "{msg}");
+    }
+
+    /// A shipped genesis that is both oversized and not the document the DID
+    /// committed to is `INVALID_DID`: the hash is judged first.
+    #[test]
+    fn from_did_judges_the_genesis_hash_before_the_size_bound() {
+        let small = IntermediateDocument::from_json_value(
+            genesis_with_placeholder_in_an_endpoint(),
+            Network::Regtest,
+        )
+        .expect("the genesis document is structurally valid");
+        let (did, _) =
+            InitialDocument::from_external_intermediate(small, None, Some(Network::Regtest))
+                .expect("the small genesis mints an x1 DID");
+        let (oversized, _) = oversized_intermediate();
+        let err = resolve_genesis(&did, oversized).expect_err("the genesis does not match");
+        let details = err.details().expect("the error has a spec code");
+        let kind = details["type"].as_str().expect("type is a string");
+        assert!(kind.ends_with("#INVALID_DID"), "{kind}");
+    }
+
+    #[test]
+    fn from_external_intermediate_refuses_a_genesis_past_the_size_bound() {
+        let (_, intermediate) = oversized_intermediate();
+        let result =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+            panic!(
+                "expected InvalidDidDocument and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert!(msg.contains("before placeholder substitution"), "{msg}");
+    }
+
+    #[test]
+    fn from_external_intermediate_refuses_a_genesis_that_substitution_pushes_past_the_size_bound() {
+        let (_, intermediate) = substitution_pushed_intermediate();
+        let result =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+            panic!(
+                "expected InvalidDidDocument and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+    }
+
+    #[test]
+    fn from_external_intermediate_refuses_a_genesis_past_the_depth_bound() {
+        // 65 nested objects inside one member: small in bytes, within
+        // serde_json's parse limit, one level past the depth bound.
+        let mut nested = json!({});
+        for _ in 1..65 {
+            nested = json!({ "a": nested });
+        }
+        let (_, intermediate) = padded_intermediate(nested);
+        let result =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest));
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(msg))) = result else {
+            panic!(
+                "expected InvalidDidDocument and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert!(msg.contains("deeper than 64"), "{msg}");
     }
 
     /// `controller` per DID Core 1.1 §5.1.2 on a resolved (`T = Did`)
@@ -5939,6 +6167,188 @@ mod tests {
             serde_json::to_string(target.as_ref()).expect("document serializes"),
             serde_json::to_string(before.as_ref()).expect("document serializes")
         );
+    }
+
+    /// Sign `patch` over the source document with a wrong targetHash, so the
+    /// signature verifies and the patch is applied, and only the target hash
+    /// check (which runs last) could reject it.
+    fn signed_update_with_wrong_target_hash(patch: &Patch) -> (InitialDocument, Update) {
+        let (did, vm_id, initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let unsigned = UnsecuredUpdate::construct(
+            patch,
+            document.hash(),
+            Sha256Hash::from([0xAB; 32]),
+            version,
+        );
+        let update = crate::test_signing::sign_unsigned_update_for_test(
+            &unsigned,
+            &did,
+            &vm_id,
+            &source_secret_key(),
+            None,
+            None,
+        );
+        (initial, update)
+    }
+
+    /// 25 copies of the whole document, each into a new member (`/x0`,
+    /// `/x1`, ...): each one doubles the document, so unchecked it would grow
+    /// 2^25-fold. (Copying into the same member every time would replace it
+    /// and grow the document only linearly.)
+    fn root_copy_doubling_patch() -> Patch {
+        let ops = (0..25)
+            .map(|i| serde_json::json!({"op": "copy", "from": "", "path": format!("/x{i}")}))
+            .collect();
+        serde_json::from_value(Value::Array(ops))
+            .expect("copy operations are a valid RFC 6902 patch")
+    }
+
+    /// Nest `/x` one level deeper with every three operations, up to 300.
+    fn move_nesting_patch() -> Patch {
+        let mut ops = vec![serde_json::json!({"op": "add", "path": "/x", "value": {}})];
+        while ops.len() + 3 <= 300 {
+            ops.push(serde_json::json!({"op": "add", "path": "/w", "value": {}}));
+            ops.push(serde_json::json!({"op": "move", "from": "/x", "path": "/w/x"}));
+            ops.push(serde_json::json!({"op": "move", "from": "/w", "path": "/x"}));
+        }
+        serde_json::from_value(Value::Array(ops)).expect("a valid RFC 6902 patch")
+    }
+
+    /// A key holder's update that copies the document into itself is refused
+    /// once the document passes the size bound, after at most one doubling
+    /// past it, and before the target hash is compared.
+    #[test]
+    fn apply_update_rejects_a_root_copy_doubling_patch_before_the_target_hash() {
+        let (mut target, update) =
+            signed_update_with_wrong_target_hash(&root_copy_doubling_patch());
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("the doubling patch must be rejected");
+        let Btcr2Error::InvalidDidUpdate(msg) = &err else {
+            panic!("expected INVALID_DID_UPDATE, got {err:?}");
+        };
+        assert!(msg.contains("exceeds 262144 bytes"), "{msg}");
+        assert!(!msg.contains("target hash"), "{msg}");
+        let index: usize = msg
+            .strip_prefix("JSON Patch operation ")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|i| i.parse().ok())
+            .unwrap_or_else(|| panic!("the message names the operation: {msg}"));
+        assert!(index < 12, "rejected after a few doublings, not 25: {msg}");
+        assert_eq!(target, before);
+    }
+
+    /// Moving a subtree into a fresh container over and over nests it one
+    /// level per round; the depth bound refuses it without recursing.
+    #[test]
+    fn apply_update_rejects_a_move_nesting_patch_before_the_target_hash() {
+        let (mut target, update) = signed_update_with_wrong_target_hash(&move_nesting_patch());
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("the nesting patch must be rejected");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg)
+                if msg.contains("deeper than 64") && !msg.contains("target hash")),
+            "got {err:?}"
+        );
+        assert_eq!(target, before);
+    }
+
+    /// An update well inside the bounds (about 100 KB over 201 operations)
+    /// is constructed and applied as before.
+    #[test]
+    fn apply_update_applies_a_large_bounded_patch() {
+        let (_did, vm_id, initial, document) = source_documents();
+        let mut ops = vec![serde_json::json!({"op": "add", "path": "/alsoKnownAs", "value": []})];
+        for i in 0..200 {
+            let uri = format!("https://example.com/{i:04}/{}", "a".repeat(480));
+            ops.push(serde_json::json!({"op": "add", "path": "/alsoKnownAs/-", "value": uri}));
+        }
+        let patch: Patch = serde_json::from_value(Value::Array(ops)).expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect("a bounded patch is constructed");
+
+        let mut applied = initial.clone();
+        applied
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("a bounded patch applies");
+        assert_eq!(applied.hash(), update.target_hash);
+        let size = crate::limits::jcs_len(applied.as_ref());
+        assert!(
+            size > 100_000 && size < crate::limits::MAX_DOCUMENT_BYTES,
+            "{size}"
+        );
+        assert_eq!(update.target_version_id, version);
+    }
+
+    /// The write side refuses what the resolver would refuse, so an update
+    /// that can never apply is never signed and announced.
+    #[test]
+    fn construct_signed_update_refuses_a_patch_past_the_document_bounds() {
+        let (_did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let err = document
+            .construct_signed_update(
+                root_copy_doubling_patch(),
+                version,
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect_err("the doubling patch must be refused");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("exceeds 262144 bytes")),
+            "got {err:?}"
+        );
+        let err = document
+            .construct_signed_update(move_nesting_patch(), version, &vm_id, source_secret_key())
+            .expect_err("the nesting patch must be refused");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("deeper than 64")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn construct_signed_update_refuses_a_patch_over_the_operation_limit() {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let ops =
+            vec![serde_json::json!({"op": "test", "path": "/id", "value": did.encode()}); 1001];
+        let patch: Patch = serde_json::from_value(Value::Array(ops)).expect("a valid patch");
+        let err = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect_err("1001 operations must be refused");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg) if msg.contains("1001") && msg.contains("1000")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn apply_update_reports_the_index_of_the_failing_operation() {
+        let patch: Patch = serde_json::from_value(serde_json::json!([
+            {"op": "add", "path": "/alsoKnownAs", "value": []},
+            {"op": "add", "path": "/alsoKnownAs/-", "value": "https://example.com/a"},
+            {"op": "remove", "path": "/doesNotExist"}
+        ]))
+        .expect("a valid patch");
+        let (mut target, update) = signed_update_with_wrong_target_hash(&patch);
+        let before = target.clone();
+        let err = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("the third operation fails");
+        assert!(
+            matches!(&err, Btcr2Error::InvalidDidUpdate(msg)
+                if msg.contains("Unable to apply JSON Patch: operation '/2'")
+                    && msg.contains("/doesNotExist")),
+            "got {err:?}"
+        );
+        assert_eq!(target, before);
     }
 
     /// A resolution result is an owned value a caller may keep and hand out

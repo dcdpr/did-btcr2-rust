@@ -96,7 +96,7 @@ pub struct Response {
     /// Response body bytes (empty for the bodiless 404/405).
     pub body: Vec<u8>,
     /// Operator-facing detail that must not reach the wire — the full error
-    /// chain behind a 500. The shell writes it to stderr.
+    /// chain behind a 500 or a 503. The shell writes it to stderr.
     pub diagnostic: Option<String>,
 }
 
@@ -296,7 +296,7 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
 /// Each worker prints one JSON object per request on stderr — `method`,
 /// `path`, `did`, `accept`, `status`, `latency_ms`, `cache`
 /// (`hit`/`miss`/`bypass`/`n/a`), `network`, `body_bytes`, `sidecar_updates`
-/// — followed by the response's diagnostic (the error chain behind a 500)
+/// — followed by the response's diagnostic (the error chain behind a 500 or a 503)
 /// when there is one. The diagnostic never reaches the wire.
 pub fn serve<R>(
     server: Arc<tiny_http::Server>,
