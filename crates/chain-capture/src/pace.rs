@@ -5,7 +5,8 @@
 //! and block requests. Starting one request every 500 ms, and retrying an HTTP
 //! 429 with a bounded exponential backoff, is what the generator of the test
 //! vectors itself does against the same service, so a capture behaves no worse
-//! than the tool that minted the data.
+//! than the tool that minted the data. A 429 whose `Retry-After` asks for a
+//! longer wait than the backoff gets it, up to [`PacePolicy::max_retry_after`].
 //!
 //! [`PacedTransport`] sits *below* the recorder: the recorder refuses any
 //! non-2xx answer to a transaction-list request, so a 429 has to be absorbed
@@ -58,17 +59,22 @@ pub struct PacePolicy {
     pub first_backoff: Duration,
     /// The ceiling on any single backoff wait.
     pub max_backoff: Duration,
+    /// The longest wait a 429's `Retry-After` can ask for; a longer value
+    /// waits this long.
+    pub max_retry_after: Duration,
 }
 
 impl PacePolicy {
     /// One request every 500 ms; a 429 retried up to 5 attempts, backoff 1 s
-    /// doubling to 16 s.
+    /// doubling to 16 s, or the 429's `Retry-After` seconds when longer, up to
+    /// 60 s.
     pub const fn public_indexer() -> Self {
         Self {
             spacing: Duration::from_millis(500),
             max_attempts: 5,
             first_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(16),
+            max_retry_after: Duration::from_secs(60),
         }
     }
 
@@ -79,6 +85,7 @@ impl PacePolicy {
             max_attempts: 1,
             first_backoff: Duration::ZERO,
             max_backoff: Duration::ZERO,
+            max_retry_after: Duration::ZERO,
         }
     }
 
@@ -157,7 +164,17 @@ impl<T: BtcTransport, C: Clock> BtcTransport for PacedTransport<T, C> {
                 return Ok(resp);
             }
             if attempt < attempts {
-                self.clock.sleep(self.policy.backoff(attempt));
+                // A 429 may say how long to wait in `Retry-After` (RFC 6585 §4).
+                // The wait is the longer of that and the backoff, but the header
+                // can raise it only up to `max_retry_after`, so a hostile or
+                // broken value holds a request for at most that long per attempt.
+                // Only delay-seconds is read (see `retry_after`); a date, or a
+                // header that is absent or not all digits, leaves the backoff.
+                let backoff = self.policy.backoff(attempt);
+                let wait = retry_after(&resp).map_or(backoff, |asked| {
+                    asked.min(self.policy.max_retry_after).max(backoff)
+                });
+                self.clock.sleep(wait);
             }
         }
         Err(TransportError::Io(std::io::Error::other(format!(
@@ -166,6 +183,33 @@ impl<T: BtcTransport, C: Clock> BtcTransport for PacedTransport<T, C> {
             parts.uri
         ))))
     }
+}
+
+/// The wait a response's `Retry-After` header asks for, when it holds
+/// delay-seconds.
+///
+/// RFC 9110 §10.2.3 allows an HTTP-date or delay-seconds (`1*DIGIT`). Only
+/// delay-seconds is read: the pacing [`Clock`] is monotonic, so turning a date
+/// into a wait would need a wall clock as well. The first value, trimmed of the
+/// whitespace around it (in a header value that can only be spaces and tabs),
+/// must be all ASCII digits, so `+5`, `5.0`, a blank value and a date read as
+/// no header (`str::parse` alone would take `+5`).
+/// A digit string too large for a `u64` saturates to `u64::MAX` seconds, as
+/// RFC 9111 §1.2.2 has a cache treat an oversized delta-seconds, so the
+/// caller's cap applies to it instead of the value being dropped.
+fn retry_after(resp: &http::Response<Vec<u8>>) -> Option<Duration> {
+    let value = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim_ascii();
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Every byte is a digit, so overflow is the only way the parse can fail.
+    let secs = value.parse::<u64>().unwrap_or(u64::MAX);
+    Some(Duration::from_secs(secs))
 }
 
 #[cfg(test)]
@@ -226,10 +270,13 @@ mod tests {
         body: Vec<u8>,
     }
 
-    /// Queued `(status, body)` replies per request path, shared by every clone.
-    type CannedReplies = Rc<RefCell<BTreeMap<String, VecDeque<(u16, String)>>>>;
+    /// One canned reply: a status, a body and an optional `Retry-After` value.
+    type CannedReply = (u16, String, Option<String>);
 
-    /// Queued `(status, body)` replies per request path; the last one repeats.
+    /// Queued replies per request path, shared by every clone.
+    type CannedReplies = Rc<RefCell<BTreeMap<String, VecDeque<CannedReply>>>>;
+
+    /// Queued replies per request path; the last one repeats.
     #[derive(Clone, Default)]
     struct ScriptedTransport {
         canned: CannedReplies,
@@ -238,11 +285,26 @@ mod tests {
 
     impl ScriptedTransport {
         fn reply(&self, path: &str, status: u16, body: &str) -> &Self {
+            self.queue(path, (status, body.to_string(), None))
+        }
+
+        /// Queue a reply that carries `Retry-After: <value>`.
+        fn reply_with_retry_after(
+            &self,
+            path: &str,
+            status: u16,
+            body: &str,
+            value: &str,
+        ) -> &Self {
+            self.queue(path, (status, body.to_string(), Some(value.to_string())))
+        }
+
+        fn queue(&self, path: &str, reply: CannedReply) -> &Self {
             self.canned
                 .borrow_mut()
                 .entry(path.to_string())
                 .or_default()
-                .push_back((status, body.to_string()));
+                .push_back(reply);
             self
         }
 
@@ -262,7 +324,7 @@ mod tests {
                 uri: req.uri().to_string(),
                 body: req.body().clone(),
             });
-            let (status, body) = {
+            let (status, body, retry_after) = {
                 let mut canned = self.canned.borrow_mut();
                 let queue = canned
                     .get_mut(&path)
@@ -273,10 +335,13 @@ mod tests {
                     queue.front().cloned().expect("a non-empty queue")
                 }
             };
-            Ok(http::Response::builder()
-                .status(status)
+            let mut builder = http::Response::builder().status(status);
+            if let Some(value) = retry_after {
+                builder = builder.header(http::header::RETRY_AFTER, value);
+            }
+            Ok(builder
                 .body(body.into_bytes())
-                .expect("a valid status and body build a response"))
+                .expect("a valid status, header and body build a response"))
         }
     }
 
@@ -432,6 +497,101 @@ mod tests {
         let policy = PacePolicy::public_indexer();
         assert_eq!(policy.backoff(40), Duration::from_secs(16));
         assert_eq!(policy.backoff(u32::MAX), Duration::from_secs(16));
+    }
+
+    /// One GET, answered by a 429 carrying `Retry-After: <value>` for each of
+    /// `values` and then a 200, under the public-indexer policy. Returns every
+    /// wait the clock recorded: the retry waits, plus any spacing wait (none
+    /// when each retry wait is at least the 500 ms spacing).
+    fn waits_for_retry_after(values: &[&str]) -> Vec<Duration> {
+        let inner = ScriptedTransport::default();
+        let path = "/api/blocks/tip/height";
+        for value in values {
+            inner.reply_with_retry_after(path, 429, "slow down", value);
+        }
+        inner.reply(path, 200, "100");
+        let clock = FakeClock::new();
+        let transport = paced(inner.clone(), &clock, PacePolicy::public_indexer());
+
+        let resp = transport.execute(get("/blocks/tip/height")).unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(inner.seen().len(), values.len() + 1);
+        clock.sleeps()
+    }
+
+    #[test]
+    fn retry_after_extends_the_wait_up_to_the_cap() {
+        assert_eq!(waits_for_retry_after(&["7"]), secs(&[7]));
+        // Each 429 asks for 3 s, longer than the backoff both times (1 s, then 2 s).
+        assert_eq!(waits_for_retry_after(&["3", "3"]), secs(&[3, 3]));
+        // Leading zeros are digits; surrounding spaces and tabs are not part of
+        // the value.
+        assert_eq!(waits_for_retry_after(&["0007"]), secs(&[7]));
+        let tab = char::from(9u8);
+        assert_eq!(waits_for_retry_after(&[&format!(" 7{tab}")]), secs(&[7]));
+    }
+
+    #[test]
+    fn retry_after_below_the_backoff_keeps_the_backoff() {
+        assert_eq!(waits_for_retry_after(&["0"]), secs(&[1]));
+        // The second 429 asks for 1 s, but its backoff is 2 s.
+        assert_eq!(waits_for_retry_after(&["1", "1"]), secs(&[1, 2]));
+    }
+
+    #[test]
+    fn malformed_retry_after_keeps_the_schedule() {
+        let fullwidth_five = char::from_u32(0xFF15).unwrap().to_string();
+        for value in [
+            "+5",
+            "-5",
+            "5.0",
+            "",
+            " ",
+            "Wed, 21 Oct 2015 07:28:00 GMT",
+            &fullwidth_five,
+        ] {
+            assert_eq!(waits_for_retry_after(&[value]), secs(&[1]), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn oversized_retry_after_is_capped() {
+        assert_eq!(waits_for_retry_after(&["600"]), secs(&[60]));
+        assert_eq!(
+            waits_for_retry_after(&["18446744073709551615"]),
+            secs(&[60])
+        );
+        // Past u64::MAX the digit string saturates; it is capped, not ignored.
+        assert_eq!(
+            waits_for_retry_after(&["99999999999999999999999"]),
+            secs(&[60])
+        );
+
+        // A server that keeps asking for more than the cap holds one request for
+        // at most four capped waits before it fails.
+        let inner = ScriptedTransport::default();
+        inner.reply_with_retry_after("/api/blocks/tip/height", 429, "", "600");
+        let clock = FakeClock::new();
+        let transport = paced(inner.clone(), &clock, PacePolicy::public_indexer());
+        let err = transport.execute(get("/blocks/tip/height")).unwrap_err();
+        assert!(chain(&err).contains("5 attempts"), "{err}");
+        assert_eq!(inner.seen().len(), 5);
+        assert_eq!(clock.sleeps(), secs(&[60, 60, 60, 60]));
+
+        // The cap is the policy's, not a constant.
+        let inner = ScriptedTransport::default();
+        inner
+            .reply_with_retry_after("/api/blocks/tip/height", 429, "", "600")
+            .reply("/api/blocks/tip/height", 200, "100");
+        let clock = FakeClock::new();
+        let policy = PacePolicy {
+            max_retry_after: Duration::from_secs(30),
+            ..PacePolicy::public_indexer()
+        };
+        paced(inner, &clock, policy)
+            .execute(get("/blocks/tip/height"))
+            .unwrap();
+        assert_eq!(clock.sleeps(), secs(&[30]));
     }
 
     #[test]

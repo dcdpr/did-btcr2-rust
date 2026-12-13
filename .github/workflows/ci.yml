@@ -31,8 +31,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # --all-features enables old-spec-fixtures, whose tests include_str! test-suite files.
-          submodules: recursive
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -50,6 +48,9 @@ jobs:
         with:
           shared-key: build-test
       - run: cargo build --workspace --all-targets --locked
+      # Fails when the include allowlist in Cargo.toml leaves a tracked source, test or
+      # fixture file out of the packaged crate.
+      - run: bash .github/scripts/package-include-check.sh
 
   test:
     runs-on: ubuntu-latest
@@ -162,3 +163,4 @@ jobs:
           persist-credentials: false
       - run: shellcheck .github/scripts/*.sh
       - run: bash .github/scripts/test-advisory-issue.sh
+      - run: bash .github/scripts/test-package-include-check.sh

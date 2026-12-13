@@ -7,7 +7,13 @@ use onlyerror::Error;
 use serde_json::Value;
 use std::{fs, num::NonZeroU64, path::Path};
 
+/// Why a signed update could not be read or was refused by the update
+/// parser. Re-exported as [`crate::UpdateError`].
+///
+/// Non-exhaustive: new refusals are added as the update rules follow the
+/// specification, so a match outside this crate needs a wildcard arm.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// I/O error
     Io(#[from] std::io::Error),
@@ -34,12 +40,31 @@ pub enum Error {
     /// faithfully (RFC 8785 §3.1 and §5).
     #[error("the update is not I-JSON: {0}")]
     NotIJson(crate::jcs::Error),
+
+    /// The update repeats a member name inside one object, so it is not
+    /// I-JSON and RFC 8785 cannot canonicalize what was signed (RFC 8785 §3.1, §5).
+    #[error("the update is not I-JSON: the member name at `{pointer}` is given more than once")]
+    DuplicateMember {
+        /// RFC 6901 JSON Pointer to the repeated member.
+        pointer: String,
+    },
+
+    /// An operation in the update's JSON Patch is not a JSON object
+    /// (RFC 6902 §3: a JSON Patch is an array of operation objects).
+    #[error("the update's JSON Patch operation at index {index} is not a JSON object")]
+    PatchOperationNotObject {
+        /// Zero-based index of the first operation that is not an object.
+        index: usize,
+    },
 }
 
-/// Direct callers of the update parser (library users, chain-capture) get the
-/// spec error code for an update this crate refuses to parse on a limit or
-/// because it is not I-JSON. Inside a sidecar the sidecar deserializer reports
-/// any malformed update, these included, as a sidecar that does not parse.
+/// Direct callers of the update parser (library users, and the
+/// `did-btcr2-client` error-code lookup the CLI prints) get the spec error
+/// code for an update this crate refuses to parse on a limit or because it is
+/// not I-JSON: a number no IEEE 754 double holds, or, in update text, a member
+/// name repeated inside one object; and for a JSON Patch operation that is not
+/// a JSON object. Inside a sidecar the sidecar deserializer reports any
+/// malformed update, these included, as a sidecar that does not parse.
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
@@ -47,7 +72,11 @@ impl crate::error::ProblemDetails for Error {
                 format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
             )
             .details(),
-            Error::NotIJson(_) => Btcr2Error::InvalidDidUpdate(self.to_string()).details(),
+            Error::NotIJson(_)
+            | Error::DuplicateMember { .. }
+            | Error::PatchOperationNotObject { .. } => {
+                Btcr2Error::InvalidDidUpdate(self.to_string()).details()
+            }
             Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
                 None
             }
@@ -98,7 +127,18 @@ impl Update {
     }
 
     /// Parse a signed update from a JSON string.
+    ///
+    /// The text is refused if any object in it repeats a member name
+    /// ([`Error::DuplicateMember`]): a parsed value keeps only the last
+    /// occurrence, so two texts differing in an earlier one would hash and
+    /// verify alike (RFC 8785 §3.1, §5).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
+        crate::json::check_member_names(json.as_bytes()).map_err(|e| match e {
+            crate::json::MemberNameError::Duplicate { pointer } => {
+                Error::DuplicateMember { pointer }
+            }
+            crate::json::MemberNameError::Syntax(e) => Error::Json(e),
+        })?;
         let json = serde_json::from_str(json)?;
 
         Self::from_json_value(json)
@@ -114,10 +154,10 @@ impl Update {
         // `targetVersionId` is a JSON *number*, intentionally NOT the string form
         // used by the sibling `versionId` field in DocumentMetadata
         // (`version_id_serde`). The spec carries it unquoted
-        // (did-btcr2/src/data-structures.md:116-118,
+        // (did-btcr2/src/data-structures.md:154-156,
         // did-btcr2/src/example-data/btcr2-signed-update.json:29) and does integer
         // arithmetic/comparison on it during resolve
-        // (did-btcr2/src/operations/resolve.md:193-211: `targetVersionId - 2`,
+        // (did-btcr2/src/operations/resolve.md:196-214: `targetVersionId - 2`,
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
@@ -133,6 +173,9 @@ impl Update {
                 limit: crate::limits::MAX_PATCH_OPERATIONS,
             });
         }
+        // RFC 6902 §3: each operation is an object; the patch deserializer
+        // would also read one written as an array.
+        Self::check_patch_operations(&json["patch"])?;
         // RFC 8785 §5: verify the update is I-JSON before acting on it. Its
         // hash, its proof and the targetHash comparison all run on the
         // canonical form, which writes an integer no double holds as the
@@ -156,6 +199,24 @@ impl Update {
             json,
             json_document_hash,
         })
+    }
+
+    /// Refuse a JSON Patch whose operations are not all JSON objects.
+    ///
+    /// RFC 6902 §3 makes a JSON Patch an array of objects, one per operation.
+    /// The JSON Patch deserializer also reads an operation written as an array
+    /// (`["add", "/x", 1]`: the `op` first, then the other members in order),
+    /// so the shape is checked on the value before it is deserialized. A
+    /// `patch` that is not an array is left to the deserializer, which refuses
+    /// it as [`Error::Json`].
+    pub fn check_patch_operations(patch: &Value) -> Result<(), Error> {
+        match patch
+            .as_array()
+            .and_then(|ops| ops.iter().position(|op| !op.is_object()))
+        {
+            Some(index) => Err(Error::PatchOperationNotObject { index }),
+            None => Ok(()),
+        }
     }
 
     /// The JSON Document Hash of this signed update, proof included
@@ -205,12 +266,17 @@ impl Update {
         // target_version_id == 1 (NonZeroU64 enforces non-zero, not >= 2);
         // without checked_sub, 1u64 - 2 would wrap to 0xFFFF_FFFF_FFFF_FFFF in
         // release mode and the index would then go out of bounds on hash_history.
+        //
+        // did-btcr2/src/operations/resolve.md:212 (Confirm Duplicate Update):
+        // raise INVALID_DID_UPDATE if `update.targetVersionId` is less than 2.
+        // A NonZeroU64 below 2 is 1, the only value `checked_sub(2)` refuses.
         let update_hash_index = u64::from(self.target_version_id)
             .checked_sub(2)
             .ok_or_else(|| {
-                Btcr2Error::InvalidDidUpdate(
-                    "target_version_id must be >= 2 for duplicate-check; got 1".into(),
-                )
+                Btcr2Error::InvalidDidUpdate(format!(
+                    "targetVersionId is {}, but an update's targetVersionId must be at least 2",
+                    self.target_version_id
+                ))
             })?;
         let update_hash_index = usize::try_from(update_hash_index).map_err(|_| {
             Btcr2Error::InvalidDidUpdate(
@@ -218,9 +284,12 @@ impl Update {
             )
         })?;
         let historical_update_hash = *hash_history.get(update_hash_index).ok_or_else(|| {
-            Btcr2Error::InvalidDidUpdate(
-                "duplicate-check index past end of update hash history".into(),
-            )
+            Btcr2Error::InvalidDidUpdate(format!(
+                "targetVersionId is {}, but the update hash history holds {} entries, so it has \
+                 no update_hash_history[targetVersionId - 2] to compare with",
+                self.target_version_id,
+                hash_history.len()
+            ))
         })?;
 
         if historical_update_hash != update_hash {
@@ -276,8 +345,8 @@ impl Update {
     /// [`AnnounceError::NoBeaconInput`](crate::AnnounceError::NoBeaconInput)
     /// when no prevout is locked to `beacon_address`'s script: a transaction
     /// that does not spend from the beacon address is not a Beacon Signal
-    /// (did-btcr2/src/operations/update.md:151,
-    /// did-btcr2/src/operations/resolve.md:132). The rule here is "at least
+    /// (did-btcr2/src/operations/update.md:156,
+    /// did-btcr2/src/operations/resolve.md:135). The rule here is "at least
     /// one": other prevouts may be locked elsewhere. A wallet that wants to
     /// fund only from the beacon enforces that itself, and the signer still
     /// rejects any prevout its key does not own
@@ -310,7 +379,7 @@ impl Update {
         }
 
         // At least one input must spend from the beacon address, or the
-        // announcement is not a Beacon Signal (update.md:151, resolve.md:132).
+        // announcement is not a Beacon Signal (update.md:156, resolve.md:135).
         let beacon_script = beacon_address.script_pubkey();
         if !prevouts.iter().any(|p| p.script_pubkey == beacon_script) {
             return Err(AnnounceError::NoBeaconInput);
@@ -494,8 +563,9 @@ mod tests {
     use crate::json_tools::JsonError;
 
     /// `confirm_duplicate` must NOT panic when the
-    /// caller-supplied sidecar drives a duplicate-check index past the end of the
-    /// update hash history. With `target_version_id - 2 >= hash_history.len()` the
+    /// caller-supplied sidecar drives the Confirm Duplicate Update index
+    /// (`targetVersionId - 2`) past the end of the update hash history. With
+    /// `target_version_id - 2 >= hash_history.len()` the
     /// old raw slice index by position panicked out-of-bounds; the fix
     /// uses `.get(idx).ok_or_else(InvalidDidUpdate)` so the resolve path returns a
     /// typed spec error instead.
@@ -521,13 +591,44 @@ mod tests {
             .expect_err("out-of-range index must error, not panic");
 
         match err {
-            Btcr2Error::InvalidDidUpdate(_) => {}
+            Btcr2Error::InvalidDidUpdate(message) => assert_eq!(
+                message,
+                "targetVersionId is 2, but the update hash history holds 0 entries, so it has \
+                 no update_hash_history[targetVersionId - 2] to compare with"
+            ),
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
 
-    /// resolve.md:211 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
-    /// duplicate-check index is
+    /// resolve.md:212 (Confirm Duplicate Update): an update whose
+    /// `targetVersionId` is less than 2 raises INVALID_DID_UPDATE. The message
+    /// states that rule, not the internal step that checks it. The case is the
+    /// first update of `sidecar-two-updates.json` with its `targetVersionId`
+    /// set to 1; the proof is never verified on this path.
+    #[test]
+    fn target_version_id_below_two_names_the_spec_rule() {
+        let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
+        let value: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
+        let mut first_update_json = value["updates"][0].clone();
+        first_update_json["targetVersionId"] = Value::from(1);
+        let update =
+            Update::from_json_value(first_update_json).expect("a targetVersionId of 1 parses");
+        assert_eq!(u64::from(update.target_version_id), 1);
+
+        let err = update
+            .confirm_duplicate(&[])
+            .expect_err("a targetVersionId below 2 is refused");
+        let Btcr2Error::InvalidDidUpdate(message) = err else {
+            panic!("expected InvalidDidUpdate, got {err:?}");
+        };
+        assert_eq!(
+            message,
+            "targetVersionId is 1, but an update's targetVersionId must be at least 2"
+        );
+    }
+
+    /// resolve.md:214 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
+    /// Confirm Duplicate Update index (`targetVersionId - 2`) is
     /// IN RANGE but the historical update hash at that index differs from this
     /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
     /// previously-published, conflicting update at the same version height is the
@@ -1818,7 +1919,7 @@ mod tests {
 
     // -- beacon-input rule: at least one prevout must be locked to the beacon
     //    address, or the transaction would not spend from it and resolvers
-    //    would not count it as a Beacon Signal (update.md:151, resolve.md:132).
+    //    would not count it as a Beacon Signal (update.md:156, resolve.md:135).
 
     #[test]
     fn announce_rejects_prevouts_that_all_spend_from_elsewhere() {
@@ -2006,5 +2107,110 @@ mod tests {
         );
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(detail.contains("18446744073709551615"), "{detail}");
+    }
+
+    /// RFC 8785 §3.1 and §5: update text that repeats a member name inside
+    /// one object is refused before it is parsed, wherever the repeat sits
+    /// (top level, a patch value, the proof), as `INVALID_DID_UPDATE` naming
+    /// the repeated member. The same text without the repeat parses, and text
+    /// that is not JSON keeps its uncoded parse error.
+    #[test]
+    fn duplicate_member_names_report_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        let compact = valid_update_value().to_string();
+        let top_level = compact.replacen('{', r#"{"targetVersionId":2,"#, 1);
+        let mut with_object_value = valid_update_value();
+        with_object_value["patch"][0]["value"] = serde_json::json!({"dup": 1});
+        let object_value = with_object_value.to_string();
+        let in_patch_value = object_value.replacen(r#"{"dup":1}"#, r#"{"dup":1,"dup":2}"#, 1);
+        let in_proof = compact.replacen(r#""proof":{"#, r#""proof":{"dup":1,"dup":2,"#, 1);
+
+        for (label, base, text, pointer) in [
+            ("top level", &compact, &top_level, "/targetVersionId"),
+            (
+                "patch value",
+                &object_value,
+                &in_patch_value,
+                "/patch/0/value/dup",
+            ),
+            ("proof", &compact, &in_proof, "/proof/dup"),
+        ] {
+            assert_ne!(base, text, "{label}: the repeat was inserted");
+            let err = Update::from_json_string(text).expect_err(label);
+            match &err {
+                Error::DuplicateMember { pointer: found } => assert_eq!(found, pointer, "{label}"),
+                other => panic!("{label}: expected DuplicateMember, got {other:?}"),
+            }
+            let details = err.details().expect("problem details");
+            assert_eq!(
+                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "{label}"
+            );
+            let detail = details["detail"].as_str().expect("detail is a string");
+            assert!(
+                detail.contains(&format!("`{pointer}`")),
+                "{label}: {detail}"
+            );
+        }
+
+        Update::from_json_string(&compact).expect("the update without a repeat parses");
+        Update::from_json_string(&object_value).expect("the object patch value parses");
+        match Update::from_json_string("{") {
+            Err(Error::Json(_)) => {}
+            other => panic!("expected Json, got {other:?}"),
+        }
+    }
+
+    /// RFC 6902 §3-§4: a JSON Patch is an array of operation objects. The
+    /// patch deserializer also reads an operation written as an array, which
+    /// a resolver following the RFC refuses, so the update parser refuses it
+    /// as `INVALID_DID_UPDATE`, naming the first such operation. A patch that
+    /// is not an array keeps its uncoded parse error, and an object-form patch
+    /// still parses and applies.
+    #[test]
+    fn patch_operations_that_are_not_objects_report_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        use serde_json::json;
+        let first_operation = valid_update_value()["patch"][0].clone();
+        for (patch, index) in [
+            (json!([["add", "/x", 1]]), 0),
+            (json!([["remove", "/x"]]), 0),
+            (json!([first_operation, ["remove", "/x"]]), 1),
+        ] {
+            let mut update = valid_update_value();
+            update["patch"] = patch.clone();
+            let err = Update::from_json_value(update).expect_err("an array operation");
+            match &err {
+                Error::PatchOperationNotObject { index: found } => {
+                    assert_eq!(*found, index, "{patch}");
+                }
+                other => panic!("{patch}: expected PatchOperationNotObject, got {other:?}"),
+            }
+            assert!(
+                err.to_string().contains(&format!("index {index}")),
+                "{patch}: {err}"
+            );
+            let details = err.details().expect("problem details");
+            assert_eq!(
+                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "{patch}"
+            );
+        }
+
+        let mut not_an_array = valid_update_value();
+        not_an_array["patch"] = json!({});
+        match Update::from_json_value(not_an_array) {
+            Err(Error::Json(_)) => {}
+            other => panic!("expected Json, got {other:?}"),
+        }
+
+        let v = json!([{"op": "add", "path": "/x", "value": 1}]);
+        Update::check_patch_operations(&v).expect("an object-form patch passes");
+        let ops: json_patch::Patch =
+            serde_json::from_value(v).expect("an object-form patch parses");
+        let mut doc = json!({"x": 0});
+        json_patch::patch(&mut doc, &ops).expect("it applies");
+        assert_eq!(doc, json!({"x": 1}));
+        Update::from_json_value(valid_update_value()).expect("the golden update parses");
     }
 }

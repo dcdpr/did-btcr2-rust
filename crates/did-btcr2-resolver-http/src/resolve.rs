@@ -538,22 +538,6 @@ mod tests {
         }
     }
 
-    /// The core's own stamp (`Resolver::new`): `opts.accept`, or the default
-    /// representation when the caller supplied none.
-    fn stamped_like_the_core(
-        did: &Did,
-        opts: &ResolutionOptions,
-        deactivated: bool,
-    ) -> ResolutionResult {
-        let mut result = ok_result(did, deactivated);
-        result.resolution_metadata.content_type = Some(
-            opts.accept
-                .clone()
-                .unwrap_or_else(|| "application/did".to_string()),
-        );
-        result
-    }
-
     fn ok_counting() -> (Scripted, Arc<AtomicUsize>) {
         counting(|did, _| Ok(ok_result(did, false)))
     }
@@ -1113,32 +1097,36 @@ mod tests {
         assert_eq!(resolver.len(), 2);
     }
 
-    /// One resolution serves every `Accept`, and each full body reports the
-    /// content type its own request negotiated — whichever request populated
-    /// the entry. The bare request goes first because that is the order that
-    /// exposes a stale stamp: the entry holds `application/did+json`.
+    /// One resolution serves every `Accept`: the key holds no
+    /// representation, so a bare request is answered from the entry a full
+    /// request filled, each in its own representation.
     #[test]
     fn accept_is_not_part_of_the_key() {
         let clock = ManualClock::new();
-        let (inner, calls) = counting(|did, opts| Ok(stamped_like_the_core(did, &opts, false)));
+        let (inner, calls) = counting(|did, _| Ok(ok_result(did, false)));
         let resolver = cache(inner, &clock);
         let did = did_on(Network::Mainnet);
 
-        let bare = handle(&get(&did, Some("application/did+json")), &resolver);
         let full = handle(&get(&did, Some("application/did-resolution")), &resolver);
+        let bare = handle(&get(&did, Some("application/did")), &resolver);
         let default = handle(&get(&did, None), &resolver);
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        for response in [&bare, &full, &default] {
+        for response in [&full, &bare, &default] {
             assert_eq!(response.status, 200, "{response:?}");
         }
 
         assert!(bare.body.starts_with(b"{\"@context\""), "{bare:?}");
-        assert_eq!(header(&bare, "Content-Type"), Some("application/did+json"));
+        assert_eq!(header(&bare, "Content-Type"), Some("application/did"));
 
         for response in [&full, &default] {
             assert!(
                 response.body.starts_with(b"{\"didDocument\""),
+                "{response:?}"
+            );
+            assert_eq!(
+                header(response, "Content-Type"),
+                Some("application/did-resolution"),
                 "{response:?}"
             );
             assert_eq!(
@@ -1167,38 +1155,36 @@ mod tests {
         assert!(second.document_metadata.deactivated);
     }
 
-    /// The cached 410 is re-stamped too: each full body reports the content
-    /// type its own request negotiated.
+    /// A cached deactivated result is a resolution result whatever the hit
+    /// negotiated: the 410 carries the full triple.
     #[test]
-    fn deactivated_hit_reports_the_negotiated_content_type() {
+    fn deactivated_hit_is_the_full_410_under_a_bare_accept() {
         let clock = ManualClock::new();
-        let (inner, calls) = counting(|did, opts| Ok(stamped_like_the_core(did, &opts, true)));
+        let (inner, calls) = counting(|did, _| Ok(ok_result(did, true)));
         let resolver = cache(inner, &clock);
         let did = did_on(Network::Mainnet);
 
-        let first = handle(&get(&did, Some("application/did+json")), &resolver);
-        let second = handle(&get(&did, Some("application/did-resolution")), &resolver);
+        let full = handle(&get(&did, Some("application/did-resolution")), &resolver);
+        let bare = handle(&get(&did, Some("application/did")), &resolver);
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        for response in [&first, &second] {
+        for response in [&full, &bare] {
             assert_eq!(response.status, 410, "{response:?}");
             assert_eq!(
                 header(response, "Content-Type"),
-                Some("application/did-resolution")
+                Some("application/did-resolution"),
+                "{response:?}"
             );
             assert!(
                 response.body.starts_with(b"{\"didDocument\""),
                 "{response:?}"
             );
+            assert_eq!(
+                body_json(response)["didResolutionMetadata"]["contentType"],
+                "application/did",
+                "{response:?}"
+            );
         }
-        assert_eq!(
-            body_json(&first)["didResolutionMetadata"]["contentType"],
-            "application/did+json"
-        );
-        assert_eq!(
-            body_json(&second)["didResolutionMetadata"]["contentType"],
-            "application/did"
-        );
     }
 
     #[test]

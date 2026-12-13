@@ -40,6 +40,9 @@ const ASSERTIONS_HELPER_COUNT: usize = 3;
 enum Status {
     /// A named `#[test]` in `tests/conformance.rs` or `tests/schema.rs`.
     Covered(&'static str),
+    /// A named `#[test]` as for `Covered`, plus what the upstream block proves
+    /// against this binding where that is less than its title says.
+    CoveredWithNote(&'static str, &'static str),
     /// The assertion is outside what the binding implements; the reason says why.
     NotApplicable(&'static str),
     /// The upstream block asserts nothing about resolver behaviour.
@@ -186,7 +189,12 @@ const CURATED: &[Row] = &[
         file: BINDINGS_JS,
         line: 146,
         title: "If Accept is set to a DID representation media type, response body MUST contain only the didDocument (not the full resolution result)",
-        status: Status::Covered("did_representation_accept_returns_only_the_document"),
+        status: Status::CoveredWithNote(
+            BARE_DOCUMENT_TEST,
+            "The suite's probe (`10-bindings.js:152-153`) asks only for `application/did+json` and \
+             `application/did+ld+json`, which DID Core 1.1 replaced with `application/did`; this \
+             resolver answers both 406, so the probe passes without asserting anything.",
+        ),
     },
     Row {
         file: BINDINGS_JS,
@@ -424,6 +432,7 @@ fn test_exists(name: &str) -> bool {
 fn status_cells(status: Status) -> (&'static str, String) {
     match status {
         Status::Covered(test) => ("Covered", format!("`{test}`")),
+        Status::CoveredWithNote(test, note) => ("Covered", format!("`{test}`. {note}")),
         Status::NotApplicable(reason) => ("Not applicable", reason.to_string()),
         Status::NoAssertion(reason) => ("No assertion", reason.to_string()),
     }
@@ -437,6 +446,8 @@ const POST_TESTS: &[&str] = &[
     "sidecar_body_reaches_the_resolver_typed",
     "post_percent_encoded_did_matches_raw",
     "post_rejections_are_400_or_501_before_the_resolver",
+    "post_repeated_member_names_are_refused_where_they_sit",
+    "post_a_request_fault_wins_over_a_genesis_repeat_in_either_order",
     "sidecar_in_a_get_query_is_400_invalid_options",
     "post_content_type_gate_is_bodiless_415",
     "post_with_query_string_is_400_invalid_options",
@@ -445,9 +456,12 @@ const POST_TESTS: &[&str] = &[
     "post_accept_negotiation_applies",
     "clean_fixture_sidecar_resolves_through_the_binding",
     "post_error_from_the_resolver_keeps_the_get_mapping",
+    "post_non_conformant_genesis_is_500_invalid_did_document",
+    "post_genesis_is_judged_by_its_hash_before_its_structure",
     "post_beacon_cap_is_503_before_any_history_request",
     "post_request_budget_exhaustion_is_503",
     "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",
+    "resolve_without_the_sidecar_is_404_missing_update_data",
 ];
 
 /// The POST row the resource-limit binding note points at.
@@ -458,6 +472,11 @@ const POST_ALLOW_TEST: &str = "other_methods_on_resolver_path_are_405_with_allow
 
 /// The cache-bypass invariant in `src/resolve.rs` the note points at.
 const POST_BYPASS_TEST: &str = "post_bypasses_the_cache_in_both_directions";
+
+/// The `tests/conformance.rs` rows the media-type note points at: the bare
+/// document under `application/did`, and the 406 for the DID Core 1.0 types.
+const BARE_DOCUMENT_TEST: &str = "did_representation_accept_returns_only_the_document";
+const DID_CORE_1_0_TYPES_TEST: &str = "did_core_1_0_media_types_are_406";
 
 /// The last binding note: why the POST binding adds no suite rows and where its
 /// own tests live. One line, no trailing newline.
@@ -515,8 +534,17 @@ fn render() -> String {
          document declaring more beacons than the resolver scans, or a resolution needing more \
          upstream requests than `--request-budget`, default 1000) answers 503 with no \
          `Retry-After`; DID Resolution leaves the status of a type absent from its table to the \
-         implementation (w3c/did-resolution#358). Every other did:btcr2 error type answers 500. \
+         implementation (w3c/did-resolution#358). `MISSING_UPDATE_DATA` answers 404 and \
+         `INVALID_SIGNAL_DATA` 400, the statuses of `NOT_FOUND` and `INVALID_OPTIONS`, which \
+         did-btcr2#381 says they refine. Every other did:btcr2 error type answers 500. \
          Test `{RESOURCE_LIMIT_TEST}`.\n"
+    ));
+    out.push_str(&format!(
+        "- The suite's bare-document probe (`10-bindings.js:152-153`) asks only for \
+         `application/did+json` and `application/did+ld+json`, the DID Core 1.0 types. DID Core \
+         1.1 replaced both with `application/did`, so this resolver answers 406 and the probe \
+         passes without asserting anything; `application/did` is covered by \
+         `{BARE_DOCUMENT_TEST}`, the 1.0 types by `{DID_CORE_1_0_TYPES_TEST}`.\n"
     ));
     out.push_str(&post_binding_note());
     out.push_str("\n\n");
@@ -524,7 +552,7 @@ fn render() -> String {
     let (mut covered, mut na, mut none) = (0usize, 0usize, 0usize);
     for row in CURATED {
         match row.status {
-            Status::Covered(_) => covered += 1,
+            Status::Covered(_) | Status::CoveredWithNote(..) => covered += 1,
             Status::NotApplicable(_) => na += 1,
             Status::NoAssertion(_) => none += 1,
         }
@@ -634,7 +662,7 @@ fn every_covered_row_names_a_real_test() {
     let bogus: Vec<String> = CURATED
         .iter()
         .filter_map(|r| match r.status {
-            Status::Covered(test) if !test_exists(test) => {
+            Status::Covered(test) | Status::CoveredWithNote(test, _) if !test_exists(test) => {
                 Some(format!("{}:{} -> {test}", r.file, r.line))
             }
             _ => None,
@@ -698,6 +726,22 @@ fn submodule_is_at_the_recorded_pin() {
 #[test]
 fn conformance_md_matches_golden() {
     bless_or_assert(&render(), GOLDEN);
+}
+
+/// The media-type note names two `tests/conformance.rs` rows; a rename of
+/// either would leave the rendered note pointing at nothing.
+#[test]
+fn media_type_note_names_existing_tests() {
+    for name in [BARE_DOCUMENT_TEST, DID_CORE_1_0_TYPES_TEST] {
+        assert!(
+            test_exists(name),
+            "`{name}` is a `#[test] fn` in tests/conformance.rs"
+        );
+        assert!(
+            render().contains(&format!("`{name}`")),
+            "the note names `{name}`"
+        );
+    }
 }
 
 #[test]

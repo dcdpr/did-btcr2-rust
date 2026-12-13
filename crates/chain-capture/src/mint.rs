@@ -234,7 +234,7 @@ pub enum MintError {
 
     /// The two conflicting announcements confirmed in the same block.
     #[error(
-        "{name_a} and {name_b} both confirmed in block {height}, so the two version 2 announcements are indistinguishable by height and the resolver's (targetVersionId, block height) ordering is non-deterministic.\n\nThe second announcement is ALREADY on chain — re-running this scenario would add a THIRD version 2 announcement rather than recover. To recover: delete the state file, generate a fresh key, and restart this scenario from genesis. On a chain this tool mines, also check why no block was produced between the two confirmations."
+        "{name_a} and {name_b} both confirmed in block {height}, so the resolver orders the two version 2 announcements by txid (display byte order) and beacon address, a fixed order that is not necessarily the order the session published them, and the fork scenario needs them in published order.\n\nThe second announcement is ALREADY on chain — re-running this scenario would add a THIRD version 2 announcement rather than recover. To recover: delete the state file, generate a fresh key, and restart this scenario from genesis. On a chain this tool mines, also check why no block was produced between the two confirmations."
     )]
     SameBlock {
         /// The branch that confirmed first.
@@ -251,7 +251,7 @@ pub enum MintError {
     /// diagnosis, so it carries both heights rather than restating one of them as
     /// a block the two share — which would be a false statement.
     #[error(
-        "{name_a} confirmed in block {height_a} but {name_b} confirmed earlier, in block {height_b}, so the two version 2 announcements are not in the order the session published them and the resolver's (targetVersionId, block height) ordering does not describe this fork. Either the confirmation wait reported the wrong transaction's block, or the state file was edited.\n\nThe second announcement is ALREADY on chain — re-running this scenario would add a THIRD version 2 announcement rather than recover. To recover: delete the state file, generate a fresh key, and restart this scenario from genesis."
+        "{name_a} confirmed in block {height_a} but {name_b} confirmed earlier, in block {height_b}, so the confirmed order of the two version 2 announcements contradicts the order the session published them. Either the confirmation wait reported the wrong transaction's block, or the state file was edited.\n\nThe second announcement is ALREADY on chain — re-running this scenario would add a THIRD version 2 announcement rather than recover. To recover: delete the state file, generate a fresh key, and restart this scenario from genesis."
     )]
     OutOfOrderBranches {
         /// The branch published first.
@@ -1565,11 +1565,13 @@ fn refuse_shared_did(did: &str, own_state_path: &Path) -> Result<(), MintError> 
 
 /// Require the two conflicting announcements to sit in different blocks.
 ///
-/// The resolver orders signals by `(targetVersionId, block height)`, so two
-/// version 2 announcements in one block have no defined order and the anomaly
-/// they demonstrate becomes a coin flip. On a chain this tool mines this cannot
-/// fail by construction — branch A's confirmation produces a block before branch
-/// B is even funded — so this is a defensive assertion, not a race handler.
+/// The resolver orders signals by targetVersionId, block height, then txid
+/// (display byte order) and beacon address, so two version 2 announcements in
+/// one block get a fixed order that is not necessarily the order the session
+/// published them, and the fork scenario needs them in published order. On a
+/// chain this tool mines this cannot fail by construction — branch A's
+/// confirmation produces a block before branch B is even funded — so this is a
+/// defensive assertion, not a race handler.
 ///
 /// Three outcomes, each with its own diagnosis: a shared block, a second branch
 /// that confirmed EARLIER than the first, and a state file that does not record
@@ -5181,9 +5183,10 @@ mod tests {
 
     #[test]
     fn a_fork_whose_branches_are_not_ordered_by_height_writes_no_fixture() {
-        // The resolver orders signals by (targetVersionId, block height), so two
-        // version 2 announcements that are not separated by height leave the
-        // anomaly a coin flip. Driven rather than asserted on the guard alone:
+        // The resolver orders signals by targetVersionId, block height, then
+        // txid and beacon address, so two version 2 announcements that are not
+        // separated by height in published order are not ordered as the fork
+        // scenario needs. Driven rather than asserted on the guard alone:
         // the fixture must not be written, and the session must say which fault
         // it hit.
         for (heights, expected) in [

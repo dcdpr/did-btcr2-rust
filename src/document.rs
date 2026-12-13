@@ -17,7 +17,7 @@ use crate::zcap::{derive_root_capability, proof::ProofPurpose};
 use crate::{
     identifier::TryNetworkExt,
     json_tools, limits,
-    resolver::Resolver,
+    resolver::{MAX_BEACONS, Resolver},
     update::{UnsecuredUpdate, Update},
 };
 use chrono::{DateTime, Utc};
@@ -36,18 +36,18 @@ use std::{
 };
 
 const DID_CORE_V1_1_CONTEXT: &str = "https://www.w3.org/ns/did/v1.1";
-const DID_BTC1_CONTEXT: &str = "https://btcr2.dev/context/v1";
+const BTCR2_V1_CONTEXT: &str = "https://btcr2.dev/context/v1";
 
 // The genesis-document placeholder DID. Externally-prepared intermediate
 // documents are authored with this placeholder in every `id` position; binding
 // to a real DID substitutes it for the encoded `did:btcr2:…` string. Spec:
-// did-btcr2/src/data-structures.md:56-57, terminology.md:148-149.
+// did-btcr2/src/data-structures.md:87-88, terminology.md:148-149.
 const DID_PLACEHOLDER: &str = "did:btcr2:_";
 
 mod version_id_serde {
     //! Custom serde for `NonZeroU64` ↔ ASCII string.
     //!
-    //! Spec: did-btcr2/src/data-structures.md:363 — versionId is an
+    //! Spec: did-btcr2/src/data-structures.md:402 — versionId is an
     //! "ASCII string representation of the version".
     //!
     //! Pattern: matches the `Sha256Hash` manual-serde precedent for
@@ -135,14 +135,49 @@ fn conformance_cause(err: &Error) -> String {
     }
 }
 
+/// A genesis document that fails the DID Core structure checks, as
+/// `INVALID_DID_DOCUMENT` with the reason (resolve.md:95); an
+/// `INVALID_DID_DOCUMENT` raised inside the parse is kept as it is.
+fn not_conformant(err: Error) -> Btcr2Error {
+    match err {
+        Error::Btcr2Error(inner @ Btcr2Error::InvalidDidDocument(_)) => inner,
+        other => Btcr2Error::InvalidDidDocument(conformance_cause(&other)),
+    }
+}
+
+/// Refuses an initial document whose `id` is not `did`, as
+/// `INVALID_DID_DOCUMENT`.
+///
+/// DID Resolution requires the `id` of a resolved DID document to be string
+/// equal to the DID that was resolved. A k1 initial document is rendered with
+/// the DID as its `id`; an x1 one is whatever the genesis document holds after
+/// the placeholder is replaced, and a genesis document that names another DID
+/// still hashes to an x1 DID of its own. Every x1 genesis path, creation
+/// included, runs this check. [`Did`] equality compares the encoded string.
+fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Error> {
+    if initial.fields.id != *did {
+        return Err(Btcr2Error::InvalidDidDocument(format!(
+            "the genesis document's id is `{}` after placeholder substitution, not the DID `{}`",
+            initial.fields.id.encode(),
+            did.encode()
+        )));
+    }
+    Ok(())
+}
+
 /// Rejects an update whose patch changes the DID document `id`.
 ///
 /// The DID document identifier is immutable across an update (update.md
-/// identifier immutability), and on resolve the post-patch `id` MUST equal the
-/// DID (resolve.md:222). The comparison is on the raw JSON values, before any
-/// typed parse: the typed parse decodes `id` as a did:btcr2 identifier, so an
-/// `id` rewritten to a DID-Core-valid but non-bech32 value would otherwise
-/// surface as an encoding error instead of the id change it is.
+/// identifier immutability). The comparison is between the document before
+/// and after the patch, not against the DID: on resolve, the document a
+/// resolution starts from already has the DID as its `id`
+/// ([`check_genesis_id`] on the x1 paths, the rendered template for k1), so an
+/// unchanged `id` is the DID, and resolve.md:225's "`current_document.id`
+/// equals `did`" holds for every version. The comparison is on the raw JSON
+/// values, before any typed parse: the typed parse decodes `id` as a
+/// did:btcr2 identifier, so an `id` rewritten to a DID-Core-valid but
+/// non-bech32 value would otherwise surface as an encoding error instead of
+/// the id change it is.
 fn check_id_unchanged(before: &Value, after: &Value) -> Result<(), Btcr2Error> {
     if after.get("id") != before.get("id") {
         return Err(Btcr2Error::InvalidDidUpdate(
@@ -467,7 +502,7 @@ where
         // an absent field defaults to false for initial documents (which
         // never carry it); the deactivate JSON Patch flips it to true via the
         // normal apply_update re-parse path — no special case here. A present
-        // field MUST be a JSON boolean (data-structures.md:361): a
+        // field MUST be a JSON boolean (data-structures.md:400): a
         // present-but-non-boolean value (e.g. `"true"`, `1`, `null`) is rejected
         // rather than silently coerced to false (active), which would let a
         // crafted `deactivated` mask a deactivated DID as active.
@@ -615,7 +650,9 @@ fn relationship_from_value(
 /// DID document resolution options.
 #[derive(Debug, Default)]
 pub struct ResolutionOptions {
-    /// The Media Type of the caller's preferred representation of the DID document
+    /// The DID Resolution `accept` option: the caller's preferred media type,
+    /// as an RFC 9110 `Accept` value. Not read by this resolver: it returns
+    /// one representation, `application/did`, so there is nothing to choose.
     pub accept: Option<String>,
 
     /// Flag which instructs a DID resolver to expand relative DID URLs
@@ -699,7 +736,7 @@ pub struct ResolutionResult {
     pub document_metadata: DocumentMetadata,
 }
 
-/// `didResolutionMetadata` per resolve.md:51 and data-structures.md
+/// `didResolutionMetadata` per resolve.md:52 and data-structures.md
 /// "DID Resolution Metadata". `#[non_exhaustive]` lets later work add the
 /// error JSON-LD fields without a breaking change; outside the crate, build
 /// it with `Default::default()` and assign fields.
@@ -707,19 +744,18 @@ pub struct ResolutionResult {
 #[derive(Debug, Clone, Default)]
 pub struct ResolutionMetadata {
     /// Media type of the resolved DID document — `contentType` on the wire
-    /// (data-structures.md "DID Resolution Metadata", MUST): the value of
-    /// `resolutionOptions.accept`, or `application/did` (the default
-    /// representation) when the caller supplied none. `None` only for a
-    /// value built outside the resolver via `Default`.
+    /// (data-structures.md "DID Resolution Metadata", MUST): always
+    /// `application/did`, the one representation this resolver returns.
+    /// `None` only for a value built outside the resolver via `Default`.
     pub content_type: Option<String>,
 }
 
 /// `didDocumentMetadata` per adrs/0004-did-document-metadata-shape.md
 /// UNION resolution:
-/// - `version_id`: REQUIRED per resolve.md:53-54 and
-///   data-structures.md:363. Always emitted.
-/// - `confirmations`: REQUIRED per resolve.md:55 and
-///   data-structures.md:360. `0` when the tip is known and no update was
+/// - `version_id`: REQUIRED per resolve.md:54-55 and
+///   data-structures.md:402. Always emitted.
+/// - `confirmations`: REQUIRED per resolve.md:56 and
+///   data-structures.md:399. `0` when the tip is known and no update was
 ///   applied (the spec's starting value); `None` only when the caller did
 ///   not supply `chain_tip_height` (fail-closed).
 /// - `deactivated`: REQUIRED per both sources.
@@ -727,7 +763,7 @@ pub struct ResolutionMetadata {
 ///   Always emitted as a UNION.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
-    /// Spec wire shape: ASCII string per data-structures.md:363.
+    /// Spec wire shape: ASCII string per data-structures.md:402.
     /// Custom serde — `5` (number) would silently break interop.
     #[serde(rename = "versionId", with = "version_id_serde")]
     pub version_id: std::num::NonZeroU64,
@@ -740,7 +776,7 @@ pub struct DocumentMetadata {
 
     /// Sourced from `contemporary_doc.fields.deactivated` after the
     /// resolver's final apply_update.
-    // Always emitted (no skip_serializing_if): REQUIRED by both resolve.md:56 and data-structures.md.
+    // Always emitted (no skip_serializing_if): REQUIRED by both resolve.md:57 and data-structures.md.
     pub deactivated: bool,
 
     /// ISO-8601 timestamp of the most recent applied update (UNION).
@@ -764,8 +800,8 @@ where
         .collect()
 }
 
-/// Spec-form sidecar data per did-btcr2/src/data-structures.md §sidecar-data
-/// (lines 215-227). Keyed by JSON Document Hash, NOT by Txid.
+/// Spec-form sidecar data per did-btcr2/src/data-structures.md:265-276
+/// (§sidecar-data). Keyed by JSON Document Hash, NOT by Txid.
 ///
 /// The hot-path lookup is `update_lookup_table.get(&signal_bytes)`; the table
 /// is built eagerly at the parse boundary via [`SidecarData::new`] /
@@ -776,6 +812,10 @@ where
 /// `Deserialize` is implemented manually via a private wire type so
 /// `update_lookup_table` is rebuilt on every serde path and can never be left
 /// stale; wire fields are `pub(crate)` as defense-in-depth.
+///
+/// It reads a JSON object only. Read text with [`SidecarData::from_json_str`];
+/// the `Deserialize` impl and [`SidecarData::from_json_value`] see a parsed
+/// value.
 #[derive(Debug, Default)]
 pub struct SidecarData {
     /// Spec wire-form `genesisDocument` field: the intermediate (placeholder-DID)
@@ -834,12 +874,31 @@ struct SidecarDataWire {
     smt_proofs: Option<Vec<Value>>,
 }
 
+/// Reads sidecar data that serde has already parsed. A parsed JSON value keeps
+/// only the last of repeated member names, so text read this way
+/// (`serde_json::from_str::<SidecarData>`, `from_reader`, `from_slice`) is not
+/// checked for them. Read sidecar text with [`SidecarData::from_json_str`].
 impl<'de> Deserialize<'de> for SidecarData {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        let wire = SidecarDataWire::deserialize(deserializer)?;
+        // The derived wire type would also read the four members positionally
+        // from a JSON array. Sidecar data is an object, so only a map is visited.
+        struct ObjectOnly;
+        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
+            type Value = SidecarDataWire;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object of sidecar data members")
+            }
+            fn visit_map<A>(self, map: A) -> Result<SidecarDataWire, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                SidecarDataWire::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        let wire = deserializer.deserialize_map(ObjectOnly)?;
         // SidecarData::new builds update_lookup_table from updates eagerly, so a
         // SidecarData obtained through ANY serde path (from_value/from_str) has a
         // table consistent with its updates — never empty when updates are present
@@ -927,9 +986,54 @@ impl SidecarData {
     /// already builds the table on the serde path, so the trailing
     /// `rebuild_lookup_table()` is a harmless no-op kept to document intent and
     /// to satisfy the table-rebuild key-link.
+    ///
+    /// `value` is already parsed, so a member name its text repeated has been
+    /// reduced to its last occurrence and cannot be refused here. Read sidecar
+    /// text with [`SidecarData::from_json_str`].
     pub fn from_json_value(value: Value) -> Result<Self, serde_json::Error> {
         let mut data: Self = serde_json::from_value(value)?;
         data.rebuild_lookup_table();
+        Ok(data)
+    }
+
+    /// Read sidecar data from JSON text.
+    ///
+    /// A parsed JSON value keeps only the last of repeated member names, so the
+    /// text is first checked for them with [`crate::json::first_repeats`]
+    /// (RFC 8785 §3.1, §5). The error follows where a repeat sits: anywhere
+    /// outside `genesisDocument` (the envelope, an update, `casUpdates`,
+    /// `smtProofs`) the sidecar is a malformed resolution option,
+    /// [`Btcr2Error::InvalidOptions`]; inside `genesisDocument` it is committed
+    /// document content, [`Btcr2Error::InvalidDidDocument`]. Text that is not
+    /// JSON, or JSON that is not sidecar data (an array included), is
+    /// [`Btcr2Error::InvalidOptions`] too
+    /// (did-btcr2/src/operations/resolve.md:75).
+    ///
+    /// When the text has more than one fault, a fault of the sidecar itself
+    /// wins over a repeat inside `genesisDocument`, whatever the order of the
+    /// members: text that is not JSON, then a repeat outside the genesis
+    /// document, then JSON that is not sidecar data, and only then a repeat
+    /// inside it.
+    ///
+    /// The detail can quote serde_json's message about the text. A server that
+    /// must not echo client text in an error should classify the text itself,
+    /// as `did-btcr2-resolver-http` does for a POST body.
+    pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
+        let repeats = crate::json::first_repeats(text.as_bytes(), &["genesisDocument"])
+            .map_err(|e| Btcr2Error::InvalidOptions(format!("the sidecar is not JSON: {e}")))?;
+        if let Some(pointer) = repeats.outside {
+            return Err(Btcr2Error::InvalidOptions(format!(
+                "the sidecar is not I-JSON: the member name at `{pointer}` is given more than once"
+            )));
+        }
+        let data = serde_json::from_str::<Self>(text).map_err(|e| {
+            Btcr2Error::InvalidOptions(format!("the sidecar does not parse as sidecar data: {e}"))
+        })?;
+        if let Some(pointer) = repeats.inside {
+            return Err(Btcr2Error::InvalidDidDocument(format!(
+                "the sidecar genesis document is not I-JSON: the member name at `{pointer}` is given more than once"
+            )));
+        }
         Ok(data)
     }
 
@@ -961,6 +1065,20 @@ impl SidecarData {
         }
         self.updates.push(update);
         self.rebuild_lookup_table();
+    }
+
+    /// The highest `targetVersionId` among this sidecar's updates, paired
+    /// with the JSON Document Hash ([`Update::json_document_hash`]) of the
+    /// update that carries it, or `None` when the sidecar holds no update.
+    /// When several updates share that `targetVersionId`, the last of them in
+    /// `updates` order. A DID controller MUST NOT announce while a fresh
+    /// resolution returns a `versionId` below this `targetVersionId`
+    /// (did-btcr2/src/operations/update.md:63).
+    pub fn highest_announced_update(&self) -> Option<(NonZeroU64, Sha256Hash)> {
+        self.updates
+            .iter()
+            .max_by_key(|u| u.target_version_id)
+            .map(|u| (u.target_version_id, u.json_document_hash()))
     }
 }
 
@@ -1114,6 +1232,10 @@ impl Document {
     /// An update that is not I-JSON (RFC 8785 §3.1), such as one carrying an
     /// integer above 2^53, is refused as the resolver would refuse it.
     ///
+    /// An update whose patched document declares more than [`MAX_BEACONS`]
+    /// beacons is refused as `RESOURCE_LIMIT_EXCEEDED`: the method allows it,
+    /// but this implementation's resolver would not resolve the DID past it.
+    ///
     /// Spec: did-btcr2/src/operations/update.md — "Construct BTCR2 Unsigned
     /// Update" and the identifier-immutability requirement.
     pub(crate) fn construct_unsigned_update(
@@ -1135,19 +1257,31 @@ impl Document {
 
         check_id_unchanged(&self.json_data, &target_value)?;
 
-        // Re-validate conformance (mirrors apply_update's DocumentFields check)
-        // and hash the patched document for the targetHash.
-        let target_hash = Document::from_json_value(target_value)
-            .map_err(|e| {
-                Btcr2Error::InvalidDidUpdate(format!(
-                    "patched document is non-conformant: {}",
-                    conformance_cause(&e)
-                ))
-            })?
-            .hash()
-            .map_err(|e| {
-                Btcr2Error::InvalidDidUpdate(format!("the patched document is not I-JSON: {e}"))
-            })?;
+        // Re-validate conformance (mirrors apply_update's DocumentFields check).
+        let target = Document::from_json_value(target_value).map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!(
+                "patched document is non-conformant: {}",
+                conformance_cause(&e)
+            ))
+        })?;
+
+        // The method allows any number of beacons, but this implementation's
+        // resolver processes at most MAX_BEACONS. Once announced, an update
+        // past that would leave the DID unresolvable by this resolver for
+        // good, deactivation included, so it is not built. The count is the
+        // same field the resolver counts, so the two cannot disagree.
+        let declared = target.fields.service.len();
+        if declared > MAX_BEACONS {
+            return Err(Btcr2Error::ResourceLimitExceeded(format!(
+                "the updated DID document would declare {declared} beacons; this implementation \
+                 resolves at most {MAX_BEACONS}, so it does not construct the update"
+            )));
+        }
+
+        // Hash the patched document for the targetHash.
+        let target_hash = target.hash().map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!("the patched document is not I-JSON: {e}"))
+        })?;
 
         let unsigned =
             UnsecuredUpdate::construct(patch, source_hash, target_hash, target_version_id);
@@ -1192,6 +1326,12 @@ impl Document {
     /// signing as `INVALID_DID_UPDATE`, because the resolver would refuse it:
     /// for example one carrying an integer no IEEE 754 double holds exactly,
     /// such as 2^53 + 1, in a patch value or as `target_version_id`.
+    ///
+    /// An update whose patched document declares more than [`MAX_BEACONS`]
+    /// beacons is refused before signing as `RESOURCE_LIMIT_EXCEEDED`. The
+    /// method allows any number of beacons, but this implementation's
+    /// resolver processes at most that many, so once announced the update
+    /// would leave the DID unresolvable here.
     ///
     /// Spec: did-btcr2/src/operations/update.md — the capabilityInvocation
     /// lookup and the Data Integrity Config shape.
@@ -1311,10 +1451,10 @@ impl Document {
         Self::from_json_string(&content)
     }
 
-    /// Create a document from a JSON string
+    /// Create a document from a JSON string. Text that repeats a member name
+    /// inside an object is refused as `INVALID_DID_DOCUMENT` (RFC 8785 §3.1).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
-        let value: Value = serde_json::from_str(json)?;
-        Self::from_json_value(value)
+        Self::from_json_value(document_value(json)?)
     }
 
     /// Create a document from a JSON Value
@@ -1403,10 +1543,11 @@ impl InitialDocument {
         Self::from_json_string(&content)
     }
 
-    /// Create an initial document from a JSON string
+    /// Create an initial document from a JSON string. Text that repeats a
+    /// member name inside an object is refused as `INVALID_DID_DOCUMENT`
+    /// (RFC 8785 §3.1).
     pub fn from_json_string(json: &str) -> Result<Self, Error> {
-        let value: Value = serde_json::from_str(json)?;
-        Self::from_json_value(value)
+        Self::from_json_value(document_value(json)?)
     }
 
     /// Create an initial document from a JSON Value
@@ -1425,7 +1566,11 @@ impl InitialDocument {
     ///
     /// Returns a typed error, and no DID, when the genesis is nonconforming as
     /// an initial document or past the size or nesting bound in
-    /// [`crate::limits`] (`INVALID_DID_DOCUMENT`, as resolution would report it).
+    /// [`crate::limits`] (`INVALID_DID_DOCUMENT`, as resolution would report it),
+    /// or when it declares more than [`MAX_BEACONS`] beacons
+    /// (`RESOURCE_LIMIT_EXCEEDED`). The method allows any number of beacons,
+    /// but this implementation's resolver would refuse such a DID, so it is
+    /// not created.
     pub fn from_external_intermediate(
         doc: IntermediateDocument,
         version: Option<DidVersion>,
@@ -1456,6 +1601,18 @@ impl InitialDocument {
         // Resolution refuses a genesis past the document bounds as
         // INVALID_DID_DOCUMENT; refuse it here too, before the DID is returned.
         check_genesis_bounds(&initial_document)?;
+        // Resolution reports a genesis past the beacon limit as a limit of the
+        // resolver, not as an invalid document, so this check stays out of
+        // check_genesis_bounds; creation refuses it so that this
+        // implementation never returns a DID its own resolver refuses.
+        let declared = initial_document.fields.service.len();
+        if declared > MAX_BEACONS {
+            return Err(Btcr2Error::ResourceLimitExceeded(format!(
+                "the genesis document declares {declared} beacons; this implementation resolves \
+                 at most {MAX_BEACONS}, so it does not create the DID"
+            ))
+            .into());
+        }
 
         // Step 9 is unimplemented (this is the caller's responsibility)
         // Optionally store canonicalBytes on a Content Addressable Storage (CAS) system like the
@@ -1490,7 +1647,7 @@ impl InitialDocument {
 
         Self::from_json_value(json!({
             "id": did.encode(),
-            "@context": [DID_CORE_V1_1_CONTEXT, DID_BTC1_CONTEXT],
+            "@context": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],
             "verificationMethod": [{
                 "id": verification_method_id,
                 "type": "Multikey",
@@ -1517,9 +1674,13 @@ impl InitialDocument {
         //   1. an in-memory `initial_document` supplied programmatically (legacy /
         //      test-harness path), OR
         //   2. the spec wire-form `genesisDocument` — the intermediate
-        //      (placeholder-DID) document — bridged into an initial document by
-        //      substituting this DID's own identifier and validated against the
-        //      External `genesisBytes`. This is the production sidecar path a CLI
+        //      (placeholder-DID) document — judged in the spec's order: its
+        //      numbers (I-JSON), then its hash as shipped against the External
+        //      `genesisBytes` (resolve.md:81, INVALID_DID), and only then its
+        //      structure (resolve.md:95, and the Beacon Address parse of
+        //      resolve.md:130, both INVALID_DID_DOCUMENT), before it is bridged
+        //      into an initial document by substituting this DID's own
+        //      identifier. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
         //      `genesis_document: Some(..)`).
         // If neither is present (no sidecar, or both fields None) the Genesis
@@ -1529,18 +1690,22 @@ impl InitialDocument {
         let initial_document = if let Some(doc) =
             sidecar.and_then(|data| data.initial_document.as_ref())
         {
-            doc.sidecar_initial_validation(hash)?
+            doc.sidecar_initial_validation(did, hash)?
         } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // resolve.md "Process Sidecar Data": hash `sidecar.genesisDocument`
-            // AS SHIPPED and compare it to `genesis_bytes` — before any
-            // substitution, so a genesis document that legitimately spells
-            // its own full DID somewhere is judged on the bytes the
-            // identifier committed to, not on a reverse-substituted copy.
-            // Structural errors in the genesis document propagate as typed
-            // errors (no unwrap); the network is this DID's own.
-            let intermediate =
-                IntermediateDocument::from_json_value(genesis.clone(), did.components().network())?;
-            if genesis_hash(&intermediate)? != hash {
+            // resolve.md:81: hash `sidecar.genesisDocument` AS SHIPPED and
+            // compare it to `genesis_bytes` before anything else reads it, so a
+            // document the identifier did not commit to is INVALID_DID whatever
+            // its shape. The hash is of the bytes the identifier committed to,
+            // before any substitution, so a genesis document that spells its
+            // own full DID somewhere is not judged on a reverse-substituted
+            // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
+            // could otherwise match the hash.
+            crate::jcs::check_numbers(genesis)
+                .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))?;
+            let shipped = crate::jcs::hash(genesis).map_err(|e| {
+                Btcr2Error::InvalidDidDocument(format!("the genesis document is not I-JSON: {e}"))
+            })?;
+            if shipped != hash {
                 return Err(Btcr2Error::InvalidDid(
                     "sidecar genesisDocument does not match the DID's genesis hash: the \
                      document's JCS SHA-256 differs from the hash committed in the identifier"
@@ -1548,6 +1713,14 @@ impl InitialDocument {
                 )
                 .into());
             }
+            // resolve.md:95 and :130: the committed document must be a
+            // conformant DID document whose beacon endpoints are Beacon
+            // Addresses; the spec names no error, and committed document
+            // content that fails is INVALID_DID_DOCUMENT. The network is this
+            // DID's own.
+            let intermediate =
+                IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
+                    .map_err(not_conformant)?;
             // Then "Establish current_document": the placeholder replaced
             // with the DID by a simple string replacement.
             intermediate.into_initial(did)?
@@ -1572,24 +1745,29 @@ impl InitialDocument {
 
     /// The in-memory `initial_document` sidecar shortcut's check: recover the
     /// genesis document by reversing the placeholder substitution and require
-    /// its hash to be the DID's genesis bytes. The spec-form `genesisDocument`
-    /// path hashes the shipped document itself in `resolve_external`.
-    fn sidecar_initial_validation(&self, hash: Sha256Hash) -> Result<Self, Error> {
+    /// its hash to be `hash`, the DID's genesis bytes (`INVALID_DID`), and then
+    /// its `id` to be `did` (`INVALID_DID_DOCUMENT`). The reversal replaces
+    /// the document's own `id`, so a genesis document substituted with another
+    /// DID passes the hash check and is refused by the second. The spec-form
+    /// `genesisDocument` path hashes the shipped document itself in
+    /// `resolve_external`.
+    fn sidecar_initial_validation(&self, did: &Did, hash: Sha256Hash) -> Result<Self, Error> {
         let intermediate_doc = IntermediateDocument::from_initial(self)?;
 
         // Canonicalize the JSON doc to get a hash
         let hash_bytes = genesis_hash(&intermediate_doc)?;
 
         if hash_bytes != hash {
-            Err(Btcr2Error::InvalidDid(
+            return Err(Btcr2Error::InvalidDid(
                 "sidecar initial DID document does not match the DID's genesis hash: \
                  the intermediate document's JCS SHA-256 differs from the hash committed \
                  in the identifier"
                     .to_string(),
-            ))?
-        } else {
-            Ok(self.clone())
+            )
+            .into());
         }
+        check_genesis_id(self, did)?;
+        Ok(self.clone())
     }
 
     /// Apply a signed update to this document on the resolve path
@@ -1696,7 +1874,7 @@ impl InitialDocument {
         }
 
         // Resolve-path apply site: a proof-verification failure MUST surface as
-        // INVALID_DID_UPDATE (resolve.md:257), not the granular ProofVerification
+        // INVALID_DID_UPDATE (resolve.md:261), not the granular ProofVerification
         // code. Every other error apply_update raises is already InvalidDidUpdate,
         // so the whole apply step is spec-uniform. Find-refs confirms apply_update
         // has one production caller — the resolver resolve path — so this collapse
@@ -1716,9 +1894,13 @@ impl InitialDocument {
         let mut patched = self.json_data.clone();
         apply_patch_bounded(&mut patched, &update.patch)?;
 
-        // The post-patch document id MUST still equal this DID (resolve.md:222).
-        // Checked on the raw JSON before the typed parse, so an id change is
-        // reported as such even when the new id is not a did:btcr2 identifier.
+        // The post-patch document id MUST equal the DID (resolve.md:225). This
+        // compares it with the pre-patch id; that one is the DID, because the
+        // document a resolution starts from was refused unless its id was the
+        // DID (`check_genesis_id`, or the k1 template) and every applied patch
+        // left it unchanged. Checked on the raw JSON before the typed parse, so
+        // an id change is reported as such even when the new id is not a
+        // did:btcr2 identifier.
         check_id_unchanged(&self.json_data, &patched)?;
 
         // No typed `fields.id != self.fields.id` check follows: `fields.id` is
@@ -1781,10 +1963,11 @@ impl IntermediateDocument {
         Self::from_json_string(&content, network)
     }
 
-    /// Create an intermediate document from a JSON string
+    /// Create an intermediate document from a JSON string. Text that repeats
+    /// a member name inside an object is refused as `INVALID_DID_DOCUMENT`
+    /// (RFC 8785 §3.1).
     pub fn from_json_string(json: &str, network: Network) -> Result<Self, Error> {
-        let value: Value = serde_json::from_str(json)?;
-        Self::from_json_value(value, network)
+        Self::from_json_value(document_value(json)?, network)
     }
 
     /// Create an intermediate document from a JSON Value
@@ -1823,7 +2006,11 @@ impl IntermediateDocument {
     /// `external_source_hash_is_the_initial_document_after_placeholder_substitution`.
     ///
     /// A document past the size or nesting bound in [`crate::limits`] is
-    /// refused before substitution, as `INVALID_DID_DOCUMENT`.
+    /// refused before substitution, as `INVALID_DID_DOCUMENT`. So is one whose
+    /// `id` is not `did` after substitution: a genesis document that names
+    /// another DID hashes to an x1 DID of its own, and the resolved document's
+    /// `id` MUST be the DID that was resolved (DID Resolution, `didDocument`).
+    /// Both the create and the resolve path build the initial document here.
     pub(crate) fn into_initial(self, did: &Did) -> Result<InitialDocument, Btcr2Error> {
         // Substitution only lengthens strings and never changes nesting, so an
         // intermediate document past a bound is past it after substitution too.
@@ -1838,9 +2025,11 @@ impl IntermediateDocument {
 
         // A nonconforming genesis (e.g. empty service/capabilityInvocation on an
         // x1 sidecar) is structurally invalid as an initial document — surface a
-        // typed error, never panic on attacker-supplied sidecar data.
-        InitialDocument::from_json_value(json_data)
-            .map_err(|e| Btcr2Error::InvalidDidDocument(e.to_string()))
+        // typed error, never panic on attacker-supplied sidecar data. The
+        // detail names the fault, not only the wrapper's summary.
+        let initial = InitialDocument::from_json_value(json_data).map_err(not_conformant)?;
+        check_genesis_id(&initial, did)?;
+        Ok(initial)
     }
 
     /// The inverse of [`IntermediateDocument::into_initial`]: every occurrence
@@ -1867,14 +2056,48 @@ impl IntermediateDocument {
 /// the text form is the document itself and the result re-parses; a failure
 /// to would mean the replacement produced a document that is not JSON, which
 /// is reported rather than assumed away.
+///
+/// The replacement can make two member names of one object equal (a key
+/// holding the placeholder beside one holding the DID), which a parsed value
+/// would collapse to the last; the substituted text is therefore checked for
+/// repeated names before it is parsed (RFC 8785 §3.1).
 fn replace_text(value: &Value, from: &str, to: &str) -> Result<Value, Btcr2Error> {
     let text = serde_json::to_string(value)
         .map_err(|e| Btcr2Error::InvalidDidDocument(format!("document does not serialize: {e}")))?;
-    serde_json::from_str(&text.replace(from, to)).map_err(|e| {
+    let replaced = text.replace(from, to);
+    let not_json = |e: serde_json::Error| {
         Btcr2Error::InvalidDidDocument(format!(
             "document is not JSON after replacing `{from}` with `{to}`: {e}"
         ))
-    })
+    };
+    match crate::json::check_member_names(replaced.as_bytes()) {
+        Ok(()) => {}
+        Err(crate::json::MemberNameError::Duplicate { pointer }) => {
+            return Err(Btcr2Error::InvalidDidDocument(format!(
+                "the document repeats the member name at `{pointer}` after replacing `{from}` with `{to}`"
+            )));
+        }
+        Err(crate::json::MemberNameError::Syntax(e)) => return Err(not_json(e)),
+    }
+    serde_json::from_str(&replaced).map_err(not_json)
+}
+
+/// Parse document text, refusing it as `INVALID_DID_DOCUMENT` when an object
+/// in it repeats a member name: a parsed value keeps only the last occurrence,
+/// so the document hashed and the document read would differ (RFC 8785 §3.1,
+/// §5). Text that is not JSON keeps its parse error.
+fn document_value(json: &str) -> Result<Value, Error> {
+    match crate::json::check_member_names(json.as_bytes()) {
+        Ok(()) => {}
+        Err(crate::json::MemberNameError::Duplicate { pointer }) => {
+            return Err(Btcr2Error::InvalidDidDocument(format!(
+                "the document is not I-JSON: the member name at `{pointer}` is given more than once"
+            ))
+            .into());
+        }
+        Err(crate::json::MemberNameError::Syntax(e)) => return Err(Error::JsonParse(e)),
+    }
+    Ok(serde_json::from_str(json)?)
 }
 
 /// Resolve a DID URL reference against the document's DID.
@@ -2002,12 +2225,8 @@ fn generate_beacons(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zcap::dereference_root_capability;
-    // ResolverState is only used by test_document_from_did_components, which is
-    // feature-gated under `old-spec-fixtures`. Gate the import to match.
-    #[cfg(feature = "old-spec-fixtures")]
-    use crate::resolver::ResolverState;
     use crate::test_vectors::read_vendor_copy;
+    use crate::zcap::dereference_root_capability;
 
     impl Did {
         fn hash_unchecked(&self) -> Sha256Hash {
@@ -2055,6 +2274,71 @@ mod tests {
         assert_eq!(back, v);
     }
 
+    /// A replacement that makes two member names of one object equal would
+    /// collapse them in a parsed value, so the substituted text is refused as
+    /// `INVALID_DID_DOCUMENT`, naming the repeated member (RFC 8785 §3.1). A
+    /// replacement that makes no names equal still succeeds.
+    #[test]
+    fn placeholder_substitution_that_repeats_a_member_is_invalid_did_document() {
+        let v = json!({"a": {"did:btcr2:_": 1, "did:btcr2:k1x": 2}});
+        match replace_text(&v, "did:btcr2:_", "did:btcr2:k1x") {
+            Err(Btcr2Error::InvalidDidDocument(detail)) => {
+                assert!(detail.contains("`/a/did:btcr2:k1x`"), "{detail}");
+            }
+            other => panic!("expected InvalidDidDocument, got {other:?}"),
+        }
+        let out = replace_text(&v, "did:btcr2:_", "did:btcr2:k1y").expect("no names collide");
+        assert_eq!(out, json!({"a": {"did:btcr2:k1y": 1, "did:btcr2:k1x": 2}}));
+    }
+
+    /// RFC 8785 §3.1 and §5: document text that repeats a member name is
+    /// refused by each text parser as `INVALID_DID_DOCUMENT`, naming the
+    /// repeated member; the same text without the repeat parses, and text that
+    /// is not JSON keeps its parse error.
+    #[test]
+    fn document_text_with_a_repeated_member_is_invalid_did_document() {
+        let resolved = valid_resolved_doc_json().to_string();
+        let genesis = genesis_with_placeholder_in_an_endpoint().to_string();
+        let repeat_id = |text: &str| {
+            let out = text.replacen('{', r#"{"id":"did:btcr2:_","#, 1);
+            assert_ne!(out, text, "the repeat was inserted");
+            out
+        };
+        let (resolved_repeat, genesis_repeat) = (repeat_id(&resolved), repeat_id(&genesis));
+
+        type Parse<'a> = &'a dyn Fn(&str) -> Result<(), Error>;
+        let parsers: [(&str, &str, &str, Parse); 3] = [
+            ("Document", &resolved, &resolved_repeat, &|t| {
+                Document::from_json_string(t).map(drop)
+            }),
+            ("InitialDocument", &resolved, &resolved_repeat, &|t| {
+                InitialDocument::from_json_string(t).map(drop)
+            }),
+            ("IntermediateDocument", &genesis, &genesis_repeat, &|t| {
+                IntermediateDocument::from_json_string(t, Network::Regtest).map(drop)
+            }),
+        ];
+        for (label, valid, repeated, parse) in parsers {
+            parse(valid).unwrap_or_else(|e| panic!("{label}: the control parses: {e}"));
+            let err = parse(repeated).expect_err(label);
+            let details = err.details().expect("problem details");
+            assert_eq!(
+                details["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                "{label}"
+            );
+            match &err {
+                Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail)) => {
+                    assert!(detail.contains("`/id`"), "{label}: {detail}");
+                }
+                other => panic!("{label}: expected InvalidDidDocument, got {other:?}"),
+            }
+            match parse("{") {
+                Err(Error::JsonParse(_)) => {}
+                other => panic!("{label}: expected JsonParse, got {other:?}"),
+            }
+        }
+    }
+
     /// DID Core 1.1 §3.2.1 / RFC 3986 §5.2 with the DID as the base: fragment
     /// and query references append; path references (with or without a
     /// leading `/`, `./` or `../`) become `<did>/` + the dot-normalised path,
@@ -2097,40 +2381,6 @@ mod tests {
         assert_eq!(remove_dot_segments("mid/content=5/../6"), "mid/6");
         assert_eq!(remove_dot_segments("/../key-1"), "/key-1");
         assert_eq!(remove_dot_segments("/a/b/.."), "/a/");
-    }
-
-    // This helper reads the legacy fixture `resolutionOptions.json`, which keys
-    // its `signalsMetadata` by txid. The spec-form resolver keys its
-    // sidecar lookup by the JSON Document Hash of each update (`Update::json_document_hash`),
-    // which equals the OP_RETURN beacon-signal bytes — so the txid key is
-    // discarded here and the update payloads are collected into a
-    // `SidecarData` whose `update_lookup_table` is built by `SidecarData::new`.
-    //
-    // Feature-gated to match its only remaining caller — the
-    // `old-spec-fixtures`-gated legacy test `test_document_from_did_components`.
-    // The default-build re-homed tests
-    // build their `ResolutionOptions` directly from the regtest operation
-    // vectors via the operation-vector adapter, so this legacy
-    // signalsMetadata-by-txid reader is no longer on the default path.
-    #[cfg(feature = "old-spec-fixtures")]
-    impl ResolutionOptions {
-        pub(crate) fn from_json_string(json: &str) -> Self {
-            let json = serde_json::from_str::<Value>(json).unwrap();
-
-            let updates: Vec<Update> = json["sidecarData"]["signalsMetadata"]
-                .as_object()
-                .unwrap()
-                .values()
-                .filter_map(|metadata| {
-                    Update::from_json_value(metadata["updatePayload"].clone()).ok()
-                })
-                .collect();
-
-            ResolutionOptions {
-                sidecar_data: Some(SidecarData::new(None, updates, None, None)),
-                ..Default::default()
-            }
-        }
     }
 
     #[test]
@@ -2435,6 +2685,277 @@ mod tests {
         }
     }
 
+    /// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
+    /// `genesis`, whatever its shape. `from_external_intermediate` parses the
+    /// document first, so it cannot mint over one that fails the structure
+    /// checks.
+    fn x1_did_over(genesis: &Value) -> Did {
+        DidComponents::new(
+            DidVersion::One,
+            Network::Regtest,
+            IdType::External(crate::jcs::hash(genesis).expect("the genesis document is I-JSON")),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an external id type encodes to a valid DID")
+    }
+
+    /// `genesis_with_placeholder_in_an_endpoint()` with one change.
+    fn genesis_with(change: fn(&mut Value)) -> Value {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        change(&mut genesis);
+        genesis
+    }
+
+    /// Another regtest x1 DID and a regtest k1 DID, each a valid did:btcr2
+    /// identifier that no genesis document below commits to.
+    const OTHER_X1_DID: &str =
+        "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f";
+    const OTHER_K1_DID: &str =
+        "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
+
+    /// resolve.md:95: the Genesis Document, after the placeholder is
+    /// replaced, MUST be conformant to DID Core 1.1. The spec names no error
+    /// for one that is not; this resolver raises `INVALID_DID_DOCUMENT`, and
+    /// the detail names the fault, not the wrapper's summary. Each DID commits
+    /// to the broken document itself, so the hash check (resolve.md:81)
+    /// passes and the structure is what fails: before substitution for most
+    /// rows, after it for the empty `service`, the `id` that is not a
+    /// did:btcr2 identifier and the `id` that is another DID. The last is
+    /// DID Resolution's rule that the resolved document's `id` is the DID
+    /// that was resolved: without it the DID would resolve to a document
+    /// that claims to be another one.
+    #[test]
+    fn resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document() {
+        let rows: [(&str, Value, &str); 9] = [
+            (
+                "no @context",
+                genesis_with(|g| {
+                    g.as_object_mut().expect("an object").remove("@context");
+                }),
+                "`@context` does not exist",
+            ),
+            (
+                "service is an object",
+                genesis_with(|g| g["service"] = g["service"][0].clone()),
+                "`service` was expected to be type `Array`",
+            ),
+            (
+                "verification method without id",
+                genesis_with(|g| {
+                    g["verificationMethod"][0]
+                        .as_object_mut()
+                        .expect("an object")
+                        .remove("id");
+                }),
+                "`id` does not exist",
+            ),
+            (
+                "empty service",
+                genesis_with(|g| g["service"] = json!([])),
+                "at least one beacon service",
+            ),
+            (
+                "id is not a did:btcr2 identifier",
+                genesis_with(|g| g["id"] = json!("https://example.com/x")),
+                "DID must start with `did:`",
+            ),
+            (
+                "id is another x1 DID",
+                genesis_with(|g| g["id"] = json!(OTHER_X1_DID)),
+                "not the DID",
+            ),
+            (
+                "id is another k1 DID",
+                genesis_with(|g| g["id"] = json!(OTHER_K1_DID)),
+                "not the DID",
+            ),
+            (
+                "controller is not DID syntax",
+                genesis_with(|g| g["controller"] = json!("alice")),
+                "controller `alice` does not conform to DID syntax",
+            ),
+            ("not an object", json!(5), "`id` does not exist"),
+        ];
+        for (name, genesis, word) in rows {
+            let did = x1_did_over(&genesis);
+            let result = resolve_genesis(&did, genesis);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+                panic!("{name}: expected InvalidDidDocument, got {result:?}");
+            };
+            assert!(
+                detail != "DID:BTCR2 error" && detail != "DID Encoding error",
+                "{name}: the detail is the wrapper's summary: {detail}"
+            );
+            assert!(detail.contains(word), "{name}: {detail}");
+        }
+    }
+
+    /// resolve.md:130 parses each beacon `serviceEndpoint` as a Beacon
+    /// Address and names no error for one that does not parse. On the
+    /// genesis path the endpoint is committed document content, as at :95,
+    /// so it is `INVALID_DID_DOCUMENT`, and the detail carries the address
+    /// error.
+    #[test]
+    fn resolve_external_reports_a_genesis_beacon_endpoint_that_is_not_a_beacon_address_as_invalid_did_document()
+     {
+        let rows: [(&str, Value, &[&str]); 2] = [
+            (
+                "not an address",
+                genesis_with(|g| {
+                    g["service"][0]["serviceEndpoint"] = json!("bitcoin:notanaddress")
+                }),
+                &["Bitcoin Address Parse error", "checksum"],
+            ),
+            (
+                "a mainnet address on a regtest DID",
+                genesis_with(|g| {
+                    g["service"][0]["serviceEndpoint"] =
+                        json!("bitcoin:1BoatSLRHtKNngkdXEeobR76b53LETtpyT")
+                }),
+                &[
+                    "Bitcoin Address Parse error",
+                    "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+                    "regtest",
+                ],
+            ),
+        ];
+        for (name, genesis, words) in rows {
+            let did = x1_did_over(&genesis);
+            let result = resolve_genesis(&did, genesis);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+                panic!("{name}: expected InvalidDidDocument, got {result:?}");
+            };
+            for word in words {
+                assert!(detail.contains(word), "{name}: {word} in {detail}");
+            }
+        }
+    }
+
+    /// resolve.md:81 before :95: a `genesisDocument` the DID did not commit to
+    /// is `INVALID_DID`, judged by its hash before anything reads its
+    /// structure, although each document below would also fail the
+    /// structure checks.
+    #[test]
+    fn resolve_external_judges_the_genesis_hash_before_its_structure() {
+        let intact = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&intact);
+        resolve_genesis(&did, intact).expect("the DID commits to the intact genesis document");
+
+        let broken = genesis_with(|g| {
+            g.as_object_mut().expect("an object").remove("@context");
+        });
+        assert!(
+            IntermediateDocument::from_json_value(broken.clone(), Network::Regtest).is_err(),
+            "the relayed document also fails the structure checks"
+        );
+        for (name, relayed) in [("not an object", json!(5)), ("no @context", broken)] {
+            let result = resolve_genesis(&did, relayed);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
+                panic!("{name}: expected InvalidDid, got {result:?}");
+            };
+            assert!(detail.contains("genesisDocument"), "{name}: {detail}");
+        }
+    }
+
+    /// A genesis document whose `id` names another DID still hashes to an x1
+    /// DID of its own. Creation refuses to mint it and resolution refuses to
+    /// return it, both as `INVALID_DID_DOCUMENT` naming the two identifiers;
+    /// otherwise the minted DID would resolve to a document that claims to be
+    /// the other DID. The placeholder genesis it is edited from mints and
+    /// resolves, with the DID as its `id`.
+    #[test]
+    fn a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve() {
+        let intact = genesis_with_placeholder_in_an_endpoint();
+        let intermediate = IntermediateDocument::from_json_value(intact.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, created) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the placeholder genesis mints an x1 DID");
+        assert_eq!(created.fields.id, did);
+        let resolved = resolve_genesis(&did, intact).expect("the placeholder genesis resolves");
+        assert_eq!(resolved.fields.id, did);
+
+        for other in [OTHER_X1_DID, OTHER_K1_DID] {
+            let mut named = genesis_with_placeholder_in_an_endpoint();
+            named["id"] = json!(other);
+            let intermediate =
+                IntermediateDocument::from_json_value(named.clone(), Network::Regtest)
+                    .expect("the edited genesis parses as an intermediate document");
+            let result = InitialDocument::from_external_intermediate(
+                intermediate,
+                None,
+                Some(Network::Regtest),
+            );
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+                panic!(
+                    "{other}: creation must refuse and return no DID, got {:?}",
+                    result.map(|(did, _)| did)
+                );
+            };
+            assert!(detail.contains(other), "{other}: {detail}");
+            assert!(detail.contains("not the DID"), "{other}: {detail}");
+
+            let minted = x1_did_over(&named);
+            let result = resolve_genesis(&minted, named);
+            let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+                panic!("{other}: resolution must refuse, got {result:?}");
+            };
+            assert!(detail.contains(other), "{other}: {detail}");
+            assert!(detail.contains(minted.encode()), "{other}: {detail}");
+        }
+    }
+
+    /// The in-memory `initial_document` shortcut recovers the genesis
+    /// document by replacing the initial document's own `id` with the
+    /// placeholder. An initial document built from a DID's genesis document
+    /// with another DID substituted therefore hashes to the DID's genesis
+    /// bytes; it is refused by its `id`, as `INVALID_DID_DOCUMENT`. The same
+    /// genesis document substituted with the DID itself is accepted.
+    #[test]
+    fn sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        let other: Did = OTHER_X1_DID.parse().expect("a valid did:btcr2 identifier");
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let shortcut = |initial: InitialDocument| {
+            let resolution_options = ResolutionOptions {
+                sidecar_data: Some(SidecarData {
+                    initial_document: Some(initial),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            InitialDocument::from_did(&did, &resolution_options)
+        };
+
+        let own = intermediate
+            .clone()
+            .into_initial(&did)
+            .expect("the genesis document substituted with its own DID");
+        let accepted = shortcut(own).expect("an initial document of this DID is accepted");
+        assert_eq!(accepted.fields.id, did);
+
+        let substituted = intermediate
+            .into_initial(&other)
+            .expect("the genesis document substituted with another DID names that DID");
+        assert_eq!(
+            IntermediateDocument::from_initial(&substituted)
+                .expect("the substitution reverses")
+                .hash()
+                .expect("I-JSON"),
+            did.hash_unchecked(),
+            "the reversal recovers the genesis document this DID commits to"
+        );
+        let result = shortcut(substituted);
+        let Err(Error::Btcr2Error(Btcr2Error::InvalidDidDocument(detail))) = result else {
+            panic!("expected InvalidDidDocument, got {result:?}");
+        };
+        assert!(detail.contains(OTHER_X1_DID), "{detail}");
+        assert!(detail.contains(did.encode()), "{detail}");
+    }
+
     // `sidecar_initial_validation` recomputes the intermediate-document hash from
     // the supplied initial document and rejects it when that hash does not equal
     // the External `genesisBytes`. Here the bound initial document is correct; the
@@ -2462,7 +2983,7 @@ mod tests {
         wrong_bytes[0] ^= 0xff;
         let wrong = Sha256Hash::from(wrong_bytes);
 
-        let result = initial_doc.sidecar_initial_validation(wrong);
+        let result = initial_doc.sidecar_initial_validation(&did, wrong);
         assert!(
             matches!(result, Err(Error::Btcr2Error(Btcr2Error::InvalidDid(_)))),
             "hash mismatch must error InvalidDid, got: {result:?}"
@@ -2478,7 +2999,7 @@ mod tests {
     // (`InvalidDid`) and the detail is non-empty and contains no `TODO`.
     #[test]
     fn sidecar_initial_validation_mismatch_detail_is_real_and_todo_free() {
-        let (_did, _vm_id, initial, _document) = source_documents();
+        let (did, _vm_id, initial, _document) = source_documents();
 
         // The genuine intermediate hash of `initial`; flip one byte so the only
         // divergence is the hash argument and the mismatch branch is exercised.
@@ -2490,7 +3011,7 @@ mod tests {
         wrong_bytes[0] ^= 0xff;
         let wrong = Sha256Hash::from(wrong_bytes);
 
-        let result = initial.sidecar_initial_validation(wrong);
+        let result = initial.sidecar_initial_validation(&did, wrong);
         let Err(Error::Btcr2Error(Btcr2Error::InvalidDid(detail))) = result else {
             panic!("hash mismatch must error InvalidDid, got: {result:?}");
         };
@@ -2950,84 +3471,6 @@ mod tests {
         ));
     }
 
-    // this legacy test drives a full multi-block FSM traversal
-    // over the OLD flat signet fixture layout (txid-keyed signalsMetadata with
-    // Base58 `sourceHash`/`targetHash`, plus a hardcoded `targetDocument.json` and
-    // testnet beacon-address URLs). That flat layout was DELETED upstream; its
-    // behavioural coverage (descriptor→DID, beacon-request generation, FSM
-    // resolution, target-doc hash match) is now provided against REAL spec
-    // vectors by the operation-vector adapter (`op_vectors_resolve_matches_output`
-    // + `op_vectors_update_signs_to_expected_hashes`). It additionally decodes
-    // under the OLD nibble layout (version=high/network=low), which is
-    // spec-owned.
-    //
-    // It is RETAINED, gated + `#[ignore]`'d, only as legacy scaffolding: the
-    // `include_str!` reads are re-pointed to a SURVIVING regtest vector file so
-    // `--all-features` still COMPILES (a gated read of a vanished path would
-    // not). It is never executed (its hardcoded testnet URLs/hashes do not match
-    // the regtest file), so the path mismatch cannot assert. Un-gate / delete
-    // once the nibble-layout change is resolved upstream.
-    #[cfg(feature = "old-spec-fixtures")]
-    #[ignore = "2026-06-22 nibble-layout-pending (spec-owned): legacy flat-layout \
-                FSM traversal superseded by the operation-vector adapter; reads re-pointed to a \
-                surviving regtest fixture so --all-features compiles. Un-gate when the layout lands."]
-    #[test]
-    fn test_document_from_did_components() {
-        let id_type = IdType::from(
-            PublicKey::from_slice(
-                &hex::decode("03da2c07d2443fbf228aa773e5f685562158d39ee675b586b3ebdb897e7f1e56f5")
-                    .unwrap(),
-            )
-            .unwrap(),
-        );
-        let did_components = DidComponents::new(DidVersion::One, Network::Signet, id_type).unwrap();
-
-        // Re-pointed to a surviving regtest vector so the gated build compiles
-        // (test is #[ignore]'d; this read is never asserted against).
-        let resolution_options = ResolutionOptions::from_json_string(include_str!(
-            "../test-suite/regtest/k1/qgph7nre/resolve/input.json"
-        ));
-
-        let (did, fsm) = Document::from_did_components(did_components, resolution_options).unwrap();
-        let ResolverState::Requests(next_state, requests) = fsm.resolve().unwrap() else {
-            unreachable!()
-        };
-
-        let request_urls = requests[&BeaconType::Singleton]
-            .iter()
-            .map(|req| req.uri().to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            request_urls,
-            [
-                "https://blockstream.info/testnet/api/address/mtA1SshFsJtD2Di1KBSTmyuD23eBqUekQ3/txs",
-                "https://blockstream.info/testnet/api/address/tb1q323c0l0fapjeg4ux9ayumnpqh8xzqgk3wg82dy/txs",
-                "https://blockstream.info/testnet/api/address/tb1pecc8w64wdvn6x2np8yr8qvsz2pclydkd9t5jde2gf0hy0musfxxsn23q20/txs",
-            ],
-        );
-
-        let json: serde_json::Value = serde_json::from_str(include_str!(
-            "../fixtures/k1qypa5tq86fzrl0ez32nh8e0ks4tzzkxnnmn8tdvxk04ahzt70u09dagl0mgs4-transactions.json"
-        ))
-        .unwrap();
-        let txs: Vec<esploda::esplora::Transaction> =
-            serde_json::from_value(json["SingletonBeacon"].clone()).unwrap();
-        let transactions = crate::resolver::history_under_first_request(&requests, txs);
-        let fsm = next_state.process_responses(transactions);
-
-        let ResolverState::Resolved(result) = fsm.resolve().unwrap() else {
-            unreachable!()
-        };
-        assert_eq!(result.document.fields.id.encode(), did.encode());
-
-        // Re-pointed to a surviving regtest vector so the gated build compiles.
-        let target_doc = Document::from_json_string(include_str!(
-            "../test-suite/regtest/k1/qgph7nre/update/input.json"
-        ))
-        .unwrap();
-        assert_eq!(result.document.hash().unwrap(), target_doc.hash().unwrap());
-    }
-
     // ──────────────────────────────────────────────────────────────────────
     // acceptance tests.
     //
@@ -3171,8 +3614,8 @@ mod tests {
     /// Smoke: the empty spec-form fixture deserializes into
     /// `SidecarData` with zero updates and an empty lookup table.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §Process Sidecar Data
-    /// lines 62-67. Fixture lives at `fixtures/spec-form/`, re-homed from
+    /// Spec: did-btcr2/src/operations/resolve.md:75-79 (Process Sidecar
+    /// Data). Fixture lives at `fixtures/spec-form/`, re-homed from
     /// `test-suite/spec-form/` because that path is a teammate-shared
     /// nested submodule.
     #[test]
@@ -3195,8 +3638,8 @@ mod tests {
     /// populated `updates` with an empty table and every beacon-signal lookup
     /// then raised a spurious `MISSING_UPDATE_DATA`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §Process Sidecar Data
-    /// lines 62-67 (build a hash → update map).
+    /// Spec: did-btcr2/src/operations/resolve.md:75-77 (Process Sidecar
+    /// Data: build a hash → update map).
     #[test]
     fn sidecar_data_deserialize_populates_lookup_table() {
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
@@ -3245,6 +3688,208 @@ mod tests {
         assert!(data.update_lookup_table.is_empty());
     }
 
+    /// The error `SidecarData::from_json_str` gives for `text`, with its
+    /// problem `type` URI and detail.
+    fn sidecar_refusal(text: &str) -> (Btcr2Error, String, String) {
+        let err = SidecarData::from_json_str(text).expect_err(text);
+        let details = err.details().expect("problem details");
+        let uri = details["type"]
+            .as_str()
+            .expect("type is a string")
+            .to_owned();
+        let detail = details["detail"]
+            .as_str()
+            .expect("detail is a string")
+            .to_owned();
+        (err, uri, detail)
+    }
+
+    /// Sidecar text is checked for repeated member names before it is parsed
+    /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` is committed
+    /// document content, `INVALID_DID_DOCUMENT`; a repeat anywhere else (the
+    /// envelope member itself, an update) is a malformed resolution option,
+    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:75). Each detail
+    /// names the repeat. Text without a repeat parses, the document's
+    /// structure being judged later by resolve.
+    #[test]
+    fn sidecar_text_is_read_through_the_repeated_member_check() {
+        let fixture = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
+        let data = SidecarData::from_json_str(fixture).expect("the fixture reads");
+        assert_eq!(data.updates.len(), 2);
+        assert_eq!(data.update_lookup_table.len(), 2);
+        let empty = SidecarData::from_json_str("{}").expect("an empty sidecar reads");
+        assert!(empty.updates.is_empty());
+        let placeholder =
+            SidecarData::from_json_str(r#"{"genesisDocument": {"id": "did:btcr2:_"}}"#)
+                .expect("a genesis document of any structure reads");
+        assert_eq!(
+            placeholder.genesis_document,
+            Some(json!({"id": "did:btcr2:_"}))
+        );
+
+        for (text, pointer) in [
+            (
+                r#"{"genesisDocument": {"id": "a", "id": "b"}}"#,
+                "/genesisDocument/id",
+            ),
+            (
+                r##"{"genesisDocument": {"service": [{"id": "#a", "id": "#b"}]}}"##,
+                "/genesisDocument/service/0/id",
+            ),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidDidDocument(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(
+                uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                "{text}"
+            );
+            assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
+        }
+
+        for (text, pointer) in [
+            (r#"{"updates": [], "updates": []}"#, "/updates"),
+            // The envelope member itself repeats, so the repeat is not inside
+            // the document.
+            (
+                r#"{"genesisDocument": {}, "genesisDocument": {}}"#,
+                "/genesisDocument",
+            ),
+            (
+                r#"{"updates": [{"patch": [], "patch": []}]}"#,
+                "/updates/0/patch",
+            ),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidOptions(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
+            assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
+        }
+    }
+
+    /// A fault of the sidecar itself wins over a repeat inside
+    /// `genesisDocument`, whatever the order of the members: JSON object
+    /// members are unordered (RFC 8259 §4), so moving `genesisDocument` first
+    /// must not turn `INVALID_OPTIONS` into `INVALID_DID_DOCUMENT`. Each case
+    /// is checked with the members in both orders.
+    #[test]
+    fn sidecar_text_reports_a_sidecar_fault_before_a_genesis_repeat() {
+        const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
+        for (other_member, start) in [
+            (
+                r#""updates": [{"a": 1, "a": 2}]"#,
+                "the sidecar is not I-JSON: the member name at `/updates/0/a`",
+            ),
+            (
+                r#""updates": 5"#,
+                "the sidecar does not parse as sidecar data",
+            ),
+            (
+                r#""updates": [1]"#,
+                "the sidecar does not parse as sidecar data",
+            ),
+        ] {
+            for text in [
+                format!("{{{other_member}, {GENESIS_REPEAT}}}"),
+                format!("{{{GENESIS_REPEAT}, {other_member}}}"),
+            ] {
+                let (err, uri, detail) = sidecar_refusal(&text);
+                assert!(
+                    matches!(err, Btcr2Error::InvalidOptions(_)),
+                    "{text}: {err:?}"
+                );
+                assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
+                assert!(detail.starts_with(start), "{text}: {detail}");
+            }
+        }
+
+        // Text that is not JSON is that, also after a genesis repeat.
+        let truncated = format!("{{{GENESIS_REPEAT}, ");
+        let (err, _, detail) = sidecar_refusal(&truncated);
+        assert!(matches!(err, Btcr2Error::InvalidOptions(_)), "{err:?}");
+        assert!(detail.starts_with("the sidecar is not JSON"), "{detail}");
+
+        // With nothing else wrong, the genesis repeat is reported, in either
+        // order with a valid member.
+        for text in [
+            format!(r#"{{"updates": [], {GENESIS_REPEAT}}}"#),
+            format!(r#"{{{GENESIS_REPEAT}, "updates": []}}"#),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(&text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidDidDocument(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(
+                uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                "{text}"
+            );
+            assert!(detail.contains("`/genesisDocument/id`"), "{text}: {detail}");
+        }
+    }
+
+    /// Text that is not JSON, and JSON that is not sidecar data (a scalar, a
+    /// mistyped member, a malformed update, an array), is `INVALID_OPTIONS`
+    /// (did-btcr2/src/operations/resolve.md:75), with a detail saying which.
+    #[test]
+    fn sidecar_text_that_is_not_sidecar_data_is_invalid_options() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/spec-form/sidecar-two-updates.json"
+        ))
+        .expect("fixture is valid JSON");
+        let positional = json!([null, [fixture["updates"][0].clone()]]).to_string();
+
+        let not_json = r#"{"updates": ["#;
+        let (err, uri, detail) = sidecar_refusal(not_json);
+        assert!(matches!(err, Btcr2Error::InvalidOptions(_)), "{err:?}");
+        assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS");
+        assert!(detail.starts_with("the sidecar is not JSON"), "{detail}");
+
+        for text in [
+            "5",
+            r#"{"updates": 5}"#,
+            r#"{"updates": [1]}"#,
+            "[]",
+            positional.as_str(),
+        ] {
+            let (err, uri, detail) = sidecar_refusal(text);
+            assert!(
+                matches!(err, Btcr2Error::InvalidOptions(_)),
+                "{text}: {err:?}"
+            );
+            assert_eq!(uri, "https://www.w3.org/ns/did#INVALID_OPTIONS", "{text}");
+            assert!(
+                detail.starts_with("the sidecar does not parse as sidecar data"),
+                "{text}: {detail}"
+            );
+        }
+    }
+
+    /// Sidecar data is a JSON object of optional properties
+    /// (did-btcr2/src/data-structures.md:267). The derived wire type would also
+    /// read its members positionally from an array, so `[]` was an empty
+    /// sidecar and `[null, [u]]` one carrying `u`; every serde path refuses an
+    /// array.
+    #[test]
+    fn sidecar_data_is_an_object_not_an_array() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/spec-form/sidecar-two-updates.json"
+        ))
+        .expect("fixture is valid JSON");
+        let positional = json!([null, [fixture["updates"][0].clone()]]);
+
+        assert!(SidecarData::from_json_value(json!([])).is_err());
+        assert!(SidecarData::from_json_value(positional.clone()).is_err());
+        assert!(serde_json::from_str::<SidecarData>("[]").is_err());
+        assert!(serde_json::from_str::<SidecarData>(&positional.to_string()).is_err());
+        SidecarData::from_json_value(json!({})).expect("an empty object is sidecar data");
+    }
+
     /// Load the two distinct valid signed updates from the shared
     /// `sidecar-two-updates.json` fixture (real BIP340 proofs, spec-form
     /// `targetVersionId` numbers), returning them as `(u1, u2)`. Reused by the
@@ -3257,6 +3902,55 @@ mod tests {
         let u1 = Update::from_json_value(updates[0].clone()).expect("update 0 parses");
         let u2 = Update::from_json_value(updates[1].clone()).expect("update 1 parses");
         (u1, u2)
+    }
+
+    /// `highest_announced_update` gives the largest `targetVersionId` and the
+    /// JSON Document Hash of the update carrying it, whatever the order of
+    /// `updates`; on a tie it names the last such update; with no update it
+    /// gives `None`.
+    #[test]
+    fn highest_announced_update_names_the_largest_target_and_its_hash() {
+        assert!(
+            SidecarData::new(None, vec![], None, None)
+                .highest_announced_update()
+                .is_none(),
+            "a sidecar with no update announced nothing"
+        );
+
+        let (u1, u2) = two_fixture_updates();
+        let three = NonZeroU64::new(3).expect("3 is non-zero");
+        assert_eq!(u1.target_version_id.get(), 2, "fixture update 0 targets 2");
+        assert_eq!(u2.target_version_id, three, "fixture update 1 targets 3");
+
+        for (label, updates) in [
+            ("in order", vec![u1.clone(), u2.clone()]),
+            ("reversed", vec![u2.clone(), u1.clone()]),
+        ] {
+            let got = SidecarData::new(None, updates, None, None)
+                .highest_announced_update()
+                .unwrap_or_else(|| panic!("{label}: two updates give Some"));
+            assert_eq!(got.0, three, "{label}: the largest targetVersionId");
+            assert_eq!(
+                got.1,
+                u2.json_document_hash(),
+                "{label}: the hash of the update carrying it"
+            );
+        }
+
+        // A second update for targetVersionId 3 with another patch, so another
+        // hash: the later one in `updates` is named.
+        let mut v = u2.json.clone();
+        v["patch"] = json!([]);
+        let u2b = Update::from_json_value(v).expect("the same update with an empty patch parses");
+        assert_ne!(
+            u2b.json_document_hash(),
+            u2.json_document_hash(),
+            "a different patch gives a different hash"
+        );
+        let got = SidecarData::new(None, vec![u1, u2, u2b.clone()], None, None)
+            .highest_announced_update()
+            .expect("three updates give Some");
+        assert_eq!(got, (three, u2b.json_document_hash()));
     }
 
     /// The emit half of the round-trip (roadmap criterion #5, core half): a
@@ -3370,7 +4064,7 @@ mod tests {
     /// through serde_json::to_string AND the RFC 8785 canonicalizer as the spec ASCII
     /// string form (`"5"`), NOT as a JSON number (`5`).
     ///
-    /// Spec: did-btcr2/src/data-structures.md:363.
+    /// Spec: did-btcr2/src/data-structures.md:402.
     ///
     /// This test pins the contract that the version_id_serde module emits a
     /// JSON string. A regression where the custom serde is replaced with a
@@ -3476,7 +4170,7 @@ mod tests {
     // Config shape, the proofValue encoding, no-self-mutation, a wrong version
     // failing the resolver dedup, and a pinned deterministic golden vector.
     //
-    // Source spec lines are cited inline (e.g. update.md:86) rather than the
+    // Source spec lines are cited inline (e.g. update.md:90) rather than the
     // project's internal requirement ids.
     // ──────────────────────────────────────────────────────────────────────
 
@@ -4223,7 +4917,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:245 — apply_update MUST reject an update whose proof
+    /// resolve.md:249 — apply_update MUST reject an update whose proof
     /// verificationMethod is NOT a member of the document's capabilityInvocation
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
@@ -4328,7 +5022,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:222 — apply_update MUST reject an update whose patch changes the
+    /// resolve.md:225 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
     /// (`Btcr2Error::InvalidDidUpdate`).
@@ -4389,7 +5083,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:222 — an id rewritten to a DID-Core-valid but non-bech32
+    /// resolve.md:225 — an id rewritten to a DID-Core-valid but non-bech32
     /// did:btcr2 string is reported as the id change it is, not as an encoding
     /// error from parsing the new id.
     #[test]
@@ -4427,7 +5121,7 @@ mod tests {
         );
     }
 
-    /// update.md:86 — a vm_id present in verificationMethod but absent from
+    /// update.md:90 — a vm_id present in verificationMethod but absent from
     /// capabilityInvocation is rejected before signing.
     #[test]
     fn update_rejects_vm_not_in_capability_invocation() {
@@ -5489,7 +6183,7 @@ mod tests {
     }
 
     /// the `deactivated` parse boundary distinguishes three cases on
-    /// subject-controlled JSON (data-structures.md:361 — `deactivated` is a
+    /// subject-controlled JSON (data-structures.md:400 — `deactivated` is a
     /// REQUIRED boolean):
     ///   - absent  -> defaults to `false` (legitimate for initial documents,
     ///     which never carry the field),
@@ -5617,7 +6311,7 @@ mod tests {
         );
     }
 
-    /// update.md:114 — the produced Data Integrity Config is shaped as a
+    /// update.md:119 — the produced Data Integrity Config is shaped as a
     /// capabilityInvocation Write over this DID's root capability, with the
     /// bip340-jcs-2025 cryptosuite and NO `created` field.
     #[test]
@@ -5650,7 +6344,7 @@ mod tests {
         );
     }
 
-    /// data-structures.md:206 — proofValue is a base58-btc multibase string
+    /// data-structures.md:245 — proofValue is a base58-btc multibase string
     /// (leading `z`) whose decoded body is exactly the 64-byte Schnorr signature.
     #[test]
     fn proof_value_is_base58btc_64_bytes() {
@@ -5676,7 +6370,7 @@ mod tests {
         );
     }
 
-    /// data-structures.md:118 — `targetVersionId` must be one more than the
+    /// data-structures.md:156 — `targetVersionId` must be one more than the
     /// current versionId. Construction-time enforcement is intentionally
     /// deferred to the resolver round-trip (the round-trip is the guard): an
     /// update built with targetVersionId 1 still produces a valid signed
@@ -6041,7 +6735,7 @@ mod tests {
         let did_str = did.encode();
         serde_json::json!({
             "id": did_str,
-            "@context": [DID_CORE_V1_1_CONTEXT, DID_BTC1_CONTEXT],
+            "@context": [DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT],
             "controller": [did_str],
             "verificationMethod": [{
                 "id": vm_id,
@@ -6080,7 +6774,7 @@ mod tests {
     /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
     /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
     /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
-    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:257), so this security
+    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:261), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
     #[test]
@@ -6127,7 +6821,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:257: a proof-verification failure raised on the resolve
+    /// resolve.md:261: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
     /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed
@@ -6671,6 +7365,145 @@ mod tests {
         );
     }
 
+    /// `count` Singleton beacon services under `did`, each at the P2WPKH
+    /// address of its own fixed test key on `network`, none of them the
+    /// address of a key the construction tests use.
+    fn singleton_beacon_services(
+        did: &str,
+        count: usize,
+        network: esploda::bitcoin::Network,
+    ) -> Vec<Value> {
+        let secp = Secp256k1::new();
+        (0..count)
+            .map(|i| {
+                let seed = 100 + u8::try_from(i).expect("a small beacon count");
+                let sk = secp256k1::SecretKey::from_slice(&[seed; 32]).expect("a valid key");
+                let address = Address::p2wpkh(
+                    &esploda::bitcoin::PublicKey::new(sk.public_key(&secp)),
+                    network,
+                )
+                .expect("a compressed key yields P2WPKH");
+                json!({
+                    "id": format!("{did}#extraBeacon{i}"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": format!("bitcoin:{address}"),
+                })
+            })
+            .collect()
+    }
+
+    /// A patch appending `count` Singleton beacons to the source document,
+    /// which declares three (one per address type its key derives).
+    fn beacon_adding_patch(did: &Did, count: usize) -> Patch {
+        let ops: Vec<Value> =
+            singleton_beacon_services(did.encode(), count, esploda::bitcoin::Network::Signet)
+                .into_iter()
+                .map(|beacon| json!({"op": "add", "path": "/service/-", "value": beacon}))
+                .collect();
+        serde_json::from_value(Value::Array(ops)).expect("a valid RFC 6902 op array")
+    }
+
+    /// Assert a beacon-limit refusal naming the declared count and the limit.
+    fn assert_beacon_limit_refusal(err: &Btcr2Error, declared: usize) {
+        let Btcr2Error::ResourceLimitExceeded(detail) = err else {
+            panic!("expected ResourceLimitExceeded, got {err:?}");
+        };
+        assert!(
+            detail.contains(&declared.to_string())
+                && detail.contains(&crate::resolver::MAX_BEACONS.to_string()),
+            "the detail names the count and the limit: {detail}"
+        );
+        let details = err.details().expect("ResourceLimitExceeded has a body");
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+        );
+    }
+
+    /// An update whose patched document declares more beacons than this
+    /// implementation's resolver processes would leave the DID unresolvable
+    /// here once announced, so it is refused while the unsigned update is
+    /// built — before any proof exists — and by the signing entry point.
+    #[test]
+    fn an_update_past_the_beacon_limit_is_refused_before_signing() {
+        let (did, vm_id, _initial, document) = source_documents();
+        assert_eq!(document.fields.service.len(), 3);
+        let patch = beacon_adding_patch(&did, 30);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let err = document
+            .construct_unsigned_update(&patch, version)
+            .expect_err("33 beacons must be refused before signing");
+        assert_beacon_limit_refusal(&err, 33);
+
+        let err = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect_err("33 beacons must be refused");
+        assert_beacon_limit_refusal(&err, 33);
+    }
+
+    /// An update reaching exactly the limit is constructed, signed and
+    /// applies as any other update.
+    #[test]
+    fn an_update_reaching_the_beacon_limit_constructs() {
+        let (did, vm_id, initial, document) = source_documents();
+        let patch = beacon_adding_patch(&did, 29);
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+
+        let update = document
+            .construct_signed_update(patch, version, &vm_id, source_secret_key())
+            .expect("an update reaching 32 beacons constructs");
+        let mut applied = initial.clone();
+        applied
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("the update applies to the prior document");
+        assert_eq!(applied.fields.service.len(), crate::resolver::MAX_BEACONS);
+        assert_eq!(applied.hash().unwrap(), update.target_hash);
+    }
+
+    /// An x1 genesis declaring `count` Singleton beacons on regtest.
+    fn x1_genesis_with_beacons(count: usize) -> IntermediateDocument {
+        let mut genesis = genesis_with_placeholder_in_an_endpoint();
+        genesis["service"] = Value::Array(singleton_beacon_services(
+            DID_PLACEHOLDER,
+            count,
+            esploda::bitcoin::Network::Regtest,
+        ));
+        IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis parses as an intermediate document")
+    }
+
+    /// The method allows any number of beacons, but a DID whose genesis
+    /// declares more than this implementation's resolver processes would not
+    /// resolve here, so creation refuses it and returns no DID.
+    #[test]
+    fn an_x1_genesis_past_the_beacon_limit_is_refused() {
+        let result = InitialDocument::from_external_intermediate(
+            x1_genesis_with_beacons(33),
+            None,
+            Some(Network::Regtest),
+        );
+        let Err(Error::Btcr2Error(err)) = result else {
+            panic!(
+                "expected a beacon-limit refusal and no DID, got {:?}",
+                result.map(|(did, _)| did)
+            );
+        };
+        assert_beacon_limit_refusal(&err, 33);
+    }
+
+    #[test]
+    fn an_x1_genesis_at_the_beacon_limit_creates() {
+        let (did, initial) = InitialDocument::from_external_intermediate(
+            x1_genesis_with_beacons(32),
+            None,
+            Some(Network::Regtest),
+        )
+        .expect("a genesis declaring 32 beacons creates");
+        assert!(did.encode().starts_with("did:btcr2:x1"), "{}", did.encode());
+        assert_eq!(initial.fields.service.len(), crate::resolver::MAX_BEACONS);
+    }
+
     #[test]
     fn apply_update_reports_the_index_of_the_failing_operation() {
         let patch: Patch = serde_json::from_value(serde_json::json!([
@@ -6710,7 +7543,7 @@ mod tests {
 
         let original = ResolutionResult {
             resolution_metadata: ResolutionMetadata {
-                content_type: Some("application/did+json".to_string()),
+                content_type: Some("application/did".to_string()),
             },
             document: Document::from(initial),
             document_metadata: DocumentMetadata {

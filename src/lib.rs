@@ -23,6 +23,7 @@ pub mod beacon;
 pub mod document;
 pub mod error;
 pub mod identifier;
+pub mod json;
 pub mod key;
 pub mod limits;
 pub mod resolver;
@@ -50,4 +51,4 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
-pub use update::{UPDATE_CONTEXT, Update};
+pub use update::{Error as UpdateError, UPDATE_CONTEXT, Update};

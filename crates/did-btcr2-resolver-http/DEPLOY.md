@@ -156,7 +156,7 @@ DID=<a never-anchored mutinynet k1 DID — mint one, see §7>
 
 ## 3. Build the binary (laptop)
 
-Build from the workspace root, where `rust-toolchain.toml` pins the toolchain (1.94.0); the musl
+Build from the workspace root, where `rust-toolchain.toml` pins the toolchain (1.99.0); the musl
 target is added to that toolchain, not to the default one. The musl build linked cleanly on the
 first attempt (`ring` and `secp256k1-sys` compiled with `musl-gcc`; `file` reports
 `static-pie linked`, `ldd` reports `statically linked`), so the gnu fallback below was never
@@ -164,12 +164,12 @@ used and the droplet's glibc version does not matter.
 
 ```sh
 # laptop, one-time
-rustup target add --toolchain 1.94.0 x86_64-unknown-linux-musl
+rustup target add --toolchain 1.99.0 x86_64-unknown-linux-musl
 sudo apt install -y musl-tools
 ```
 ```sh
 # laptop
-cargo --version                                   # 1.94.0 — the pin applies from here
+cargo --version                                   # 1.99.0 — the pin applies from here
 cargo build --release -p did-btcr2-resolver-http --target x86_64-unknown-linux-musl
 file target/x86_64-unknown-linux-musl/release/did-btcr2-resolver-http   # "static-pie linked"
 ```
@@ -513,8 +513,8 @@ gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-
 ## 10. POST with sidecar: show an updated and a deactivated DID
 
 The GET binding resolves with no sidecar, so a DID whose Singleton beacon has announced an
-update answers `500 MISSING_UPDATE_DATA`: the on-chain signal is a 32-byte commitment and the
-update itself is off-chain. `POST` carries that update in the body (§1). Two mutinynet DIDs are
+update answers `404 MISSING_UPDATE_DATA` (did-btcr2#381: it refines `NOT_FOUND`): the on-chain
+signal is a 32-byte commitment and the update itself is off-chain. `POST` carries that update in the body (§1). Two mutinynet DIDs are
 kept for this (records in `FIXTURES.md` §7): one updated to version 2 by the
 `did-btcr2-cli/RUNBOOK.md` flow, whose sidecar is committed at `demo/updated-v2.sidecar.json`
 beside this file, and one minted by `chain-capture mint --scenario clean`, three updates ending in
@@ -529,7 +529,7 @@ jq -c '{sidecar: .}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json
 jq -c '{sidecar: ., versionId: 1}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
 jq -c '{sidecar: .sidecar}' fixtures/chain/minted/clean-rotating-beacons.json > /tmp/deactivated.body
 head -c 2048 /dev/zero > /tmp/2k.bin
-curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 500 MISSING_UPDATE_DATA — GET cannot show it
+curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 404 MISSING_UPDATE_DATA — GET cannot show it
 sleep 3
 curl -sS -i -H "$H" -H "$J" --data-binary @/tmp/updated.body "https://$HOST/1.0/identifiers/$UPDATED_DID"               # 200, versionId "2", assertionMethod has two entries
 sleep 3
@@ -553,7 +553,7 @@ hosted endpoint rate-limits (§1).
 Journal evidence (`journalctl -u did-btcr2-resolver-http | grep identifiers` on the droplet):
 each `POST` line carries `"cache":"bypass"`, a non-zero `"body_bytes"` and
 `"sidecar_updates":1` (the updated DID) or `3` (the deactivated one); the `GET` line carries
-`"cache":"miss"` and `"status":500`; the `415` and `400` lines carry `"cache":"n/a"` and
+`"cache":"miss"` and `"status":404`; the `415` and `400` lines carry `"cache":"n/a"` and
 `"sidecar_updates":null`; the last row leaves no journal line at all — Caddy answered it. One
 line in the ten-field order, the DID and the two measured values elided:
 ```
@@ -568,14 +568,16 @@ query is already `400 INVALID_OPTIONS`, unknown option). A `POST` answers exactl
 does; the resolution options of a `POST` live in the body only.
 
 **What a sidecar that does not verify answers:** a `genesisDocument` whose hash does not match
-an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal, or present but failing
-proof or hash verification → `500` with the did:btcr2 error type kept verbatim
-(`…MISSING_UPDATE_DATA` / `…INVALID_DID_UPDATE` under `https://btcr2.dev/`). DID Resolution's
-HTTP(S) binding table does not list these types, and since `w3c/did-resolution` #358 (merged as
-`a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to choose; this
-binding answers `500` for them. The one exception is `…RESOURCE_LIMIT_EXCEEDED`, a limit of this
-service rather than a fault of the DID (§1): it answers `503` without `Retry-After`, because
-retrying the same resolver fails the same way.
+an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal →
+`404 MISSING_UPDATE_DATA`, because did-btcr2#381 declares that it refines `NOT_FOUND`; an update
+present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
+`INVALID_DID_DOCUMENT` (also 500). Both type URIs are kept verbatim under `https://btcr2.dev/`.
+DID Resolution's HTTP(S) binding table does not list these types, and since `w3c/did-resolution`
+#358 (merged as `a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to
+choose; this binding sends the status of the DID Resolution error each type refines
+(did-btcr2#381). The one exception is `…RESOURCE_LIMIT_EXCEEDED`, a limit of this service rather
+than a fault of the DID (§1): it answers `503` without `Retry-After`, because retrying the same
+resolver fails the same way.
 
 **After a mutinynet reset:** mutinynet is periodically reset. The update's signal is then gone
 from the chain, the resolver never consults the sidecar's updates, and the `POST` answers `200`

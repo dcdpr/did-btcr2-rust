@@ -66,11 +66,77 @@ pub use resolve::{
 /// when the request is dropped is the library's (see `serve_one`).
 pub const BODY_LIMIT: usize = 1 << 20;
 
+/// The request method, parsed once where the request enters the binding.
+/// Method names are case-sensitive (RFC 9110 §9.1), so `post` is `Other`.
+///
+/// Build one with [`Method::from`] or a variant: `Other` holds an
+/// [`OtherMethod`], which only `Method::from` makes, so a `Method` never holds
+/// `GET`, `HEAD` or `POST` under `Other`, and a request built by hand is
+/// routed as the token that [`Method::as_str`] and the access log report.
+///
+/// ```compile_fail
+/// use did_btcr2_resolver_http::{Method, OtherMethod};
+/// // The token is private: `Other` cannot be built around `POST`.
+/// let _ = Method::Other(OtherMethod("POST".to_string()));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Method {
+    /// `GET`.
+    Get,
+    /// `HEAD`.
+    Head,
+    /// `POST`.
+    Post,
+    /// Any other token, kept as received for the 405 and the access log.
+    Other(OtherMethod),
+}
+
+/// A method token other than `GET`, `HEAD` and `POST`, as received. Only
+/// [`Method::from`] makes one, so it never holds a token the binding routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherMethod(String);
+
+impl OtherMethod {
+    /// The token as received.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Method {
+    /// The method token: `GET`, `HEAD`, `POST`, or the token as received.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Post => "POST",
+            Self::Other(token) => token.as_str(),
+        }
+    }
+}
+
+impl From<&str> for Method {
+    fn from(token: &str) -> Self {
+        match token {
+            "GET" => Self::Get,
+            "HEAD" => Self::Head,
+            "POST" => Self::Post,
+            other => Self::Other(OtherMethod(other.to_string())),
+        }
+    }
+}
+
+impl std::fmt::Display for Method {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// An HTTP request, reduced to what the binding reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
-    /// Request method, as received (`GET`, `POST`, …).
-    pub method: String,
+    /// Request method, as parsed at the boundary.
+    pub method: Method,
     /// Request-target path, verbatim and undecoded (no query string).
     pub path: String,
     /// Raw query string after `?`, if any, undecoded.
@@ -145,7 +211,7 @@ fn handle_traced(req: &Request, resolver: &impl Resolve) -> Handled {
     // The handler stamps the bypass itself, whatever `Resolve` sits behind
     // it: the rule is that a POST bypasses the cache, not that a sidecar
     // does, so an empty POST body bypasses too.
-    let (result, cache) = if req.method == "POST" {
+    let (result, cache) = if matches!(req.method, Method::Post) {
         (
             resolver.resolve_uncached(&did, opts),
             Some(CacheOutcome::Bypass),
@@ -158,10 +224,7 @@ fn handle_traced(req: &Request, resolver: &impl Resolve) -> Handled {
             let (details, diagnostic) = map_client_error(e);
             problem_response(details, diagnostic)
         }
-        Ok(mut result) => {
-            // The binding negotiated the representation, so it stamps it: a
-            // resolver may hand back a result it produced for another request.
-            result.resolution_metadata.content_type = Some(mode.opts_accept().to_string());
+        Ok(result) => {
             if result.document_metadata.deactivated {
                 // A deactivated result is a resolution result whatever representation
                 // was negotiated: the 410 carries the full triple, document included.
@@ -191,14 +254,14 @@ fn handle_traced(req: &Request, resolver: &impl Resolve) -> Handled {
 fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>), Response> {
     let encoded_did = match route(&req.path) {
         Route::NotFound => return Err(plain(404, vec![])),
-        Route::Health if req.method == "GET" || req.method == "HEAD" => return Err(health()),
+        Route::Health if matches!(req.method, Method::Get | Method::Head) => return Err(health()),
         Route::Health => return Err(plain(405, vec![("Allow", "GET, HEAD".to_string())])),
         Route::Resolve { encoded_did } => encoded_did,
     };
-    if req.method != "GET" && req.method != "POST" {
+    if !matches!(req.method, Method::Get | Method::Post) {
         return Err(plain(405, vec![("Allow", "GET, POST".to_string())]));
     }
-    if req.method == "POST" && refuses_post_body(&req.headers) {
+    if matches!(req.method, Method::Post) && refuses_post_body(&req.headers) {
         // A transport-level rejection like the 405: no resolution error type
         // exists for it.
         return Err(plain(415, vec![]));
@@ -232,8 +295,8 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         }
         Err(e) => return Err(problem_response(details_of(&Btcr2Error::from(e)), None)),
     };
-    let (mut opts, sidecar_updates) = match req.method.as_str() {
-        "POST" => {
+    let (opts, sidecar_updates) = match req.method {
+        Method::Post => {
             // A POST carries its options in the body and nothing in the
             // query string — a bare trailing `?` included. The
             // specification's own second POST example carries a query
@@ -275,7 +338,6 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         response.headers.push(vary_accept());
         response
     })?;
-    opts.accept = Some(mode.opts_accept().to_string());
     Ok((did, opts, mode, sidecar_updates))
 }
 
@@ -353,7 +415,7 @@ where
 /// drops mid-body) is a bodiless 400.
 fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
     let started = Instant::now();
-    let method = request.method().as_str().to_string();
+    let method = Method::from(request.method().as_str());
     let target = request.url().to_string();
     let shown_target = escape_for_log(&target);
     let (path, query) = match target.split_once('?') {
@@ -442,7 +504,7 @@ fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
     eprintln!(
         "{}",
         request_log_line(
-            &req.method,
+            req.method.as_str(),
             &target,
             did_for_log(&req.path).as_ref(),
             header_values(&req.headers, "accept").as_deref(),
@@ -576,8 +638,8 @@ fn did_for_log(path: &str) -> Option<Did> {
     }
 }
 
-/// The full resolution result: the core's triple, `contentType` as [`handle`]
-/// stamped it from the negotiated mode.
+/// The full resolution result: the core's triple, its `contentType` included
+/// (`application/did`, the media type of the document inside).
 fn full_body(result: &ResolutionResult) -> Value {
     json!({
         "didResolutionMetadata": { "contentType": result.resolution_metadata.content_type },
@@ -658,8 +720,10 @@ fn refuses_post_body(headers: &[(String, String)]) -> bool {
 /// liveness route) from the path alone, so a body there is never looked at:
 /// reading it would cost a bounded read for a request the route rejects, and
 /// past [`BODY_LIMIT`] would answer 413 where the route answers 404 / 405.
-fn reads_body(method: &str, path: &str, headers: &[(String, String)]) -> bool {
-    method == "POST" && matches!(route(path), Route::Resolve { .. }) && !refuses_post_body(headers)
+fn reads_body(method: &Method, path: &str, headers: &[(String, String)]) -> bool {
+    matches!(method, Method::Post)
+        && matches!(route(path), Route::Resolve { .. })
+        && !refuses_post_body(headers)
 }
 
 /// Whether a `Content-Type` names a JSON body: `application/json` or any
@@ -695,7 +759,7 @@ mod tests {
 
     fn request(method: &str, path: &str, query: Option<&str>) -> Request {
         Request {
-            method: method.to_string(),
+            method: method.into(),
             path: path.to_string(),
             query: query.map(str::to_string),
             headers: vec![],
@@ -1096,13 +1160,13 @@ mod tests {
         let none = headers(&[]);
         let text = headers(&[("Content-Type", "text/plain")]);
         let resolver = "/1.0/identifiers/did%3Abtcr2%3Ak1abc";
-        assert!(reads_body("POST", resolver, &json));
-        assert!(reads_body("POST", resolver, &none));
+        assert!(reads_body(&Method::Post, resolver, &json));
+        assert!(reads_body(&Method::Post, resolver, &none));
         // The route, not the DID: an empty or unparseable segment is still the
         // resolver path, and the handler answers those from the body-parsed
         // request as it does today.
-        assert!(reads_body("POST", "/1.0/identifiers/", &json));
-        assert!(reads_body("POST", "/1.0/identifiers/a/b", &json));
+        assert!(reads_body(&Method::Post, "/1.0/identifiers/", &json));
+        assert!(reads_body(&Method::Post, "/1.0/identifiers/a/b", &json));
         for (method, path, headers) in [
             ("GET", resolver, &json),
             ("HEAD", resolver, &json),
@@ -1115,7 +1179,7 @@ mod tests {
             ("POST", resolver, &text),
         ] {
             assert!(
-                !reads_body(method, path, headers),
+                !reads_body(&Method::from(method), path, headers),
                 "{method} {path} {headers:?}"
             );
         }
@@ -1173,7 +1237,7 @@ mod tests {
 
     fn post(did: &Did, headers: &[(&str, &str)], body: &[u8]) -> Request {
         Request {
-            method: "POST".to_string(),
+            method: Method::Post,
             path: resolve_path(did),
             query: None,
             headers: headers
@@ -1209,7 +1273,7 @@ mod tests {
     #[test]
     fn resolver_path_405_lists_get_and_post() {
         let did = did_on(Network::Mainnet);
-        for method in ["HEAD", "PUT", "DELETE", "PATCH"] {
+        for method in ["HEAD", "PUT", "DELETE", "PATCH", "post"] {
             let resp = handle(&request(method, &resolve_path(&did), None), &Untouchable);
             assert_eq!(resp.status, 405, "{method}");
             assert_eq!(
@@ -1227,6 +1291,95 @@ mod tests {
         let resp = handle(&request("POST", "/health", None), &Untouchable);
         assert_eq!(resp.status, 405);
         assert_eq!(resp.headers, vec![("Allow", "GET, HEAD".to_string())]);
+    }
+
+    /// The three methods the binding routes on parse to their variants, and
+    /// only from their exact upper-case tokens (RFC 9110 §9.1: method names
+    /// are case-sensitive). Every other token is kept verbatim.
+    #[test]
+    fn method_parses_case_sensitively() {
+        for (token, method) in [
+            ("GET", Some(Method::Get)),
+            ("HEAD", Some(Method::Head)),
+            ("POST", Some(Method::Post)),
+            ("post", None),
+            ("Get", None),
+            ("PATCH", None),
+            ("", None),
+        ] {
+            let parsed = Method::from(token);
+            match (&parsed, method) {
+                (Method::Other(other), None) => assert_eq!(other.as_str(), token),
+                (parsed, Some(method)) => assert_eq!(*parsed, method, "{token:?}"),
+                (parsed, None) => panic!("{token:?} must be Other, got {parsed:?}"),
+            }
+            assert_eq!(parsed.as_str(), token, "{token:?}");
+            assert_eq!(parsed.to_string(), token, "{token:?}");
+        }
+    }
+
+    /// `Other` is built only by `Method::from`, so a request built by hand
+    /// with a routed token is routed as that token: `POST` reads its body
+    /// (here a bad `versionId`, 400) and `GET` its query, where `Other`
+    /// holding the same token would have been a 405 under a log line naming
+    /// the routed method. `HEAD` answers the liveness route.
+    #[test]
+    fn a_hand_built_request_is_routed_as_its_token() {
+        let did = did_on(Network::Mainnet);
+        let hand_built = |token: &str, path: String, query: Option<&str>, body: &[u8]| Request {
+            method: Method::from(token),
+            path,
+            query: query.map(str::to_string),
+            headers: vec![
+                ("Accept".to_string(), RESOLUTION_RESULT.to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+            ],
+            body: body.to_vec(),
+        };
+        for req in [
+            hand_built("POST", resolve_path(&did), None, br#"{"versionId": 0}"#),
+            hand_built("GET", resolve_path(&did), Some("versionId=0"), b""),
+        ] {
+            assert!(!matches!(req.method, Method::Other(_)), "{:?}", req.method);
+            let resp = handle(&req, &Untouchable);
+            assert_eq!(resp.status, 400, "{}", req.method);
+        }
+        let head = hand_built("HEAD", HEALTH_PATH.to_string(), None, b"");
+        assert_eq!(head.method, Method::Head);
+        assert_eq!(handle(&head, &Untouchable).status, 200);
+
+        let other = hand_built("PATCH", resolve_path(&did), None, b"");
+        assert!(matches!(&other.method, Method::Other(t) if t.as_str() == "PATCH"));
+        assert_eq!(handle(&other, &Untouchable).status, 405);
+    }
+
+    /// A method the binding does not route reaches the 405 and the access log
+    /// as the token the client sent: the 405 names the methods the resolver
+    /// path takes, and the log line records `PATCH`, not a placeholder.
+    #[test]
+    fn unknown_method_reaches_the_405_and_the_log_verbatim() {
+        let did = did_on(Network::Mainnet);
+        let req = request("PATCH", &resolve_path(&did), None);
+        assert_eq!(req.method, Method::from("PATCH"));
+        assert!(matches!(req.method, Method::Other(_)));
+        let resp = handle(&req, &Untouchable);
+        assert_eq!(resp.status, 405);
+        assert_eq!(resp.headers, vec![("Allow", "GET, POST".to_string())]);
+        assert!(resp.body.is_empty());
+        let line = request_log_line(
+            req.method.as_str(),
+            &req.path,
+            did_for_log(&req.path).as_ref(),
+            None,
+            resp.status,
+            Duration::ZERO,
+            None,
+            0,
+            None,
+        );
+        let map = parse_line(&line);
+        assert_eq!(map["method"], json!("PATCH"));
+        assert_eq!(map["status"], json!(405));
     }
 
     /// A `Content-Type` that is not JSON is refused before the DID is looked
@@ -1393,7 +1546,7 @@ mod tests {
         drop(seen);
         // The shape the shell builds for every GET.
         let shell_get = Request {
-            method: "GET".to_string(),
+            method: Method::Get,
             path: resolve_path(&did),
             query: None,
             headers: Vec::new(),

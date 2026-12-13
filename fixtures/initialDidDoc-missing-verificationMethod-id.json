@@ -1,7 +1,7 @@
 {
   "@context": [
-    "https://www.w3.org/TR/did-1.1",
-    "https://did-btc1/TBD/context"
+    "https://www.w3.org/ns/did/v1.1",
+    "https://btcr2.dev/context/v1"
   ],
   "id": "did:btcr2:x1qgcs38429dp7kyr5y90g3l94r6ky85pnppy9aggzgas2kdcldelrk3yfjrf",
   "controller": [

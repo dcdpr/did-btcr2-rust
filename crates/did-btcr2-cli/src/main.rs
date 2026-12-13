@@ -21,7 +21,7 @@ use onlyerror::Error;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write as _;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -157,8 +157,16 @@ enum CliRunError {
     /// Secret-key loading error (file/stdin/env, hex decode, key validity).
     Key(#[from] keyload::KeyError),
 
-    /// JSON (de)serialization error (sidecar/patch parse or output build).
+    /// JSON (de)serialization error (patch or intermediate document parse, or output build).
     Json(#[from] serde_json::Error),
+
+    /// The `--patch` file repeats a member name inside an object, so its text
+    /// could mean something other than what it parses to (RFC 8785 §3.1).
+    #[error("--patch repeats the member name at `{pointer}`")]
+    PatchRepeatsMember {
+        /// RFC 6901 JSON Pointer to the repeated member.
+        pointer: String,
+    },
 
     /// I/O error (opening the sidecar/patch file, prompting on stdin).
     #[error("I/O error: {0}")]
@@ -188,10 +196,48 @@ enum CliRunError {
         "use either --generate or a key source (--key-file/--key-stdin/DIDBTCR2_KEY), not both"
     )]
     CreateKeySourceConflict,
+
+    /// The `--patch` file is not an RFC 6902 JSON Patch: an operation in it is
+    /// not a JSON object (RFC 6902 §3). An input-file failure, so it carries
+    /// no specification code: the `UpdateError` is deliberately not a source,
+    /// so the code walk never reaches it.
+    #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
+    PatchRefused(did_btcr2::UpdateError),
+
+    /// The `--sidecar` input holds an update announced for a later version
+    /// than a fresh resolution returns: its announcement is not processed yet
+    /// (unconfirmed, or below `--min-conf`). A DID controller MUST NOT
+    /// announce now (did-btcr2/src/operations/update.md:63): a second update
+    /// would reuse that `targetVersionId` and, once both confirm, every
+    /// resolver raises LATE_PUBLISHING for the DID. Removing the update from
+    /// the sidecar is not a way out: if its signal confirms later, the same
+    /// failure follows.
+    #[error(
+        "the sidecar holds an update for targetVersionId {announced} (update hash {update_hash}), but a fresh resolution returns versionId {resolved}: that update's announcement is not processed yet. Wait until its beacon signal has {min_conf} confirmations, then run this command again (did-btcr2 update.md:63). A sidecar for another DID also trips this check."
+    )]
+    UnprocessedAnnouncement {
+        /// The `versionId` the fresh resolution returned.
+        resolved: u64,
+        /// The highest `targetVersionId` in the `--sidecar` input.
+        announced: u64,
+        /// Lowercase hex of that update's JSON Document Hash: the 32 bytes
+        /// its beacon signal's OP_RETURN carries.
+        update_hash: String,
+        /// The confirmations the resolution required: `--min-conf`, or
+        /// `ResolutionOptions::DEFAULT_MIN_CONF` when the flag is absent.
+        min_conf: u32,
+    },
 }
 
 impl OnlyArgs for Args {
-    const VERSION: &'static str = onlyargs::impl_version!();
+    // onlyargs::impl_version!() expands to this with a trailing `;`, which Rust 1.99 reports as
+    // semicolon_in_expressions_from_non_local_macros; use the macro again once onlyargs drops it.
+    const VERSION: &'static str = concat!(
+        env!("CARGO_PKG_NAME"),
+        " v",
+        env!("CARGO_PKG_VERSION"),
+        "\n"
+    );
 
     fn help() -> ! {
         let help_text = concat!(
@@ -551,8 +597,7 @@ fn parse_write(
 ///
 /// `ResolutionResult` does NOT implement `Serialize`, so this uses
 /// `serde_json::json!` at the build site. `didResolutionMetadata.contentType`
-/// is the media type the core reports (`application/did` unless `accept` was
-/// supplied).
+/// is the media type the core reports, always `application/did`.
 fn build_resolution_json(result: &ResolutionResult) -> serde_json::Value {
     serde_json::json!({
         "didResolutionMetadata": {
@@ -561,6 +606,12 @@ fn build_resolution_json(result: &ResolutionResult) -> serde_json::Value {
         "didDocument": result.document.as_ref(),
         "didDocumentMetadata": result.document_metadata,
     })
+}
+
+/// What `resolve` prints: the resolution triple as pretty JSON, terminal
+/// controls in its strings escaped ([`stdout_json`]).
+fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Error> {
+    stdout_json(&build_resolution_json(result))
 }
 
 /// Map a `--beacon` type name to its index in the document's default beacon
@@ -584,10 +635,7 @@ fn load_sidecar(
     min_conf: Option<NonZeroU32>,
 ) -> Result<ResolutionOptions, CliRunError> {
     let sidecar_data = match sidecar {
-        Some(path) => {
-            let file = File::open(path)?;
-            Some(serde_json::from_reader::<_, SidecarData>(file)?)
-        }
+        Some(path) => Some(parse_sidecar(&std::fs::read(path)?)?),
         None => None,
     };
     Ok(ResolutionOptions {
@@ -595,6 +643,32 @@ fn load_sidecar(
         min_conf,
         ..Default::default()
     })
+}
+
+/// Read a `--sidecar` file through the core's checked text entry point,
+/// [`SidecarData::from_json_str`]: a repeated member name, text that is not
+/// JSON and JSON that is not sidecar data are refused with the core's code,
+/// `INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument` when nothing
+/// else is wrong with the file and `INVALID_OPTIONS` otherwise, whatever the
+/// order of its members. Bytes that are not UTF-8 are not JSON text
+/// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
+fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::InvalidOptions(format!(
+            "the sidecar is not JSON: it is not UTF-8 text ({e})"
+        )))
+    })?;
+    Ok(SidecarData::from_json_str(text).map_err(did_btcr2_client::Error::Btcr2)?)
+}
+
+/// The RFC 6901 pointer of the first member name `bytes` repeats inside an
+/// object, if any. Text that is not JSON is left to the parse that follows,
+/// which reports it as before.
+fn repeated_member(bytes: &[u8]) -> Option<String> {
+    match did_btcr2::json::check_member_names(bytes) {
+        Err(did_btcr2::json::MemberNameError::Duplicate { pointer }) => Some(pointer),
+        _ => None,
+    }
 }
 
 /// Run the `resolve` subcommand: dispatch into the facade and print the spec
@@ -610,13 +684,8 @@ fn run_resolve(
     let opts = load_sidecar(sidecar, min_conf)?;
     let client = Client::for_did(&did, network, esplora_url, UreqTransport::new())?;
     let result = client.resolve(&did, opts)?;
-    let out = build_resolution_json(&result);
-    writeln!(
-        std::io::stdout().lock(),
-        "{}",
-        serde_json::to_string_pretty(&out)?
-    )
-    .map_err(CliRunError::StdoutClosed)?;
+    writeln!(std::io::stdout().lock(), "{}", resolution_output(&result)?)
+        .map_err(CliRunError::StdoutClosed)?;
     Ok(())
 }
 
@@ -642,8 +711,7 @@ fn create_and_print<T: BtcTransport>(
     let did: did_btcr2::identifier::Did = id.parse()?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{id}").map_err(CliRunError::StdoutClosed)?;
-    writeln!(stdout, "{}", serde_json::to_string_pretty(doc.as_ref())?)
-        .map_err(CliRunError::StdoutClosed)?;
+    writeln!(stdout, "{}", stdout_json(doc.as_ref())?).map_err(CliRunError::StdoutClosed)?;
     Ok(did)
 }
 
@@ -674,8 +742,7 @@ fn create_external_and_print<T: BtcTransport>(
     {
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{}", did.encode()).map_err(CliRunError::StdoutClosed)?;
-        writeln!(stdout, "{}", serde_json::to_string_pretty(doc.as_ref())?)
-            .map_err(CliRunError::StdoutClosed)?;
+        writeln!(stdout, "{}", stdout_json(doc.as_ref())?).map_err(CliRunError::StdoutClosed)?;
     }
     eprintln!(
         "this x1 DID is not deterministically resolvable; resolve it with: \
@@ -724,7 +791,19 @@ fn run_create(
         // Load the raw intermediate JSON (typed Io/Json errors, no panic). The
         // facade re-parses/validates it into an IntermediateDocument; the raw
         // value is also what a --sidecar-out genesisDocument carries verbatim.
-        let intermediate_json: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
+        // A parsed value keeps only the last of repeated member names, so the
+        // text is checked first: a whole DID document that repeats one is not
+        // I-JSON (RFC 8785 §3.1), `INVALID_DID_DOCUMENT`.
+        let bytes = std::fs::read(path)?;
+        if let Some(pointer) = repeated_member(&bytes) {
+            return Err(did_btcr2_client::Error::Btcr2(
+                did_btcr2::error::Btcr2Error::InvalidDidDocument(format!(
+                    "--intermediate-document is not I-JSON: the member name at `{pointer}` is given more than once"
+                )),
+            )
+            .into());
+        }
+        let intermediate_json: serde_json::Value = serde_json::from_slice(&bytes)?;
         // The external facade never touches the transport, and `create` does no
         // endpoint selection: build the client with a placeholder base URL so
         // offline creation works for every recognized network — including
@@ -928,10 +1007,11 @@ struct WriteParams {
 /// fake can assert that a `--dry-run` issues zero `POST /tx`, and over the
 /// broadcast confirm so a test never reads the process's real stdin.
 ///
-/// This is orchestration only: it resolves the current document for
-/// its `version_id`, constructs the signed update for the
-/// `--dry-run` preview/print, and otherwise hands everything to
-/// `client.update` / `client.deactivate`. No FSM pump, UTXO/fee math, or
+/// This is orchestration only: it resolves the current document for its
+/// `version_id`, refuses when the `--sidecar` input holds an update for a
+/// later version (an announcement not processed yet), constructs the signed
+/// update for the `--dry-run` preview/print, and otherwise hands everything
+/// to `client.update` / `client.deactivate`. No FSM pump, UTXO/fee math, or
 /// broadcast logic lives here — those are the facade's.
 fn execute_write<T: BtcTransport>(
     client: &Client<T>,
@@ -948,11 +1028,6 @@ fn execute_write<T: BtcTransport>(
         Some(path) => Some(std::fs::read(path)?),
         None => None,
     };
-    fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
-        Ok(SidecarData::from_json_value(serde_json::from_slice(
-            bytes,
-        )?)?)
-    }
 
     // Resolve the current document for its version_id. Any
     // --sidecar data is threaded in so a DID with prior sidecar-only updates
@@ -961,6 +1036,12 @@ fn execute_write<T: BtcTransport>(
         Some(b) => Some(parse_sidecar(b)?),
         None => None,
     };
+    // Read before `resolve_sidecar` moves into the options: the refusal below
+    // needs only these two `Copy` values, so the sidecar is neither cloned
+    // nor parsed again.
+    let announced = resolve_sidecar
+        .as_ref()
+        .and_then(SidecarData::highest_announced_update);
     let opts = ResolutionOptions {
         sidecar_data: resolve_sidecar,
         min_conf: p.min_conf,
@@ -968,6 +1049,24 @@ fn execute_write<T: BtcTransport>(
     };
     let current = client.resolve(&p.did, opts)?;
     let current_version_id = current.document_metadata.version_id;
+    // A fresh resolution skips signals that are unconfirmed or below
+    // `minConf`, so an update the sidecar records may not be counted yet.
+    // Building on it would reuse its targetVersionId: refuse before anything
+    // is signed, a dry run and a deactivation included
+    // (did-btcr2/src/operations/update.md:63).
+    if let Some((target_version_id, update_hash)) = announced
+        && target_version_id > current_version_id
+    {
+        return Err(CliRunError::UnprocessedAnnouncement {
+            resolved: current_version_id.get(),
+            announced: target_version_id.get(),
+            update_hash: hex::encode(update_hash.as_bytes()),
+            min_conf: p
+                .min_conf
+                .unwrap_or(ResolutionOptions::DEFAULT_MIN_CONF)
+                .get(),
+        });
+    }
     let doc = did_btcr2::Document::from_json_value(current.document.as_ref().clone())
         .map_err(did_btcr2_client::Error::from)?;
     let target = current_version_id
@@ -980,6 +1079,20 @@ fn execute_write<T: BtcTransport>(
     let patch = match &p.patch {
         Some(path) => {
             let patch_json = std::fs::read_to_string(path)?;
+            // The typed parse keeps only the last of repeated member names, and
+            // the update is signed over what it parsed, so the text is checked
+            // first.
+            if let Some(pointer) = repeated_member(patch_json.as_bytes()) {
+                return Err(CliRunError::PatchRepeatsMember { pointer });
+            }
+            // The JSON Patch parser also reads an operation written as an
+            // array (`["add", "/x", 1]`), and the update is signed over the
+            // typed operations in object form, so the file's own shape is
+            // checked with the core's rule before the typed parse. The text is
+            // parsed again below so a patch that is not an array, or names an
+            // unknown `op`, keeps its message with line and column.
+            let value: serde_json::Value = serde_json::from_str(&patch_json)?;
+            did_btcr2::Update::check_patch_operations(&value).map_err(CliRunError::PatchRefused)?;
             Some(serde_json::from_str::<did_btcr2_client::Patch>(
                 &patch_json,
             )?)
@@ -1024,6 +1137,12 @@ fn execute_write<T: BtcTransport>(
         p.beacon_sk,
     )?;
     print_tx_summary(&preview)?;
+    write_unprocessed_announcement_note(
+        &mut std::io::stdout().lock(),
+        p.sidecar.as_deref(),
+        current_version_id,
+    )
+    .map_err(CliRunError::StdoutClosed)?;
 
     if !p.yes && !confirm()? {
         writeln!(std::io::stdout().lock(), "aborted: not broadcast")
@@ -1128,6 +1247,28 @@ fn print_tx_summary(tx: &did_btcr2::SignedBeaconTx) -> Result<(), CliRunError> {
     writeln!(stdout, "  outputs: {}", bitcoin_tx.output.len())
         .map_err(CliRunError::StdoutClosed)?;
     writeln!(stdout, "  vsize:   {} vB", bitcoin_tx.vsize()).map_err(CliRunError::StdoutClosed)?;
+    Ok(())
+}
+
+/// The confirm-summary line for a write without `--sidecar`: the `versionId`
+/// the update builds on, and that an earlier announcement the resolution
+/// could not see yet would conflict with it.
+fn unprocessed_announcement_note(resolved: NonZeroU64) -> String {
+    format!(
+        "  resolved versionId {resolved}; an update announced earlier and not yet processed would conflict with this one (no --sidecar to check)"
+    )
+}
+
+/// Without `--sidecar` the CLI has no record of earlier announcements, so
+/// the confirm summary states the `versionId` this update builds on.
+fn write_unprocessed_announcement_note(
+    out: &mut impl std::io::Write,
+    sidecar: Option<&Path>,
+    resolved: NonZeroU64,
+) -> std::io::Result<()> {
+    if sidecar.is_none() {
+        writeln!(out, "{}", unprocessed_announcement_note(resolved))?;
+    }
     Ok(())
 }
 
@@ -1258,16 +1399,163 @@ fn run() -> Result<(), CliRunError> {
     Ok(())
 }
 
+/// A character that can drive a terminal or reorder the line it is printed
+/// on: a control character (`char::is_control`: the C0 controls, DEL and the
+/// C1 controls) or a Unicode bidi control. The bidi controls (ALM, LRM, RLM,
+/// the embeddings and overrides, the isolates) are format characters, which
+/// `is_control` does not cover. Error output ([`escape_control`]) and JSON
+/// output ([`stdout_json`]) escape this one set.
+fn is_terminal_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Signer-controlled text (a JSON Patch path, a verification method id) reaches
+/// error messages, so every [`is_terminal_control`] character is written as
+/// its Rust escape (`\u{1b}`, `\n`, `\u{202e}`, …): a message cannot move the
+/// cursor, clear the screen, reorder the line it is printed on or start a
+/// forged `Code:` line. Other characters, non-ASCII included, are kept.
+fn escape_control(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_terminal_control(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// serde_json's pretty formatter, except that an [`is_terminal_control`]
+/// character inside a JSON string is written as a `\uXXXX` escape. serde_json
+/// escapes U+0000 to U+001F itself; this adds DEL, the C1 controls and the
+/// bidi controls, which it writes raw.
+struct TerminalSafeFormatter(serde_json::ser::PrettyFormatter<'static>);
+
+impl serde_json::ser::Formatter for TerminalSafeFormatter {
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        let mut start = 0;
+        for (i, c) in fragment.char_indices() {
+            if is_terminal_control(c) {
+                self.0.write_string_fragment(writer, &fragment[start..i])?;
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    write!(writer, "\\u{unit:04x}")?;
+                }
+                start = i + c.len_utf8();
+            }
+        }
+        self.0.write_string_fragment(writer, &fragment[start..])
+    }
+
+    // The layout is the pretty formatter's: every method it defines is passed
+    // through.
+    fn begin_array<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.begin_array(w)
+    }
+
+    fn end_array<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_array(w)
+    }
+
+    fn begin_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.0.begin_array_value(w, first)
+    }
+
+    fn end_array_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_array_value(w)
+    }
+
+    fn begin_object<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.begin_object(w)
+    }
+
+    fn end_object<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_object(w)
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.0.begin_object_key(w, first)
+    }
+
+    fn end_object_key<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_object_key(w)
+    }
+
+    fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.begin_object_value(w)
+    }
+
+    fn end_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.0.end_object_value(w)
+    }
+}
+
+/// `value` as the pretty JSON the CLI prints on stdout, with every
+/// [`is_terminal_control`] character inside a string written as a `\uXXXX`
+/// escape. A DID document is controller-authored, and serde_json writes DEL,
+/// the C1 controls and the bidi controls raw, so a document could otherwise
+/// drive the terminal or reorder the lines it is printed on. The escape is
+/// applied whether or not stdout is a terminal, so the output is the same
+/// everywhere; it parses to the same value, and other non-ASCII text is
+/// printed as is.
+fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
+    use serde::Serialize as _;
+    let mut out = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(
+        &mut out,
+        TerminalSafeFormatter(serde_json::ser::PrettyFormatter::new()),
+    );
+    value.serialize(&mut ser)?;
+    // Every byte written came from a `&str` or is ASCII, so this cannot fail;
+    // it is reported, not assumed away.
+    String::from_utf8(out)
+        .map_err(|e| serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
+
 /// What `main` prints for a failed command: the error, one `Caused by:` line
 /// per source, and a `Code:` line with the specification error code when an
 /// error in the chain carries one. Every subcommand's failure passes through
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
-/// whichever subcommand parsed it, while argument, I/O, key and JSON failures
-/// print no `Code:` line.
+/// whichever subcommand parsed it, while argument (an unparseable
+/// `--min-conf` included), I/O, key, JSON (a `--patch` or
+/// `--intermediate-document` file that is not JSON) and transport failures
+/// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports an
+/// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
+/// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
+/// `SidecarData::from_json_str`, so one that is not UTF-8, not JSON or not
+/// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
+/// code the HTTP binding answers for a malformed sidecar; a repeat inside its
+/// `genesisDocument`, or in an `--intermediate-document` file, prints
+/// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file, or an operation in
+/// it that is not a JSON object, prints no `Code:` line. Neither does the
+/// refusal to announce while the `--sidecar` input holds an unprocessed
+/// update: that is a rule for the DID controller, not a resolution outcome.
+/// Control characters and Unicode bidi controls in the messages are printed
+/// as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
-    let mut out = format!("Error: {error}\n");
+    let mut out = format!("Error: {}\n", escape_control(&error.to_string()));
     for source in error.sources().skip(1) {
-        out.push_str(&format!("  Caused by: {source}\n"));
+        out.push_str(&format!(
+            "  Caused by: {}\n",
+            escape_control(&source.to_string())
+        ));
     }
     if let Some(code) = did_btcr2_client::spec_code_in_chain(error) {
         out.push_str(&format!("  Code: {code}\n"));
@@ -1303,6 +1591,16 @@ mod tests {
 
     fn args_from_strings(strings: &[&str]) -> Vec<OsString> {
         strings.iter().map(OsString::from).collect()
+    }
+
+    /// `--version` prints the package name and version; the literal name keeps the
+    /// test meaningful if the constant stops being derived from the manifest.
+    #[test]
+    fn version_names_the_package() {
+        assert_eq!(
+            <Args as OnlyArgs>::VERSION,
+            format!("did-btcr2-cli v{}\n", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     /// The resolve output's `didResolutionMetadata` carries the `contentType`
@@ -1791,11 +2089,51 @@ mod tests {
         json
     }
 
+    /// Whether the Esplora JSON transaction `tx` touches `address`, which is
+    /// what puts a transaction in an address's history on Esplora: an input
+    /// spends a prevout locked to the address's script, or an output pays it.
+    /// An address that does not parse touches nothing.
+    fn touches(tx: &serde_json::Value, address: &str) -> bool {
+        let Ok(address) = address
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+        else {
+            return false;
+        };
+        let script = address.assume_checked().script_pubkey().to_hex_string();
+        let locked_here = |spk: &serde_json::Value| spk.as_str() == Some(script.as_str());
+        let spends = tx["vin"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|input| locked_here(&input["prevout"]["scriptpubkey"]));
+        let pays = tx["vout"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|output| locked_here(&output["scriptpubkey"]));
+        spends || pays
+    }
+
+    /// Whether `tx` is a signal-shaped transaction by the resolver's own
+    /// definition, [`did_btcr2::beacon::signal_bytes`]. [`GrowingTransport`]
+    /// lists such a transaction only under the addresses it [`touches`], so
+    /// an announcement reaches the resolver only through the beacon it spends
+    /// from (and pays its change to), never as a copy in another beacon's
+    /// history. Every transaction the fake serves is an announcement; the
+    /// check keeps any other entry under every address, as the client's
+    /// unit-test fake does.
+    fn is_signal_shaped(tx: &serde_json::Value) -> bool {
+        serde_json::from_value::<esploda::esplora::Transaction>(tx.clone())
+            .ok()
+            .and_then(|tx| did_btcr2::beacon::signal_bytes(&tx))
+            .is_some()
+    }
+
     /// Shared, interior-mutable state for the growing-/txs transport. Held behind
     /// an `Rc` so the test keeps a handle after the transport is moved into the
     /// `Client`. Each test owns its own instance (single-threaded), so
-    /// `RefCell`/`Cell` are correct.
-    #[derive(Default)]
+    /// `RefCell`/`Cell` are correct. Built only by [`GrowingTransport::new`]:
+    /// a derived default would start the chain tip at 0, below every block.
     struct GrowingFakeState {
         /// Confirmed beacon announce txs served by `/txs`, as Esplora JSON-API
         /// values. Starts empty and grows by one on each `POST /tx`.
@@ -1808,6 +2146,13 @@ mod tests {
         funding_address: RefCell<Option<String>>,
         /// Count of `POST /tx` calls (broadcasts).
         post_tx_calls: Cell<usize>,
+        /// The chain-tip height `/blocks/tip/height` answers. A transaction
+        /// mined at height `h` has `tip - h + 1` confirmations. Starts at 200;
+        /// a test moves it to age (or not) the announcements already mined.
+        tip: Cell<u32>,
+        /// The `block_height` the next `POST /tx` is mined at. Starts at 100;
+        /// keep it at or below `tip`.
+        mine_height: Cell<u32>,
     }
 
     /// A stateful in-process transport whose `/txs` snapshot GROWS on each
@@ -1815,17 +2160,24 @@ mod tests {
     /// `versionId`.
     struct GrowingTransport {
         state: Rc<GrowingFakeState>,
-        /// Chain-tip height (>= each announce tx's `block_height`).
-        tip: u32,
     }
 
     impl GrowingTransport {
+        /// A fresh fake with the chain tip at 200 and broadcasts mined at
+        /// height 100 (101 confirmations, far above any `minConf` the tests
+        /// use), plus a handle on its shared state.
         fn new() -> (Self, Rc<GrowingFakeState>) {
-            let state = Rc::new(GrowingFakeState::default());
+            let state = Rc::new(GrowingFakeState {
+                served_txs: RefCell::new(Vec::new()),
+                utxo_seq: Cell::new(0),
+                funding_address: RefCell::new(None),
+                post_tx_calls: Cell::new(0),
+                tip: Cell::new(200),
+                mine_height: Cell::new(100),
+            });
             (
                 Self {
                     state: Rc::clone(&state),
-                    tip: 200,
                 },
                 state,
             )
@@ -1876,7 +2228,12 @@ mod tests {
                     .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
                     .expect("the queried beacon address parses")
                     .assume_checked();
-                let esplora = esplora_tx_from_bitcoin(&tx, &beacon, 100, 1_700_000_000);
+                let esplora = esplora_tx_from_bitcoin(
+                    &tx,
+                    &beacon,
+                    self.state.mine_height.get(),
+                    1_700_000_000,
+                );
                 self.state.served_txs.borrow_mut().push(esplora);
                 return Ok(http::Response::builder()
                     .status(200)
@@ -1885,12 +2242,23 @@ mod tests {
             }
 
             let body: Vec<u8> = if path.ends_with("/blocks/tip/height") {
-                self.tip.to_string().into_bytes()
+                self.state.tip.get().to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/txs") {
-                // The current snapshot of confirmed announce txs.
-                serde_json::Value::Array(self.state.served_txs.borrow().clone())
-                    .to_string()
-                    .into_bytes()
+                // The current snapshot of confirmed announce txs, as Esplora
+                // lists it under this address.
+                let address = path
+                    .rsplit('/')
+                    .nth(1)
+                    .expect("an /address/{address}/txs path names the address");
+                let listed: Vec<serde_json::Value> = self
+                    .state
+                    .served_txs
+                    .borrow()
+                    .iter()
+                    .filter(|tx| !is_signal_shaped(tx) || touches(tx, address))
+                    .cloned()
+                    .collect();
+                serde_json::Value::Array(listed).to_string().into_bytes()
             } else if path.contains("/address/") && path.ends_with("/utxo") {
                 let address = path
                     .rsplit('/')
@@ -2608,8 +2976,30 @@ mod tests {
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
-    /// Failures that are not resolution outcomes (argument conflicts, I/O,
-    /// JSON, network selection) print their chain and no `Code:` line.
+    /// An `--esplora-url` request URIs cannot be formed from is refused
+    /// before any request, as an operator fault: the printed error names the
+    /// URL and carries no `Code:` line.
+    #[test]
+    fn resolve_with_an_unusable_esplora_url_names_it_without_a_code() {
+        for url in ["ftp://h/api", "http://h/api?x=1", "http://u:p@h/api"] {
+            let err = run_resolve(SAMPLE_DID, None, Some(url.to_string()), None, None)
+                .expect_err("an unusable URL is refused");
+            assert!(
+                matches!(
+                    err,
+                    CliRunError::Client(did_btcr2_client::Error::InvalidEsploraUrl(_))
+                ),
+                "{url}: got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.contains(url), "{printed}");
+            assert!(!printed.contains("Code:"), "{printed}");
+        }
+    }
+
+    /// Failures that are not resolution outcomes (argument conflicts, an
+    /// unparseable `--min-conf`, I/O, JSON, network selection, an unreachable
+    /// Esplora) print their chain and no `Code:` line.
     #[test]
     fn render_error_prints_no_code_for_errors_outside_the_spec() {
         let json = serde_json::from_str::<serde_json::Value>("{").expect_err("truncated JSON");
@@ -2618,12 +3008,26 @@ mod tests {
             flag: "signet".to_string(),
             did_network: "mainnet".to_string(),
         });
+        let min_conf = CliRunError::Cli(
+            Args::parse(args_from_strings(&[
+                "resolve",
+                "--min-conf",
+                "six",
+                SAMPLE_DID,
+            ]))
+            .expect_err("`six` is not a minConf"),
+        );
+        let unreachable = CliRunError::Client(did_btcr2_client::Error::Transport(
+            did_btcr2_client::TransportError::Io(std::io::Error::other("connection refused")),
+        ));
         let cases = [
             CliRunError::StdinConflict,
             CliRunError::Io(std::io::Error::other("x")),
             CliRunError::Json(json),
             bogus,
             mismatch,
+            min_conf,
+            unreachable,
         ];
         for err in cases {
             let printed = render_error(&err);
@@ -2635,6 +3039,245 @@ mod tests {
             );
             assert!(!printed.contains("Code:"), "{err:?} printed: {printed}");
         }
+    }
+
+    /// Control characters and the Unicode bidi controls are escaped; every
+    /// other character, non-ASCII included, is printed as is.
+    #[test]
+    fn escape_control_escapes_control_characters_only() {
+        assert_eq!(escape_control("a\x1b[2Jb"), "a\\u{1b}[2Jb");
+        assert_eq!(
+            escape_control("x\n  Code: INVALID_DID"),
+            "x\\n  Code: INVALID_DID"
+        );
+        assert_eq!(escape_control("café \u{7}"), "café \\u{7}");
+        assert_eq!(escape_control("plain"), "plain");
+        // Bidi controls are format characters, not `is_control`.
+        assert_eq!(
+            escape_control("a\u{202E}b\u{2066}c"),
+            "a\\u{202e}b\\u{2066}c"
+        );
+    }
+
+    /// Every bidi control `escape_control` lists (ALM, LRM, RLM, the
+    /// embeddings and overrides U+202A to U+202E, the isolates U+2066 to
+    /// U+2069) is written as its escape, and the code points beside each
+    /// listed one are printed as is.
+    #[test]
+    fn escape_control_escapes_every_listed_bidi_control() {
+        let backslash = char::from(0x5c_u8);
+        for cp in [
+            0x061C_u32, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067,
+            0x2068, 0x2069,
+        ] {
+            let c = char::from_u32(cp).expect("a Unicode scalar value");
+            assert_eq!(
+                escape_control(&format!("a{c}b")),
+                format!("a{backslash}u{{{cp:x}}}b"),
+                "U+{cp:04X} is escaped"
+            );
+        }
+        for cp in [
+            0x061B_u32, 0x061D, 0x200D, 0x2010, 0x2029, 0x202F, 0x2065, 0x206A,
+        ] {
+            let c = char::from_u32(cp).expect("a Unicode scalar value");
+            assert_eq!(
+                escape_control(&format!("a{c}b")),
+                format!("a{c}b"),
+                "U+{cp:04X} is printed as is"
+            );
+        }
+    }
+
+    /// ESC, DEL, the C1 control NEL (U+0085) and the bidi override U+202E.
+    fn hostile_text() -> String {
+        [0x1b_u32, 0x7f, 0x85, 0x202e]
+            .iter()
+            .map(|&cp| char::from_u32(cp).expect("a Unicode scalar value"))
+            .collect()
+    }
+
+    /// The JSON the CLI prints writes each terminal control in a string as a
+    /// `\uXXXX` escape, in a value and in a member name: ESC, which serde_json
+    /// escapes itself, and DEL, NEL and U+202E, which it would print raw. None
+    /// reaches the output raw, the output parses back to the same value, and
+    /// other non-ASCII text is printed as is.
+    #[test]
+    fn stdout_json_escapes_terminal_controls_and_round_trips() {
+        let backslash = char::from(0x5c_u8);
+        let hostile = hostile_text();
+        let mut value = serde_json::json!({
+            "id": "did:btcr2:k1q",
+            "note": format!("a{hostile}b é 日本"),
+        });
+        value[format!("key{hostile}").as_str()] =
+            serde_json::json!([hostile.clone(), 1, {"x": hostile.clone()}]);
+
+        let printed = stdout_json(&value).expect("serialises");
+        for c in hostile.chars() {
+            let cp = u32::from(c);
+            assert!(!printed.contains(c), "U+{cp:04X} printed raw: {printed:?}");
+            assert!(
+                printed.contains(&format!("{backslash}u{cp:04x}")),
+                "U+{cp:04X} is escaped: {printed}"
+            );
+        }
+        assert!(printed.contains("b é 日本"), "{printed}");
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&printed).expect("the output is JSON");
+        assert_eq!(reparsed, value);
+    }
+
+    /// Error output and JSON output escape one set: for every Unicode scalar
+    /// value up to U+3000, the JSON output holds the character raw exactly
+    /// when `escape_control` keeps it, and both follow `is_terminal_control`.
+    /// U+0000 to U+001F, which serde_json escapes itself, are in the set; `"`
+    /// and the backslash, which JSON escapes as syntax, appear raw in both.
+    #[test]
+    fn stdout_json_and_escape_control_escape_one_set() {
+        for c in (0..=0x3000_u32).filter_map(char::from_u32) {
+            let text = c.to_string();
+            let escaped_in_errors = escape_control(&text) != text;
+            let printed = stdout_json(&serde_json::Value::String(text)).expect("serialises");
+            let escaped_in_json = !printed.contains(c);
+            let cp = u32::from(c);
+            assert_eq!(escaped_in_json, escaped_in_errors, "U+{cp:04X}");
+            if c != '"' && c != char::from(0x5c_u8) {
+                assert_eq!(escaped_in_errors, is_terminal_control(c), "U+{cp:04X}");
+            }
+        }
+    }
+
+    /// Without terminal controls the output is serde_json's pretty form byte
+    /// for byte: the formatter changes the escapes and nothing else.
+    #[test]
+    fn stdout_json_lays_out_like_serde_json_pretty() {
+        let value = serde_json::json!({
+            "a": [],
+            "b": {},
+            "c": [1, 2.5, -3, true, null, {"d": "é 日本"}],
+            "e": {"f": ["g", [[]]]},
+        });
+        assert_eq!(
+            stdout_json(&value).expect("serialises"),
+            serde_json::to_string_pretty(&value).expect("serialises")
+        );
+    }
+
+    /// What `resolve` prints escapes the terminal controls a controller put
+    /// in its DID document (a member it added and a service endpoint), and
+    /// parses back to the resolution triple.
+    #[test]
+    fn resolution_output_escapes_terminal_controls_in_the_document() {
+        use did_btcr2::document::{DocumentMetadata, InitialDocument, ResolutionMetadata};
+        use std::num::NonZeroU64;
+        use std::str::FromStr as _;
+
+        let hostile = hostile_text();
+        let did = did_btcr2::identifier::Did::from_str(
+            "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6",
+        )
+        .expect("well-formed k1 DID");
+        let initial = InitialDocument::from_did(&did, &ResolutionOptions::default())
+            .expect("k1 DID generates its initial document");
+        let mut json = initial.as_ref().clone();
+        json["note"] = serde_json::json!(format!("{hostile} é 日本"));
+        json["service"]
+            .as_array_mut()
+            .expect("service is an array")
+            .push(serde_json::json!({
+                "id": format!("{}#hub", did.encode()),
+                "type": "LinkedDomains",
+                "serviceEndpoint": format!("https://hub.example/{hostile}"),
+            }));
+        let document = did_btcr2::Document::from_json_value(json).expect("the document parses");
+        let mut resolution_metadata = ResolutionMetadata::default();
+        resolution_metadata.content_type = Some("application/did".to_string());
+        let result = ResolutionResult {
+            resolution_metadata,
+            document,
+            document_metadata: DocumentMetadata {
+                version_id: NonZeroU64::MIN,
+                confirmations: Some(0),
+                deactivated: false,
+                updated: None,
+            },
+        };
+
+        let printed = resolution_output(&result).expect("serialises");
+        for c in hostile.chars() {
+            assert!(
+                !printed.contains(c),
+                "U+{:04X} printed raw: {printed:?}",
+                u32::from(c)
+            );
+        }
+        assert!(printed.contains(" é 日本"), "{printed}");
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&printed).expect("the output is JSON");
+        assert_eq!(reparsed, build_resolution_json(&result));
+        assert_eq!(
+            reparsed["didDocument"]["note"],
+            serde_json::json!(format!("{hostile} é 日本"))
+        );
+    }
+
+    /// A DID controller chooses the JSON Patch paths its updates carry, and an
+    /// update rejection quotes the path that failed. An ESC/CSI sequence in
+    /// that path reaches the printed error as an escape, not as a terminal
+    /// control, and the code line still closes the output.
+    #[test]
+    fn render_error_escapes_terminal_sequences_in_an_update_rejection() {
+        let (transport, _state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let current = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect("the genesis document resolves");
+        let doc = did_btcr2::Document::from_json_value(current.document.as_ref().clone())
+            .expect("the resolved document parses");
+        let target = current
+            .document_metadata
+            .version_id
+            .checked_add(1)
+            .expect("the next version fits");
+        let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([
+            {"op": "remove", "path": "/\u{1b}[2J"}
+        ]))
+        .expect("a well-formed patch");
+
+        let err = doc
+            .construct_signed_update(patch, target, &vm_id, test_update_sk())
+            .expect_err("removing a member the document lacks is refused");
+        let err = CliRunError::Client(did_btcr2_client::Error::from(err));
+        let printed = render_error(&err);
+        assert!(!printed.contains('\x1b'), "{printed:?}");
+        assert!(printed.contains("\\u{1b}[2J"), "{printed}");
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID_UPDATE"),
+            "{printed}"
+        );
+    }
+
+    /// A newline in a message cannot start a line of its own, so the only
+    /// `Code:` line is the one `render_error` writes.
+    #[test]
+    fn render_error_cannot_forge_a_code_line() {
+        let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
+            did_btcr2::error::Btcr2Error::InvalidDidUpdate("bad\n  Code: INVALID_DID".into()),
+        ));
+        let printed = render_error(&err);
+        let codes: Vec<&str> = printed
+            .lines()
+            .filter(|l| l.starts_with("  Code:"))
+            .collect();
+        assert_eq!(codes, ["  Code: INVALID_DID_UPDATE"], "{printed}");
+        assert_eq!(
+            caused_by_lines(&printed),
+            err.sources().skip(1).count(),
+            "{printed}"
+        );
     }
 
     #[test]
@@ -2987,5 +3630,831 @@ mod tests {
             network_from_str(Some("regtest")).unwrap(),
             Network::Regtest
         ));
+    }
+
+    // ── input files: repeated member names, sidecar data, patch shape ────────
+
+    /// Write `bytes` to a fresh temp file and return its path.
+    fn temp_file(tag: &str, bytes: &[u8]) -> PathBuf {
+        let path = unique_temp_path(tag);
+        std::fs::write(&path, bytes).expect("write temp file");
+        path
+    }
+
+    /// `load_sidecar` on a file holding `bytes`; the file is removed after.
+    fn load_sidecar_bytes(bytes: &[u8]) -> Result<ResolutionOptions, CliRunError> {
+        let path = temp_file("sidecar-in", bytes);
+        let loaded = load_sidecar(Some(path.clone()), None);
+        let _ = std::fs::remove_file(&path);
+        loaded
+    }
+
+    /// The `WriteParams` of an update of `did` that patches with the file at
+    /// `patch` and reads the optional `--sidecar` file.
+    fn update_params(
+        did: &did_btcr2::identifier::Did,
+        vm_id: &str,
+        patch: PathBuf,
+        sidecar: Option<PathBuf>,
+        dry_run: bool,
+    ) -> WriteParams {
+        WriteParams {
+            did: did.clone(),
+            patch: Some(patch),
+            vm_id: vm_id.to_string(),
+            update_sk: test_update_sk(),
+            beacon_sk: test_secret_key(),
+            beacon_idx: 1,
+            fee: Fee::Absolute(1_000),
+            change: None,
+            dry_run,
+            yes: true,
+            sidecar,
+            sidecar_out: None,
+            min_conf: None,
+        }
+    }
+
+    /// Whether `err` is the core's `Btcr2Error` carried by the client error, as
+    /// the matcher says.
+    fn is_core_error(
+        err: &CliRunError,
+        matcher: fn(&did_btcr2::error::Btcr2Error) -> bool,
+    ) -> bool {
+        matches!(err, CliRunError::Client(did_btcr2_client::Error::Btcr2(e)) if matcher(e))
+    }
+
+    /// A `--sidecar` file is read through the core's `SidecarData::from_json_str`
+    /// (RFC 8785 §3.1: a parsed value keeps only the last of repeated names). A
+    /// repeat inside `genesisDocument` is committed document content,
+    /// `INVALID_DID_DOCUMENT`; anywhere else the sidecar is a malformed
+    /// resolution option, `INVALID_OPTIONS`. The printed error names the pointer
+    /// and ends with the code.
+    #[test]
+    fn sidecar_file_reports_the_core_code_for_a_repeated_member() {
+        let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)
+            .expect_err("a repeat inside genesisDocument is refused");
+        assert!(
+            is_core_error(&err, |e| matches!(
+                e,
+                did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
+            )),
+            "got {err:?}"
+        );
+        let printed = render_error(&err);
+        assert!(printed.contains("`/genesisDocument/id`"), "{printed}");
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID_DOCUMENT"),
+            "{printed}"
+        );
+
+        for (text, pointer) in [
+            (&br#"{"updates": [], "updates": []}"#[..], "`/updates`"),
+            (
+                &br#"{"updates": [{"patch": [], "patch": []}]}"#[..],
+                "`/updates/0/patch`",
+            ),
+        ] {
+            let err = load_sidecar_bytes(text).expect_err("a repeated member is refused");
+            assert!(
+                is_core_error(&err, |e| matches!(
+                    e,
+                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
+                )),
+                "got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.contains(pointer), "{printed}");
+            assert!(printed.contains("is given more than once"), "{printed}");
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_OPTIONS"),
+                "{printed}"
+            );
+        }
+    }
+
+    /// A `--sidecar` file that is not UTF-8, not JSON, or not sidecar data (an
+    /// array included) prints `INVALID_OPTIONS`, the code the HTTP binding
+    /// answers for a malformed sidecar (did-btcr2/src/operations/resolve.md:75).
+    /// A missing file is an I/O failure and prints no code.
+    #[test]
+    fn sidecar_file_that_is_not_sidecar_data_reports_invalid_options() {
+        for (text, names) in [
+            (&b"{ this is not json"[..], "not JSON"),
+            (&[b'{', 0xff, b'}'][..], "not UTF-8"),
+            (&br#"{"updates": [1]}"#[..], "sidecar data"),
+            (&b"[]"[..], "sidecar data"),
+        ] {
+            let err = load_sidecar_bytes(text).expect_err("not sidecar data");
+            assert!(
+                is_core_error(&err, |e| matches!(
+                    e,
+                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
+                )),
+                "{text:?}: got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(printed.contains(names), "{printed}");
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_OPTIONS"),
+                "{printed}"
+            );
+        }
+        // The control: sidecar data loads.
+        let opts = load_sidecar_bytes(br#"{"updates": []}"#).expect("sidecar data loads");
+        assert!(opts.sidecar_data.is_some());
+
+        let err = load_sidecar(Some(unique_temp_path("missing-sidecar")), None)
+            .expect_err("a missing file is refused");
+        assert!(matches!(err, CliRunError::Io(_)), "got {err:?}");
+        let printed = render_error(&err);
+        assert!(!printed.contains("Code:"), "{printed}");
+    }
+
+    /// `update --sidecar` read its file as a `Value`, which kept the last of a
+    /// repeated top-level member. Read through the core's checked entry point,
+    /// the file is refused with `INVALID_OPTIONS` before anything is signed,
+    /// and nothing is broadcast, dry run or not.
+    #[test]
+    fn update_with_a_repeated_member_in_its_sidecar_broadcasts_nothing() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            let patch = temp_file(
+                "patch",
+                serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+                    .to_string()
+                    .as_bytes(),
+            );
+            let sidecar = temp_file("sidecar-repeat", br#"{"updates": [], "updates": []}"#);
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, patch.clone(), Some(sidecar.clone()), dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let _ = std::fs::remove_file(&sidecar);
+            let err = result.expect_err("a sidecar with a repeated member is refused");
+            let printed = render_error(&err);
+            assert!(printed.contains("`/updates`"), "{printed}");
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_OPTIONS"),
+                "{printed}"
+            );
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "dry run {dry_run}: nothing is broadcast"
+            );
+        }
+    }
+
+    /// `count` Singleton beacon services under `did` on `network`, at distinct
+    /// addresses: three from each key-based document of a run of fixed keys,
+    /// none of them `test_secret_key`.
+    fn beacon_services<T: BtcTransport>(
+        client: &Client<T>,
+        did: &str,
+        count: usize,
+        network: did_btcr2::identifier::Network,
+    ) -> Vec<serde_json::Value> {
+        let secp = secp256k1::Secp256k1::new();
+        let mut endpoints = Vec::new();
+        for seed in 100u8.. {
+            if endpoints.len() >= count {
+                break;
+            }
+            let sk = secp256k1::SecretKey::from_slice(&[seed; 32]).expect("a valid key");
+            let doc = client
+                .create(&sk.public_key(&secp), network)
+                .expect("create succeeds");
+            let services = doc.as_ref()["service"].as_array().expect("services");
+            endpoints.extend(services.iter().map(|s| s["serviceEndpoint"].clone()));
+        }
+        endpoints
+            .into_iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, endpoint)| {
+                serde_json::json!({
+                    "id": format!("{did}#extraBeacon{i}"),
+                    "type": "SingletonBeacon",
+                    "serviceEndpoint": endpoint,
+                })
+            })
+            .collect()
+    }
+
+    /// `create --intermediate-document` on a genesis declaring more beacons
+    /// than this implementation's resolver processes mints no DID, and the
+    /// printed error ends with the resource-limit code.
+    #[test]
+    fn create_external_past_the_beacon_limit_is_refused() {
+        use did_btcr2::identifier::Network;
+
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+        let mut genesis = x1_intermediate_json();
+        genesis["service"] = serde_json::Value::Array(beacon_services(
+            &client,
+            "did:btcr2:_",
+            33,
+            Network::Regtest,
+        ));
+
+        let err = create_external_and_print(&client, genesis, Network::Regtest, None)
+            .expect_err("a genesis past the beacon limit is refused");
+        let printed = render_error(&err);
+        assert!(
+            printed.contains("33") && printed.contains("32"),
+            "{printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+            "{printed}"
+        );
+        assert_eq!(post_count.get(), 0);
+        assert_eq!(utxo_count.get(), 0);
+    }
+
+    /// An update whose patched document would declare more beacons than this
+    /// implementation's resolver processes is refused before it is signed,
+    /// and nothing is broadcast, dry run or not.
+    #[test]
+    fn update_past_the_beacon_limit_broadcasts_nothing() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            let ops: Vec<serde_json::Value> = beacon_services(
+                &client,
+                did.encode(),
+                30,
+                did_btcr2::identifier::Network::Mutinynet,
+            )
+            .into_iter()
+            .map(|beacon| serde_json::json!({"op": "add", "path": "/service/-", "value": beacon}))
+            .collect();
+            let patch = temp_file(
+                "patch-beacons",
+                serde_json::Value::Array(ops).to_string().as_bytes(),
+            );
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, patch.clone(), None, dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let err = result.expect_err("an update past the beacon limit is refused");
+            let printed = render_error(&err);
+            assert!(
+                printed.contains("33") && printed.contains("32"),
+                "{printed}"
+            );
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+                "{printed}"
+            );
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "dry run {dry_run}: nothing is broadcast"
+            );
+        }
+    }
+
+    /// A `--sidecar` file that is not UTF-8, or that is JSON but not sidecar
+    /// data (an empty array, a positional array), stops update and deactivate
+    /// before anything is signed. Nothing is broadcast, dry run or not, and the
+    /// printed error ends with `INVALID_OPTIONS`
+    /// (did-btcr2/src/operations/resolve.md:75).
+    #[test]
+    fn update_and_deactivate_with_a_sidecar_that_is_not_sidecar_data_broadcast_nothing() {
+        for (text, names) in [
+            (&[b'{', 0xff, b'}'][..], "not UTF-8"),
+            (&b"[]"[..], "sidecar data"),
+            (&b"[null, []]"[..], "sidecar data"),
+        ] {
+            for deactivate in [false, true] {
+                for dry_run in [false, true] {
+                    let (transport, state) = GrowingTransport::new();
+                    let client = Client::new("http://fake".to_string(), transport);
+                    let (did, vm_id) = genesis_did(&client);
+                    let patch = temp_file(
+                        "patch",
+                        serde_json::json!([
+                            {"op": "add", "path": "/assertionMethod/-", "value": vm_id}
+                        ])
+                        .to_string()
+                        .as_bytes(),
+                    );
+                    let sidecar = temp_file("sidecar-not-data", text);
+                    let mut params =
+                        update_params(&did, &vm_id, patch.clone(), Some(sidecar.clone()), dry_run);
+                    if deactivate {
+                        params.patch = None;
+                    }
+                    let result = execute_write(&client, params, || {
+                        unreachable!("--yes skips the broadcast confirm")
+                    });
+                    let _ = std::fs::remove_file(&patch);
+                    let _ = std::fs::remove_file(&sidecar);
+                    assert_eq!(
+                        state.post_tx_calls.get(),
+                        0,
+                        "{names} ({text:?}), deactivate {deactivate}, dry run {dry_run}: nothing is broadcast"
+                    );
+                    let err = result.expect_err("a sidecar that is not sidecar data is refused");
+                    let printed = render_error(&err);
+                    assert!(printed.contains(names), "{printed}");
+                    assert_eq!(
+                        printed.lines().last(),
+                        Some("  Code: INVALID_OPTIONS"),
+                        "{printed}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A repeated member name in the CLI's other input files: in an
+    /// `--intermediate-document` (a whole DID document) it is
+    /// `INVALID_DID_DOCUMENT`; in a `--patch` it is an input-file error with no
+    /// code, refused before anything is signed or broadcast. A missing or
+    /// non-JSON file keeps its I/O or JSON error.
+    #[test]
+    fn intermediate_document_and_patch_with_a_repeated_member_are_refused() {
+        // The intermediate document with `id` written twice: parsed as a value
+        // it is the valid document (the control below mints it), so only the
+        // text check can refuse it.
+        let valid = serde_json::to_string(&x1_intermediate_json()).expect("serialises");
+        let repeated = format!(r#"{{"id": "did:btcr2:_", {}"#, &valid[1..]);
+        for text in [
+            repeated.as_str(),
+            r#"{"id": "did:btcr2:_", "id": "did:btcr2:_"}"#,
+        ] {
+            let path = temp_file("intermediate-repeat", text.as_bytes());
+            let err = run_create(
+                Some("regtest"),
+                None,
+                false,
+                false,
+                Some(path.clone()),
+                None,
+            )
+            .expect_err("a repeated member is refused");
+            let _ = std::fs::remove_file(&path);
+            assert!(
+                is_core_error(&err, |e| matches!(
+                    e,
+                    did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
+                )),
+                "got {err:?}"
+            );
+            let printed = render_error(&err);
+            assert!(
+                printed.contains("`/id` is given more than once"),
+                "{printed}"
+            );
+            assert_eq!(
+                printed.lines().last(),
+                Some("  Code: INVALID_DID_DOCUMENT"),
+                "{printed}"
+            );
+        }
+        let path = temp_file("intermediate-valid", valid.as_bytes());
+        let minted = run_create(
+            Some("regtest"),
+            None,
+            false,
+            false,
+            Some(path.clone()),
+            None,
+        );
+        let _ = std::fs::remove_file(&path);
+        minted.expect("the same document without the repeat mints");
+
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for (text, expected) in [
+                // A repeat inside an operation's `value`: the typed parse keeps
+                // `{"a": 2}` without a word, so without the check this update
+                // is signed and broadcast.
+                (
+                    r#"[{"op": "add", "path": "/x", "value": {"a": 1, "a": 2}}]"#.to_string(),
+                    "/0/value/a",
+                ),
+                // A repeated `op`: the typed parse refuses it too, as a JSON
+                // error; the check reports it as a repeat, naming the pointer.
+                (
+                    format!(
+                        r#"[{{"op": "add", "op": "add", "path": "/assertionMethod/-", "value": "{vm_id}"}}]"#
+                    ),
+                    "/0/op",
+                ),
+            ] {
+                let patch = temp_file("patch-repeat", text.as_bytes());
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, patch.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&patch);
+                let err = result.expect_err("a patch with a repeated member is refused");
+                assert!(
+                    matches!(&err, CliRunError::PatchRepeatsMember { pointer } if pointer == expected),
+                    "{text}: got {err:?}"
+                );
+                let printed = render_error(&err);
+                assert!(
+                    printed.starts_with(&format!(
+                        "Error: --patch repeats the member name at `{expected}`"
+                    )),
+                    "{printed}"
+                );
+                assert!(!printed.contains("Code:"), "{printed}");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "dry run {dry_run}: nothing is broadcast"
+                );
+            }
+        }
+
+        // A missing or non-JSON `--patch` keeps its I/O or JSON error.
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let missing = unique_temp_path("missing-patch");
+        let err = execute_write(
+            &client,
+            update_params(&did, &vm_id, missing, None, false),
+            || unreachable!("--yes skips the broadcast confirm"),
+        )
+        .expect_err("a missing patch file is refused");
+        assert!(matches!(err, CliRunError::Io(_)), "got {err:?}");
+        let patch = temp_file("patch-not-json", b"{ this is not json");
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, patch.clone(), None, false),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let err = result.expect_err("a patch that is not JSON is refused");
+        assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+        assert!(!render_error(&err).contains("Code:"));
+        assert_eq!(state.post_tx_calls.get(), 0);
+    }
+
+    /// The JSON Patch parser reads an operation written as an array
+    /// (`["add", "/x", 1]`, the `op` first) as an add, and the CLI signs the
+    /// typed operations in object form, so the core's check on a parsed update
+    /// never sees what the file said. The CLI applies the core's operation
+    /// shape rule to the file's value first: the update is refused before
+    /// anything is signed, with no code (an input-file failure, RFC 6902 §3),
+    /// and nothing is broadcast, dry run or not.
+    #[test]
+    fn patch_with_an_array_form_operation_is_refused() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for (patch, index) in [
+                (serde_json::json!([["add", "/x", 1]]), 0),
+                (
+                    serde_json::json!([
+                        {"op": "add", "path": "/assertionMethod/-", "value": vm_id},
+                        ["remove", "/x"]
+                    ]),
+                    1,
+                ),
+            ] {
+                let path = temp_file("patch-array-form", patch.to_string().as_bytes());
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, path.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&path);
+                let err = result.expect_err("an array-form operation is refused");
+                assert!(
+                    matches!(
+                        err,
+                        CliRunError::PatchRefused(
+                            did_btcr2::UpdateError::PatchOperationNotObject { index: i }
+                        ) if i == index
+                    ),
+                    "{patch}: got {err:?}"
+                );
+                let printed = render_error(&err);
+                assert!(
+                    printed.starts_with("Error: --patch is not an RFC 6902 JSON Patch: "),
+                    "{printed}"
+                );
+                assert!(printed.contains(&format!("index {index}")), "{printed}");
+                assert!(!printed.contains("Code:"), "{printed}");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "dry run {dry_run}: nothing is broadcast"
+                );
+            }
+        }
+
+        // A `--patch` that is not JSON keeps its JSON error.
+        let (transport, _state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let path = temp_file("patch-not-json", b"[[\"add\", \"/x\", 1]");
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, path.clone(), None, true),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&path);
+        let err = result.expect_err("a truncated patch is refused");
+        assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+    }
+
+    // ── an earlier announcement that is not processed yet ───────────────────
+
+    /// A DID whose first update (U1, a `/assertionMethod/-` patch) was
+    /// broadcast with the chain tip at 100 and mined at height 100, so it has
+    /// one confirmation. `sidecar` is the file `execute_write` emitted for U1,
+    /// and `u1_hash` is the lowercase hex of U1's JSON Document Hash, read
+    /// from that file without going through `SidecarData`.
+    struct AnnouncedOnce {
+        client: Client<GrowingTransport>,
+        state: Rc<GrowingFakeState>,
+        did: did_btcr2::identifier::Did,
+        vm_id: String,
+        sidecar: PathBuf,
+        u1_hash: String,
+    }
+
+    fn announce_once() -> AnnouncedOnce {
+        let (transport, state) = GrowingTransport::new();
+        state.tip.set(100);
+        state.mine_height.set(100);
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let patch = temp_file(
+            "u1-patch",
+            serde_json::json!([{"op": "add", "path": "/assertionMethod/-", "value": vm_id}])
+                .to_string()
+                .as_bytes(),
+        );
+        let sidecar = unique_temp_path("u1-sidecar");
+        let result = execute_write(
+            &client,
+            WriteParams {
+                sidecar_out: Some(sidecar.clone()),
+                ..update_params(&did, &vm_id, patch.clone(), None, false)
+            },
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        result.expect("U1 resolves version 1, broadcasts and emits its sidecar");
+        assert_eq!(state.post_tx_calls.get(), 1, "U1 is broadcast");
+
+        let emitted: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&sidecar).expect("U1's sidecar was written"),
+        )
+        .expect("U1's sidecar is JSON");
+        let u1 = did_btcr2::Update::from_json_value(emitted["updates"][0].clone())
+            .expect("U1's sidecar holds a signed update");
+        let u1_hash = hex::encode(u1.json_document_hash().as_bytes());
+        AnnouncedOnce {
+            client,
+            state,
+            did,
+            vm_id,
+            sidecar,
+            u1_hash,
+        }
+    }
+
+    /// The `WriteParams` of a second write of `a.did` with `--sidecar` set to
+    /// U1's emitted sidecar: an update with the patch file at `patch`, or a
+    /// deactivate when `patch` is `None`.
+    fn second_write(
+        a: &AnnouncedOnce,
+        patch: Option<PathBuf>,
+        dry_run: bool,
+        min_conf: Option<NonZeroU32>,
+        sidecar_out: Option<PathBuf>,
+    ) -> WriteParams {
+        WriteParams {
+            did: a.did.clone(),
+            patch,
+            vm_id: a.vm_id.clone(),
+            update_sk: test_update_sk(),
+            beacon_sk: test_secret_key(),
+            beacon_idx: 1,
+            fee: Fee::Absolute(1_000),
+            change: None,
+            dry_run,
+            yes: true,
+            sidecar: Some(a.sidecar.clone()),
+            sidecar_out,
+            min_conf,
+        }
+    }
+
+    /// A second update's patch file (`/authentication/-`), distinct from U1's.
+    fn second_patch(a: &AnnouncedOnce) -> PathBuf {
+        temp_file(
+            "u2-patch",
+            serde_json::json!([{"op": "add", "path": "/authentication/-", "value": a.vm_id}])
+                .to_string()
+                .as_bytes(),
+        )
+    }
+
+    /// Asserts `err` is the refusal for U1 (`targetVersionId` 2 over a fresh
+    /// resolution at version 1, at `min_conf` confirmations), that its text
+    /// names both versions, U1's hash, the confirmations to wait for,
+    /// update.md:63 and the other cause of the same refusal (a sidecar for
+    /// another DID), gives no advice to remove the update, and prints no
+    /// `Code:` line.
+    fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
+        match err {
+            CliRunError::UnprocessedAnnouncement {
+                resolved: 1,
+                announced: 2,
+                update_hash,
+                min_conf: m,
+            } if *m == min_conf => assert_eq!(update_hash, u1_hash, "the refusal names U1"),
+            other => panic!("expected UnprocessedAnnouncement for U1, got {other:?}"),
+        }
+        let msg = err.to_string();
+        for needle in [
+            "targetVersionId 2",
+            u1_hash,
+            "versionId 1",
+            &format!("{min_conf} confirmations"),
+            "update.md:63",
+            "Wait until",
+            "A sidecar for another DID also trips this check.",
+        ] {
+            assert!(msg.contains(needle), "{needle:?} is missing from: {msg}");
+        }
+        assert!(
+            !msg.to_lowercase().contains("remov"),
+            "the refusal gives no advice to remove the update: {msg}"
+        );
+        let printed = render_error(err);
+        assert!(
+            !printed.contains("Code:"),
+            "a controller rule, not a resolution error: {printed}"
+        );
+    }
+
+    /// The reproduction of a DID broken by two updates for one version.
+    /// U1 was broadcast and mined at height 100. With the tip at 102 it has 3
+    /// confirmations, below the default `minConf` of 6, so a fresh resolution
+    /// skips its signal and returns version 1. U2, built over that resolution,
+    /// would also get `targetVersionId` 2; once both confirm, every resolver
+    /// raises LATE_PUBLISHING for the DID. U1 is in the `--sidecar` input, so
+    /// the CLI refuses before signing (did-btcr2/src/operations/update.md:63).
+    #[test]
+    fn update_refuses_while_an_earlier_announcement_is_unprocessed() {
+        let a = announce_once();
+        a.state.tip.set(102);
+        let patch = second_patch(&a);
+        let out = unique_temp_path("u2-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        // Checked before the result: without the refusal, U2 is a second
+        // broadcast for targetVersionId 2.
+        assert_eq!(a.state.post_tx_calls.get(), 1, "U2 is not broadcast");
+        assert!(!out.exists(), "a refused update emits no sidecar");
+        let err = result.expect_err("U2 is refused while U1 is unprocessed");
+        assert_refused_for_u1(&err, &a.u1_hash, 6);
+    }
+
+    /// A dry run is refused the same way, and the refusal names the
+    /// `--min-conf` the resolution used: 3 confirmations are below 4.
+    #[test]
+    fn dry_run_refuses_while_an_earlier_announcement_is_unprocessed() {
+        let a = announce_once();
+        a.state.tip.set(102);
+        let patch = second_patch(&a);
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), true, NonZeroU32::new(4), None),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        assert_eq!(a.state.post_tx_calls.get(), 1, "nothing more is broadcast");
+        let err = result.expect_err("the dry run is refused while U1 is unprocessed");
+        assert_refused_for_u1(&err, &a.u1_hash, 4);
+    }
+
+    /// A deactivation is an update too: refused the same way.
+    #[test]
+    fn deactivate_refuses_while_an_earlier_announcement_is_unprocessed() {
+        let a = announce_once();
+        a.state.tip.set(102);
+        let out = unique_temp_path("deactivate-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, None, false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&a.sidecar);
+        assert_eq!(
+            a.state.post_tx_calls.get(),
+            1,
+            "the deactivation is not broadcast"
+        );
+        assert!(!out.exists(), "a refused deactivation emits no sidecar");
+        let err = result.expect_err("the deactivation is refused while U1 is unprocessed");
+        assert_refused_for_u1(&err, &a.u1_hash, 6);
+    }
+
+    /// Once U1 has the default 6 confirmations (11, with the tip at 110), the
+    /// fresh resolution returns version 2, which is U1's `targetVersionId`:
+    /// U2 is built for version 3 and broadcast, and the merged sidecar
+    /// resolves to version 3.
+    #[test]
+    fn update_proceeds_once_the_earlier_announcement_is_processed() {
+        let a = announce_once();
+        a.state.tip.set(110);
+        a.state.mine_height.set(110);
+        let patch = second_patch(&a);
+        let out = unique_temp_path("u2-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        assert_eq!(a.state.post_tx_calls.get(), 2, "U2 is broadcast");
+        result.expect("U2 proceeds once U1 is processed");
+
+        // U2, mined at 110, has 6 confirmations with the tip at 115.
+        a.state.tip.set(115);
+        let resolved = a
+            .client
+            .resolve(
+                &a.did,
+                load_sidecar(Some(out.clone()), None).expect("the merged sidecar loads"),
+            )
+            .expect("the merged sidecar resolves, with no LATE_PUBLISHING");
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(resolved.document_metadata.version_id.get(), 3);
+    }
+
+    #[test]
+    fn unprocessed_announcement_note_names_the_resolved_version() {
+        let note = unprocessed_announcement_note(NonZeroU64::new(1).expect("1 is non-zero"));
+        assert!(note.contains("versionId 1"), "{note}");
+        assert!(note.contains("conflict"), "{note}");
+        let note = unprocessed_announcement_note(NonZeroU64::new(7).expect("7 is non-zero"));
+        assert!(note.contains("versionId 7"), "{note}");
+    }
+
+    /// The confirm summary carries the note only when no `--sidecar` was
+    /// given: with one, the refusal above already checked the announcements
+    /// it records.
+    #[test]
+    fn unprocessed_announcement_note_is_written_only_without_a_sidecar() {
+        let v1 = NonZeroU64::new(1).expect("1 is non-zero");
+
+        let mut buf = Vec::new();
+        write_unprocessed_announcement_note(&mut buf, None, v1).expect("a Vec takes the note");
+        let written = String::from_utf8(buf).expect("the note is UTF-8");
+        assert_eq!(written, format!("{}\n", unprocessed_announcement_note(v1)));
+        assert!(written.contains("versionId 1"), "{written}");
+        assert!(written.contains("conflict"), "{written}");
+
+        let mut buf = Vec::new();
+        write_unprocessed_announcement_note(&mut buf, Some(Path::new("sidecar.json")), v1)
+            .expect("nothing to write");
+        assert!(
+            buf.is_empty(),
+            "with --sidecar no note is written: {:?}",
+            String::from_utf8_lossy(&buf)
+        );
     }
 }

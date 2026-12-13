@@ -32,6 +32,7 @@ const FULL: &str = "application/did-resolution";
 
 const INVALID_DID: &str = "https://www.w3.org/ns/did#INVALID_DID";
 const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
+const INVALID_DID_DOCUMENT: &str = "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT";
 const FEATURE_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED";
 const REPRESENTATION_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED";
 
@@ -109,17 +110,11 @@ fn failing(make: impl Fn() -> did_btcr2_client::Error + Send + Sync + 'static) -
     Scripted(Arc::new(move |_, _| Err(make())))
 }
 
-/// What a recording resolver saw: `opts.accept`, `opts.version_id`,
-/// `opts.min_conf`, and the sidecar in its wire form (`None` when the body
-/// carried none). The sidecar is compared through its serialisation — the
+/// What a recording resolver saw: `opts.version_id`, `opts.min_conf`, and
+/// the sidecar in its wire form (`None` when the body carried none). The sidecar is compared through its serialisation — the
 /// core keeps its fields private — so the assertion reads "the resolver
 /// received the same `updates` the client sent".
-type Seen = (
-    Option<String>,
-    Option<NonZeroU64>,
-    Option<NonZeroU32>,
-    Option<Value>,
-);
+type Seen = (Option<NonZeroU64>, Option<NonZeroU32>, Option<Value>);
 type Recorded = Arc<Mutex<Vec<Seen>>>;
 
 /// A resolver that records the options it was handed, then answers `ok`.
@@ -128,7 +123,6 @@ fn recording() -> (Scripted, Recorded) {
     let sink = Arc::clone(&seen);
     let resolver = Scripted(Arc::new(move |did, opts| {
         sink.lock().expect("recorder lock").push((
-            opts.accept.clone(),
             opts.version_id,
             opts.min_conf,
             opts.sidecar_data
@@ -148,7 +142,7 @@ fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {
         .map(|(p, q)| (p.to_string(), Some(q.to_string())))
         .unwrap_or((path.to_string(), None));
     Request {
-        method: method.to_string(),
+        method: method.into(),
         path,
         query,
         headers: headers
@@ -266,10 +260,10 @@ fn assert_success_result(resp: &Response) {
 
 /// The body's options reach the resolver typed: `versionId` and `minConf` as
 /// their integer types whether the client sent a JSON number or a string of
-/// digits (the shape a client that mirrors the query string sends), the
-/// sidecar as `SidecarData` whose wire form is the `updates` the client sent,
-/// and `accept` from the negotiated representation as for a GET. A sidecar
-/// with no members is still a sidecar: its wire form always writes `updates`.
+/// digits (the shape a client that mirrors the query string sends), and the
+/// sidecar as `SidecarData` whose wire form is the `updates` the client sent.
+/// A sidecar with no members is still a sidecar: its wire form always writes
+/// `updates`.
 #[test]
 fn sidecar_body_reaches_the_resolver_typed() {
     let (resolver, seen) = recording();
@@ -301,19 +295,18 @@ fn sidecar_body_reaches_the_resolver_typed() {
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 3, "the resolver was reached three times");
 
-    let (accept, version_id, min_conf, wire) = &seen[0];
-    assert_eq!(accept.as_deref(), Some("application/did"));
+    let (version_id, min_conf, wire) = &seen[0];
     assert_eq!(*version_id, NonZeroU64::new(2));
     assert_eq!(*min_conf, NonZeroU32::new(3));
     let wire = wire.as_ref().expect("the sidecar reached the resolver");
     assert_eq!(wire["updates"], sidecar["updates"]);
 
-    let (_, version_id, min_conf, wire) = &seen[1];
+    let (version_id, min_conf, wire) = &seen[1];
     assert_eq!(*version_id, None);
     assert_eq!(*min_conf, None);
     assert_eq!(*wire, Some(json!({ "updates": [] })));
 
-    let (_, version_id, min_conf, wire) = &seen[2];
+    let (version_id, min_conf, wire) = &seen[2];
     assert_eq!(*version_id, NonZeroU64::new(1));
     assert_eq!(*min_conf, NonZeroU32::new(6));
     assert_eq!(*wire, None);
@@ -377,7 +370,10 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             "versionId",
         ),
         ("{\"versionId\": 0}", 400, INVALID_OPTIONS, "versionId"),
+        ("{\"versionId\": -1}", 400, INVALID_OPTIONS, "versionId"),
+        ("{\"versionId\": \"-1\"}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"minConf\": \"-1\"}", 400, INVALID_OPTIONS, "minConf"),
+        ("{\"minConf\": \"six\"}", 400, INVALID_OPTIONS, "minConf"),
         (
             "{\"versionId\": 1, \"versionTime\": \"2026-01-02T03:04:05Z\"}",
             400,
@@ -398,8 +394,21 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             "more than once",
         ),
         ("{\"sidecar\": 1}", 400, INVALID_OPTIONS, "sidecar"),
+        // Sidecar data is a JSON object; an array is not read positionally.
+        (
+            "{\"sidecar\": []}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse",
+        ),
         (
             "{\"sidecar\": {\"updates\": [{}]}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar",
+        ),
+        (
+            "{\"sidecar\": {\"updates\": [1]}}",
             400,
             INVALID_OPTIONS,
             "sidecar",
@@ -467,6 +476,111 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         );
         assert_eq!(resp.status, 200, "{payload}");
         assert_success_result(&resp);
+    }
+}
+
+/// A member name repeated anywhere in the body is refused before the
+/// resolver, by where it sits (RFC 8785 §3.1: a parsed value would keep only
+/// the last occurrence, so the text could mean something other than what the
+/// resolver verified). Under `sidecar.genesisDocument` the repeat is committed
+/// document content, 500 `INVALID_DID_DOCUMENT`; in the sidecar envelope or
+/// under an update it makes the sidecar not parse, 400 `INVALID_OPTIONS`. The
+/// detail names the pointer and never the repeated value.
+#[test]
+fn post_repeated_member_names_are_refused_where_they_sit() {
+    for (payload, status, type_uri, detail_substring) in [
+        (
+            r#"{"sidecar": {"genesisDocument": {"id": "secret-value", "id": "b"}}}"#,
+            500,
+            INVALID_DID_DOCUMENT,
+            "`/sidecar/genesisDocument/id`",
+        ),
+        (
+            r#"{"sidecar": {"updates": [{"patch": "secret-value", "patch": []}]}}"#,
+            400,
+            INVALID_OPTIONS,
+            "`/sidecar/updates/0/patch`",
+        ),
+        (
+            r#"{"sidecar": {"updates": [], "updates": "secret-value"}}"#,
+            400,
+            INVALID_OPTIONS,
+            "`/sidecar/updates`",
+        ),
+    ] {
+        let resp = handle(
+            &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, status, "{payload}");
+        assert_error_result(&resp, type_uri);
+        let detail = error_detail(&resp);
+        assert!(
+            detail.contains(detail_substring),
+            "{payload}: {detail} lacks {detail_substring}"
+        );
+        assert!(detail.contains("more than once"), "{payload}: {detail}");
+        let body_text = String::from_utf8_lossy(&resp.body);
+        assert!(
+            !body_text.contains("secret-value"),
+            "the value is echoed: {body_text}"
+        );
+        assert!(resp.diagnostic.is_none(), "{payload}");
+    }
+}
+
+/// A fault of the request wins over a repeat under `sidecar.genesisDocument`,
+/// whatever the order of the members (RFC 8259 §4: object members are
+/// unordered). A repeat elsewhere, a bad `versionId` or an unknown option
+/// beside a genesis repeat is 400 `INVALID_OPTIONS`, with the members in
+/// either order; the genesis repeat alone is still 500
+/// `INVALID_DID_DOCUMENT`.
+#[test]
+fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
+    const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
+    for (forward, reverse, status, type_uri, detail_substring) in [
+        (
+            format!(r#"{{"sidecar": {{"updates": [{{"a": 1, "a": 2}}], {GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": [{{"a": 1, "a": 2}}]}}}}"#),
+            400,
+            INVALID_OPTIONS,
+            "`/sidecar/updates/0/a`",
+        ),
+        (
+            format!(r#"{{"versionId": 0, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionId": 0}}"#),
+            400,
+            INVALID_OPTIONS,
+            "versionId must be a positive integer",
+        ),
+        (
+            format!(r#"{{"versionld": 2, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionld": 2}}"#),
+            400,
+            INVALID_OPTIONS,
+            "unknown resolution option `versionld`",
+        ),
+        (
+            format!(r#"{{"versionId": 1, "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": 1}}"#),
+            500,
+            INVALID_DID_DOCUMENT,
+            "`/sidecar/genesisDocument/id`",
+        ),
+    ] {
+        for payload in [forward, reverse] {
+            let resp = handle(
+                &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+                &Untouchable,
+            );
+            assert_eq!(resp.status, status, "{payload}");
+            assert_error_result(&resp, type_uri);
+            let detail = error_detail(&resp);
+            assert!(
+                detail.contains(detail_substring),
+                "{payload}: {detail} lacks {detail_substring}"
+            );
+        }
     }
 }
 
@@ -591,8 +705,7 @@ fn post_empty_body_resolves_like_get() {
 
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 3, "the GET and both POSTs reached the resolver");
-    for (accept, version_id, min_conf, wire) in seen.iter() {
-        assert_eq!(accept.as_deref(), Some("application/did"));
+    for (version_id, min_conf, wire) in seen.iter() {
         assert_eq!(*version_id, None);
         assert_eq!(*min_conf, None);
         assert_eq!(*wire, None);
@@ -710,10 +823,10 @@ fn clean_fixture_sidecar_resolves_through_the_binding() {
 }
 
 /// A well-formed sidecar that does not verify keeps the GET mapping: an
-/// update the resolver could not locate is `MISSING_UPDATE_DATA`, a
-/// method-specific error, so a 500 with the type URI verbatim and the hash
-/// in the detail; a genesis document that does not match the identifier is
-/// `INVALID_DID`, 400.
+/// update the resolver could not locate is `MISSING_UPDATE_DATA`, which
+/// refines `NOT_FOUND` (did-btcr2#381), so a 404 with the type URI verbatim
+/// and the hash in the detail; a genesis document that does not match the
+/// identifier is `INVALID_DID`, 400.
 #[test]
 fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
@@ -724,7 +837,7 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
             })
         }),
     );
-    assert_eq!(resp.status, 500);
+    assert_eq!(resp.status, 404);
     let kind = error_type(&resp);
     assert!(kind.starts_with("https://btcr2.dev/"), "{kind}");
     assert!(kind.ends_with("#MISSING_UPDATE_DATA"), "{kind}");
@@ -733,7 +846,7 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
         error_detail(&resp),
         format!("update_hash={}", "0".repeat(64))
     );
-    assert!(resp.diagnostic.is_some());
+    assert!(resp.diagnostic.is_none(), "a 404 carries no chain");
 
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
@@ -760,17 +873,28 @@ const RESOURCE_LIMIT_EXCEEDED: &str = "https://btcr2.dev/context/v1#RESOURCE_LIM
 /// An in-memory Esplora that records every request path. The chain tip is
 /// height 200; an address history is empty, or, when `endless`, every page is
 /// a fresh full page of 25 distinct confirmed transactions that announce
-/// nothing, so the walk never reaches its end.
+/// nothing, so the walk never reaches its end. With a `signal`, the history of
+/// that one address lists that one transaction, as Esplora lists a
+/// transaction only under the addresses it touches.
 #[derive(Clone, Default)]
 struct CountingTransport {
     paths: Arc<Mutex<Vec<String>>>,
     endless: bool,
+    signal: Option<(String, Value)>,
 }
 
 impl CountingTransport {
     fn endless() -> Self {
         Self {
             endless: true,
+            ..Self::default()
+        }
+    }
+
+    /// The history of `address` lists `tx`; every other history is empty.
+    fn signalling(address: String, tx: Value) -> Self {
+        Self {
+            signal: Some((address, tx)),
             ..Self::default()
         }
     }
@@ -821,7 +945,12 @@ impl did_btcr2_client::BtcTransport for CountingTransport {
                 let page: Vec<Value> = (0..25).map(|i| filler_tx(ordinal * 100 + i)).collect();
                 serde_json::to_vec(&page).expect("a page serialises")
             } else {
-                b"[]".to_vec()
+                match &self.signal {
+                    Some((address, tx)) if path == format!("/address/{address}/txs") => {
+                        serde_json::to_vec(&[tx]).expect("a page serialises")
+                    }
+                    _ => b"[]".to_vec(),
+                }
             }
         } else {
             return Ok(http::Response::builder()
@@ -850,6 +979,15 @@ fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scrip
     }))
 }
 
+/// The `x1` DID that commits to the 33-beacon genesis built below, as another
+/// implementation's tool mints it (the method allows any number of beacons;
+/// this implementation's creation API refuses to). The 503 the test expects
+/// proves the constant matches that genesis: a genesis the DID did not commit
+/// to is answered `INVALID_DID` 400 before its beacons are counted (see
+/// `post_genesis_is_judged_by_its_hash_before_its_structure`).
+const OVER_CAP_X1_DID: &str =
+    "did:btcr2:x1q2klqvuyn9htjtfl2uwwlp6wdqsz89jvq8j2x9yshtp2rph4tpvwcytwjhj";
+
 /// The attack: a genesis document computed offline that declares 33 beacons,
 /// sent as the POST sidecar of the `x1` DID it hashes to. Each beacon would
 /// cost the resolver an address-history walk upstream; the resolver refuses
@@ -863,11 +1001,13 @@ fn post_beacon_cap_is_503_before_any_history_request() {
     let transport = CountingTransport::default();
     let client = did_btcr2_client::Client::new("http://fake".to_string(), transport.clone());
 
-    // 33 distinct regtest beacon addresses: three from each of eleven fresh
-    // key-based documents.
+    // 33 distinct regtest beacon addresses: three from each of eleven
+    // key-based documents, from fixed keys so the genesis, and so the DID it
+    // hashes to, is the same every run.
     let mut endpoints: Vec<Value> = Vec::new();
-    for _ in 0..11 {
-        let key = did_btcr2::KeyPair::generate().public_key;
+    for seed in 1..=11u8 {
+        let secret = did_btcr2::SecretKey::try_from([seed; 32]).expect("a valid secret key");
+        let key = did_btcr2::KeyPair::from_secret_key(secret).public_key;
         let document = client
             .create(&key, Network::Regtest)
             .expect("a key-based document is created offline");
@@ -910,12 +1050,23 @@ fn post_beacon_cap_is_503_before_any_history_request() {
     });
     let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
         .expect("the 33-beacon genesis is a valid intermediate document");
-    let (did, _) = client
+    // This implementation does not mint a DID its own resolver refuses.
+    let refused = client
         .create_external(intermediate, Network::Regtest)
-        .expect("the beacon count is not a validity rule, so the DID mints");
-    let did = did.encode();
-    assert!(did.starts_with("did:btcr2:x1"), "{did}");
+        .map(|(did, _)| did.encode().to_owned())
+        .expect_err("creation refuses a genesis past the beacon limit");
+    assert_eq!(
+        refused.spec_code().as_deref(),
+        Some("RESOURCE_LIMIT_EXCEEDED")
+    );
+    let details = did_btcr2::error::ProblemDetails::details(&refused).expect("a problem body");
+    let message = details["detail"].as_str().expect("detail is a string");
+    assert!(
+        message.contains("33") && message.contains("32"),
+        "the refusal names the count and the limit: {message}"
+    );
     assert!(transport.paths().is_empty(), "minting makes no request");
+    let did = OVER_CAP_X1_DID;
 
     let payload = json!({ "sidecar": { "genesisDocument": genesis } }).to_string();
     let resp = handle(
@@ -941,6 +1092,124 @@ fn post_beacon_cap_is_503_before_any_history_request() {
     assert!(
         paths.iter().all(|p| !p.contains("/address/")),
         "no history request was made: {paths:?}"
+    );
+}
+
+/// A genesis document whose one fault is its `controller`: `alice` is not
+/// DID syntax (DID Core 1.1 §5.1.2).
+fn non_conformant_genesis() -> Value {
+    json!({
+        "id": "did:btcr2:_",
+        "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"],
+        "controller": "alice",
+        "verificationMethod": [{
+            "id": "did:btcr2:_#key-0",
+            "type": "Multikey",
+            "controller": "did:btcr2:_",
+            "publicKeyMultibase": "zQ3shTHn9hZ1BHtoZayz4VmPAZT97p2v8swmuPEUwBKHCanTL"
+        }],
+        "authentication": ["did:btcr2:_#key-0"],
+        "assertionMethod": ["did:btcr2:_#key-0"],
+        "capabilityInvocation": ["did:btcr2:_#key-0"],
+        "capabilityDelegation": ["did:btcr2:_#key-0"],
+        "service": [{
+            "id": "did:btcr2:_#service-0",
+            "type": "SingletonBeacon",
+            "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF"
+        }],
+    })
+}
+
+/// `non_conformant_genesis()` with its `controller` removed: a conformant
+/// genesis document.
+fn conformant_genesis() -> Value {
+    let mut genesis = non_conformant_genesis();
+    genesis
+        .as_object_mut()
+        .expect("the genesis document is an object")
+        .remove("controller");
+    genesis
+}
+
+/// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
+/// `non_conformant_genesis()`, computed once with the core: `create_external`
+/// refuses the document, and this crate has no hash function. A wrong value
+/// answers 400 `INVALID_DID`, so the test catches it.
+const NON_CONFORMANT_GENESIS_DID: &str =
+    "did:btcr2:x1qgpydulny7k00y5d3vtduf2vjqw0a8h8002laapujmy7dqc6qj9kq3792w3";
+
+/// A committed genesis document that is not a conformant DID document:
+/// resolve.md:95 names no error for it, and this resolver raises
+/// `INVALID_DID_DOCUMENT` (500) once the document's hash matches the DID.
+/// Driven through the real client and resolver; the `controller` is the
+/// document's only fault.
+#[test]
+fn post_non_conformant_genesis_is_500_invalid_did_document() {
+    use did_btcr2::document::IntermediateDocument;
+    use did_btcr2::identifier::Network;
+
+    IntermediateDocument::from_json_value(conformant_genesis(), Network::Regtest)
+        .expect("the controller is the only fault");
+
+    let transport = CountingTransport::default();
+    let payload = json!({ "sidecar": { "genesisDocument": non_conformant_genesis() } });
+    let resp = handle(
+        &post_full(
+            &resolve_path(NON_CONFORMANT_GENESIS_DID),
+            payload.to_string().as_bytes(),
+        ),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, 500, "{}", error_detail(&resp));
+    assert_error_result(&resp, INVALID_DID_DOCUMENT);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("controller `alice` does not conform to DID syntax"),
+        "the detail names the fault: {detail}"
+    );
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
+    let paths = transport.paths();
+    assert!(
+        paths.iter().all(|p| !p.contains("/address/")),
+        "refused before any history request: {paths:?}"
+    );
+}
+
+/// A genesis document the DID did not commit to is judged by its hash first
+/// (resolve.md:81): `INVALID_DID`, 400, although this document also fails
+/// the DID Core structure checks. Driven through the real client and
+/// resolver.
+#[test]
+fn post_genesis_is_judged_by_its_hash_before_its_structure() {
+    use did_btcr2::document::IntermediateDocument;
+    use did_btcr2::identifier::Network;
+
+    let transport = CountingTransport::default();
+    let (did, _) = did_btcr2_client::Client::new("http://fake".to_string(), transport.clone())
+        .create_external(
+            IntermediateDocument::from_json_value(conformant_genesis(), Network::Regtest)
+                .expect("the intact genesis parses"),
+            Network::Regtest,
+        )
+        .expect("the intact genesis mints");
+
+    let payload = json!({ "sidecar": { "genesisDocument": non_conformant_genesis() } });
+    let resp = handle(
+        &post_full(&resolve_path(did.encode()), payload.to_string().as_bytes()),
+        &client_resolver(transport.clone(), None),
+    );
+    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
+    assert_error_result(&resp, INVALID_DID);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("does not match the DID's genesis hash"),
+        "{detail}"
+    );
+    assert!(resp.diagnostic.is_none(), "a 400 carries no chain");
+    let paths = transport.paths();
+    assert!(
+        paths.iter().all(|p| !p.contains("/address/")),
+        "refused before any history request: {paths:?}"
     );
 }
 
@@ -1019,4 +1288,88 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
         &ok(),
     );
     assert_eq!(resp.status, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Missing update data, through the real client
+// ---------------------------------------------------------------------------
+
+const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA";
+
+/// A DID whose beacon carries a signal, resolved with no sidecar, so the
+/// update the signal announces is nowhere to be found. `MISSING_UPDATE_DATA`
+/// refines `NOT_FOUND` (did-btcr2#381), so a GET and a POST with an empty
+/// options object both answer 404 with the type URI verbatim, the announced
+/// hash in the detail and no operator diagnostic.
+#[test]
+fn resolve_without_the_sidecar_is_404_missing_update_data() {
+    use did_btcr2::identifier::Network;
+
+    let client =
+        did_btcr2_client::Client::new("http://fake".to_string(), CountingTransport::default());
+    let document = client
+        .create(&did_btcr2::KeyPair::generate().public_key, Network::Regtest)
+        .expect("a key-based document is created offline");
+    let did = document.as_ref()["id"]
+        .as_str()
+        .expect("the document names its DID")
+        .to_string();
+    let beacon = document
+        .beacons()
+        .next()
+        .expect("a key-based document declares beacons");
+    let announced = "11".repeat(32);
+    // A confirmed transaction that spends from the beacon address and ends in
+    // a 32-byte OP_RETURN: a signal announcing the update hash `announced`.
+    let signal = json!({
+        "txid": "22".repeat(32),
+        "version": 2,
+        "locktime": 0,
+        "vin": [{
+            "txid": "33".repeat(32),
+            "vout": 0,
+            "is_coinbase": false,
+            "scriptsig": "",
+            "sequence": 4_294_967_295u32,
+            "prevout": {
+                "scriptpubkey": beacon.address().script_pubkey().to_hex_string(),
+                "value": 0,
+            },
+        }],
+        "vout": [{ "scriptpubkey": format!("6a20{announced}"), "value": 0 }],
+        "size": 0,
+        "weight": 0,
+        "fee": 0,
+        "status": {
+            "confirmed": true,
+            "block_height": 100,
+            "block_hash": "00".repeat(32),
+            "block_time": 1_700_000_100,
+        },
+    });
+    let transport = CountingTransport::signalling(beacon.address().to_string(), signal);
+
+    for (form, request) in [
+        ("GET", get(&resolve_path(&did), &[])),
+        ("POST", post_full(&resolve_path(&did), b"{}")),
+    ] {
+        let resp = handle(&request, &client_resolver(transport.clone(), None));
+        assert_eq!(
+            resp.status,
+            404,
+            "{form}: {}",
+            String::from_utf8_lossy(&resp.body)
+        );
+        assert_error_result(&resp, MISSING_UPDATE_DATA);
+        let detail = error_detail(&resp);
+        assert!(detail.contains(&announced), "{form}: {detail}");
+        assert!(resp.diagnostic.is_none(), "{form}: a 404 carries no chain");
+    }
+    let paths = transport.paths();
+    assert!(
+        paths
+            .iter()
+            .any(|p| *p == format!("/address/{}/txs", beacon.address())),
+        "the beacon's history was read: {paths:?}"
+    );
 }

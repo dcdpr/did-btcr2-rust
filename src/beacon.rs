@@ -450,7 +450,7 @@ pub enum AnnounceError {
 
     /// No prevout is locked to the beacon address, so the transaction would not
     /// spend from it and resolvers would not count it as a Beacon Signal
-    /// (did-btcr2/src/operations/update.md:151, resolve.md:132).
+    /// (did-btcr2/src/operations/update.md:156, resolve.md:135).
     NoBeaconInput,
 
     /// `sum(prevout.value)` is less than the requested fee (would underflow
@@ -552,7 +552,7 @@ pub fn check_prevout_ownership(
 /// prevouts the data source supplied can tell.
 ///
 /// A Beacon Signal is a transaction that spends from the Beacon Address
-/// (did-btcr2/src/operations/resolve.md:132, did-btcr2/src/terminology.md:50).
+/// (did-btcr2/src/operations/resolve.md:135, did-btcr2/src/terminology.md:50).
 /// Deciding that needs the script of every output the transaction spends, which
 /// an Esplora transaction carries as each input's `prevout`. Only a coinbase
 /// input has no prevout by nature; any other input without one is data the
@@ -623,7 +623,7 @@ pub fn spends_from(tx: &esploda::esplora::Transaction, address: &Address) -> boo
 /// The Signal Bytes of `tx`: its last output, when that output is exactly
 /// `OP_RETURN <32-byte push>` and the whole script parses. `None` for any
 /// other shape. The specification puts the Signal Bytes in the last output
-/// (did-btcr2/src/operations/resolve.md:133, did-btcr2/src/terminology.md:221);
+/// (did-btcr2/src/operations/resolve.md:136, did-btcr2/src/terminology.md:221);
 /// other outputs are not scanned. This is the one definition of a
 /// signal-shaped transaction: the resolver skips every transaction for which
 /// it is `None` before judging spends, so a driver may drop such transactions
@@ -633,29 +633,44 @@ pub fn signal_bytes(tx: &esploda::esplora::Transaction) -> Option<Sha256Hash> {
     // Only the last output is read. Scanning every output would be
     // non-conformant; an OP_RETURN followed by a change output is not a
     // signal under the current specification.
-    let txout = tx.outputs.last()?;
-    // An output whose script does not parse cleanly is rejected: a malformed
-    // or over-long OP_RETURN tail must not be loosely matched as a signal.
+    script_signal(&tx.outputs.last()?.script_pubkey).ok()
+}
+
+/// Why a script is not a signal, for [`script_signal`].
+enum SignalShape {
+    /// The script is not exactly `OP_RETURN <one push>`, or does not parse.
+    NotOpReturnPush,
+    /// It is `OP_RETURN <one push>`, but the push is not 32 bytes long.
+    WrongLength(usize),
+}
+
+/// The Signal Bytes a script carries when it is exactly
+/// `OP_RETURN <32-byte push>`. The one parse both [`signal_bytes`] (the
+/// resolver's reading) and `SignedBeaconTx::try_from` (the transaction
+/// builder's check) apply to a last output, so the two cannot disagree.
+fn script_signal(script: &esploda::bitcoin::Script) -> Result<Sha256Hash, SignalShape> {
+    // A script that does not parse cleanly is rejected: a malformed or
+    // over-long OP_RETURN tail must not be loosely matched as a signal.
     // Collecting as a Result (instead of `.flatten()`, which silently drops an
     // unparseable trailing push and lets a garbage-tailed script masquerade as
-    // a valid two-instruction signal) rejects the whole output on any parse
+    // a valid two-instruction signal) rejects the whole script on any parse
     // error.
-    let ops = txout
-        .script_pubkey
+    let ops = script
         .instructions()
         .collect::<Result<Vec<_>, _>>()
-        .ok()?;
+        .map_err(|_| SignalShape::NotOpReturnPush)?;
     let [Instruction::Op(OP_RETURN), Instruction::PushBytes(bytes)] = ops[..] else {
-        return None;
+        return Err(SignalShape::NotOpReturnPush);
     };
-    let signal = <[u8; 32]>::try_from(bytes.as_bytes()).ok()?;
-    Some(Sha256Hash::from(signal))
+    let signal = <[u8; 32]>::try_from(bytes.as_bytes())
+        .map_err(|_| SignalShape::WrongLength(bytes.len()))?;
+    Ok(Sha256Hash::from(signal))
 }
 
 /// Validate that an externally-built transaction is a well-formed singleton
 /// beacon signal: its last output must be exactly `OP_RETURN <32-byte push>`.
 ///
-/// Re-asserts the invariant of [`signal_bytes`], the rule the resolver
+/// Applies the same script parse as [`signal_bytes`], the rule the resolver
 /// matches on, so a transaction that passes here is guaranteed to be picked
 /// up by the resolver's signal-extraction path.
 impl TryFrom<esploda::bitcoin::Transaction> for SignedBeaconTx {
@@ -666,28 +681,11 @@ impl TryFrom<esploda::bitcoin::Transaction> for SignedBeaconTx {
             .output
             .last()
             .ok_or(AnnounceError::MissingOpReturnSignal)?;
-        // Collect into a Result rather than `.flatten()`: a `.flatten()` on a
-        // Result-yielding iterator silently drops Err instruction-parse results,
-        // so a malformed scriptPubKey could collapse to a shorter `ops` vec. We
-        // want any parse error to reject the transaction outright (the intent is
-        // "exactly OP_RETURN <push>", not "OP_RETURN <push> after dropping
-        // unparseable instructions").
-        let ops: Vec<_> = txout
-            .script_pubkey
-            .instructions()
-            .collect::<Result<_, _>>()
-            .map_err(|_| AnnounceError::MissingOpReturnSignal)?;
-
-        let [Instruction::Op(OP_RETURN), Instruction::PushBytes(bytes)] = ops[..] else {
-            return Err(AnnounceError::MissingOpReturnSignal);
-        };
-
-        let len = bytes.as_bytes().len();
-        if len != 32 {
-            return Err(AnnounceError::WrongSignalLength { len });
+        match script_signal(&txout.script_pubkey) {
+            Ok(_) => Ok(SignedBeaconTx(tx)),
+            Err(SignalShape::NotOpReturnPush) => Err(AnnounceError::MissingOpReturnSignal),
+            Err(SignalShape::WrongLength(len)) => Err(AnnounceError::WrongSignalLength { len }),
         }
-
-        Ok(SignedBeaconTx(tx))
     }
 }
 
@@ -1546,7 +1544,7 @@ mod tests {
             assert_eq!(signal_bytes(&after_change), Some(Sha256Hash::from(signal)));
         }
 
-        /// did-btcr2/src/operations/resolve.md:133 puts the Signal Bytes in the
+        /// did-btcr2/src/operations/resolve.md:136 puts the Signal Bytes in the
         /// last output; an `OP_RETURN` earlier in the transaction is not read.
         #[test]
         fn signal_bytes_ignores_an_op_return_that_is_not_the_last_output() {
@@ -1583,6 +1581,75 @@ mod tests {
         fn signal_bytes_rejects_extra_instructions_after_the_push() {
             let two_pushes = format!("{}01ff", op_return(&[0x5a; 32]));
             assert_eq!(signal_bytes(&tx(vec![output(&two_pushes)])), None);
+        }
+
+        /// The resolver reads a signal with `signal_bytes`; the transaction
+        /// builder checks one with `SignedBeaconTx::try_from`. If they ever
+        /// disagreed, the builder could announce a signal the resolver skips,
+        /// or refuse one it reads. For every script, placed as the last
+        /// output (and, for the two accepted shapes, before a change output),
+        /// both answer the same.
+        #[test]
+        fn signal_bytes_and_signed_beacon_tx_agree_on_every_script() {
+            use super::super::{AnnounceError, SignedBeaconTx};
+            use esploda::bitcoin::{ScriptBuf, TxOut};
+
+            let bytes = |n: usize| "5a".repeat(n);
+            let direct = format!("6a20{}", bytes(32));
+            let pushdata1 = format!("6a4c20{}", bytes(32));
+            let pushdata2 = format!("6a4d2000{}", bytes(32));
+            let short = format!("6a1f{}", bytes(31));
+            let long = format!("6a21{}", bytes(33));
+            let truncated = format!("6a20{}", bytes(31));
+            let trailing = format!("6a20{}51", bytes(32));
+
+            let btc_out = |script: &str| TxOut {
+                value: 0,
+                script_pubkey: ScriptBuf::from(hex::decode(script).expect("hex")),
+            };
+            // Each row: the outputs, as scripts, and whether both accept.
+            let rows: Vec<(Vec<&str>, bool)> = vec![
+                (vec![&direct], true),
+                (vec![&pushdata1], true),
+                // A non-minimal OP_PUSHDATA2 push of 32 bytes: both accept it.
+                (vec![&pushdata2], true),
+                (vec![&short], false),
+                (vec![&long], false),
+                (vec!["6a00"], false),
+                (vec!["6a"], false),
+                (vec![&truncated], false),
+                (vec![&trailing], false),
+                (vec!["51"], false),
+                (vec![""], false),
+                (vec!["6a4c"], false),
+                (vec![], false),
+                (vec![P2WPKH_SCRIPT, &direct], true),
+                (vec![&direct, P2WPKH_SCRIPT], false),
+                (vec![&pushdata1, P2WPKH_SCRIPT], false),
+            ];
+            for (scripts, expected) in rows {
+                let read = signal_bytes(&tx(scripts.iter().map(|s| output(s)).collect()));
+                let built = SignedBeaconTx::try_from(super::tx_with_outputs(
+                    scripts.iter().map(|s| btc_out(s)).collect(),
+                ));
+                assert_eq!(
+                    read.is_some(),
+                    built.is_ok(),
+                    "{scripts:?}: signal_bytes {read:?}, try_from {:?}",
+                    built.as_ref().err()
+                );
+                assert_eq!(read.is_some(), expected, "{scripts:?}");
+                if read.is_some() {
+                    assert_eq!(read, Some(Sha256Hash::from([0x5a; 32])), "{scripts:?}");
+                }
+            }
+
+            let built = SignedBeaconTx::try_from(super::tx_with_outputs(vec![btc_out(&short)]));
+            assert!(
+                matches!(built, Err(AnnounceError::WrongSignalLength { len: 31 })),
+                "{:?}",
+                built.err()
+            );
         }
     }
 }

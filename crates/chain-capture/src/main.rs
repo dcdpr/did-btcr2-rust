@@ -211,7 +211,14 @@ const HELP_TEXT: &str = concat!(
 );
 
 impl OnlyArgs for Args {
-    const VERSION: &'static str = onlyargs::impl_version!();
+    // onlyargs::impl_version!() expands to this with a trailing `;`, which Rust 1.99 reports as
+    // semicolon_in_expressions_from_non_local_macros; use the macro again once onlyargs drops it.
+    const VERSION: &'static str = concat!(
+        env!("CARGO_PKG_NAME"),
+        " v",
+        env!("CARGO_PKG_VERSION"),
+        "\n"
+    );
 
     fn help() -> ! {
         println!("{HELP_TEXT}");
@@ -553,6 +560,16 @@ mod tests {
 
     fn args_from_strings(strings: &[&str]) -> Vec<OsString> {
         strings.iter().map(OsString::from).collect()
+    }
+
+    /// `--version` prints the package name and version; the literal name keeps the
+    /// test meaningful if the constant stops being derived from the manifest.
+    #[test]
+    fn version_names_the_package() {
+        assert_eq!(
+            <Args as OnlyArgs>::VERSION,
+            format!("chain-capture v{}\n", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]

@@ -6,10 +6,11 @@
 //
 // The checkout must be at EXPECTED_COMMIT with a clean tracked tree, installed
 // (json-canonicalize at EXPECTED_JSON_CANONICALIZE) and with @did-btcr2/common
-// built. Node built-ins only; this script has no dependencies of its own.
+// built at that commit (no dist file older than it). Node 20.12 or later; Node
+// built-ins only; this script has no dependencies of its own.
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -43,6 +44,42 @@ const version = JSON.parse(
 ).version;
 if (version !== EXPECTED_JSON_CANONICALIZE) {
   refuse(`expected json-canonicalize ${EXPECTED_JSON_CANONICALIZE}, found ${version}`);
+}
+
+// Freshness: refuse a dist build older than the pinned commit. This is a
+// timestamp heuristic: a build made later from another commit passes it.
+const commitMs =
+  Number(
+    execFileSync('git', ['-C', jsRoot, 'log', '-1', '--format=%ct', EXPECTED_COMMIT], {
+      encoding: 'utf8',
+    }).trim(),
+  ) * 1000;
+const dist = join(jsRoot, 'packages/common/dist');
+if (!existsSync(dist)) {
+  refuse(`${dist} does not exist; build @did-btcr2/common at ${EXPECTED_COMMIT}`);
+}
+// A recursive walk returns entries from every subdirectory, and entry.name is
+// only the base name, so each path is built from entry.parentPath. Directories
+// are skipped: their mtime moves when their entries change, which says nothing
+// about the build.
+const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter((entry) => {
+  if (typeof entry.parentPath !== 'string') {
+    refuse(`the dist freshness check needs Node 20.12 or later (Dirent.parentPath); found ${process.version}`);
+  }
+  return entry.isFile();
+});
+// With no file, the stale filter below would be empty and the check would pass.
+if (files.length === 0) {
+  refuse(`${dist} holds no file; build @did-btcr2/common at ${EXPECTED_COMMIT}`);
+}
+const stale = files
+  .map((entry) => join(entry.parentPath, entry.name))
+  .filter((path) => statSync(path).mtimeMs < commitMs);
+if (stale.length > 0) {
+  refuse(
+    `packages/common/dist has ${stale.length} file(s) older than the pinned commit (first: ${stale[0]}); ` +
+      `rebuild it at ${EXPECTED_COMMIT}. This is a timestamp heuristic: a build from another commit made later passes it.`,
+  );
 }
 
 const common = await import(pathToFileURL(join(jsRoot, 'packages/common/dist/esm/index.js')).href);
