@@ -312,7 +312,7 @@ where
 
         // TODO: Might want to abstract this null-check for required keys.
         if value["@context"].is_null() {
-            return Err(JsonError::JsonMissingKey("@context".into()))?;
+            return Err(JsonError::JsonMissingKey("@context".into()).into());
         }
         let context = vec_from_object(value, "@context", |id| {
             string_from_value(id).map(ToString::to_string)
@@ -1425,7 +1425,8 @@ impl InitialDocument {
                     "sidecar genesisDocument does not match the DID's genesis hash: the \
                      document's JCS SHA-256 differs from the hash committed in the identifier"
                         .to_string(),
-                ))?;
+                )
+                .into());
             }
             // Then "Establish current_document": the placeholder replaced
             // with the DID by a simple string replacement.
@@ -2577,6 +2578,33 @@ mod tests {
         let err = Document::from_json_value(json).expect_err("a string @context is rejected");
         assert!(
             matches!(&err, Error::JsonValue(json_tools::JsonError::UnexpectedJsonType(f, _)) if f == "@context"),
+            "got {err:?}"
+        );
+    }
+
+    /// `@context` is required: a document without it, or with it set to
+    /// null, fails the parse with the typed missing-key error.
+    #[test]
+    fn missing_or_null_context_is_rejected() {
+        let (_did, _vm_id, _initial, document) = source_documents();
+
+        let mut absent = document.as_ref().clone();
+        absent
+            .as_object_mut()
+            .expect("a DID document is a JSON object")
+            .remove("@context")
+            .expect("the source document carries @context");
+        let err = Document::from_json_value(absent).expect_err("a missing @context is rejected");
+        assert!(
+            matches!(&err, Error::JsonValue(json_tools::JsonError::JsonMissingKey(k)) if k == "@context"),
+            "got {err:?}"
+        );
+
+        let mut null = document.as_ref().clone();
+        null["@context"] = Value::Null;
+        let err = Document::from_json_value(null).expect_err("a null @context is rejected");
+        assert!(
+            matches!(&err, Error::JsonValue(json_tools::JsonError::JsonMissingKey(k)) if k == "@context"),
             "got {err:?}"
         );
     }
