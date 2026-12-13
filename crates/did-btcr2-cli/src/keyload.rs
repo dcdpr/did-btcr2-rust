@@ -43,7 +43,7 @@ pub enum KeyError {
     InvalidKey(#[from] secp256k1::Error),
 
     /// An I/O error reading the key file or stdin.
-    #[error("I/O error reading the secret key: {0}")]
+    #[error("I/O error reading the secret key")]
     Io(#[from] std::io::Error),
 }
 

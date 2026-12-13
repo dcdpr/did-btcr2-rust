@@ -208,7 +208,7 @@ impl<T: BtcTransport> Client<T> {
     /// beacon address's history, each block request — spends one request from
     /// the [request budget](Client::with_request_budget). The call that would
     /// exceed it is not made; the resolve fails with
-    /// [`Btcr2Error::ResourceLimitExceeded`](did_btcr2::error::Btcr2Error::ResourceLimitExceeded)
+    /// [`ErrorCode::ResourceLimitExceeded`](did_btcr2::error::ErrorCode::ResourceLimitExceeded)
     /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
     pub fn resolve(
         &self,
@@ -592,8 +592,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 mod tests {
     use std::cell::RefCell;
 
-    use did_btcr2::document::{Error as DocumentError, SidecarData};
-    use did_btcr2::error::{Btcr2Error, ProblemDetails as _};
+    use did_btcr2::document::SidecarData;
+    use did_btcr2::error::ErrorCode;
     use did_btcr2::identifier::Network;
     use did_btcr2::key::PublicKey;
     use secp256k1::{Secp256k1, SecretKey};
@@ -1079,7 +1079,7 @@ mod tests {
         let err = client
             .create_external(intermediate, Network::Regtest)
             .expect_err("an oversized genesis must not mint a DID");
-        assert_eq!(err.spec_code().as_deref(), Some("INVALID_DID_DOCUMENT"));
+        assert_eq!(err.spec_code(), Some(ErrorCode::InvalidDidDocument));
         assert_eq!(client.transport.call_count(), 0);
     }
 
@@ -1175,10 +1175,8 @@ mod tests {
             serde_json::json!({ "genesisDocument": intermediate_json }),
         )
         .expect("sidecar with genesisDocument deserializes");
-        let opts = ResolutionOptions {
-            sidecar_data: Some(sidecar),
-            ..ResolutionOptions::default()
-        };
+        let mut opts = ResolutionOptions::default();
+        opts.sidecar_data = Some(sidecar);
 
         let result = client
             .resolve(&did, opts)
@@ -1514,6 +1512,13 @@ mod tests {
         json
     }
 
+    /// Resolution options whose sidecar carries `updates` and nothing else.
+    fn options_with_updates(updates: Vec<Update>) -> ResolutionOptions {
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(SidecarData::new(None, updates, None, None));
+        options
+    }
+
     /// The fixture update, its DID, and a `/txs` body carrying one confirmed
     /// announcement of it. The client cannot compute the update hash itself
     /// (the hashing trait is crate-private in the core), so the announce
@@ -1607,13 +1612,7 @@ mod tests {
         );
 
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect("the expiring update applies against a block that precedes expires");
 
         assert_eq!(
@@ -1821,13 +1820,7 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect("the announcement on the second page applies");
 
         assert_eq!(
@@ -1995,13 +1988,18 @@ mod tests {
     /// Unwrap a resolve error as `RESOURCE_LIMIT_EXCEEDED` and return its
     /// detail.
     fn resource_limit_detail(err: Error) -> String {
-        let details = err.details().expect("a resource-limit error has details");
+        let details = err
+            .spec_error()
+            .expect("a resource-limit error is a spec error")
+            .problem_details();
         assert_eq!(
             details["type"], "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
             "{details}"
         );
         match err {
-            Error::Btcr2(Btcr2Error::ResourceLimitExceeded(detail)) => detail,
+            Error::Btcr2(e) if e.code() == ErrorCode::ResourceLimitExceeded => {
+                e.detail().to_string()
+            }
             other => panic!("expected ResourceLimitExceeded, got {other:?}"),
         }
     }
@@ -2075,10 +2073,7 @@ mod tests {
     #[test]
     fn resolve_fits_a_budget_equal_to_its_requests_and_fails_one_below() {
         let (did, update, txs) = announced_expiring_update();
-        let opts = || ResolutionOptions {
-            sidecar_data: Some(SidecarData::new(None, vec![update.clone()], None, None)),
-            ..Default::default()
-        };
+        let opts = || options_with_updates(vec![update.clone()]);
 
         let measured = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
         let result = measured.resolve(&did, opts()).expect("the update applies");
@@ -2332,18 +2327,15 @@ mod tests {
         );
 
         let err = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect_err("an announcement without prevouts cannot be judged");
         assert!(
             matches!(
-                err,
-                Error::Resolver(did_btcr2::resolver::Error::MissingPrevout { .. })
+                &err,
+                Error::Btcr2(e) if matches!(
+                    e.driver_error(),
+                    Some(did_btcr2::resolver::DriverError::MissingPrevout { .. })
+                )
             ),
             "got {err:?}"
         );
@@ -2367,13 +2359,7 @@ mod tests {
             FakeTransport::new(&serde_json::Value::Array(page).to_string()),
         );
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect("a one-page history resolves");
         assert_eq!(result.document_metadata.version_id.get(), 2);
         assert!(
@@ -2399,19 +2385,11 @@ mod tests {
         for (version_time, expected_version) in [(1_699_996_401i64, 2u64), (1_699_996_399, 1)] {
             let client = Client::new("http://fake".to_string(), FakeTransport::new(&txs));
             let result = client
-                .resolve(
-                    &did,
-                    ResolutionOptions {
-                        sidecar_data: Some(SidecarData::new(
-                            None,
-                            vec![update.clone()],
-                            None,
-                            None,
-                        )),
-                        version_time: chrono::DateTime::from_timestamp(version_time, 0),
-                        ..Default::default()
-                    },
-                )
+                .resolve(&did, {
+                    let mut options = options_with_updates(vec![update.clone()]);
+                    options.version_time = chrono::DateTime::from_timestamp(version_time, 0);
+                    options
+                })
                 .expect("a versionTime bound resolves");
             assert_eq!(
                 result.document_metadata.version_id.get(),
@@ -2444,16 +2422,13 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let result = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    // Announcement at height 100: ten confirmations against
-                    // this tip.
-                    chain_tip_height: Some(109),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, {
+                let mut options = options_with_updates(vec![update]);
+                // Announcement at height 100: ten confirmations against
+                // this tip.
+                options.chain_tip_height = Some(109);
+                options
+            })
             .expect("a pinned tip resolves without the tip endpoint");
 
         assert!(
@@ -2507,19 +2482,11 @@ mod tests {
             };
             let client = Client::new("http://fake".to_string(), transport);
             let result = client
-                .resolve(
-                    &did,
-                    ResolutionOptions {
-                        sidecar_data: Some(SidecarData::new(
-                            None,
-                            vec![update.clone()],
-                            None,
-                            None,
-                        )),
-                        min_conf,
-                        ..Default::default()
-                    },
-                )
+                .resolve(&did, {
+                    let mut options = options_with_updates(vec![update.clone()]);
+                    options.min_conf = min_conf;
+                    options
+                })
                 .expect("a signal short of minConf is skipped, not an error");
             assert_eq!(
                 result.document_metadata.version_id.get(),
@@ -2542,23 +2509,18 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let err = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect_err("an update that expired before its announcing block is rejected");
 
         match err {
-            Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-                Btcr2Error::InvalidDidUpdate(msg),
-            )) => assert!(
-                msg.contains("expires is before the announcing block"),
-                "message must name the expires check, got: {msg}"
-            ),
-            other => panic!("expected Resolver(Btcr2Error(InvalidDidUpdate)), got {other:?}"),
+            Error::Btcr2(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("expires is before the announcing block"),
+                    "message must name the expires check, got: {msg}"
+                )
+            }
+            other => panic!("expected Btcr2 with INVALID_DID_UPDATE, got {other:?}"),
         }
     }
 
@@ -2576,13 +2538,7 @@ mod tests {
         let client = Client::new("http://fake".to_string(), transport);
 
         let err = client
-            .resolve(
-                &did,
-                ResolutionOptions {
-                    sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-                    ..Default::default()
-                },
-            )
+            .resolve(&did, options_with_updates(vec![update]))
             .expect_err("a block body for the wrong block is rejected");
 
         match err {
@@ -2631,10 +2587,9 @@ mod tests {
     /// An externally-created (`x1`) DID whose genesis document is supplied
     /// neither in the sidecar nor by a CAS fetcher cannot be resolved: the
     /// core raises the standard DID Resolution `NOT_FOUND` while constructing
-    /// the resolver, and the client surfaces it unchanged inside `Error::Core`
-    /// (the resolver-construction error, which delegates its problem details
-    /// to the spec error it wraps). The check happens before any beacon
-    /// request is issued, so the transport body is never consulted.
+    /// the resolver, and the client surfaces it unchanged inside
+    /// `Error::Btcr2`. The check happens before any beacon request is issued,
+    /// so the transport body is never consulted.
     #[test]
     fn resolve_external_without_genesis_is_not_found() {
         let transport = FakeTransport::new("[]");
@@ -2647,10 +2602,11 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("no genesis source");
 
-        let Error::Core(core @ DocumentError::Btcr2Error(Btcr2Error::NotFound(_))) = &err else {
-            panic!("expected Error::Core(Btcr2Error(NotFound)), got {err:?}");
+        let Error::Btcr2(inner) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        let details = core.details().expect("NotFound yields problem details");
+        assert_eq!(inner.code(), ErrorCode::NotFound, "{err:?}");
+        let details = inner.problem_details();
         assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
     }
 

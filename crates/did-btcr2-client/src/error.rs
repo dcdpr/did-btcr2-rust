@@ -4,12 +4,12 @@
 //! the HTTP seam (a genuine network failure, an I/O read error, a typed
 //! non-2xx status, or a well-formed response whose body has the wrong shape),
 //! and [`Error`] for the facade as a whole (transport, JSON parsing, the
-//! sans-I/O core's resolver/document errors, and the endpoint-selection
+//! sans-I/O core's document and resolution errors, and the endpoint-selection
 //! rejections: an unknown network name, a network with no hosted endpoint,
 //! an Esplora base URL request URIs cannot be formed from, or a `--network`
 //! that contradicts the DID).
 
-use did_btcr2::error::{Btcr2Error, ProblemDetails};
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use onlyerror::Error;
 
 /// An error crossing the HTTP transport seam.
@@ -22,9 +22,11 @@ use onlyerror::Error;
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// A genuine ureq transport failure (DNS, connect, timeout, TLS).
+    #[error("the HTTP request did not complete")]
     Http(#[from] ureq::Error),
 
     /// An I/O error reading the response body.
+    #[error("I/O error reading the response body")]
     Io(#[from] std::io::Error),
 
     /// A well-formed HTTP response whose body does not have the shape the
@@ -52,26 +54,25 @@ pub enum TransportError {
 #[derive(Debug, Error)]
 pub enum Error {
     /// An error crossing the HTTP transport seam.
+    #[error("an Esplora request failed")]
     Transport(#[from] TransportError),
 
     /// A JSON (de)serialization error (response body parsing).
+    #[error("JSON (de)serialization failed")]
     Json(#[from] serde_json::Error),
 
-    /// An error constructing the resolver or applying an update in the core.
-    Core(#[from] did_btcr2::document::Error),
-
-    /// A spec-level (`did:btcr2`) error from the core.
+    /// An error from the core, which always carries an error code: a
+    /// spec-level (`did:btcr2`) failure, a DID or a document that does not
+    /// parse, or any failure starting or stepping the resolver. A driver
+    /// precondition
+    /// the resolver refused is an `INTERNAL_ERROR` whose typed cause is
+    /// [`Btcr2Error::driver_error`].
+    #[error("a spec-level (`did:btcr2`) error from the core")]
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
-
-    /// An error stepping the resolver FSM in the core.
-    Resolver(#[from] did_btcr2::resolver::Error),
-
-    /// An invalid DID identifier.
-    Identifier(#[from] did_btcr2::identifier::Error),
 
     /// An unrecognized `--network` value.
     #[error(
-        "unknown network '{0}'. Expected testnet, testnet4, signet, mainnet, mutinynet, or regtest"
+        "unknown network '{0}'; expected testnet, testnet4, signet, mainnet, mutinynet, or regtest"
     )]
     UnknownNetwork(String),
 
@@ -88,7 +89,7 @@ pub enum Error {
     /// from: not an absolute http or https URI, or carrying a query string, a
     /// fragment or user information. An operator configuration fault, not a
     /// resolution outcome, so it carries no specification code.
-    #[error("invalid Esplora base URL: {0}")]
+    #[error("invalid Esplora base URL")]
     InvalidEsploraUrl(#[from] did_btcr2::resolver::EsploraUrlError),
 
     /// `--network` named a chain other than the one the DID is anchored to.
@@ -144,6 +145,7 @@ pub enum Error {
     },
 
     /// The resolved document has no beacon at the requested index.
+    #[error("the resolved document has no beacon at the requested index")]
     NoBeacon,
 
     /// The core issued a beacon-signal request whose path is not
@@ -152,12 +154,12 @@ pub enum Error {
     /// history fed back under that address. A mismatch between the two crates,
     /// not a network fault.
     #[error(
-        "the resolver requested `{0}`, which is not an /address/<address>/txs endpoint; the \
-         client keys each history by the address in that path"
+        "the resolver requested `{0}`, which is not an /address/<address>/txs endpoint; the client keys each history by the address in that path"
     )]
     UnroutableRequest(String),
 
     /// Building or signing the beacon announcement transaction failed.
+    #[error("building or signing the beacon announcement transaction failed")]
     Announce(#[from] did_btcr2::beacon::AnnounceError),
 
     /// The `/fee-estimates` endpoint did not return a rate for the requested
@@ -171,6 +173,9 @@ pub enum Error {
     /// A rate fee was requested but funding would need more than one input, which
     /// is unsupported. Multi-input under a rate fee is deferred to a later phase;
     /// the single-input bound keeps the measured-vsize fee exact.
+    #[error(
+        "a rate fee was requested but funding would need more than one input, which is unsupported"
+    )]
     MultiInputRateFeeUnsupported,
 
     /// A fee rate was not a usable sat/vB value: it was negative, zero, `NaN`,
@@ -203,78 +208,40 @@ pub enum Error {
     },
 }
 
-/// The problem details of the core error this wraps, or `None` for a facade
-/// failure that is not a resolution outcome (transport, JSON, endpoint
-/// selection, funding).
-impl ProblemDetails for Error {
-    fn details(&self) -> Option<serde_json::Value> {
+impl Error {
+    /// The core error this wraps, or `None` for a facade failure that is not
+    /// a resolution outcome (transport, JSON, endpoint selection, funding).
+    pub fn spec_error(&self) -> Option<&Btcr2Error> {
         match self {
-            Error::Btcr2(e) => e.details(),
-            Error::Core(e) => e.details(),
-            Error::Resolver(e) => e.details(),
-            Error::Identifier(e) => identifier_details(e),
+            Error::Btcr2(e) => Some(e),
             _ => None,
         }
     }
-}
 
-/// The core's identifier-to-resolution conversion (`Btcr2Error::from`),
-/// restated by reference because the parse error is not `Clone`.
-/// `identifier_codes_follow_the_core_conversion` fails if the two drift apart.
-fn identifier_details(err: &did_btcr2::identifier::Error) -> Option<serde_json::Value> {
-    match err {
-        did_btcr2::identifier::Error::MethodNotSupported(method) => {
-            Btcr2Error::MethodNotSupported(method.clone()).details()
-        }
-        other => Btcr2Error::InvalidDid(other.to_string()).details(),
-    }
-}
-
-/// The code fragment of a problem `type`, e.g. `NOT_FOUND` from
-/// `https://www.w3.org/ns/did#NOT_FOUND`.
-fn code_of(details: &serde_json::Value) -> Option<String> {
-    let (_, code) = details["type"].as_str()?.rsplit_once('#')?;
-    (!code.is_empty()).then(|| code.to_string())
-}
-
-impl Error {
     /// The specification error code this error carries, or `None` when it is
     /// not a resolution outcome.
-    pub fn spec_code(&self) -> Option<String> {
-        code_of(&self.details()?)
+    pub fn spec_code(&self) -> Option<ErrorCode> {
+        self.spec_error().map(Btcr2Error::code)
     }
 }
 
 /// The specification error code of the first error in `err`'s source chain
 /// (starting with `err` itself) whose type this function recognizes, or
 /// `None` when that error carries no code or no error is recognized. A
-/// recognized error without a code ends the walk, as `details()` does: its
-/// source is not consulted.
+/// recognized error without a code ends the walk: its source is not
+/// consulted, so a code further down the chain of a facade failure that is
+/// not a resolution outcome is never reported.
 ///
-/// Recognizes this crate's [`enum@Error`], the core's `Btcr2Error`,
-/// `document::Error`, `resolver::Error`, [`did_btcr2::UpdateError`], and an
-/// identifier parse error (an invalid DID or an unsupported method).
-pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<String> {
+/// Recognizes this crate's [`enum@Error`] and the core's [`Btcr2Error`]. A
+/// DID, a document or an update the core refuses to parse is a
+/// `Btcr2Error`.
+pub fn spec_code_in_chain(err: &(dyn std::error::Error + 'static)) -> Option<ErrorCode> {
     for e in std::iter::successors(Some(err), |e| e.source()) {
-        // `Some(details)` when this function recognizes the error's type
-        // (`details` is `None` when that error carries no code); `None` walks on.
-        let recognized: Option<Option<serde_json::Value>> =
-            if let Some(e) = e.downcast_ref::<Error>() {
-                Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<Btcr2Error>() {
-                Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<did_btcr2::document::Error>() {
-                Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<did_btcr2::resolver::Error>() {
-                Some(e.details())
-            } else if let Some(e) = e.downcast_ref::<did_btcr2::UpdateError>() {
-                Some(e.details())
-            } else {
-                e.downcast_ref::<did_btcr2::identifier::Error>()
-                    .map(identifier_details)
-            };
-        if let Some(details) = recognized {
-            return details.as_ref().and_then(code_of);
+        if let Some(e) = e.downcast_ref::<Error>() {
+            return e.spec_code();
+        }
+        if let Some(e) = e.downcast_ref::<Btcr2Error>() {
+            return Some(e.code());
         }
     }
     None
@@ -287,47 +254,82 @@ mod tests {
     use did_btcr2::identifier::{Did, Sha256Hash};
     use std::str::FromStr;
 
-    fn parse_error(did: &str) -> did_btcr2::identifier::Error {
+    fn parse_error(did: &str) -> Btcr2Error {
         Did::from_str(did).expect_err("not a did:btcr2 identifier")
+    }
+
+    /// A core error is the client error's spec error, with its own code and
+    /// its own problem details; a facade failure has neither a spec error
+    /// nor a code.
+    #[test]
+    fn a_core_error_is_the_spec_error_with_its_code() {
+        let err = Error::Btcr2(Btcr2Error::not_found("x"));
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound));
+        let spec = err.spec_error().expect("a core error is a spec error");
+        assert_eq!(spec.code(), ErrorCode::NotFound);
+        assert_eq!(spec.detail(), "x");
+        assert_eq!(
+            spec.problem_details(),
+            serde_json::json!({
+                "type": "https://www.w3.org/ns/did#NOT_FOUND",
+                "title": "The DID document was not found",
+                "detail": "x",
+            })
+        );
+
+        let transport = Error::Transport(TransportError::Malformed("x".to_string()));
+        assert!(transport.spec_error().is_none(), "{transport:?}");
+        assert_eq!(transport.spec_code(), None);
     }
 
     #[test]
     fn missing_update_data_has_its_code() {
-        let err = Error::Btcr2(Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        });
-        assert_eq!(err.spec_code().as_deref(), Some("MISSING_UPDATE_DATA"));
+        let err = Error::Btcr2(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
+        assert_eq!(err.spec_code(), Some(ErrorCode::MissingUpdateData));
     }
 
+    /// A resolve failure reaches the caller as the core's own error, with
+    /// its code: a spec failure keeps its code, and a driver precondition is
+    /// `INTERNAL_ERROR` with its typed cause still reachable.
     #[test]
-    fn resolver_unit_variants_have_their_codes() {
-        let late = Error::Resolver(did_btcr2::resolver::Error::LatePublishingError);
-        assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
-        let mismatch = Error::Resolver(did_btcr2::resolver::Error::UpdateHashMismatch);
-        assert_eq!(mismatch.spec_code().as_deref(), Some("INVALID_DID_UPDATE"));
-    }
+    fn a_resolve_failure_has_its_code() {
+        let late = Error::from(Btcr2Error::late_publishing(
+            "found targetVersionId 3 while the current versionId is 1",
+        ));
+        assert_eq!(late.spec_code(), Some(ErrorCode::LatePublishing));
 
-    #[test]
-    fn identifier_errors_are_invalid_did_or_method_not_supported() {
-        let malformed = Error::Identifier(parse_error("did:btcr2:notbech32"));
-        assert_eq!(malformed.spec_code().as_deref(), Some("INVALID_DID"));
-        let other_method = Error::Identifier(parse_error("did:example:123"));
-        assert_eq!(
-            other_method.spec_code().as_deref(),
-            Some("METHOD_NOT_SUPPORTED")
+        let driver = Error::from(Btcr2Error::from(
+            did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".to_string(),
+            },
+        ));
+        assert_eq!(driver.spec_code(), Some(ErrorCode::InternalError));
+        let Error::Btcr2(e) = &driver else {
+            panic!("a resolve failure is the core's error: {driver:?}")
+        };
+        assert!(
+            matches!(
+                e.driver_error(),
+                Some(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory { address })
+                    if address == "bc1qexample"
+            ),
+            "{e:?}"
         );
     }
 
+    /// A DID that does not parse reaches the caller as the core's error
+    /// with its code: malformed is `INVALID_DID`, another method is
+    /// `METHOD_NOT_SUPPORTED`.
     #[test]
-    fn identifier_codes_follow_the_core_conversion() {
-        // Each identifier error, parsed twice: one copy goes through the core's
-        // own conversion, the other through this crate's restatement of it.
-        for did in ["did:btcr2:notbech32", "did:example:123", "not-a-did"] {
-            let owned = parse_error(did);
-            let borrowed = parse_error(did);
-            let core = code_of(&Btcr2Error::from(owned).details().expect("details"));
-            assert!(core.is_some(), "{did}");
-            assert_eq!(Error::Identifier(borrowed).spec_code(), core, "{did}");
+    fn identifier_errors_are_invalid_did_or_method_not_supported() {
+        for (did, code) in [
+            ("did:btcr2:notbech32", ErrorCode::InvalidDid),
+            ("not-a-did", ErrorCode::InvalidDid),
+            ("did:example:123", ErrorCode::MethodNotSupported),
+        ] {
+            let err = Error::from(parse_error(did));
+            assert!(matches!(err, Error::Btcr2(_)), "{did}: {err:?}");
+            assert_eq!(err.spec_code(), Some(code), "{did}");
         }
     }
 
@@ -352,6 +354,131 @@ mod tests {
         };
         assert_eq!(unsupported.spec_code(), None);
         assert_eq!(Error::NoBeacon.spec_code(), None);
+    }
+
+    /// An unusable Esplora base URL displays its own message only; the
+    /// reason the core refused the URL is the source, so a chain printer
+    /// shows it once.
+    #[test]
+    fn cause_is_printed_once() {
+        use std::error::Error as _;
+
+        let reason = did_btcr2::resolver::esplora_base_url("ftp://h/api").expect_err("not http");
+        let reason_text = reason.to_string();
+        let err = Error::from(reason);
+        assert_eq!(err.to_string(), "invalid Esplora base URL");
+        assert!(
+            err.source()
+                .is_some_and(|s| s.is::<did_btcr2::resolver::EsploraUrlError>()),
+            "{err:?}"
+        );
+        let chain: Vec<String> =
+            std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |&e| {
+                e.source()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            chain,
+            ["invalid Esplora base URL".to_string(), reason_text],
+            "the reason is printed once, as the source"
+        );
+    }
+
+    /// The Rust convention for an error message: it does not start with a
+    /// capitalized word (an acronym such as `DID` or `JSON` keeps its case)
+    /// and does not end with a period.
+    fn follows_the_message_convention(s: &str) -> bool {
+        let mut chars = s.chars();
+        let capitalized = matches!(
+            (chars.next(), chars.next()),
+            (Some(a), Some(b)) if a.is_ascii_uppercase() && b.is_ascii_lowercase()
+        );
+        !capitalized && !s.ends_with('.')
+    }
+
+    /// One value of every variant of the client's error types displays a
+    /// message that follows the Rust convention. A message derived from a
+    /// doc comment would start with a capital and end with a period, so this
+    /// also catches a variant that lost its explicit message.
+    #[test]
+    fn client_error_messages_follow_the_rust_convention() {
+        assert!(!follows_the_message_convention("A spec-level error."));
+        assert!(!follows_the_message_convention("Unknown network"));
+        assert!(follows_the_message_convention(
+            "JSON (de)serialization failed"
+        ));
+
+        let transport = || {
+            [
+                TransportError::Http(ureq::Error::HostNotFound),
+                TransportError::Io(std::io::Error::other("x")),
+                TransportError::Malformed("x".to_string()),
+                TransportError::Status {
+                    status: 500,
+                    body: "x".to_string(),
+                },
+            ]
+        };
+        let errors = [
+            Error::Transport(TransportError::Malformed("x".to_string())),
+            Error::Json(serde_json::from_str::<serde_json::Value>("{").expect_err("truncated")),
+            Error::Btcr2(Btcr2Error::not_found("x")),
+            Error::UnknownNetwork("x".to_string()),
+            Error::NoDefaultEndpoint("regtest"),
+            Error::from(
+                did_btcr2::resolver::esplora_base_url("ftp://h/api").expect_err("not http"),
+            ),
+            Error::NetworkMismatch {
+                flag: "signet".to_string(),
+                did_network: "mainnet".to_string(),
+            },
+            Error::UnknownBeaconType("x".to_string()),
+            Error::UnsupportedBeacon {
+                id: "did:btcr2:k1x#initialCAS".to_string(),
+                beacon_type: BeaconType::Cas,
+            },
+            Error::VersionIdOverflow,
+            Error::NoSpendableUtxo {
+                address: "bc1qexample".to_string(),
+                required_fee_sats: 2,
+                found_confirmed_sats: 1,
+            },
+            Error::NoBeacon,
+            Error::UnroutableRequest("/blocks/tip/height".to_string()),
+            Error::Announce(did_btcr2::beacon::AnnounceError::NoPrevouts),
+            Error::FeeEstimateUnavailable { target: 6 },
+            Error::MultiInputRateFeeUnsupported,
+            Error::InvalidFeeRate { rate: -1.0 },
+            Error::BroadcastRejected {
+                body: "x".to_string(),
+            },
+            Error::InvalidUtxoTxid {
+                txid: "x".to_string(),
+            },
+        ];
+        let messages: Vec<String> = transport()
+            .iter()
+            .map(ToString::to_string)
+            .chain(errors.iter().map(ToString::to_string))
+            .collect();
+        let breaking: Vec<&String> = messages
+            .iter()
+            .filter(|m| !follows_the_message_convention(m))
+            .collect();
+        assert!(breaking.is_empty(), "{breaking:#?}");
+    }
+
+    /// The unroutable-request message is one line: no backslash, newline or
+    /// indentation from a wrapped literal reaches the text.
+    #[test]
+    fn unroutable_request_is_one_line() {
+        assert_eq!(
+            Error::UnroutableRequest("/blocks/tip/height".to_string()).to_string(),
+            "the resolver requested `/blocks/tip/height`, which is not an \
+             /address/<address>/txs endpoint; the client keys each history by the \
+             address in that path"
+        );
     }
 
     #[test]
@@ -393,12 +520,12 @@ mod tests {
 
     #[test]
     fn chain_lookup_finds_a_wrapped_client_code() {
-        let wrapped = Wrapper(Error::Btcr2(Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        }));
+        let wrapped = Wrapper(Error::Btcr2(Btcr2Error::missing_update_data(
+            Sha256Hash::from([0u8; 32]),
+        )));
         assert_eq!(
-            spec_code_in_chain(&wrapped).as_deref(),
-            Some("MISSING_UPDATE_DATA")
+            spec_code_in_chain(&wrapped),
+            Some(ErrorCode::MissingUpdateData)
         );
     }
 
@@ -416,47 +543,80 @@ mod tests {
     #[test]
     fn chain_lookup_reads_a_bare_identifier_error() {
         assert_eq!(
-            spec_code_in_chain(&parse_error("did:btcr2:notbech32")).as_deref(),
-            Some("INVALID_DID")
+            spec_code_in_chain(&parse_error("did:btcr2:notbech32")),
+            Some(ErrorCode::InvalidDid)
         );
         assert_eq!(
-            spec_code_in_chain(&parse_error("did:example:123")).as_deref(),
-            Some("METHOD_NOT_SUPPORTED")
+            spec_code_in_chain(&parse_error("did:example:123")),
+            Some(ErrorCode::MethodNotSupported)
         );
     }
 
+    /// A bare core error is read for its own code. A driver precondition is
+    /// `INTERNAL_ERROR`: the lookup stops at the core error and does not walk
+    /// on into the driver error behind it.
     #[test]
     fn chain_lookup_reads_bare_core_errors() {
-        let late = did_btcr2::resolver::Error::LatePublishingError;
+        let driver = Btcr2Error::from(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+            address: "bc1qexample".to_string(),
+        });
+        assert_eq!(spec_code_in_chain(&driver), Some(ErrorCode::InternalError));
+        let btcr2 = Btcr2Error::invalid_did_update("x".to_string());
         assert_eq!(
-            spec_code_in_chain(&late).as_deref(),
-            Some("LATE_PUBLISHING")
-        );
-        let btcr2 = Btcr2Error::InvalidDidUpdate("x".to_string());
-        assert_eq!(
-            spec_code_in_chain(&btcr2).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&btcr2),
+            Some(ErrorCode::InvalidDidUpdate)
         );
     }
 
-    /// A document error that wraps an identifier parse error has no code of
-    /// its own, and the HTTP binding, which reads only the top-level
-    /// `details()`, answers 500 for it. The lookup must stop there rather
-    /// than report the wrapped parse error's `INVALID_DID`.
+    /// A facade error that is not a resolution outcome has no code of its
+    /// own, and the HTTP binding, which reads only the top-level
+    /// `spec_error()`, answers 500 for it. The lookup must stop there rather than report a
+    /// code from further down the chain: here a transport read error whose
+    /// cause chain reaches a coded core error.
     #[test]
     fn chain_lookup_stops_at_a_recognized_error_without_a_code() {
-        let core = || {
-            Error::Core(did_btcr2::document::Error::DidEncoding(parse_error(
-                "did:btcr2:notbech32",
-            )))
+        let transport = || {
+            Error::Transport(TransportError::Io(std::io::Error::other(UpdateWrapper(
+                Btcr2Error::invalid_did("x"),
+            ))))
         };
-        assert_eq!(core().spec_code(), None);
-        assert_eq!(spec_code_in_chain(&Wrapper(core())), None);
+        let wrapped = Wrapper(transport());
+        assert!(
+            std::iter::successors(Some(&wrapped as &(dyn std::error::Error + 'static)), |e| {
+                e.source()
+            })
+            .any(|e| e.is::<Btcr2Error>()),
+            "the chain reaches a coded error below the facade error"
+        );
+        assert_eq!(transport().spec_code(), None);
+        assert_eq!(spec_code_in_chain(&wrapped), None);
+        assert_eq!(Error::NoDefaultEndpoint("regtest").spec_code(), None);
+    }
+
+    /// A document the core refuses to parse reaches the caller as the
+    /// core's error with its code, also when the failure is a DID inside the
+    /// document: that is the document's fault, `INVALID_DID_DOCUMENT`, not
+    /// the `INVALID_DID` of a DID the caller supplied.
+    #[test]
+    fn a_document_failure_is_the_core_error_with_its_code() {
+        let document = serde_json::json!({
+            "id": "did:btcr2:notbech32",
+            "@context": ["https://www.w3.org/ns/did/v1.1", "https://btcr2.dev/context/v1"],
+        });
+        let err = Error::from(
+            did_btcr2::Document::from_json_value(document).expect_err("the id is not a DID"),
+        );
+        assert!(matches!(err, Error::Btcr2(_)), "{err:?}");
+        assert_eq!(err.spec_code(), Some(ErrorCode::InvalidDidDocument));
+        assert_eq!(
+            spec_code_in_chain(&Wrapper(err)),
+            Some(ErrorCode::InvalidDidDocument)
+        );
     }
 
     /// A caller's error that wraps an update parse error as its source.
     #[derive(Debug)]
-    struct UpdateWrapper(did_btcr2::UpdateError);
+    struct UpdateWrapper(Btcr2Error);
 
     impl std::fmt::Display for UpdateWrapper {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -470,20 +630,55 @@ mod tests {
         }
     }
 
+    /// A caller's error whose source is another caller's error.
+    #[derive(Debug)]
+    struct Outer(UpdateWrapper);
+
+    impl std::fmt::Display for Outer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the operation failed")
+        }
+    }
+
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// Errors the lookup does not recognize are walked past, however many
+    /// there are, until it reaches a core error.
+    #[test]
+    fn chain_lookup_walks_past_unrecognized_errors() {
+        let wrapped = Outer(UpdateWrapper(Btcr2Error::not_found("x")));
+        assert_eq!(spec_code_in_chain(&wrapped), Some(ErrorCode::NotFound));
+        assert_eq!(
+            spec_code_in_chain(&Outer(UpdateWrapper(Btcr2Error::internal_error("y")))),
+            Some(ErrorCode::InternalError)
+        );
+    }
+
+    /// An update the core refuses to parse is `INVALID_DID_UPDATE` behind a
+    /// caller's wrapper: over the operation limit, not I-JSON, or not JSON at
+    /// all.
     #[test]
     fn chain_lookup_reads_a_wrapped_update_error() {
-        let over_cap = UpdateWrapper(did_btcr2::UpdateError::TooManyPatchOperations {
-            count: 1001,
-            limit: 1000,
-        });
+        // Both hashes decode (43 base64url `A`s are 32 zero bytes) and the
+        // version is non-zero, so the parser reaches the operation limit.
+        let over_cap = did_btcr2::Update::from_json_value(serde_json::json!({
+            "sourceHash": "A".repeat(43),
+            "targetHash": "A".repeat(43),
+            "targetVersionId": 2,
+            "patch": vec![serde_json::json!({}); 1001],
+        }))
+        .expect_err("over the operation limit");
         assert_eq!(
-            spec_code_in_chain(&over_cap).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&UpdateWrapper(over_cap)),
+            Some(ErrorCode::InvalidDidUpdate)
         );
 
-        // Both hashes decode (43 base64url `A`s are 32 zero bytes), the
-        // version is non-zero and the patch is empty, so the parser reaches the
-        // I-JSON check, which refuses 2^53 + 1 before it reads the proof.
+        // The patch is empty, so the parser reaches the I-JSON check, which
+        // refuses 2^53 + 1 before it reads the proof.
         let not_i_json = did_btcr2::Update::from_json_value(serde_json::json!({
             "sourceHash": "A".repeat(43),
             "targetHash": "A".repeat(43),
@@ -493,23 +688,20 @@ mod tests {
         }))
         .expect_err("not I-JSON");
         assert!(
-            matches!(not_i_json, did_btcr2::UpdateError::NotIJson(_)),
-            "{not_i_json}"
+            not_i_json.problem_details()["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("not I-JSON")),
+            "{not_i_json:?}"
         );
         assert_eq!(
-            spec_code_in_chain(&UpdateWrapper(not_i_json)).as_deref(),
-            Some("INVALID_DID_UPDATE")
+            spec_code_in_chain(&UpdateWrapper(not_i_json)),
+            Some(ErrorCode::InvalidDidUpdate)
         );
-    }
 
-    /// A pin, not a regression test: a JSON syntax failure carries no code,
-    /// and neither does the source it wraps, so this holds whether or not the
-    /// lookup stops at the first error it recognizes;
-    /// `chain_lookup_stops_at_a_recognized_error_without_a_code` tests that.
-    #[test]
-    fn chain_lookup_stops_at_an_update_error_without_a_code() {
-        let syntax = serde_json::from_str::<serde_json::Value>("{").expect_err("not JSON");
-        let wrapped = UpdateWrapper(did_btcr2::UpdateError::Json(syntax));
-        assert_eq!(spec_code_in_chain(&wrapped), None);
+        let syntax = did_btcr2::Update::from_json_string("{").expect_err("not JSON");
+        assert_eq!(
+            spec_code_in_chain(&UpdateWrapper(syntax)),
+            Some(ErrorCode::InvalidDidUpdate)
+        );
     }
 }

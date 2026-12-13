@@ -168,6 +168,7 @@ fn parse_overrides(entries: Vec<String>) -> Result<HashMap<String, String>, CliE
 #[derive(Debug, Error)]
 enum RunError {
     /// Argument parsing error.
+    #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
 
     /// The listener could not be bound. `tiny_http` reports the cause as a
@@ -225,6 +226,106 @@ mod tests {
 
     fn args_from_strings(strings: &[&str]) -> Vec<OsString> {
         strings.iter().map(OsString::from).collect()
+    }
+
+    /// The variants of the top-level `enum {name}` in `src`, each paired with
+    /// whether an `#[error` attribute precedes it.
+    ///
+    /// Reads rustfmt's layout, which CI enforces: a variant and its attributes
+    /// are indented by exactly four spaces (fields, message continuations and
+    /// doc comments are not variant lines), and the enum ends at a line that is
+    /// only `}`.
+    fn error_variants(src: &str, name: &str) -> Vec<(String, bool)> {
+        let header = format!("enum {name} {{\n");
+        let start = src
+            .find(&header)
+            .unwrap_or_else(|| panic!("no `enum {name}` in the scanned source"))
+            + header.len();
+        let mut variants = Vec::new();
+        let mut has_message = false;
+        for line in src[start..].lines().take_while(|line| *line != "}") {
+            let Some(item) = line.strip_prefix("    ").filter(|i| !i.starts_with(' ')) else {
+                continue;
+            };
+            if item.starts_with("#[error") {
+                has_message = true;
+            } else if item.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let variant = item
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or(item);
+                variants.push((variant.to_string(), has_message));
+                has_message = false;
+            }
+        }
+        assert!(!variants.is_empty(), "`enum {name}` has no variants");
+        variants
+    }
+
+    /// A variant with no `#[error]` prints its doc comment, so a maintainer
+    /// note edited there would become user-facing output. The message tests
+    /// only check the variants they hold a sample for; this scan of the
+    /// source checks every variant, sampled or not.
+    #[test]
+    fn every_error_variant_has_an_explicit_message() {
+        let enums = [(include_str!("main.rs"), "RunError", 2)];
+        for (src, name, count) in enums {
+            let variants = error_variants(src, name);
+            let missing: Vec<&str> = variants
+                .iter()
+                .filter(|(_, has_message)| !has_message)
+                .map(|(variant, _)| variant.as_str())
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{name} variants with no #[error]: {missing:?}"
+            );
+            assert_eq!(variants.len(), count, "{name}: {variants:?}");
+        }
+    }
+
+    /// Each binary error prints a one-line message of its own, never a doc
+    /// comment. The `match` in `variant_name` forces an arm for a new variant,
+    /// not a sample; the count below is raised by hand with each new sample,
+    /// and `every_error_variant_has_an_explicit_message` catches a variant with
+    /// no `#[error]` whether or not it has a sample here.
+    #[test]
+    fn run_error_messages_are_plain_lines() {
+        fn variant_name(e: &RunError) -> &'static str {
+            match e {
+                RunError::Cli(_) => "Cli",
+                RunError::Bind { .. } => "Bind",
+            }
+        }
+
+        let samples = [
+            (
+                RunError::Cli(CliError::MissingRequired("--bind".to_string())),
+                "invalid command-line arguments",
+            ),
+            (
+                RunError::Bind {
+                    addr: "127.0.0.1:1".to_string(),
+                    reason: "in use".to_string(),
+                },
+                "bind 127.0.0.1:1: in use",
+            ),
+        ];
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(err, _)| variant_name(err)).collect();
+        assert_eq!(names.len(), 2, "one sample per variant: {names:?}");
+
+        for (err, expected) in &samples {
+            let message = err.to_string();
+            assert_eq!(&message, expected, "{err:?}");
+            assert!(!message.contains('\n'), "{message}");
+            let mut c = message.chars();
+            assert!(
+                !matches!((c.next(), c.next()), (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()),
+                "sentence case: {message}"
+            );
+            assert!(!message.ends_with('.'), "{message}");
+        }
     }
 
     /// `--version` prints the package name and version; the literal name keeps the

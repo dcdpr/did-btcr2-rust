@@ -36,11 +36,12 @@
 
 use chrono::Utc;
 use did_btcr2::document::{Document, ResolutionOptions, ResolutionResult, SidecarData};
-use did_btcr2::error::Btcr2Error;
+use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::{Did, Network};
 use did_btcr2::key::PublicKey;
 use did_btcr2::{AnnounceError, SignedBeaconTx, Update};
 use did_btcr2_client::{BtcTransport, Client, Fee, Patch, UreqTransport};
+use error_iter::ErrorIter as _;
 use esploda::bitcoin::Address;
 use onlyerror::Error;
 use serde::{Deserialize, Serialize};
@@ -234,7 +235,7 @@ pub enum MintError {
 
     /// The two conflicting announcements confirmed in the same block.
     #[error(
-        "{name_a} and {name_b} both confirmed in block {height}, so the resolver orders the two version 2 announcements by txid (display byte order) and beacon address, a fixed order that is not necessarily the order the session published them, and the fork scenario needs them in published order.\n\nThe second announcement is ALREADY on chain — re-running this scenario would add a THIRD version 2 announcement rather than recover. To recover: delete the state file, generate a fresh key, and restart this scenario from genesis. On a chain this tool mines, also check why no block was produced between the two confirmations."
+        "{name_a} and {name_b} both confirmed in block {height}, so the resolver orders the two version 2 announcements by txid (display byte order) and beacon address, a fixed order that is not necessarily the order the session published them, and the fork scenario needs them in published order; the second announcement is ALREADY on chain, so re-running this scenario would add a THIRD version 2 announcement rather than recover; to recover, delete the state file, generate a fresh key, and restart this scenario from genesis; on a chain this tool mines, also check why no block was produced between the two confirmations"
     )]
     SameBlock {
         /// The branch that confirmed first.
@@ -251,7 +252,7 @@ pub enum MintError {
     /// diagnosis, so it carries both heights rather than restating one of them as
     /// a block the two share — which would be a false statement.
     #[error(
-        "{name_a} confirmed in block {height_a} but {name_b} confirmed earlier, in block {height_b}, so the confirmed order of the two version 2 announcements contradicts the order the session published them. Either the confirmation wait reported the wrong transaction's block, or the state file was edited.\n\nThe second announcement is ALREADY on chain — re-running this scenario would add a THIRD version 2 announcement rather than recover. To recover: delete the state file, generate a fresh key, and restart this scenario from genesis."
+        "{name_a} confirmed in block {height_a} but {name_b} confirmed earlier, in block {height_b}, so the confirmed order of the two version 2 announcements contradicts the order the session published them: either the confirmation wait reported the wrong transaction's block, or the state file was edited; the second announcement is ALREADY on chain, so re-running this scenario would add a THIRD version 2 announcement rather than recover; to recover, delete the state file, generate a fresh key, and restart this scenario from genesis"
     )]
     OutOfOrderBranches {
         /// The branch published first.
@@ -277,8 +278,8 @@ pub enum MintError {
     /// late-publishing error.
     ///
     /// The client's failure is carried as a `#[source]`, not rendered into a
-    /// field. A `#[from]` variant of `did_btcr2_client::Error` displays as its
-    /// doc sentence with the substance one level down, so flattening it with
+    /// field. A `#[from]` variant of `did_btcr2_client::Error` displays as a
+    /// fixed message with the substance one level down, so flattening it with
     /// `to_string()` would leave `main`'s cause-chain walk nothing to walk — and
     /// this message is the operator's only diagnostic, because the session has
     /// already refused to write the fixture.
@@ -336,21 +337,26 @@ pub enum MintError {
     },
 
     /// The fixture could not be written.
+    #[error("the fixture could not be written")]
     Fixture(#[from] fixture::FixtureError),
 
-    /// The minted sidecar could not be hashed into the announcements to look for.
+    /// The gate before the minted fixture is built refused the capture: an
+    /// endpoint body that does not parse as an Esplora transaction list, an
+    /// announcement a missing prevout leaves undecided, or a sidecar that is
+    /// unusable or holds an entry that is not a signed update.
+    #[error("the minted capture was refused")]
     Validate(#[from] validate::ValidateError),
 
-    /// A DID string could not be read back as an identifier.
-    Identifier(#[from] did_btcr2::identifier::Error),
-
     /// A funding, mining or confirmation step failed.
+    #[error("a funding, mining or confirmation step failed")]
     Chain(#[from] ChainError),
 
     /// A facade call failed.
+    #[error("a client call failed")]
     Client(#[from] did_btcr2_client::Error),
 
     /// A core `did:btcr2` operation failed.
+    #[error("a did:btcr2 operation failed")]
     Btcr2(#[from] did_btcr2::error::Btcr2Error),
 
     /// A settlement was asked for with no confirmed step to settle past.
@@ -358,13 +364,15 @@ pub enum MintError {
     NothingToSettle,
 
     /// The chain named on the command line is not one this crate models.
+    #[error("the chain target could not be prepared")]
     Target(#[from] targets::TargetError),
 
     /// The state file could not be built or read.
+    #[error("the state file could not be built or read")]
     Json(#[from] serde_json::Error),
 
     /// I/O error reading the key file or writing the state file.
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 }
 
@@ -803,7 +811,12 @@ fn key_from_hash_seed(
     mut bytes: [u8; 32],
     network: Network,
 ) -> Result<(secp256k1::SecretKey, Address), MintError> {
-    let btc_network = esploda::bitcoin::Network::try_from(network)?;
+    let btc_network = network
+        .bitcoin_network()
+        .ok_or_else(|| MintError::ExtraBeaconAddress {
+            network: format!("{network:?}"),
+            reason: "the network has no Bitcoin network to derive an address on".to_string(),
+        })?;
     for _ in 0..KEY_DERIVATION_ATTEMPTS {
         if let Ok(secret) = secp256k1::SecretKey::from_slice(&bytes) {
             let public_key =
@@ -976,11 +989,10 @@ fn options_for(
     updates: &[Value],
     min_conf: Option<NonZeroU32>,
 ) -> Result<ResolutionOptions, MintError> {
-    Ok(ResolutionOptions {
-        sidecar_data: Some(SidecarData::from_json_value(json!({ "updates": updates }))?),
-        min_conf,
-        ..Default::default()
-    })
+    let mut options = ResolutionOptions::default();
+    options.sidecar_data = Some(SidecarData::from_json_value(json!({ "updates": updates }))?);
+    options.min_conf = min_conf;
+    Ok(options)
 }
 
 /// Every update the session has recorded, in order.
@@ -1243,8 +1255,9 @@ impl<T: BtcTransport> MintSession<'_, T> {
                     eprintln!("  {name}: already recorded as {txid}, re-relaying it and waiting");
                     if let Err(error) = self.client.broadcast(&tx) {
                         eprintln!(
-                            "  {name}: re-relaying {txid} was refused ({error}); waiting for its \
-                             block anyway, since a node that already has it says exactly this"
+                            "  {name}: re-relaying {txid} was refused ({}); waiting for its \
+                             block anyway, since a node that already has it says exactly this",
+                            client_error_line(&error)
                         );
                     }
                 }
@@ -1611,17 +1624,37 @@ fn require_distinct_heights(state: &MintState) -> Result<(), MintError> {
 
 /// Whether a facade failure is the spec's late-publishing error.
 ///
-/// Matched on the concrete variant path rather than on a formatted string: a
+/// Matched on the error code rather than on a formatted message: a
 /// message-substring check would pass on an unrelated failure that happened to
 /// mention the words, which is precisely the mistake a scenario existing to prove
 /// an anomaly must not make.
+///
+/// It accepts either late-publishing arm, a conflicting duplicate or a skipped
+/// version, because both carry the spec's `LATE_PUBLISHING` and the fixture
+/// records that code ([`fork_expected`]). The fork minted here
+/// cannot reach the skipped-version arm, since both of its branches
+/// ([`FORK_STEPS`]) target version 2 against the genesis document. A narrower
+/// check would have to match the detail text, the mistake the paragraph above
+/// rules out.
 fn is_late_publishing(error: &did_btcr2_client::Error) -> bool {
-    matches!(
-        error,
-        did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-            Btcr2Error::LatePublishingError(_)
-        )) | did_btcr2_client::Error::Btcr2(Btcr2Error::LatePublishingError(_))
-    )
+    match error {
+        did_btcr2_client::Error::Btcr2(e) => e.code() == ErrorCode::LatePublishing,
+        _ => false,
+    }
+}
+
+/// A client error on one operator line: a spec error as its code and its
+/// own detail, anything else as its message followed by each cause after
+/// `": "`, since a wrapper's message alone names only the layer that failed.
+fn client_error_line(error: &did_btcr2_client::Error) -> String {
+    if let Some(spec) = error.spec_error() {
+        return format!("{}: {}", spec.code().name(), spec.detail());
+    }
+    error
+        .sources()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join(": ")
 }
 
 /// Resolve the finished fork and require the late-publishing error.
@@ -1641,7 +1674,10 @@ fn prove_late_publishing<T: BtcTransport>(
             version: result.document_metadata.version_id.get(),
         }),
         Err(error) if is_late_publishing(&error) => {
-            eprintln!("  the fork is on chain: resolving it raises {error}");
+            eprintln!(
+                "  the fork is on chain: resolving it raises {}",
+                client_error_line(&error)
+            );
             Ok(())
         }
         Err(source) => Err(MintError::AnomalyNotReached { source }),
@@ -1749,7 +1785,7 @@ fn clean_expected(document: &Value, version_id: u64) -> Value {
 ///
 /// `LATE_PUBLISHING` is the problem-details code this crate reports for the
 /// spec's late-publishing error, so a replay matches the code rather than a
-/// message — the same reason [`is_late_publishing`] matches a variant.
+/// message — the same reason [`is_late_publishing`] matches a code.
 fn fork_expected() -> Value {
     json!({ "error": "LATE_PUBLISHING" })
 }
@@ -2047,6 +2083,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, input_from};
+    use did_btcr2::error::Btcr2Error;
     use did_btcr2_client::TransportError;
     use serde_json::json;
     use std::cell::RefCell;
@@ -3403,6 +3440,20 @@ mod tests {
         );
     }
 
+    /// A custom network has no Bitcoin network, so no extra beacon address
+    /// can be derived on it; the scenario reports that as an address it could
+    /// not derive, not as a malformed DID.
+    #[test]
+    fn an_extra_beacon_key_on_a_custom_network_is_refused() {
+        let err = key_from_hash_seed([0x11; 32], Network::Custom(12))
+            .expect_err("a custom network has no Bitcoin network");
+        assert!(
+            matches!(&err, MintError::ExtraBeaconAddress { network, .. } if network == "Custom(12)"),
+            "{err:?}"
+        );
+        key_from_hash_seed([0x11; 32], Network::Regtest).expect("regtest derives");
+    }
+
     #[test]
     fn the_extra_beacon_key_matches_the_extra_beacon_address() {
         // The version 3 announcement is signed with this key and spends from
@@ -3804,6 +3855,8 @@ mod tests {
 
         // The two needles are spelled in pieces so the advice itself has exactly
         // one home in this module — the error's own message.
+        // The every-variant message test checks these two variants by a short
+        // prefix for the same reason.
         let recover = format!("delete the state {}", "file");
         assert!(
             message.contains(&recover) && message.contains("fresh key"),
@@ -3820,6 +3873,275 @@ mod tests {
             message.contains("THIRD"),
             "the message says what a retry would actually do: {message}"
         );
+    }
+
+    /// Every minting error prints a one-line message of its own. The `match` in
+    /// `variant_name` forces an arm for a new variant, not a sample; the count
+    /// below is raised by hand with each new sample, and
+    /// `every_error_variant_has_an_explicit_message` (in main.rs) catches a
+    /// variant with no `#[error]` whether or not it has a sample here. No
+    /// message carries key material: the key-file sample names a path and a
+    /// fixed reason, and no message holds the test key.
+    #[test]
+    fn every_mint_error_message_is_one_plain_line() {
+        fn variant_name(e: &MintError) -> &'static str {
+            match e {
+                MintError::KeyFile { .. } => "KeyFile",
+                MintError::StateMismatch { .. } => "StateMismatch",
+                MintError::Declined => "Declined",
+                MintError::NoDid => "NoDid",
+                MintError::UnknownScenario { .. } => "UnknownScenario",
+                MintError::KeyDerivation { .. } => "KeyDerivation",
+                MintError::ExtraBeaconAddress { .. } => "ExtraBeaconAddress",
+                MintError::UnknownStep { .. } => "UnknownStep",
+                MintError::NoBeacon { .. } => "NoBeacon",
+                MintError::StepDidNotLand { .. } => "StepDidNotLand",
+                MintError::NotDeactivated { .. } => "NotDeactivated",
+                MintError::SameBlock { .. } => "SameBlock",
+                MintError::OutOfOrderBranches { .. } => "OutOfOrderBranches",
+                MintError::MissingBranch { .. } => "MissingBranch",
+                MintError::AnomalyNotReached { .. } => "AnomalyNotReached",
+                MintError::AnomalyResolvedCleanly { .. } => "AnomalyResolvedCleanly",
+                MintError::SharedDid { .. } => "SharedDid",
+                MintError::MissingSignal { .. } => "MissingSignal",
+                MintError::NoTip { .. } => "NoTip",
+                MintError::Fixture(_) => "Fixture",
+                MintError::Validate(_) => "Validate",
+                MintError::Chain(_) => "Chain",
+                MintError::Client(_) => "Client",
+                MintError::Btcr2(_) => "Btcr2",
+                MintError::NothingToSettle => "NothingToSettle",
+                MintError::Target(_) => "Target",
+                MintError::Json(_) => "Json",
+                MintError::Io(_) => "Io",
+            }
+        }
+
+        let unknown_network = || did_btcr2_client::Error::UnknownNetwork("bogus".to_string());
+        let samples: Vec<(MintError, &str)> = vec![
+            (
+                MintError::KeyFile {
+                    path: "/tmp/k".to_string(),
+                    reason: REASON_HEX,
+                },
+                "/tmp/k: unusable secret key file: not valid hex",
+            ),
+            (
+                MintError::StateMismatch {
+                    field: "network".to_string(),
+                    in_file: "regtest".to_string(),
+                    requested: "signet".to_string(),
+                },
+                "the minting state file was written for network `regtest`, but this run asked \
+                 for `signet` — a session cannot continue against a different scenario, chain \
+                 or DID. Point --state-file at that session's own file, or start a new session \
+                 with a new one",
+            ),
+            (
+                MintError::Declined,
+                "declined at the confirmation prompt — nothing was funded, mined or broadcast",
+            ),
+            (
+                MintError::NoDid,
+                "the created document has no string `id` field, so the DID could not be read \
+                 back out of it",
+            ),
+            (
+                MintError::UnknownScenario {
+                    scenario: "bogus".to_string(),
+                    known: "clean-rotating-beacons, late-publishing-fork".to_string(),
+                },
+                "unknown scenario `bogus` — this tool mints: clean-rotating-beacons, \
+                 late-publishing-fork",
+            ),
+            (
+                MintError::KeyDerivation { attempts: 8 },
+                "the clean-rotating-beacons scenario could not derive its extra beacon key: 8 \
+                 successive hashes of the minting key were all outside the secp256k1 scalar \
+                 range",
+            ),
+            (
+                MintError::ExtraBeaconAddress {
+                    network: "regtest".to_string(),
+                    reason: "bad key".to_string(),
+                },
+                "the clean-rotating-beacons scenario could not derive its extra beacon address \
+                 on regtest: bad key",
+            ),
+            (
+                MintError::UnknownStep {
+                    name: "v2".to_string(),
+                },
+                "v2: no step by that name is recorded in the state file, so its confirmation \
+                 has nowhere to be written — the announcement and the confirmation are wired to \
+                 different names",
+            ),
+            (
+                MintError::NoBeacon {
+                    name: "v2".to_string(),
+                    index: 3,
+                },
+                "v2: the document declares no beacon at index 3, so the step has nothing to \
+                 announce from",
+            ),
+            (
+                MintError::StepDidNotLand {
+                    name: "v3".to_string(),
+                    expected: 2,
+                    got: 1,
+                },
+                "v3: the DID resolves to version 1, but the confirmed announcements reach \
+                 version 2 — the chain does not carry the history this session recorded, so it \
+                 stops here rather than signing the next update against a state the chain does \
+                 not have",
+            ),
+            (
+                MintError::NotDeactivated {
+                    name: "v4".to_string(),
+                    version: 4,
+                },
+                "v4: the DID resolves to version 4 but reports deactivated=false — the \
+                 clean-rotating-beacons scenario exists to end deactivated on chain, and a \
+                 replay of it would cover the deactivation short-circuit vacuously",
+            ),
+            (
+                MintError::MissingBranch {
+                    name: "v2-branch-b".to_string(),
+                },
+                "v2-branch-b is not recorded in the state file, so the two version 2 \
+                 announcements cannot be ordered by height. The ordering the fork's whole \
+                 anomaly rests on is unverified, and a truncated or hand-edited state file must \
+                 not pass this check silently",
+            ),
+            (
+                MintError::AnomalyNotReached {
+                    source: unknown_network(),
+                },
+                "the late-publishing-fork scenario finished, but resolving the DID with both \
+                 announcements failed for a reason that is not the late-publishing error. A \
+                 fork that fails for an unrelated reason proves nothing, and a replay test built \
+                 on it would assert nothing",
+            ),
+            (
+                MintError::AnomalyResolvedCleanly { version: 2 },
+                "the late-publishing-fork scenario finished, but the DID resolved cleanly to \
+                 version 2 instead of raising the late-publishing error. A fork that resolves is \
+                 worse than no fork at all, because a replay test built on it would assert \
+                 nothing",
+            ),
+            (
+                MintError::SharedDid {
+                    did: "did:btcr2:x".to_string(),
+                    state_file: "/tmp/s".to_string(),
+                },
+                "did:btcr2:x is already being minted as a clean history by /tmp/s — publishing a \
+                 conflicting announcement on it would abort that DID's resolution and destroy \
+                 the coverage permanently. The late-publishing-fork scenario needs its own \
+                 --key-file, which mints its own DID",
+            ),
+            (
+                MintError::MissingSignal {
+                    scenario: "clean-rotating-beacons".to_string(),
+                    update_hash_hex: "ab".to_string(),
+                },
+                "clean-rotating-beacons: the capture taken for this scenario's fixture announces \
+                 nothing for update hash ab — the fixture is refused rather than written, \
+                 because a replay of it would resolve a shorter history than the one that was \
+                 minted. Check that the announcement confirmed and re-run the emission",
+            ),
+            (
+                MintError::NoTip {
+                    scenario: "clean-rotating-beacons".to_string(),
+                },
+                "clean-rotating-beacons: the capture taken for this scenario's fixture recorded \
+                 no chain tip, so the replay would have nothing to measure confirmations against \
+                 — the endpoint answered no `/blocks/tip/height`",
+            ),
+            (
+                MintError::Fixture(fixture::FixtureError::UnsafeVectorId("..".to_string())),
+                "the fixture could not be written",
+            ),
+            (
+                MintError::Validate(validate::ValidateError::SignalNotOnChain {
+                    vector: "minted/x".to_string(),
+                    txid: "ab".to_string(),
+                }),
+                "the minted capture was refused",
+            ),
+            (
+                MintError::Chain(ChainError::MissingBitcoindEndpoint),
+                "a funding, mining or confirmation step failed",
+            ),
+            (MintError::Client(unknown_network()), "a client call failed"),
+            (
+                MintError::Btcr2(Btcr2Error::invalid_did_update("x")),
+                "a did:btcr2 operation failed",
+            ),
+            (
+                MintError::NothingToSettle,
+                "nothing to settle: the state file records no confirmed step",
+            ),
+            (
+                MintError::Target(targets::TargetError::UnknownNetwork("bogus".to_string())),
+                "the chain target could not be prepared",
+            ),
+            (
+                MintError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "the state file could not be built or read",
+            ),
+            (MintError::Io(std::io::Error::other("gone")), "I/O error"),
+        ];
+
+        // The two fork-ordering refusals: their advice has one home, the
+        // error's own message, so only a short prefix is checked here.
+        let same_block = MintError::SameBlock {
+            name_a: "v2-branch-a".to_string(),
+            name_b: "v2-branch-b".to_string(),
+            height: 213,
+        };
+        let out_of_order = MintError::OutOfOrderBranches {
+            name_a: "v2-branch-a".to_string(),
+            height_a: 214,
+            name_b: "v2-branch-b".to_string(),
+            height_b: 213,
+        };
+        let prefixed = [
+            (
+                &same_block,
+                format!(
+                    "v2-branch-a and v2-branch-b both confirmed {}",
+                    "in block 213"
+                ),
+            ),
+            (
+                &out_of_order,
+                format!(
+                    "v2-branch-a confirmed in block 214 but v2-branch-b {}",
+                    "confirmed earlier"
+                ),
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> = samples
+            .iter()
+            .map(|(e, _)| variant_name(e))
+            .chain(prefixed.iter().map(|(e, _)| variant_name(e)))
+            .collect();
+        assert_eq!(names.len(), 28, "one sample per variant: {names:?}");
+
+        for (error, expected) in &samples {
+            let message = error.to_string();
+            crate::assert_plain_line(&message, expected);
+            assert!(!message.contains(KEY_HEX), "{message}");
+        }
+        for (error, prefix) in &prefixed {
+            let message = error.to_string();
+            assert!(message.starts_with(prefix.as_str()), "{message}");
+            crate::assert_plain(&message);
+            assert!(!message.contains(KEY_HEX), "{message}");
+        }
     }
 
     #[test]
@@ -4005,40 +4327,82 @@ mod tests {
     }
 
     #[test]
-    fn the_anomaly_is_recognized_by_variant_and_not_by_wording() {
-        use did_btcr2::error::Btcr2Error;
-        use did_btcr2::resolver::Error as ResolverError;
-
-        assert!(is_late_publishing(&did_btcr2_client::Error::Resolver(
-            ResolverError::Btcr2Error(Btcr2Error::LatePublishingError(
-                "Found hash `aa`, expected `bb`".to_string()
-            ))
-        )));
+    fn the_anomaly_is_recognized_by_code_and_not_by_wording() {
         assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(
-            Btcr2Error::LatePublishingError("Found hash `aa`, expected `bb`".to_string())
+            Btcr2Error::late_publishing("found hash `aa`, expected `bb`")
         )));
+        // The skipped-version arm is the same spec error, and is accepted too.
+        assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(
+            Btcr2Error::late_publishing("found targetVersionId 3 while the current versionId is 1")
+        )));
+
+        // The code decides, whatever the detail says: a late-publishing error
+        // whose detail never mentions the anomaly is still the anomaly.
+        let terse = Btcr2Error::late_publishing("x");
+        assert_eq!(terse.code(), ErrorCode::LatePublishing);
+        assert!(is_late_publishing(&did_btcr2_client::Error::Btcr2(terse)));
 
         // A different failure that merely MENTIONS the anomaly is not the anomaly:
         // a substring check on the rendered message would accept this and let a
         // scenario be declared poisoned when it is only broken.
         assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
-            Btcr2Error::InvalidDidUpdate("late publishing was suspected".to_string())
+            Btcr2Error::invalid_did_update("late publishing was suspected".to_string())
         )));
-        assert!(!is_late_publishing(&did_btcr2_client::Error::Resolver(
-            ResolverError::UpdateHashMismatch
+        assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
+            Btcr2Error::invalid_did_update(
+                "update hash does not match the expected beacon-signal hash"
+            )
+        )));
+        // A driver precondition is an internal error, never the anomaly.
+        assert!(!is_late_publishing(&did_btcr2_client::Error::Btcr2(
+            Btcr2Error::from(did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".to_string(),
+            })
         )));
         assert!(!is_late_publishing(&did_btcr2_client::Error::NoBeacon));
+    }
+
+    #[test]
+    fn client_error_line_names_the_spec_error_or_every_cause() {
+        // A spec error prints as its code and its own detail, not as the
+        // client wrapper's fixed message.
+        assert_eq!(
+            client_error_line(&did_btcr2_client::Error::Btcr2(
+                Btcr2Error::late_publishing("found hash `aa`, expected `bb`")
+            )),
+            "LATE_PUBLISHING: found hash `aa`, expected `bb`"
+        );
+
+        // A refused relay is a transport error; its status and body are one
+        // level down from the wrapper's message.
+        assert_eq!(
+            client_error_line(&did_btcr2_client::Error::Transport(
+                TransportError::Status {
+                    status: 400,
+                    body: "txn-already-known".to_string(),
+                }
+            )),
+            "an Esplora request failed: HTTP 400: txn-already-known"
+        );
+
+        // An error with no cause prints as its own message alone.
+        let unknown = did_btcr2_client::Error::UnknownNetwork("bogus".to_string());
+        assert_eq!(client_error_line(&unknown), unknown.to_string());
+        assert_eq!(
+            client_error_line(&unknown),
+            "unknown network 'bogus'; expected testnet, testnet4, signet, mainnet, mutinynet, or regtest"
+        );
     }
 
     #[test]
     fn a_fork_that_fails_for_another_reason_keeps_its_cause_chain() {
         use error_iter::ErrorIter as _;
 
-        // A `#[from]` variant of the client error displays as its own doc
-        // sentence, with the substance one level down. Flattening it into a
+        // A `#[from]` variant of the client error displays as a fixed
+        // message, with the substance one level down. Flattening it into a
         // String field left `main`'s cause-chain walk nothing to walk, so the
         // actual failure never reached stderr.
-        let cause = did_btcr2_client::Error::Btcr2(Btcr2Error::InvalidDidUpdate(
+        let cause = did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did_update(
             "the update's targetHash does not match".to_string(),
         ));
         let buried = cause.to_string();

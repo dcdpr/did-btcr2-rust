@@ -18,10 +18,9 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
-    Document, DocumentMetadata, InitialDocument, ResolutionMetadata, ResolutionOptions,
-    ResolutionResult,
+    Document, DocumentMetadata, InitialDocument, ResolutionOptions, ResolutionResult,
 };
-use did_btcr2::error::Btcr2Error;
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, Sha256Hash};
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
 use serde_json::{Value, json};
@@ -84,18 +83,12 @@ fn ok_result(did: &Did, deactivated: bool) -> ResolutionResult {
         InitialDocument::from_did(did, &ResolutionOptions::default())
             .expect("a k1 DID generates its initial document"),
     );
-    let mut resolution_metadata = ResolutionMetadata::default();
-    resolution_metadata.content_type = Some("application/did".to_string());
-    ResolutionResult {
-        resolution_metadata,
-        document,
-        document_metadata: DocumentMetadata {
-            version_id: NonZeroU64::MIN,
-            confirmations: Some(0),
-            deactivated,
-            updated: None,
-        },
-    }
+    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+    document_metadata.confirmations = Some(0);
+    document_metadata.deactivated = deactivated;
+    let mut result = ResolutionResult::new(document, document_metadata);
+    result.resolution_metadata.content_type = Some("application/did".to_string());
+    result
 }
 
 fn ok() -> Scripted {
@@ -832,9 +825,9 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::MissingUpdateData {
-                update_hash: Sha256Hash::from([0u8; 32]),
-            })
+            did_btcr2_client::Error::Btcr2(Btcr2Error::missing_update_data(Sha256Hash::from(
+                [0u8; 32],
+            )))
         }),
     );
     assert_eq!(resp.status, 404);
@@ -851,8 +844,8 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::InvalidDid(
-                "genesis document hash does not match the identifier".into(),
+            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did(
+                "genesis document hash does not match the identifier",
             ))
         }),
     );
@@ -1055,11 +1048,11 @@ fn post_beacon_cap_is_503_before_any_history_request() {
         .create_external(intermediate, Network::Regtest)
         .map(|(did, _)| did.encode().to_owned())
         .expect_err("creation refuses a genesis past the beacon limit");
-    assert_eq!(
-        refused.spec_code().as_deref(),
-        Some("RESOURCE_LIMIT_EXCEEDED")
-    );
-    let details = did_btcr2::error::ProblemDetails::details(&refused).expect("a problem body");
+    assert_eq!(refused.spec_code(), Some(ErrorCode::ResourceLimitExceeded));
+    let details = refused
+        .spec_error()
+        .expect("the refusal is a spec error")
+        .problem_details();
     let message = details["detail"].as_str().expect("detail is a string");
     assert!(
         message.contains("33") && message.contains("32"),

@@ -2,262 +2,874 @@
 //! operations.
 
 use crate::identifier::Sha256Hash;
-use onlyerror::Error;
 use serde_json::{Value, json};
 
-/// Maps an error to a W3C DID Resolution Problem Details JSON-LD object, as
-/// returned in `didResolutionMetadata` when a resolution operation fails.
-pub trait ProblemDetails {
-    /// The Problem Details JSON-LD object for this error, or `None` when the
-    /// error carries no spec-defined detail body.
-    fn details(&self) -> Option<Value> {
-        None
-    }
+/// The namespace of the error codes DID Resolution defines.
+const DID_RESOLUTION_NAMESPACE: &str = "https://www.w3.org/ns/did";
+
+/// The namespace of the method's own error codes: the same one the document
+/// `@context` uses. The spec's error registry (did-btcr2/src/errors.md) names
+/// the codes but defines no `type` URI for them; this is the crate's choice
+/// until it does, and is raised with the spec editors. It is the only place
+/// the method namespace is written.
+const METHOD_ERROR_NAMESPACE: &str = "https://btcr2.dev/context/v1";
+
+/// A spec error code: one of the error types DID Resolution defines, or one
+/// of the method's own. Each code has a fixed wire name, problem-details
+/// `type` URI and `title`, and may refine a DID Resolution code.
+///
+/// Non-exhaustive: codes are added as the method specification and DID
+/// Resolution define them, so a match outside this crate needs a wildcard
+/// arm.
+///
+/// ```compile_fail
+/// use did_btcr2::error::ErrorCode;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &ErrorCode) -> u8 {
+///     match value {
+///         ErrorCode::InvalidDid => 0,
+///         ErrorCode::InvalidDidUrl => 1,
+///         ErrorCode::InvalidDidDocument => 2,
+///         ErrorCode::InvalidOptions => 3,
+///         ErrorCode::NotFound => 4,
+///         ErrorCode::MethodNotSupported => 5,
+///         ErrorCode::FeatureNotSupported => 6,
+///         ErrorCode::RepresentationNotSupported => 7,
+///         ErrorCode::InternalError => 8,
+///         ErrorCode::InvalidSidecarData => 9,
+///         ErrorCode::LatePublishing => 10,
+///         ErrorCode::MissingUpdateData => 11,
+///         ErrorCode::InvalidUpdateProof => 12,
+///         ErrorCode::InvalidDidUpdate => 13,
+///         ErrorCode::ProofVerificationError => 14,
+///         ErrorCode::ProofTransformationError => 15,
+///         ErrorCode::ProofGenerationError => 16,
+///         ErrorCode::UnsupportedBeacon => 17,
+///         ErrorCode::ResourceLimitExceeded => 18,
+///         ErrorCode::InvalidSignalData => 19,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::error::ErrorCode;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &ErrorCode) -> u8 {
+///     match value {
+///         ErrorCode::InvalidDid => 0,
+///         ErrorCode::InvalidDidUrl => 1,
+///         ErrorCode::InvalidDidDocument => 2,
+///         ErrorCode::InvalidOptions => 3,
+///         ErrorCode::NotFound => 4,
+///         ErrorCode::MethodNotSupported => 5,
+///         ErrorCode::FeatureNotSupported => 6,
+///         ErrorCode::RepresentationNotSupported => 7,
+///         ErrorCode::InternalError => 8,
+///         ErrorCode::InvalidSidecarData => 9,
+///         ErrorCode::LatePublishing => 10,
+///         ErrorCode::MissingUpdateData => 11,
+///         ErrorCode::InvalidUpdateProof => 12,
+///         ErrorCode::InvalidDidUpdate => 13,
+///         ErrorCode::ProofVerificationError => 14,
+///         ErrorCode::ProofTransformationError => 15,
+///         ErrorCode::ProofGenerationError => 16,
+///         ErrorCode::UnsupportedBeacon => 17,
+///         ErrorCode::ResourceLimitExceeded => 18,
+///         ErrorCode::InvalidSignalData => 19,
+///         _ => 20,
+///     }
+/// }
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ErrorCode {
+    /// DID Resolution `INVALID_DID`: the DID is not a conformant DID.
+    InvalidDid,
+    /// DID Resolution `INVALID_DID_URL`: the DID URL is not a conformant DID
+    /// URL.
+    InvalidDidUrl,
+    /// DID Resolution `INVALID_DID_DOCUMENT`: the DID document is malformed.
+    InvalidDidDocument,
+    /// DID Resolution `INVALID_OPTIONS`: a resolution option is invalid.
+    InvalidOptions,
+    /// DID Resolution `NOT_FOUND`: the DID document was not found.
+    NotFound,
+    /// DID Resolution `METHOD_NOT_SUPPORTED`: the DID's method is not one
+    /// this resolver implements.
+    MethodNotSupported,
+    /// DID Resolution `FEATURE_NOT_SUPPORTED`: the request needs a feature
+    /// this resolver does not implement.
+    FeatureNotSupported,
+    /// DID Resolution `REPRESENTATION_NOT_SUPPORTED`: the requested DID
+    /// document representation is not supported.
+    RepresentationNotSupported,
+    /// DID Resolution `INTERNAL_ERROR`: the resolver failed for a reason
+    /// that is not the input's fault.
+    InternalError,
+    /// `INVALID_SIDECAR_DATA`: the supplied sidecar data is invalid.
+    InvalidSidecarData,
+    /// `LATE_PUBLISHING`: the DID's update history, as announced by its
+    /// beacon signals, is not one unbroken sequence of versions.
+    LatePublishing,
+    /// `MISSING_UPDATE_DATA`: data needed to find what a beacon signal
+    /// announces is neither in the sidecar data nor in CAS.
+    MissingUpdateData,
+    /// `INVALID_UPDATE_PROOF`: an update's proof is invalid.
+    InvalidUpdateProof,
+    /// `INVALID_DID_UPDATE`: an error was found when creating or applying an
+    /// update.
+    InvalidDidUpdate,
+    /// `PROOF_VERIFICATION_ERROR`: a Data Integrity proof did not verify.
+    ProofVerificationError,
+    /// `PROOF_TRANSFORMATION_ERROR`: a Data Integrity proof's input could not
+    /// be transformed.
+    ProofTransformationError,
+    /// `PROOF_GENERATION_ERROR`: a Data Integrity proof could not be created.
+    ProofGenerationError,
+    /// `UNSUPPORTED_BEACON`: a beacon kind or arm this implementation does
+    /// not yet resolve.
+    UnsupportedBeacon,
+    /// `RESOURCE_LIMIT_EXCEEDED`: a limit of this implementation was reached.
+    ResourceLimitExceeded,
+    /// `INVALID_SIGNAL_DATA`: the data for a beacon signal does not agree
+    /// with its signal bytes, such as an SMT proof that does not verify
+    /// against the root in the signal. Raised by the CAS and SMT signal arms,
+    /// which this implementation does not resolve yet.
+    InvalidSignalData,
 }
 
-/// Errors defined by the did:btcr2 specification and the related W3C DID
-/// Resolution and Data Integrity specifications.
-#[derive(Error, Debug)]
-pub enum Btcr2Error {
-    // Errors from DID Resolution Spec
-    //
-    /// An invalid DID was detected during DID Resolution.
-    #[error("An invalid DID was detected during DID Resolution: {0}")]
-    InvalidDid(String),
+impl ErrorCode {
+    /// Every code, in declaration order.
+    pub const ALL: &'static [ErrorCode] = &[
+        Self::InvalidDid,
+        Self::InvalidDidUrl,
+        Self::InvalidDidDocument,
+        Self::InvalidOptions,
+        Self::NotFound,
+        Self::MethodNotSupported,
+        Self::FeatureNotSupported,
+        Self::RepresentationNotSupported,
+        Self::InternalError,
+        Self::InvalidSidecarData,
+        Self::LatePublishing,
+        Self::MissingUpdateData,
+        Self::InvalidUpdateProof,
+        Self::InvalidDidUpdate,
+        Self::ProofVerificationError,
+        Self::ProofTransformationError,
+        Self::ProofGenerationError,
+        Self::UnsupportedBeacon,
+        Self::ResourceLimitExceeded,
+        Self::InvalidSignalData,
+    ];
 
-    /// The DID document was malformed.
-    #[error("The DID document was malformed: {0}")]
-    InvalidDidDocument(String),
-
-    /// The DID document was not found: the genesis document could not be
-    /// retrieved, or the requested `versionId` lies past the end of the DID's
-    /// history. The occurrence-specific reason is the payload (problem-details
-    /// `detail`).
-    #[error("The DID document was not found: {0}")]
-    NotFound(String),
-
-    /// One or more resolution options are invalid: `versionId` and
-    /// `versionTime` supplied together (DID Resolution defines them as
-    /// mutually exclusive), or a caller-supplied option that cannot be used
-    /// as given.
-    #[error("One or more resolution options are invalid: {0}")]
-    InvalidOptions(String),
-
-    /// The DID is well-formed but its method is not one this resolver
-    /// implements. DID Resolution §4.4 step 2: syntax is checked first
-    /// (`INVALID_DID`), then the method (`METHOD_NOT_SUPPORTED`). The detail is
-    /// the method name found.
-    #[error("The DID method is not supported: {0}")]
-    MethodNotSupported(String),
-
-    // Errors from DID BTCR2 Spec
-    //
-    /// Sidecar data was invalid
-    #[error("Sidecar data was invalid: {0}")]
-    InvalidSidecarData(String),
-
-    /// Update payload was published late
-    #[error("Update payload was published late: {0}")]
-    LatePublishingError(String),
-
-    /// Update payload could not be located in either the supplied sidecar
-    /// data nor in CAS (spec MISSING_UPDATE_DATA).
-    //
-    // Spec reference: did-btcr2/src/errors.md:33-35. Added for exactly this
-    // variant; the other non-spec error variants are handled separately.
-    #[error(
-        "Update payload could not be located in the sidecar data or CAS: update_hash={update_hash:?}"
-    )]
-    MissingUpdateData {
-        /// JSON Document Hash of the update payload that could not be located.
-        update_hash: Sha256Hash,
-    },
-
-    /// Invalid Update Proof
-    #[error("Invalid Update Proof: {0}")]
-    InvalidUpdateProof(String),
-
-    /// Problems when creating or applying a DID Update
-    #[error("Problems when creating or applying a DID Update: {0}")]
-    InvalidDidUpdate(String),
-
-    // Errors from Verifiable Credentials Data Integrity Spec
-    //
-    /// Proof verification error
-    #[error("Proof verification error: {0}")]
-    ProofVerification(String),
-
-    /// Proof transformation error
-    #[error("Proof transformation error: {0}")]
-    ProofTransformation(String),
-
-    /// Proof generation error
-    #[error("Proof generation error: {0}")]
-    ProofGeneration(String),
-
-    /// A subject-controlled beacon/CAS path (CAS Map / Sparse Merkle Tree)
-    /// reached an arm that is not yet implemented.
-    //
-    // Returned instead of panicking the resolver, so a remote-published DID
-    // reaching these arms yields a typed resolution error rather than crashing
-    // the process.
-    //
-    // The problem-details code is provisional and subject to a later
-    // error-vocabulary audit, which replaces these arms with real
-    // implementations and may keep or rename this variant and its code.
-    #[error("Not yet implemented: {0}")]
-    Unsupported(String),
-
-    /// A limit of this implementation was reached: a resolution past a
-    /// resolver limit (the beacon cap or the per-resolve request budget), or a
-    /// create or update this implementation refuses so that it never produces
-    /// a DID or an update its own resolver will not resolve (the beacon cap).
-    /// Implementation policy, not one of the specification's method errors;
-    /// never a statement that the DID is invalid.
-    #[error("Resource limit exceeded: {0}")]
-    ResourceLimitExceeded(String),
-}
-
-impl Btcr2Error {
-    /// The fixed, per-variant summary: the problem-details `title` (RFC 9457
-    /// — the same for every occurrence of a type) and the leading clause of
-    /// `Display`, which appends the occurrence's detail after a colon.
-    pub fn title(&self) -> &'static str {
+    /// The wire name: the fragment of [`type_uri`](Self::type_uri), such as
+    /// `LATE_PUBLISHING`.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::InvalidDid(_) => "An invalid DID was detected during DID Resolution",
-            Self::InvalidDidDocument(_) => "The DID document was malformed",
-            Self::NotFound(_) => "The DID document was not found",
-            Self::InvalidOptions(_) => "One or more resolution options are invalid",
-            Self::MethodNotSupported(_) => "The DID method is not supported",
-            Self::InvalidSidecarData(_) => "Sidecar data was invalid",
-            Self::LatePublishingError(_) => "Update payload was published late",
-            Self::MissingUpdateData { .. } => {
-                "Update payload could not be located in the sidecar data or CAS"
-            }
-            Self::InvalidUpdateProof(_) => "Invalid Update Proof",
-            Self::InvalidDidUpdate(_) => "Problems when creating or applying a DID Update",
-            Self::ProofVerification(_) => "Proof verification error",
-            Self::ProofTransformation(_) => "Proof transformation error",
-            Self::ProofGeneration(_) => "Proof generation error",
-            Self::Unsupported(_) => "Not yet implemented",
-            Self::ResourceLimitExceeded(_) => "Resource limit exceeded",
+            Self::InvalidDid => "INVALID_DID",
+            Self::InvalidDidUrl => "INVALID_DID_URL",
+            Self::InvalidDidDocument => "INVALID_DID_DOCUMENT",
+            Self::InvalidOptions => "INVALID_OPTIONS",
+            Self::NotFound => "NOT_FOUND",
+            Self::MethodNotSupported => "METHOD_NOT_SUPPORTED",
+            Self::FeatureNotSupported => "FEATURE_NOT_SUPPORTED",
+            Self::RepresentationNotSupported => "REPRESENTATION_NOT_SUPPORTED",
+            Self::InternalError => "INTERNAL_ERROR",
+            Self::InvalidSidecarData => "INVALID_SIDECAR_DATA",
+            Self::LatePublishing => "LATE_PUBLISHING",
+            Self::MissingUpdateData => "MISSING_UPDATE_DATA",
+            Self::InvalidUpdateProof => "INVALID_UPDATE_PROOF",
+            Self::InvalidDidUpdate => "INVALID_DID_UPDATE",
+            Self::ProofVerificationError => "PROOF_VERIFICATION_ERROR",
+            Self::ProofTransformationError => "PROOF_TRANSFORMATION_ERROR",
+            Self::ProofGenerationError => "PROOF_GENERATION_ERROR",
+            // Provisional: the method's error registry (errors.md) has no
+            // "unsupported" code, so this code may be renamed when the
+            // project's error vocabulary is aligned with the registry.
+            Self::UnsupportedBeacon => "UNSUPPORTED_BEACON",
+            // Implementation policy (beacon cap, request budget), not a code
+            // in the specification's error registry.
+            Self::ResourceLimitExceeded => "RESOURCE_LIMIT_EXCEEDED",
+            Self::InvalidSignalData => "INVALID_SIGNAL_DATA",
         }
     }
 
-    pub(crate) fn late_publishing(found_hash: Sha256Hash, expected_hash: Sha256Hash) -> Self {
-        Self::LatePublishingError(format!(
-            "Found hash `{}`, expected `{}`",
+    /// The problem-details `type` URI: the code's namespace, `#`, and its
+    /// [`name`](Self::name). DID Resolution's codes are in
+    /// `https://www.w3.org/ns/did`; the method's own codes are in the
+    /// method's namespace.
+    pub fn type_uri(self) -> String {
+        let namespace = match self {
+            Self::InvalidDid
+            | Self::InvalidDidUrl
+            | Self::InvalidDidDocument
+            | Self::InvalidOptions
+            | Self::NotFound
+            | Self::MethodNotSupported
+            | Self::FeatureNotSupported
+            | Self::RepresentationNotSupported
+            | Self::InternalError => DID_RESOLUTION_NAMESPACE,
+            Self::InvalidSidecarData
+            | Self::LatePublishing
+            | Self::MissingUpdateData
+            | Self::InvalidUpdateProof
+            | Self::InvalidDidUpdate
+            | Self::ProofVerificationError
+            | Self::ProofTransformationError
+            | Self::ProofGenerationError
+            | Self::UnsupportedBeacon
+            | Self::ResourceLimitExceeded
+            | Self::InvalidSignalData => METHOD_ERROR_NAMESPACE,
+        };
+        format!("{namespace}#{}", self.name())
+    }
+
+    /// The problem-details `title`: a fixed summary, the same for every
+    /// occurrence of the code (RFC 9457).
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::InvalidDid => "An invalid DID was detected during DID Resolution",
+            Self::InvalidDidUrl => "An invalid DID URL was detected during DID URL dereferencing",
+            Self::InvalidDidDocument => "The DID document was malformed",
+            Self::InvalidOptions => "One or more resolution options are invalid",
+            Self::NotFound => "The DID document was not found",
+            Self::MethodNotSupported => "The DID method is not supported",
+            Self::FeatureNotSupported => "A requested feature is not supported by this resolver",
+            Self::RepresentationNotSupported => {
+                "The requested DID document representation is not supported"
+            }
+            Self::InternalError => "An internal error occurred during DID Resolution",
+            Self::InvalidSidecarData => "Sidecar data was invalid",
+            Self::LatePublishing => "Update payload was published late",
+            Self::MissingUpdateData => {
+                "Update payload could not be located in the sidecar data or CAS"
+            }
+            Self::InvalidUpdateProof => "Invalid Update Proof",
+            Self::InvalidDidUpdate => "Problems when creating or applying a DID Update",
+            Self::ProofVerificationError => "Proof verification error",
+            Self::ProofTransformationError => "Proof transformation error",
+            Self::ProofGenerationError => "Proof generation error",
+            Self::UnsupportedBeacon => "Not yet implemented",
+            Self::ResourceLimitExceeded => "Resource limit exceeded",
+            Self::InvalidSignalData => {
+                "The data for a Beacon Signal does not agree with its Signal Bytes"
+            }
+        }
+    }
+
+    /// The DID Resolution code this code refines, as the method's error
+    /// registry (did-btcr2/src/errors.md) declares it: `INVALID_DID_UPDATE`
+    /// and `LATE_PUBLISHING` refine `INVALID_DID_DOCUMENT`,
+    /// `MISSING_UPDATE_DATA` refines `NOT_FOUND`, and `INVALID_SIGNAL_DATA`
+    /// refines `INVALID_OPTIONS`. `None` for a DID Resolution code and for a
+    /// method code the registry does not list.
+    pub const fn refines(self) -> Option<ErrorCode> {
+        match self {
+            Self::InvalidDidUpdate | Self::LatePublishing => Some(Self::InvalidDidDocument),
+            Self::MissingUpdateData => Some(Self::NotFound),
+            Self::InvalidSignalData => Some(Self::InvalidOptions),
+            Self::InvalidDid
+            | Self::InvalidDidUrl
+            | Self::InvalidDidDocument
+            | Self::InvalidOptions
+            | Self::NotFound
+            | Self::MethodNotSupported
+            | Self::FeatureNotSupported
+            | Self::RepresentationNotSupported
+            | Self::InternalError
+            | Self::InvalidSidecarData
+            | Self::InvalidUpdateProof
+            | Self::ProofVerificationError
+            | Self::ProofTransformationError
+            | Self::ProofGenerationError
+            | Self::UnsupportedBeacon
+            | Self::ResourceLimitExceeded => None,
+        }
+    }
+}
+
+/// A failure that the did:btcr2 specification, DID Resolution or Data
+/// Integrity gives an error code to: one value per failure.
+///
+/// Match on [`code()`](Self::code). The occurrence's own text is
+/// [`detail()`](Self::detail), and the error that caused it, when there is
+/// one, is [`source()`](std::error::Error::source). `Display` prints the own
+/// detail only, never the source's text, so a printer that walks the source
+/// chain shows each cause once; [`problem_details`](Self::problem_details)
+/// joins the own detail and the cause chain into the wire `detail`.
+///
+/// The fields are private, so outside this crate a value cannot be built
+/// with a struct literal: it is built through the constructor for its code,
+/// such as [`invalid_did`](Self::invalid_did), and
+/// [`with_source`](Self::with_source) attaches its cause. The example below
+/// that does not compile pins the private fields.
+///
+/// ```compile_fail
+/// use did_btcr2::error::{Btcr2Error, ErrorCode};
+/// // The fields are private: a struct literal is refused outside this crate.
+/// let _ = Btcr2Error {
+///     code: ErrorCode::InvalidDid,
+///     detail: "x".to_string(),
+///     source: None,
+/// };
+/// ```
+///
+/// ```
+/// use did_btcr2::error::{Btcr2Error, ErrorCode};
+/// // Built through the constructor for its code.
+/// let err = Btcr2Error::invalid_did("x");
+/// assert_eq!(err.code(), ErrorCode::InvalidDid);
+/// ```
+#[derive(Debug)]
+pub struct Btcr2Error {
+    code: ErrorCode,
+    detail: String,
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl Btcr2Error {
+    /// An error with the given code and detail, and no source.
+    fn new(code: ErrorCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+            source: None,
+        }
+    }
+
+    /// The spec error code this error reports.
+    pub fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    /// The occurrence-specific detail, without the title and without the
+    /// cause chain. For a missing update it is `update_hash=` followed by the
+    /// lowercase hex of the update's hash.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// The same error, with `source` as its cause: returned by
+    /// [`source()`](std::error::Error::source) and appended to the wire
+    /// `detail`, never to `Display`.
+    pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        self.source = Some(Box::new(source));
+        self
+    }
+
+    /// The typed driver precondition behind an `INTERNAL_ERROR`: the
+    /// [`DriverError`](crate::resolver::DriverError) this error's source is,
+    /// when it is one, as [`std::io::Error::get_ref`] exposes an I/O error's
+    /// inner error. `None` for every other error, including every spec
+    /// failure about the DID.
+    pub fn driver_error(&self) -> Option<&crate::resolver::DriverError> {
+        self.source.as_deref()?.downcast_ref()
+    }
+
+    /// The own detail followed by `": "` and each source's `Display` down
+    /// the chain: the wire `detail`, and the text an adapter that can only
+    /// carry a message reports.
+    pub(crate) fn rendered_detail(&self) -> String {
+        let mut detail = self.detail.clone();
+        let mut next = std::error::Error::source(self);
+        while let Some(err) = next {
+            detail.push_str(": ");
+            detail.push_str(&err.to_string());
+            next = err.source();
+        }
+        detail
+    }
+
+    /// The W3C DID Resolution problem-details object for this error: the
+    /// code's `type` URI and `title`, and as `detail` the own detail followed
+    /// by the cause chain, each cause after `": "`.
+    pub fn problem_details(&self) -> Value {
+        json!({
+            "type": self.code.type_uri(),
+            "title": self.code.title(),
+            "detail": self.rendered_detail(),
+        })
+    }
+
+    /// An `INVALID_DID` error with the given detail.
+    pub fn invalid_did(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidDid, detail)
+    }
+
+    /// An `INVALID_DID_URL` error with the given detail.
+    pub fn invalid_did_url(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidDidUrl, detail)
+    }
+
+    /// An `INVALID_DID_DOCUMENT` error with the given detail.
+    pub fn invalid_did_document(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidDidDocument, detail)
+    }
+
+    /// An `INVALID_OPTIONS` error with the given detail.
+    pub fn invalid_options(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidOptions, detail)
+    }
+
+    /// A `NOT_FOUND` error with the given detail: the genesis document could
+    /// not be retrieved, or the requested `versionId` lies past the end of
+    /// the DID's history.
+    pub fn not_found(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::NotFound, detail)
+    }
+
+    /// A `METHOD_NOT_SUPPORTED` error for a DID whose method is `method`;
+    /// the detail is ``DID method `<method>` is not supported``.
+    pub fn method_not_supported(method: &str) -> Self {
+        Self::new(
+            ErrorCode::MethodNotSupported,
+            format!("DID method `{method}` is not supported"),
+        )
+    }
+
+    /// A `FEATURE_NOT_SUPPORTED` error with the given detail.
+    pub fn feature_not_supported(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::FeatureNotSupported, detail)
+    }
+
+    /// A `REPRESENTATION_NOT_SUPPORTED` error with the given detail.
+    pub fn representation_not_supported(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::RepresentationNotSupported, detail)
+    }
+
+    /// An `INTERNAL_ERROR` error with the given detail.
+    pub fn internal_error(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InternalError, detail)
+    }
+
+    /// An `INVALID_SIDECAR_DATA` error with the given detail.
+    pub fn invalid_sidecar_data(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidSidecarData, detail)
+    }
+
+    /// A `LATE_PUBLISHING` error with the given detail.
+    pub fn late_publishing(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::LatePublishing, detail)
+    }
+
+    /// A `MISSING_UPDATE_DATA` error for the update whose JSON Document Hash
+    /// is `update_hash`; the detail is `update_hash=` followed by the
+    /// lowercase hex of the hash.
+    pub fn missing_update_data(update_hash: Sha256Hash) -> Self {
+        Self::new(
+            ErrorCode::MissingUpdateData,
+            format!("update_hash={}", hex::encode(update_hash.as_bytes())),
+        )
+    }
+
+    /// An `INVALID_UPDATE_PROOF` error with the given detail.
+    pub fn invalid_update_proof(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidUpdateProof, detail)
+    }
+
+    /// An `INVALID_DID_UPDATE` error with the given detail.
+    pub fn invalid_did_update(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidDidUpdate, detail)
+    }
+
+    /// A `PROOF_VERIFICATION_ERROR` error with the given detail.
+    pub fn proof_verification_error(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ProofVerificationError, detail)
+    }
+
+    /// A `PROOF_TRANSFORMATION_ERROR` error with the given detail.
+    pub fn proof_transformation_error(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ProofTransformationError, detail)
+    }
+
+    /// A `PROOF_GENERATION_ERROR` error with the given detail.
+    pub fn proof_generation_error(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ProofGenerationError, detail)
+    }
+
+    /// An `UNSUPPORTED_BEACON` error with the given detail: a beacon kind or
+    /// arm this implementation does not yet resolve, returned instead of
+    /// panicking the resolver.
+    pub fn unsupported_beacon(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::UnsupportedBeacon, detail)
+    }
+
+    /// A `RESOURCE_LIMIT_EXCEEDED` error with the given detail: a resolution
+    /// past a resolver limit (the beacon cap or the per-resolve request
+    /// budget), or a create or update this implementation refuses so that it
+    /// never produces a DID or an update its own resolver will not resolve.
+    /// Implementation policy, never a statement that the DID is invalid.
+    pub fn resource_limit_exceeded(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ResourceLimitExceeded, detail)
+    }
+
+    /// An `INVALID_SIGNAL_DATA` error with the given detail.
+    pub fn invalid_signal_data(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidSignalData, detail)
+    }
+
+    /// A `LATE_PUBLISHING` error for a duplicate update whose hash differs
+    /// from the one already applied at its version.
+    pub(crate) fn late_publishing_mismatch(
+        found_hash: Sha256Hash,
+        expected_hash: Sha256Hash,
+    ) -> Self {
+        Self::late_publishing(format!(
+            "found hash `{}`, expected `{}`",
             hex::encode(found_hash.as_bytes()),
             hex::encode(expected_hash.as_bytes()),
         ))
     }
 }
 
-impl ProblemDetails for Btcr2Error {
-    fn details(&self) -> Option<Value> {
-        let prefix = match self {
-            Self::InvalidDid(_)
-            | Self::InvalidDidDocument(_)
-            | Self::NotFound(_)
-            | Self::InvalidOptions(_)
-            | Self::MethodNotSupported(_) => "https://www.w3.org/ns/did",
-            // The method's own namespace, the same one the document
-            // `@context` uses (`https://btcr2.dev/context/v1`). The spec's
-            // error registry (did-btcr2/src/errors.md) names the codes but
-            // defines no `type` URI for them; this is the crate's choice
-            // until it does, and is raised with the spec editors.
-            Self::InvalidSidecarData(_)
-            | Self::LatePublishingError(_)
-            | Self::MissingUpdateData { .. }
-            | Self::InvalidUpdateProof(_)
-            | Self::InvalidDidUpdate(_)
-            | Self::ProofVerification(_)
-            | Self::ProofTransformation(_)
-            | Self::ProofGeneration(_)
-            | Self::Unsupported(_)
-            | Self::ResourceLimitExceeded(_) => "https://btcr2.dev/context/v1",
-        };
-
-        let name = match self {
-            Self::InvalidDid(_) => "INVALID_DID",
-            Self::InvalidDidDocument(_) => "INVALID_DID_DOCUMENT",
-            Self::NotFound(_) => "NOT_FOUND",
-            Self::InvalidOptions(_) => "INVALID_OPTIONS",
-            Self::MethodNotSupported(_) => "METHOD_NOT_SUPPORTED",
-            Self::InvalidSidecarData(_) => "INVALID_SIDECAR_DATA",
-            Self::LatePublishingError(_) => "LATE_PUBLISHING",
-            Self::MissingUpdateData { .. } => "MISSING_UPDATE_DATA",
-            Self::InvalidUpdateProof(_) => "INVALID_UPDATE_PROOF",
-            Self::InvalidDidUpdate(_) => "INVALID_DID_UPDATE",
-            Self::ProofVerification(_) => "PROOF_VERIFICATION_ERROR",
-            Self::ProofTransformation(_) => "PROOF_TRANSFORMATION_ERROR",
-            Self::ProofGeneration(_) => "PROOF_GENERATION_ERROR",
-            // PROVISIONAL — no spec "unsupported" code exists (errors.md); this
-            // btcr2-namespaced code is subject to the deferred error-vocabulary
-            // audit, which may rename it.
-            Self::Unsupported(_) => "UNSUPPORTED_BEACON",
-            // Implementation policy (beacon cap, request budget), not a code
-            // in the specification's error registry.
-            Self::ResourceLimitExceeded(_) => "RESOURCE_LIMIT_EXCEEDED",
-        };
-
-        Some(json!({
-            "type": format!("{prefix}#{name}"),
-            "title": self.title(),
-            "detail": match self {
-                Self::InvalidDid(detail) => detail.clone(),
-                Self::InvalidDidDocument(detail) => detail.clone(),
-                Self::NotFound(detail) => detail.clone(),
-                Self::InvalidOptions(detail) => detail.clone(),
-                Self::MethodNotSupported(detail) => detail.clone(),
-                Self::InvalidSidecarData(detail) => detail.clone(),
-                Self::LatePublishingError(detail) => detail.clone(),
-                Self::MissingUpdateData { update_hash } => {
-                    format!("update_hash={}", hex::encode(update_hash.as_bytes()))
-                }
-                Self::InvalidUpdateProof(detail) => detail.clone(),
-                Self::InvalidDidUpdate(detail) => detail.clone(),
-                Self::ProofVerification(detail) => detail.clone(),
-                Self::ProofTransformation(detail) => detail.clone(),
-                Self::ProofGeneration(detail) => detail.clone(),
-                Self::Unsupported(detail) => detail.clone(),
-                Self::ResourceLimitExceeded(detail) => detail.clone(),
-            },
-        }))
+/// The error's own detail only; the cause is [`source()`](std::error::Error::source).
+impl std::fmt::Display for Btcr2Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
     }
 }
 
-/// Bridge a DID-identifier parse failure to the resolution vocabulary: an
-/// unsupported method is `METHOD_NOT_SUPPORTED`; everything else — a
-/// malformed DID, a DID URL where a DID is required, a bad bech32 payload —
-/// is `INVALID_DID`, carrying the parser's message as the detail. The parse
-/// taxonomy stays granular for callers that want it; this is the
-/// spec-facing view.
+impl std::error::Error for Btcr2Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|err| err as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// A driver precondition is an `INTERNAL_ERROR` whose source is the typed
+/// [`DriverError`](crate::resolver::DriverError): the caller driving the
+/// resolver did not follow its request protocol, which says nothing about
+/// the DID. [`Btcr2Error::driver_error`] gives the typed value back.
+impl From<crate::resolver::DriverError> for Btcr2Error {
+    fn from(err: crate::resolver::DriverError) -> Self {
+        Self::internal_error("the driver did not follow the resolver's request protocol")
+            .with_source(err)
+    }
+}
+
+/// Classify a DID-identifier parse or encode failure: an unsupported method
+/// is `METHOD_NOT_SUPPORTED` whose detail is the sentence
+/// ``DID method `<name>` is not supported``, with no source (the sentence is
+/// the whole cause); everything else (a malformed
+/// DID, a DID URL where a DID is required, a bad Bech32m payload, an
+/// out-of-range network) is `INVALID_DID`, with the parser's failure as its
+/// source, so the wire detail names the cause after the own detail.
 impl From<crate::identifier::Error> for Btcr2Error {
     fn from(err: crate::identifier::Error) -> Self {
         match err {
             crate::identifier::Error::MethodNotSupported(method) => {
-                Self::MethodNotSupported(method)
+                Self::method_not_supported(&method)
             }
-            other => Self::InvalidDid(other.to_string()),
+            other => Self::invalid_did("the DID is malformed").with_source(other),
         }
     }
+}
+
+/// Assert that `err` keeps a `C` as its direct cause, and return it: the
+/// cause is [`source()`](std::error::Error::source), the wire detail is the
+/// own detail followed by `": "` and the cause's chain, and `Display` does
+/// not repeat the cause's text.
+#[cfg(test)]
+pub(crate) fn assert_keeps_cause<C: std::error::Error + 'static>(err: &Btcr2Error) -> &C {
+    let cause = std::error::Error::source(err)
+        .and_then(|source| source.downcast_ref::<C>())
+        .unwrap_or_else(|| {
+            panic!(
+                "the source is not a {}: {err:?}",
+                std::any::type_name::<C>()
+            )
+        });
+    let rendered = err.rendered_detail();
+    assert!(
+        rendered.starts_with(&format!("{}: {cause}", err.detail())),
+        "the wire detail is the own detail, then the cause: {rendered}"
+    );
+    assert!(
+        !err.to_string().contains(&cause.to_string()),
+        "Display repeats its source: {err}"
+    );
+    cause
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The shared `Unsupported` variant is fully wired into `problem_details`:
-    /// the `type` carries the provisional `UNSUPPORTED_BEACON` code and the
-    /// `detail` is the arm-naming message. Proves all three match arms (prefix,
-    /// name, detail) are present.
+    /// The constructor of every code that takes a detail string, with the
+    /// code it builds and that code's wire `type` URI and `title`, as
+    /// literals. `MISSING_UPDATE_DATA` takes a hash and `METHOD_NOT_SUPPORTED`
+    /// the method name; both are checked on their own.
+    type Constructor = fn(String) -> Btcr2Error;
+    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 18] = [
+        (
+            Btcr2Error::invalid_did,
+            ErrorCode::InvalidDid,
+            "https://www.w3.org/ns/did#INVALID_DID",
+            "An invalid DID was detected during DID Resolution",
+        ),
+        (
+            Btcr2Error::invalid_did_url,
+            ErrorCode::InvalidDidUrl,
+            "https://www.w3.org/ns/did#INVALID_DID_URL",
+            "An invalid DID URL was detected during DID URL dereferencing",
+        ),
+        (
+            Btcr2Error::invalid_did_document,
+            ErrorCode::InvalidDidDocument,
+            "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+            "The DID document was malformed",
+        ),
+        (
+            Btcr2Error::invalid_options,
+            ErrorCode::InvalidOptions,
+            "https://www.w3.org/ns/did#INVALID_OPTIONS",
+            "One or more resolution options are invalid",
+        ),
+        (
+            Btcr2Error::not_found,
+            ErrorCode::NotFound,
+            "https://www.w3.org/ns/did#NOT_FOUND",
+            "The DID document was not found",
+        ),
+        (
+            Btcr2Error::feature_not_supported,
+            ErrorCode::FeatureNotSupported,
+            "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED",
+            "A requested feature is not supported by this resolver",
+        ),
+        (
+            Btcr2Error::representation_not_supported,
+            ErrorCode::RepresentationNotSupported,
+            "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED",
+            "The requested DID document representation is not supported",
+        ),
+        (
+            Btcr2Error::internal_error,
+            ErrorCode::InternalError,
+            "https://www.w3.org/ns/did#INTERNAL_ERROR",
+            "An internal error occurred during DID Resolution",
+        ),
+        (
+            Btcr2Error::invalid_sidecar_data,
+            ErrorCode::InvalidSidecarData,
+            "https://btcr2.dev/context/v1#INVALID_SIDECAR_DATA",
+            "Sidecar data was invalid",
+        ),
+        (
+            Btcr2Error::late_publishing,
+            ErrorCode::LatePublishing,
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "Update payload was published late",
+        ),
+        (
+            Btcr2Error::invalid_update_proof,
+            ErrorCode::InvalidUpdateProof,
+            "https://btcr2.dev/context/v1#INVALID_UPDATE_PROOF",
+            "Invalid Update Proof",
+        ),
+        (
+            Btcr2Error::invalid_did_update,
+            ErrorCode::InvalidDidUpdate,
+            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+            "Problems when creating or applying a DID Update",
+        ),
+        (
+            Btcr2Error::proof_verification_error,
+            ErrorCode::ProofVerificationError,
+            "https://btcr2.dev/context/v1#PROOF_VERIFICATION_ERROR",
+            "Proof verification error",
+        ),
+        (
+            Btcr2Error::proof_transformation_error,
+            ErrorCode::ProofTransformationError,
+            "https://btcr2.dev/context/v1#PROOF_TRANSFORMATION_ERROR",
+            "Proof transformation error",
+        ),
+        (
+            Btcr2Error::proof_generation_error,
+            ErrorCode::ProofGenerationError,
+            "https://btcr2.dev/context/v1#PROOF_GENERATION_ERROR",
+            "Proof generation error",
+        ),
+        (
+            Btcr2Error::unsupported_beacon,
+            ErrorCode::UnsupportedBeacon,
+            "https://btcr2.dev/context/v1#UNSUPPORTED_BEACON",
+            "Not yet implemented",
+        ),
+        (
+            Btcr2Error::resource_limit_exceeded,
+            ErrorCode::ResourceLimitExceeded,
+            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
+            "Resource limit exceeded",
+        ),
+        (
+            Btcr2Error::invalid_signal_data,
+            ErrorCode::InvalidSignalData,
+            "https://btcr2.dev/context/v1#INVALID_SIGNAL_DATA",
+            "The data for a Beacon Signal does not agree with its Signal Bytes",
+        ),
+    ];
+
+    /// One error of every code, each with the detail `x` (the method `x` for
+    /// an unsupported method, the all-zero hash for a missing update).
+    fn one_of_every_code() -> Vec<Btcr2Error> {
+        let mut all: Vec<Btcr2Error> = CONSTRUCTORS
+            .iter()
+            .map(|(construct, ..)| construct("x".to_string()))
+            .collect();
+        all.push(Btcr2Error::method_not_supported("x"));
+        all.push(Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])));
+        all
+    }
+
+    /// Every code has a constructor that builds an error of that code with
+    /// the given detail and no source, whose problem-details object is the
+    /// code's `type` and `title`, byte for byte, and the detail.
+    #[test]
+    fn every_code_has_a_constructor_reporting_its_code_and_detail() {
+        for (construct, code, type_uri, title) in CONSTRUCTORS {
+            let err = construct("d".to_string());
+            assert_eq!(err.code(), code, "{err:?}");
+            assert_eq!(err.detail(), "d", "{err:?}");
+            assert!(std::error::Error::source(&err).is_none(), "{err:?}");
+            assert_eq!(
+                err.problem_details(),
+                json!({ "type": type_uri, "title": title, "detail": "d" }),
+                "{err:?}"
+            );
+        }
+
+        // A constructor takes any `Into<String>`.
+        assert_eq!(Btcr2Error::invalid_did("x").detail(), "x");
+
+        let err = Btcr2Error::missing_update_data(Sha256Hash::from([0xab; 32]));
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(err.detail(), format!("update_hash={}", "ab".repeat(32)));
+        assert_eq!(
+            err.problem_details(),
+            json!({
+                "type": "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA",
+                "title": "Update payload could not be located in the sidecar data or CAS",
+                "detail": format!("update_hash={}", "ab".repeat(32)),
+            })
+        );
+
+        let err = Btcr2Error::method_not_supported("d");
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported);
+        assert!(std::error::Error::source(&err).is_none(), "{err:?}");
+        assert_eq!(
+            err.problem_details(),
+            json!({
+                "type": "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED",
+                "title": "The DID method is not supported",
+                "detail": "DID method `d` is not supported",
+            })
+        );
+
+        let mut covered: Vec<ErrorCode> = CONSTRUCTORS.iter().map(|(_, code, ..)| *code).collect();
+        covered.push(ErrorCode::MethodNotSupported);
+        covered.push(ErrorCode::MissingUpdateData);
+        for code in ErrorCode::ALL {
+            assert_eq!(
+                covered.iter().filter(|c| *c == code).count(),
+                1,
+                "{code:?} has exactly one constructor here"
+            );
+        }
+        assert_eq!(covered.len(), ErrorCode::ALL.len());
+    }
+
+    /// The duplicate-mismatch constructor is `LATE_PUBLISHING`, naming both
+    /// hashes in its detail.
+    #[test]
+    fn late_publishing_mismatch_names_both_hashes() {
+        let err = Btcr2Error::late_publishing_mismatch(
+            Sha256Hash::from([1; 32]),
+            Sha256Hash::from([2; 32]),
+        );
+        assert_eq!(err.code(), ErrorCode::LatePublishing);
+        assert_eq!(
+            err.detail(),
+            format!(
+                "found hash `{}`, expected `{}`",
+                "01".repeat(32),
+                "02".repeat(32)
+            )
+        );
+    }
+
+    /// `Display` is the error's own detail, for every code: never the title,
+    /// and never its source's text, so a printer that walks the source chain
+    /// shows each cause once. The cause is `source()`, and the wire `detail`
+    /// carries it after the own detail.
+    #[test]
+    fn display_is_the_own_detail_and_never_the_source() {
+        let err = Btcr2Error::invalid_did_document("outer")
+            .with_source(std::io::Error::other("inner cause"));
+        assert_eq!(err.to_string(), "outer");
+        assert!(!err.to_string().contains("inner cause"), "{err}");
+        assert_eq!(
+            std::error::Error::source(&err)
+                .expect("the cause is the source")
+                .to_string(),
+            "inner cause"
+        );
+        assert_eq!(err.problem_details()["detail"], "outer: inner cause");
+
+        // A chain printer: each error's Display, down the source chain.
+        let printed: Vec<String> =
+            std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |e| {
+                e.source()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(printed, ["outer", "inner cause"]);
+
+        for err in one_of_every_code() {
+            assert_eq!(err.to_string(), err.detail(), "{err:?}");
+            assert!(
+                !err.to_string().contains(err.code().title()),
+                "Display does not repeat the title: {err:?}"
+            );
+        }
+    }
+
+    /// The wire `detail` is the own detail followed by `": "` and each
+    /// source's `Display` down the chain; the `type` and `title` stay the
+    /// code's, whatever the cause. With no source the detail is the own
+    /// detail alone.
+    #[test]
+    fn problem_details_joins_the_cause_chain() {
+        let err = Btcr2Error::invalid_did("a")
+            .with_source(Btcr2Error::internal_error("b").with_source(std::io::Error::other("c")));
+        assert_eq!(err.to_string(), "a");
+        assert_eq!(
+            err.problem_details(),
+            json!({
+                "type": "https://www.w3.org/ns/did#INVALID_DID",
+                "title": "An invalid DID was detected during DID Resolution",
+                "detail": "a: b: c",
+            })
+        );
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidDid,
+            "the source's code is not taken"
+        );
+
+        let bare = Btcr2Error::invalid_did("a");
+        assert_eq!(bare.problem_details()["detail"], "a");
+    }
+
+    /// `UNSUPPORTED_BEACON` carries the provisional code and the arm-naming
+    /// message.
     #[test]
     fn unsupported_problem_details_carries_provisional_code_and_detail() {
         let message = "CAS Map beacon resolution is not yet implemented";
-        let err = Btcr2Error::Unsupported(message.into());
-        let details = err.details().expect("Unsupported yields problem details");
-
+        let details = Btcr2Error::unsupported_beacon(message).problem_details();
         assert_eq!(
             details["type"],
             "https://btcr2.dev/context/v1#UNSUPPORTED_BEACON",
@@ -265,161 +877,109 @@ mod tests {
         assert_eq!(details["detail"], message);
     }
 
-    /// `ResourceLimitExceeded` is resolver policy in the method namespace:
-    /// the `type` carries `RESOURCE_LIMIT_EXCEEDED`, the `title` is the fixed
-    /// summary and the `detail` names the limit and its value.
+    /// `RESOURCE_LIMIT_EXCEEDED` is resolver policy in the method namespace:
+    /// the `type` carries the code, the `title` is the fixed summary, and the
+    /// `detail` and `Display` name the limit and its value.
     #[test]
     fn resource_limit_exceeded_problem_details_carries_code_and_detail() {
         let message = "the DID document declares 33 beacons; this resolver processes at most 32";
-        let err = Btcr2Error::ResourceLimitExceeded(message.into());
-        let details = err
-            .details()
-            .expect("ResourceLimitExceeded yields problem details");
-
+        let err = Btcr2Error::resource_limit_exceeded(message);
+        let details = err.problem_details();
         assert_eq!(
             details["type"],
             "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
         );
         assert_eq!(details["title"], "Resource limit exceeded");
         assert_eq!(details["detail"], message);
-        assert_eq!(
-            err.to_string(),
-            format!("Resource limit exceeded: {message}")
-        );
+        assert_eq!(err.to_string(), message);
     }
 
-    /// `NotFound` is the DID Resolution `NOT_FOUND` error: its `type` is the
-    /// standard `https://www.w3.org/ns/did#NOT_FOUND` identifier (not a
-    /// method-namespaced URI), the `title` is the generic fixed sentence, and
-    /// the `detail` is the reason the producer raised it with. Proves all
-    /// three match arms (prefix, name, detail) are present, and that the title
-    /// is the same whichever producer raised the error: a missing genesis
-    /// document and an unreachable `versionId` differ only in `detail`.
+    /// `NOT_FOUND` is DID Resolution's code, in the `https://www.w3.org/ns/did`
+    /// namespace, and its title is the same whichever producer raised it: a
+    /// missing genesis document and an unreachable `versionId` differ only in
+    /// `detail`.
     #[test]
     fn not_found_problem_details_shape() {
-        let message =
-            "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher";
-        let err = Btcr2Error::NotFound(message.into());
-        let details = err.details().expect("NotFound yields problem details");
-        assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
-        assert_eq!(details["detail"], message);
-        assert_eq!(details["title"], "The DID document was not found");
-        assert_eq!(
-            err.to_string(),
-            format!("The DID document was not found: {message}"),
-            "Display carries the occurrence detail after the fixed title"
-        );
-
-        let message = "versionId 5 was requested but the DID's history ends at version 3";
-        let err = Btcr2Error::NotFound(message.into());
-        let details = err.details().expect("NotFound yields problem details");
-        assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
-        assert_eq!(details["detail"], message);
-        assert_eq!(
-            details["title"], "The DID document was not found",
-            "the title does not name the genesis document: it is the same for every producer"
-        );
-        assert_eq!(err.title(), "The DID document was not found");
-        assert_eq!(
-            err.to_string(),
-            format!("The DID document was not found: {message}")
-        );
-    }
-
-    /// Every variant's `Display` opens with its fixed `title()` and carries
-    /// the occurrence's detail after it: an error chain printed with
-    /// `Display` names what went wrong, not only which kind of thing did.
-    /// The problem-details `title` stays the fixed summary (RFC 9457), never
-    /// the occurrence text.
-    #[test]
-    fn display_is_title_then_detail_for_every_variant() {
-        let detail = "the specific thing that went wrong";
-        let variants = [
-            Btcr2Error::InvalidDid(detail.into()),
-            Btcr2Error::InvalidDidDocument(detail.into()),
-            Btcr2Error::NotFound(detail.into()),
-            Btcr2Error::InvalidOptions(detail.into()),
-            Btcr2Error::MethodNotSupported(detail.into()),
-            Btcr2Error::InvalidSidecarData(detail.into()),
-            Btcr2Error::LatePublishingError(detail.into()),
-            Btcr2Error::InvalidUpdateProof(detail.into()),
-            Btcr2Error::InvalidDidUpdate(detail.into()),
-            Btcr2Error::ProofVerification(detail.into()),
-            Btcr2Error::ProofTransformation(detail.into()),
-            Btcr2Error::ProofGeneration(detail.into()),
-            Btcr2Error::Unsupported(detail.into()),
-            Btcr2Error::ResourceLimitExceeded(detail.into()),
-        ];
-        for err in &variants {
+        for message in [
+            "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher",
+            "versionId 5 was requested but the DID's history ends at version 3",
+        ] {
+            let err = Btcr2Error::not_found(message);
+            let details = err.problem_details();
+            assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
+            assert_eq!(details["detail"], message);
             assert_eq!(
-                err.to_string(),
-                format!("{}: {detail}", err.title()),
-                "{err:?}"
+                details["title"], "The DID document was not found",
+                "the title does not name the genesis document: it is the same for every producer"
             );
-            let d = err.details().expect("every variant yields problem details");
-            assert_eq!(d["title"], err.title(), "{err:?}");
-            assert_eq!(d["detail"], detail, "{err:?}");
+            assert_eq!(err.to_string(), message);
         }
-        let err = Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        };
-        assert!(
-            err.to_string().starts_with(&format!("{}: ", err.title())),
-            "{err}"
-        );
-        assert_eq!(err.details().expect("details")["title"], err.title());
     }
 
-    /// `MethodNotSupported` is the DID Resolution `METHOD_NOT_SUPPORTED`
-    /// error: the standard `https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED`
-    /// type, a fixed `title`, the method name as `detail`, and a Display that
-    /// opens with the title.
+    /// `METHOD_NOT_SUPPORTED`: the standard type, a fixed `title`, and the
+    /// sentence naming the method as `detail` and as `Display`.
     #[test]
     fn method_not_supported_problem_details_shape() {
-        let err = Btcr2Error::MethodNotSupported("example".into());
-        let d = err
-            .details()
-            .expect("MethodNotSupported yields problem details");
+        let err = Btcr2Error::method_not_supported("example");
+        let d = err.problem_details();
         assert_eq!(d["type"], "https://www.w3.org/ns/did#METHOD_NOT_SUPPORTED");
         assert_eq!(d["title"], "The DID method is not supported");
-        assert_eq!(d["detail"], "example");
-        assert_eq!(err.title(), "The DID method is not supported");
-        assert_eq!(err.to_string(), "The DID method is not supported: example");
+        assert_eq!(d["detail"], "DID method `example` is not supported");
+        assert_eq!(err.to_string(), "DID method `example` is not supported");
     }
 
-    /// The identifier parser's taxonomy folds into the resolution vocabulary:
-    /// an unsupported method keeps its name as `METHOD_NOT_SUPPORTED`; every
-    /// other parse failure — malformed syntax, a DID URL where a DID is
-    /// required, a payload-level failure — is `INVALID_DID` carrying the
-    /// parser's message.
+    /// The identifier parser's failures fold into the resolution vocabulary:
+    /// an unsupported method is `METHOD_NOT_SUPPORTED` whose detail is the
+    /// sentence naming it, with no source; every other failure (malformed syntax, a DID URL where a DID is
+    /// required, a payload-level failure) is `INVALID_DID` with its own
+    /// detail and the parser's failure as source, rendered after it on the
+    /// wire and never in `Display`.
     #[test]
     fn identifier_errors_bridge_to_the_resolution_vocabulary() {
         use crate::identifier::Error as IdError;
+        use std::error::Error as _;
 
-        match Btcr2Error::from(IdError::MethodNotSupported("btc1".into())) {
-            Btcr2Error::MethodNotSupported(m) => assert_eq!(m, "btc1"),
-            other => panic!("expected MethodNotSupported, got {other:?}"),
-        }
-
-        match Btcr2Error::from(IdError::InvalidDidFormat("x".into())) {
-            Btcr2Error::InvalidDid(d) => assert_eq!(d, "Invalid DID format: x"),
-            other => panic!("expected InvalidDid, got {other:?}"),
-        }
-        let err = Btcr2Error::from(IdError::InvalidDidFormat("x".into()));
+        let err = Btcr2Error::from(IdError::MethodNotSupported("btc1".into()));
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
+        assert_eq!(err.detail(), "DID method `btc1` is not supported");
+        assert!(err.source().is_none(), "the sentence is the whole cause");
         assert_eq!(
-            err.details().expect("details")["type"],
-            "https://www.w3.org/ns/did#INVALID_DID"
+            err.problem_details()["detail"],
+            "DID method `btc1` is not supported"
         );
 
-        match Btcr2Error::from(IdError::DidUrl) {
-            Btcr2Error::InvalidDid(_) => {}
-            other => panic!("expected InvalidDid for a DID URL, got {other:?}"),
-        }
+        let err = Btcr2Error::from(IdError::InvalidDidFormat("x".into()));
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.detail(), "the DID is malformed");
+        assert_eq!(err.to_string(), "the DID is malformed");
+        assert!(
+            matches!(
+                err.source().and_then(|s| s.downcast_ref::<IdError>()),
+                Some(IdError::InvalidDidFormat(m)) if m == "x"
+            ),
+            "the parser's failure is the source: {err:?}"
+        );
+        let details = err.problem_details();
+        assert_eq!(details["type"], "https://www.w3.org/ns/did#INVALID_DID");
+        assert_eq!(
+            details["detail"],
+            "the DID is malformed: invalid DID format: x"
+        );
 
-        match Btcr2Error::from(IdError::InvalidHashLength) {
-            Btcr2Error::InvalidDid(_) => {}
-            other => panic!("expected InvalidDid for InvalidHashLength, got {other:?}"),
-        }
+        let err = Btcr2Error::from(IdError::DidUrl);
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidDid,
+            "a DID URL where a DID is required: {err:?}"
+        );
+        assert!(err.source().is_some(), "{err:?}");
+
+        let err = Btcr2Error::from(IdError::InvalidHashLength);
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidDid,
+            "a genesis hash of the wrong length: {err:?}"
+        );
     }
 
     /// End to end through `Did::from_str`: a malformed DID is `INVALID_DID`
@@ -429,143 +989,59 @@ mod tests {
     fn suite_inputs_split_into_invalid_did_and_method_not_supported() {
         use crate::identifier::Did;
 
-        match "did:example".parse::<Did>().map_err(Btcr2Error::from) {
-            Err(Btcr2Error::InvalidDid(_)) => {}
-            other => panic!("expected InvalidDid for did:example, got {other:?}"),
-        }
-        match "did:unsupported:123456789abcdefghi"
+        let err = "did:example"
             .parse::<Did>()
-            .map_err(Btcr2Error::from)
-        {
-            Err(Btcr2Error::MethodNotSupported(m)) => assert_eq!(m, "unsupported"),
-            other => panic!("expected MethodNotSupported, got {other:?}"),
-        }
+            .expect_err("did:example is not a DID");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "did:example: {err:?}");
+
+        let err = "did:unsupported:123456789abcdefghi"
+            .parse::<Did>()
+            .expect_err("another method is not resolved here");
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
+        assert_eq!(err.detail(), "DID method `unsupported` is not supported");
     }
 
-    /// `InvalidDid` carries the W3C `did` namespace prefix, the `INVALID_DID`
-    /// code, a fixed `title`, and the plain carried detail string.
-    #[test]
-    fn invalid_did_problem_details_shape() {
-        let err = Btcr2Error::InvalidDid("bad did".into());
-        let d = err.details().expect("InvalidDid yields problem details");
-        assert_eq!(d["type"], "https://www.w3.org/ns/did#INVALID_DID");
-        assert_eq!(d["title"], err.title());
-        assert_eq!(d["detail"], "bad did");
-    }
-
-    /// `InvalidOptions` is the DID Resolution `INVALID_OPTIONS` error: the
-    /// standard `https://www.w3.org/ns/did#INVALID_OPTIONS` type, a
-    /// Display-wired `title`, and the carried detail.
-    #[test]
-    fn invalid_options_problem_details_shape() {
-        let err = Btcr2Error::InvalidOptions("versionId and versionTime together".into());
-        let d = err
-            .details()
-            .expect("InvalidOptions yields problem details");
-        assert_eq!(d["type"], "https://www.w3.org/ns/did#INVALID_OPTIONS");
-        assert_eq!(d["title"], err.title());
-        assert_eq!(d["detail"], "versionId and versionTime together");
-    }
-
-    /// `InvalidDidDocument` is the second variant on the W3C `did` prefix; its
-    /// code is `INVALID_DID_DOCUMENT`.
-    #[test]
-    fn invalid_did_document_problem_details_shape() {
-        let err = Btcr2Error::InvalidDidDocument("bad doc".into());
-        let d = err
-            .details()
-            .expect("InvalidDidDocument yields problem details");
-        assert_eq!(d["type"], "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT");
-        assert_eq!(d["title"], err.title());
-        assert_eq!(d["detail"], "bad doc");
-    }
-
-    /// `MissingUpdateData` covers the method namespace prefix (btcr2.dev) and
-    /// the non-trivial formatted-detail arm (hex of the 32-byte update hash).
-    #[test]
-    fn missing_update_data_problem_details_shape() {
-        let err = Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        };
-        let d = err
-            .details()
-            .expect("MissingUpdateData yields problem details");
-        // Pins the method namespace: the same host the document `@context`
-        // uses, so nothing on the wire still says `btc1`.
-        assert_eq!(
-            d["type"],
-            "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA"
-        );
-        assert_eq!(d["title"], err.title());
-        // detail is the formatted hex of the 32-byte hash (all-zero here).
-        assert_eq!(
-            d["detail"],
-            format!("update_hash={}", hex::encode([0u8; 32]))
-        );
-    }
-
-    /// Pins the wire `type` (prefix + `#NAME`) emitted by `ProblemDetails::details`
-    /// for the three `did:btcr2` method errors in the spec error registry plus
-    /// the empty-service-genesis `InvalidDidDocument`. Asserting the FULL string
-    /// tripwires both a wrong namespace prefix AND a drifted code name — in
-    /// particular this is what fails if `LATE_PUBLISHING` ever regresses to the
-    /// old `LATE_PUBLISHING_ERROR` string, or if any method code slips back to
-    /// the retired `btc1.dev` host.
+    /// Pins the wire `type` of the three method errors in the spec error
+    /// registry plus the empty-service-genesis `INVALID_DID_DOCUMENT`.
+    /// Asserting the full string tripwires both a wrong namespace and a
+    /// drifted code name: in particular this is what fails if
+    /// `LATE_PUBLISHING` ever regresses to the old `LATE_PUBLISHING_ERROR`
+    /// string, or if a method code slips back to the retired `btc1.dev` host.
     #[test]
     fn error_wire_codes_match_spec_registry() {
         let cases: [(Btcr2Error, &str); 4] = [
             (
-                Btcr2Error::InvalidDidUpdate("bad update".into()),
+                Btcr2Error::invalid_did_update("bad update"),
                 "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
             ),
             (
-                Btcr2Error::LatePublishingError("late".into()),
+                Btcr2Error::late_publishing("late"),
                 "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             ),
             (
-                Btcr2Error::MissingUpdateData {
-                    update_hash: Sha256Hash::from([0u8; 32]),
-                },
+                Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])),
                 "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA",
             ),
             (
-                Btcr2Error::InvalidDidDocument("bad genesis".into()),
+                Btcr2Error::invalid_did_document("bad genesis"),
                 "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
             ),
         ];
-
         for (err, expected_type) in cases {
-            let d = err
-                .details()
-                .expect("registry error yields problem details");
-            assert_eq!(d["type"], expected_type, "wire type mismatch for {err:?}");
+            assert_eq!(
+                err.problem_details()["type"],
+                expected_type,
+                "wire type mismatch for {err:?}"
+            );
         }
     }
 
-    /// No variant's `type` names the retired `btc1.dev` host: every method
-    /// code is on `btcr2.dev`, every DID Resolution code on `www.w3.org`.
+    /// No code's `type` names the retired `btc1.dev` host: every method code
+    /// is on `btcr2.dev`, every DID Resolution code on `www.w3.org`.
     #[test]
     fn no_problem_details_type_names_the_retired_host() {
-        let all = [
-            Btcr2Error::InvalidDid("x".into()),
-            Btcr2Error::InvalidDidDocument("x".into()),
-            Btcr2Error::NotFound("x".into()),
-            Btcr2Error::InvalidOptions("x".into()),
-            Btcr2Error::InvalidSidecarData("x".into()),
-            Btcr2Error::LatePublishingError("x".into()),
-            Btcr2Error::MissingUpdateData {
-                update_hash: Sha256Hash::from([0u8; 32]),
-            },
-            Btcr2Error::InvalidUpdateProof("x".into()),
-            Btcr2Error::InvalidDidUpdate("x".into()),
-            Btcr2Error::ProofVerification("x".into()),
-            Btcr2Error::ProofTransformation("x".into()),
-            Btcr2Error::ProofGeneration("x".into()),
-            Btcr2Error::Unsupported("x".into()),
-            Btcr2Error::ResourceLimitExceeded("x".into()),
-        ];
-        for err in all {
-            let ty = err.details().expect("every variant has a body")["type"]
+        for err in one_of_every_code() {
+            let ty = err.problem_details()["type"]
                 .as_str()
                 .expect("type is a string")
                 .to_string();
@@ -577,16 +1053,13 @@ mod tests {
         }
     }
 
-    /// The swept `MissingUpdateData` / `Unsupported` variants render a single
-    /// concise user-facing `Display` (the problem-details `title`) with no
-    /// internal dev commentary: no spec `file:line` refs, no provisional /
-    /// milestone / deferral notes, and no sibling-variant names.
+    /// The `Display` of a missing update and of an unsupported beacon arm is
+    /// one concise line with no internal commentary: no spec `file:line`
+    /// references, no provisional, milestone or deferral notes, and no
+    /// sibling code names.
     #[test]
     fn swept_variants_display_is_clean() {
-        let missing = Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        }
-        .to_string();
+        let missing = Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])).to_string();
         for banned in [
             "Spec:",
             "errors.md",
@@ -597,26 +1070,463 @@ mod tests {
         ] {
             assert!(
                 !missing.contains(banned),
-                "MissingUpdateData Display leaked `{banned}`: {missing:?}",
+                "MISSING_UPDATE_DATA Display leaked `{banned}`: {missing:?}",
             );
         }
-        assert!(!missing.is_empty(), "MissingUpdateData Display is empty");
+        assert!(!missing.is_empty(), "MISSING_UPDATE_DATA Display is empty");
         assert!(
             !missing.contains('\n'),
-            "MissingUpdateData Display should be a single line: {missing:?}",
+            "MISSING_UPDATE_DATA Display should be a single line: {missing:?}",
         );
 
-        let unsupported = Btcr2Error::Unsupported("x".into()).to_string();
+        let unsupported = Btcr2Error::unsupported_beacon("x").to_string();
         for banned in ["PROVISIONAL", "M2", "deferred"] {
             assert!(
                 !unsupported.contains(banned),
-                "Unsupported Display leaked `{banned}`: {unsupported:?}",
+                "UNSUPPORTED_BEACON Display leaked `{banned}`: {unsupported:?}",
             );
         }
-        assert!(!unsupported.is_empty(), "Unsupported Display is empty");
+        assert!(
+            !unsupported.is_empty(),
+            "UNSUPPORTED_BEACON Display is empty"
+        );
         assert!(
             !unsupported.contains('\n'),
-            "Unsupported Display should be a single line: {unsupported:?}",
+            "UNSUPPORTED_BEACON Display should be a single line: {unsupported:?}",
+        );
+    }
+
+    /// The full wire `type` URI and `title` of every code, as literals: a
+    /// drifted name, namespace or title fails here. Each `type` ends with
+    /// `#` and the code's wire name.
+    #[test]
+    fn error_code_wire_strings_are_pinned() {
+        const W3C: &str = "https://www.w3.org/ns/did#";
+        const METHOD: &str = "https://btcr2.dev/context/v1#";
+        let table: [(ErrorCode, &str, &str, &str); 20] = [
+            (
+                ErrorCode::InvalidDid,
+                W3C,
+                "INVALID_DID",
+                "An invalid DID was detected during DID Resolution",
+            ),
+            (
+                ErrorCode::InvalidDidUrl,
+                W3C,
+                "INVALID_DID_URL",
+                "An invalid DID URL was detected during DID URL dereferencing",
+            ),
+            (
+                ErrorCode::InvalidDidDocument,
+                W3C,
+                "INVALID_DID_DOCUMENT",
+                "The DID document was malformed",
+            ),
+            (
+                ErrorCode::InvalidOptions,
+                W3C,
+                "INVALID_OPTIONS",
+                "One or more resolution options are invalid",
+            ),
+            (
+                ErrorCode::NotFound,
+                W3C,
+                "NOT_FOUND",
+                "The DID document was not found",
+            ),
+            (
+                ErrorCode::MethodNotSupported,
+                W3C,
+                "METHOD_NOT_SUPPORTED",
+                "The DID method is not supported",
+            ),
+            (
+                ErrorCode::FeatureNotSupported,
+                W3C,
+                "FEATURE_NOT_SUPPORTED",
+                "A requested feature is not supported by this resolver",
+            ),
+            (
+                ErrorCode::RepresentationNotSupported,
+                W3C,
+                "REPRESENTATION_NOT_SUPPORTED",
+                "The requested DID document representation is not supported",
+            ),
+            (
+                ErrorCode::InternalError,
+                W3C,
+                "INTERNAL_ERROR",
+                "An internal error occurred during DID Resolution",
+            ),
+            (
+                ErrorCode::InvalidSidecarData,
+                METHOD,
+                "INVALID_SIDECAR_DATA",
+                "Sidecar data was invalid",
+            ),
+            (
+                ErrorCode::LatePublishing,
+                METHOD,
+                "LATE_PUBLISHING",
+                "Update payload was published late",
+            ),
+            (
+                ErrorCode::MissingUpdateData,
+                METHOD,
+                "MISSING_UPDATE_DATA",
+                "Update payload could not be located in the sidecar data or CAS",
+            ),
+            (
+                ErrorCode::InvalidUpdateProof,
+                METHOD,
+                "INVALID_UPDATE_PROOF",
+                "Invalid Update Proof",
+            ),
+            (
+                ErrorCode::InvalidDidUpdate,
+                METHOD,
+                "INVALID_DID_UPDATE",
+                "Problems when creating or applying a DID Update",
+            ),
+            (
+                ErrorCode::ProofVerificationError,
+                METHOD,
+                "PROOF_VERIFICATION_ERROR",
+                "Proof verification error",
+            ),
+            (
+                ErrorCode::ProofTransformationError,
+                METHOD,
+                "PROOF_TRANSFORMATION_ERROR",
+                "Proof transformation error",
+            ),
+            (
+                ErrorCode::ProofGenerationError,
+                METHOD,
+                "PROOF_GENERATION_ERROR",
+                "Proof generation error",
+            ),
+            (
+                ErrorCode::UnsupportedBeacon,
+                METHOD,
+                "UNSUPPORTED_BEACON",
+                "Not yet implemented",
+            ),
+            (
+                ErrorCode::ResourceLimitExceeded,
+                METHOD,
+                "RESOURCE_LIMIT_EXCEEDED",
+                "Resource limit exceeded",
+            ),
+            (
+                ErrorCode::InvalidSignalData,
+                METHOD,
+                "INVALID_SIGNAL_DATA",
+                "The data for a Beacon Signal does not agree with its Signal Bytes",
+            ),
+        ];
+        for (code, namespace, name, title) in table {
+            assert_eq!(code.name(), name, "{code:?}");
+            assert_eq!(code.type_uri(), format!("{namespace}{name}"), "{code:?}");
+            assert_eq!(code.title(), title, "{code:?}");
+            assert!(
+                code.type_uri().ends_with(&format!("#{}", code.name())),
+                "{code:?}"
+            );
+        }
+        let pinned: Vec<ErrorCode> = table.iter().map(|(code, ..)| *code).collect();
+        assert_eq!(
+            pinned,
+            ErrorCode::ALL,
+            "the table pins every code once, in order"
+        );
+        assert_eq!(
+            ErrorCode::LatePublishing.type_uri(),
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING"
+        );
+        assert_eq!(
+            ErrorCode::InvalidDidUrl.type_uri(),
+            "https://www.w3.org/ns/did#INVALID_DID_URL"
+        );
+    }
+
+    /// The four refinements the method's error registry declares, and none
+    /// for any other code.
+    #[test]
+    fn error_code_refinements_follow_the_method_registry() {
+        let refined = [
+            (ErrorCode::InvalidDidUpdate, ErrorCode::InvalidDidDocument),
+            (ErrorCode::LatePublishing, ErrorCode::InvalidDidDocument),
+            (ErrorCode::MissingUpdateData, ErrorCode::NotFound),
+            (ErrorCode::InvalidSignalData, ErrorCode::InvalidOptions),
+        ];
+        for (code, parent) in refined {
+            assert_eq!(code.refines(), Some(parent), "{code:?}");
+            assert_eq!(
+                parent.refines(),
+                None,
+                "{parent:?} is a DID Resolution code"
+            );
+        }
+        let unrefined: Vec<ErrorCode> = ErrorCode::ALL
+            .iter()
+            .copied()
+            .filter(|c| !refined.iter().any(|(r, _)| r == c))
+            .collect();
+        assert_eq!(unrefined.len(), 16);
+        for code in unrefined {
+            assert_eq!(code.refines(), None, "{code:?}");
+        }
+    }
+
+    /// `ALL` lists every code exactly once, at the index its declaration
+    /// order gives it. The match has no wildcard arm, so a new code does not
+    /// compile until it is placed here, and then fails until it is in `ALL`.
+    #[test]
+    fn error_code_all_lists_every_code() {
+        fn index(code: ErrorCode) -> usize {
+            match code {
+                ErrorCode::InvalidDid => 0,
+                ErrorCode::InvalidDidUrl => 1,
+                ErrorCode::InvalidDidDocument => 2,
+                ErrorCode::InvalidOptions => 3,
+                ErrorCode::NotFound => 4,
+                ErrorCode::MethodNotSupported => 5,
+                ErrorCode::FeatureNotSupported => 6,
+                ErrorCode::RepresentationNotSupported => 7,
+                ErrorCode::InternalError => 8,
+                ErrorCode::InvalidSidecarData => 9,
+                ErrorCode::LatePublishing => 10,
+                ErrorCode::MissingUpdateData => 11,
+                ErrorCode::InvalidUpdateProof => 12,
+                ErrorCode::InvalidDidUpdate => 13,
+                ErrorCode::ProofVerificationError => 14,
+                ErrorCode::ProofTransformationError => 15,
+                ErrorCode::ProofGenerationError => 16,
+                ErrorCode::UnsupportedBeacon => 17,
+                ErrorCode::ResourceLimitExceeded => 18,
+                ErrorCode::InvalidSignalData => 19,
+            }
+        }
+        assert_eq!(ErrorCode::ALL.len(), 20);
+        for (i, code) in ErrorCode::ALL.iter().enumerate() {
+            assert_eq!(index(*code), i, "{code:?} is out of place in ALL");
+        }
+        let names: std::collections::HashSet<&str> =
+            ErrorCode::ALL.iter().map(|c| c.name()).collect();
+        assert_eq!(names.len(), 20, "wire names are pairwise distinct");
+        let codes: std::collections::HashSet<ErrorCode> = ErrorCode::ALL.iter().copied().collect();
+        assert_eq!(codes.len(), 20, "codes are pairwise distinct");
+    }
+
+    /// The Rust convention for an error message: it does not start with a
+    /// capitalized word (an acronym such as `DID` or `JSON` keeps its case)
+    /// and does not end with a period.
+    fn follows_the_message_convention(s: &str) -> bool {
+        let mut chars = s.chars();
+        let capitalized = matches!(
+            (chars.next(), chars.next()),
+            (Some(a), Some(b)) if a.is_ascii_uppercase() && b.is_ascii_lowercase()
+        );
+        !capitalized && !s.ends_with('.')
+    }
+
+    #[test]
+    fn the_message_convention_refuses_a_capital_and_a_period() {
+        for ok in [
+            "invalid DID",
+            "DID method",
+            "JSON Patch",
+            "I/O error",
+            "`url` is bad",
+            "x",
+        ] {
+            assert!(follows_the_message_convention(ok), "{ok:?}");
+        }
+        for bad in [
+            "Invalid DID",
+            "Verification failed",
+            "the update is invalid.",
+            "An error crossing the HTTP transport seam.",
+        ] {
+            assert!(!follows_the_message_convention(bad), "{bad:?}");
+        }
+    }
+
+    /// One value of every variant of the crate's error enums displays a
+    /// message that follows the Rust convention. A message derived from a
+    /// doc comment would start with a capital and end with a period, so this
+    /// also catches a variant that lost its explicit message.
+    #[test]
+    fn error_messages_follow_the_rust_convention() {
+        use crate::beacon::AnnounceError;
+        use crate::json::MemberNameError;
+        use crate::json_tools::{ExpectedType, JsonError};
+        use crate::limits::LimitBreach;
+        use crate::resolver::{DriverError, EsploraUrlError, esplora_base_url};
+        use crate::update::PatchShapeError;
+        use esploda::bitcoin::hashes::Hash as _;
+        use esploda::bitcoin::{BlockHash, Txid};
+
+        let json_error = || serde_json::from_str::<Value>("{").expect_err("truncated JSON");
+        let number = || serde_json::Number::from(9_007_199_254_740_993_u64);
+        let boxed = || -> Box<dyn std::error::Error + Send + Sync> {
+            Box::new(secp256k1::Error::InvalidPublicKey)
+        };
+        let base64_error = || {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode("!")
+                .expect_err("not base64url")
+        };
+
+        let identifier = [
+            crate::identifier::Error::InvalidDidFormat("x".into()),
+            crate::identifier::Error::InvalidVersion(2),
+            crate::identifier::Error::InvalidNetwork(7),
+            crate::identifier::Error::InvalidHrp("q".into()),
+            crate::identifier::Error::InvalidGenesisLength(31, 32),
+            crate::identifier::Error::Bech32(bech32_rust::Bech32Error::InvalidChecksum),
+            crate::identifier::Error::NotBech32m,
+            crate::identifier::Error::InvalidPublicKeyPoint(secp256k1::Error::InvalidPublicKey),
+            crate::identifier::Error::InvalidHashLength,
+            crate::identifier::Error::MethodNotSupported("example".into()),
+            crate::identifier::Error::DidUrl,
+        ];
+        let json = || {
+            [
+                JsonError::UnexpectedJsonType("id".into(), ExpectedType::Number),
+                JsonError::JsonMissingKey("id".into()),
+                JsonError::InvalidHash("sourceHash".into()),
+                JsonError::InvalidHashEncoding {
+                    key: "sourceHash".into(),
+                    source: base64_error(),
+                },
+                JsonError::ExpectedJsonStr,
+                JsonError::InvalidControllerDid("x".into()),
+                JsonError::Key(crate::key::Error::MultikeyBase58),
+                JsonError::DidMember(Btcr2Error::invalid_did("x")),
+                JsonError::Beacon(crate::beacon::Error::InvalidBip21),
+            ]
+        };
+        let document = [
+            crate::document::Error::JsonParse(json_error()),
+            crate::document::Error::JsonValue(JsonError::ExpectedJsonStr),
+            crate::document::Error::Spec(Btcr2Error::invalid_did_document("x")),
+            crate::document::Error::MissingGenesisKey,
+        ];
+        let jcs = || {
+            [
+                crate::jcs::Error::InexactInteger(number()),
+                crate::jcs::Error::NotFinite(number()),
+                crate::jcs::Error::Canonicalize(json_error()),
+            ]
+        };
+        let key = [
+            crate::key::Error::InvalidBytesForPublicKey(boxed()),
+            crate::key::Error::InvalidBytesForSecretKey(boxed()),
+            crate::key::Error::MultibasePrefix,
+            crate::key::Error::MultikeyBase58,
+            crate::key::Error::MultikeyPrefix,
+        ];
+        let beacon = [
+            crate::beacon::Error::InvalidBeaconType,
+            crate::beacon::Error::InvalidBip21,
+            crate::beacon::Error::AddressParse(boxed()),
+            crate::beacon::Error::NoBitcoinNetwork,
+        ];
+        let announce = [
+            AnnounceError::MissingOpReturnSignal,
+            AnnounceError::WrongSignalLength { len: 31 },
+            AnnounceError::NoPrevouts,
+            AnnounceError::NoBeaconInput,
+            AnnounceError::InsufficientFunds { inputs: 1, fee: 2 },
+            AnnounceError::UnsupportedScriptType,
+            AnnounceError::KeyDoesNotOwnPrevout { index: 0 },
+            AnnounceError::Signing("expected 2 signatures, got 1".into()),
+            AnnounceError::SignatureSchemeMismatch { index: 0 },
+            AnnounceError::InvalidSighashLength { len: 31 },
+        ];
+        let update = [
+            crate::update::Error::Json(json_error()),
+            crate::update::Error::JsonValue(JsonError::ExpectedJsonStr),
+            crate::update::Error::InvalidTargetVersionId(
+                u64::try_from(-1i64).expect_err("negative"),
+            ),
+            crate::update::Error::TooManyPatchOperations {
+                count: 1001,
+                limit: 1000,
+            },
+            crate::update::Error::NotIJson(crate::jcs::Error::NotFinite(number())),
+            crate::update::Error::DuplicateMember {
+                pointer: "/patch".into(),
+            },
+            crate::update::Error::PatchShape(PatchShapeError::OperationNotObject { index: 0 }),
+        ];
+        let driver = [
+            DriverError::MissingBlockMediantime {
+                block_hash: BlockHash::all_zeros(),
+            },
+            DriverError::MissingChainTip {
+                txid: Txid::all_zeros(),
+                block_height: 1,
+            },
+            DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".into(),
+            },
+            DriverError::MissingPrevout {
+                txid: Txid::all_zeros(),
+                address: "bc1qexample".into(),
+            },
+        ];
+        let member_name = [
+            MemberNameError::Duplicate {
+                pointer: "/a".into(),
+            },
+            MemberNameError::Syntax(Box::new(json_error())),
+        ];
+        let limits = [
+            LimitBreach::Size { limit: 1 },
+            LimitBreach::Depth { limit: 1 },
+        ];
+        let esplora_url: Vec<EsploraUrlError> = [
+            "http://h/a b",
+            "/api",
+            "ftp://h/api",
+            "http://h/api?x=1",
+            "http://h/api#f",
+            "http://u:p@h/api",
+        ]
+        .into_iter()
+        .map(|url| esplora_base_url(url).expect_err("an unusable Esplora base URL"))
+        .collect();
+
+        let messages: Vec<String> = identifier
+            .iter()
+            .map(ToString::to_string)
+            .chain(json().iter().map(ToString::to_string))
+            .chain(document.iter().map(ToString::to_string))
+            .chain(jcs().iter().map(ToString::to_string))
+            .chain(key.iter().map(ToString::to_string))
+            .chain(beacon.iter().map(ToString::to_string))
+            .chain(announce.iter().map(ToString::to_string))
+            .chain(update.iter().map(ToString::to_string))
+            .chain(std::iter::once(
+                PatchShapeError::OperationNotObject { index: 0 }.to_string(),
+            ))
+            .chain(driver.iter().map(ToString::to_string))
+            .chain(member_name.iter().map(ToString::to_string))
+            .chain(limits.iter().map(ToString::to_string))
+            .chain(esplora_url.iter().map(ToString::to_string))
+            .collect();
+        let breaking: Vec<&String> = messages
+            .iter()
+            .filter(|m| !follows_the_message_convention(m))
+            .collect();
+        assert!(breaking.is_empty(), "{breaking:#?}");
+        assert!(
+            messages.iter().all(|m| !m.is_empty()),
+            "every variant has a message: {messages:#?}"
         );
     }
 }

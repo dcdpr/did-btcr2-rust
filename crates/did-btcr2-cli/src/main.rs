@@ -145,19 +145,27 @@ struct Args {
 #[derive(Debug, Error)]
 enum CliRunError {
     /// Argument parsing error.
+    #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
 
-    /// Invalid DID identifier.
-    DidParse(#[from] did_btcr2::identifier::Error),
+    /// Invalid DID identifier: `INVALID_DID`, or `METHOD_NOT_SUPPORTED` for
+    /// another method. Built explicitly where a DID is parsed, with no
+    /// `From`, so no other core error can be reported as a DID parse.
+    /// Its message is fixed; the spec error is the source.
+    #[error("invalid or unsupported DID")]
+    DidParse(#[source] did_btcr2::error::Btcr2Error),
 
     /// An error from the `did-btcr2-client` facade (resolve/update/deactivate:
     /// transport, funding, broadcast, or a core composition error).
+    #[error("the operation failed")]
     Client(#[from] did_btcr2_client::Error),
 
     /// Secret-key loading error (file/stdin/env, hex decode, key validity).
+    #[error("the secret key could not be loaded")]
     Key(#[from] keyload::KeyError),
 
     /// JSON (de)serialization error (patch or intermediate document parse, or output build).
+    #[error("JSON (de)serialization failed")]
     Json(#[from] serde_json::Error),
 
     /// The `--patch` file repeats a member name inside an object, so its text
@@ -169,7 +177,7 @@ enum CliRunError {
     },
 
     /// I/O error (opening the sidecar/patch file, prompting on stdin).
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 
     /// A write/flush to stdout failed (e.g. the downstream reader closed the
@@ -199,10 +207,16 @@ enum CliRunError {
 
     /// The `--patch` file is not an RFC 6902 JSON Patch: an operation in it is
     /// not a JSON object (RFC 6902 §3). An input-file failure, so it carries
-    /// no specification code: the `UpdateError` is deliberately not a source,
-    /// so the code walk never reaches it.
+    /// no specification code: the `PatchShapeError` is deliberately not a
+    /// source, so the code walk never reaches it.
     #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
-    PatchRefused(did_btcr2::UpdateError),
+    PatchRefused(did_btcr2::PatchShapeError),
+
+    /// `--change` was given for a DID whose network has no Bitcoin network (a
+    /// custom network), so the change address cannot be checked against it.
+    /// An input refusal: it carries no specification code.
+    #[error("--change cannot be checked: the DID's network {0:?} has no Bitcoin network")]
+    ChangeWithoutBitcoinNetwork(did_btcr2::identifier::Network),
 
     /// The `--sidecar` input holds an update announced for a later version
     /// than a fresh resolution returns: its announcement is not processed yet
@@ -213,7 +227,7 @@ enum CliRunError {
     /// the sidecar is not a way out: if its signal confirms later, the same
     /// failure follows.
     #[error(
-        "the sidecar holds an update for targetVersionId {announced} (update hash {update_hash}), but a fresh resolution returns versionId {resolved}: that update's announcement is not processed yet. Wait until its beacon signal has {min_conf} confirmations, then run this command again (did-btcr2 update.md:63). A sidecar for another DID also trips this check."
+        "the sidecar holds an update for targetVersionId {announced} (update hash {update_hash}), but a fresh resolution returns versionId {resolved}: that update's announcement is not processed yet; wait until its beacon signal has {min_conf} confirmations, then run this command again; a sidecar for another DID also trips this check"
     )]
     UnprocessedAnnouncement {
         /// The `versionId` the fresh resolution returned.
@@ -639,11 +653,10 @@ fn load_sidecar(
         Some(path) => Some(parse_sidecar(&std::fs::read(path)?)?),
         None => None,
     };
-    Ok(ResolutionOptions {
-        sidecar_data,
-        min_conf,
-        ..Default::default()
-    })
+    let mut options = ResolutionOptions::default();
+    options.sidecar_data = sidecar_data;
+    options.min_conf = min_conf;
+    Ok(options)
 }
 
 /// Read a `--sidecar` file through the core's checked text entry point,
@@ -655,9 +668,12 @@ fn load_sidecar(
 /// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     let text = std::str::from_utf8(bytes).map_err(|e| {
-        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::InvalidOptions(format!(
-            "the sidecar is not JSON: it is not UTF-8 text ({e})"
-        )))
+        did_btcr2_client::Error::Btcr2(
+            did_btcr2::error::Btcr2Error::invalid_options(
+                "the sidecar is not JSON: it is not UTF-8 text",
+            )
+            .with_source(e),
+        )
     })?;
     Ok(SidecarData::from_json_str(text).map_err(did_btcr2_client::Error::Btcr2)?)
 }
@@ -681,7 +697,7 @@ fn run_resolve(
     sidecar: Option<PathBuf>,
     min_conf: Option<NonZeroU32>,
 ) -> Result<(), CliRunError> {
-    let did: did_btcr2::identifier::Did = did_str.parse()?;
+    let did: did_btcr2::identifier::Did = did_str.parse().map_err(CliRunError::DidParse)?;
     let opts = load_sidecar(sidecar, min_conf)?;
     let client = Client::for_did(&did, network, esplora_url, UreqTransport::new())?;
     let result = client.resolve(&did, opts)?;
@@ -705,11 +721,11 @@ fn create_and_print<T: BtcTransport>(
 ) -> Result<did_btcr2::identifier::Did, CliRunError> {
     let doc = client.create(public_key, network)?;
     let id = doc.as_ref()["id"].as_str().ok_or_else(|| {
-        CliRunError::DidParse(did_btcr2::identifier::Error::InvalidDidFormat(
-            "genesis document has no string \"id\" field".to_string(),
+        CliRunError::DidParse(did_btcr2::error::Btcr2Error::invalid_did(
+            "genesis document has no string \"id\" field",
         ))
     })?;
-    let did: did_btcr2::identifier::Did = id.parse()?;
+    let did: did_btcr2::identifier::Did = id.parse().map_err(CliRunError::DidParse)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{id}").map_err(CliRunError::StdoutClosed)?;
     writeln!(stdout, "{}", stdout_json(doc.as_ref())?).map_err(CliRunError::StdoutClosed)?;
@@ -734,9 +750,10 @@ fn create_external_and_print<T: BtcTransport>(
     network: did_btcr2::identifier::Network,
     sidecar_out: Option<PathBuf>,
 ) -> Result<did_btcr2::identifier::Did, CliRunError> {
-    // A structural error in the intermediate document is a core document error;
-    // route it through the facade's `Error::Core` so it surfaces as a typed
-    // `CliRunError::Client` (no new CLI error variant, no panic).
+    // A structural error in the intermediate document is the core's
+    // INVALID_DID_DOCUMENT; route it through the facade's `Error::Btcr2` so it
+    // surfaces as a typed `CliRunError::Client` with its code (no new CLI
+    // error variant, no panic).
     let intermediate = IntermediateDocument::from_json_value(intermediate_json.clone(), network)
         .map_err(did_btcr2_client::Error::from)?;
     let (did, doc) = client.create_external(intermediate, network)?;
@@ -798,7 +815,7 @@ fn run_create(
         let bytes = std::fs::read(path)?;
         if let Some(pointer) = repeated_member(&bytes) {
             return Err(did_btcr2_client::Error::Btcr2(
-                did_btcr2::error::Btcr2Error::InvalidDidDocument(format!(
+                did_btcr2::error::Btcr2Error::invalid_did_document(format!(
                     "--intermediate-document is not I-JSON: the member name at `{pointer}` is given more than once"
                 )),
             )
@@ -938,7 +955,7 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
     let update_sk = did_btcr2::key::SecretKey::try_from(loaded_update_sk.secret_bytes())
         .expect("bytes from a valid secp256k1::SecretKey are a valid secret key");
 
-    let did: did_btcr2::identifier::Did = d.did.parse()?;
+    let did: did_btcr2::identifier::Did = d.did.parse().map_err(CliRunError::DidParse)?;
     let vm_id = d
         .vm_id
         .unwrap_or_else(|| format!("{}#initialKey", did.encode()));
@@ -948,8 +965,7 @@ fn run_write(d: WriteDispatch) -> Result<(), CliRunError> {
         Some(addr) => {
             // The change output is spent on the DID's network, so the --change
             // address must match it (nothing downstream re-checks this).
-            let btc_network = esploda::bitcoin::Network::try_from(did.components().network())
-                .map_err(did_btcr2_client::Error::from)?;
+            let btc_network = change_network(did.components().network())?;
             Some(parse_change_address(&addr, btc_network)?)
         }
         None => None,
@@ -1043,11 +1059,9 @@ fn execute_write<T: BtcTransport>(
     let announced = resolve_sidecar
         .as_ref()
         .and_then(SidecarData::highest_announced_update);
-    let opts = ResolutionOptions {
-        sidecar_data: resolve_sidecar,
-        min_conf: p.min_conf,
-        ..Default::default()
-    };
+    let mut opts = ResolutionOptions::default();
+    opts.sidecar_data = resolve_sidecar;
+    opts.min_conf = p.min_conf;
     let current = client.resolve(&p.did, opts)?;
     let current_version_id = current.document_metadata.version_id;
     // A fresh resolution skips signals that are unconfirmed or below
@@ -1186,12 +1200,7 @@ fn execute_write<T: BtcTransport>(
             // guidance. Signing is deterministic, so re-running the identical
             // update/deactivate command (same patch, target, key, prior state)
             // regenerates the exact payload — surface that recovery path on stderr.
-            eprintln!(
-                "broadcast txid {txid} succeeded but writing sidecar {} failed: {e}\n\
-                 re-run the identical update/deactivate command to regenerate this \
-                 payload (signing is deterministic)",
-                out.display()
-            );
+            eprintln!("{}", sidecar_write_failure(&txid, out));
             return Err(e);
         }
         writeln!(std::io::stdout().lock(), "wrote sidecar: {}", out.display())
@@ -1214,6 +1223,30 @@ fn write_sidecar_atomic(out: &Path, sc: &SidecarData) -> Result<(), CliRunError>
     std::fs::write(&tmp, body.as_bytes())?;
     std::fs::rename(&tmp, out)?;
     Ok(())
+}
+
+/// The recovery note printed when the broadcast succeeded but the sidecar
+/// could not be written: the txid, the path and how to get the payload back.
+///
+/// It names no reason: the error is returned right after this note, and
+/// `render_error` prints its message and every cause once, below it.
+fn sidecar_write_failure(txid: &esploda::bitcoin::Txid, out: &Path) -> String {
+    format!(
+        "broadcast txid {txid} succeeded but writing sidecar {} failed\n\
+         re-run the identical update/deactivate command to regenerate this \
+         payload (signing is deterministic)",
+        out.display()
+    )
+}
+
+/// The Bitcoin network a `--change` address is checked against: the DID's,
+/// refused when the DID's network is a custom one with no Bitcoin network.
+fn change_network(
+    network: did_btcr2::identifier::Network,
+) -> Result<esploda::bitcoin::Network, CliRunError> {
+    network
+        .bitcoin_network()
+        .ok_or(CliRunError::ChangeWithoutBitcoinNetwork(network))
 }
 
 /// Parse a `--change` address string into a Bitcoin address checked against the
@@ -1544,10 +1577,13 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
 /// code the HTTP binding answers for a malformed sidecar; a repeat inside its
 /// `genesisDocument`, or in an `--intermediate-document` file, prints
-/// `INVALID_DID_DOCUMENT`. A repeat in a `--patch` file, or an operation in
+/// `INVALID_DID_DOCUMENT`, as does an `--intermediate-document` that is not a
+/// conformant DID document. A repeat in a `--patch` file, or an operation in
 /// it that is not a JSON object, prints no `Code:` line. Neither does the
 /// refusal to announce while the `--sidecar` input holds an unprocessed
 /// update: that is a rule for the DID controller, not a resolution outcome.
+/// A driver precondition (the resolver was not given what it asked for)
+/// prints `INTERNAL_ERROR`.
 /// Control characters and Unicode bidi controls in the messages are printed
 /// as escapes (`escape_control`).
 fn render_error(error: &CliRunError) -> String {
@@ -1559,7 +1595,7 @@ fn render_error(error: &CliRunError) -> String {
         ));
     }
     if let Some(code) = did_btcr2_client::spec_code_in_chain(error) {
-        out.push_str(&format!("  Code: {code}\n"));
+        out.push_str(&format!("  Code: {}\n", code.name()));
     }
     out
 }
@@ -1585,6 +1621,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use did_btcr2::error::ErrorCode;
     use std::ffi::OsString;
 
     const SAMPLE_DID: &str =
@@ -1612,7 +1649,7 @@ mod tests {
     /// (`contentType` records the media type of the DID document itself).
     #[test]
     fn build_resolution_json_carries_content_type() {
-        use did_btcr2::document::{DocumentMetadata, InitialDocument, ResolutionMetadata};
+        use did_btcr2::document::{DocumentMetadata, InitialDocument};
         use std::num::NonZeroU64;
         use std::str::FromStr as _;
 
@@ -1622,18 +1659,10 @@ mod tests {
             InitialDocument::from_did(&did, &ResolutionOptions::default())
                 .expect("k1 DID generates its initial document"),
         );
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        let result = ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated: false,
-                updated: None,
-            },
-        };
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
 
         let out = build_resolution_json(&result);
         assert_eq!(
@@ -3172,7 +3201,10 @@ mod tests {
             .expect_err("a malformed DID is refused");
         assert!(matches!(err, CliRunError::DidParse(_)), "got {err:?}");
         let printed = render_error(&err);
-        assert!(printed.starts_with("Error: "), "{printed}");
+        assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
         assert_eq!(
             printed.lines().last(),
             Some("  Code: INVALID_DID"),
@@ -3186,6 +3218,10 @@ mod tests {
         );
         let printed = render_error(&other_method);
         assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
+        assert!(
             printed.ends_with("\n  Code: METHOD_NOT_SUPPORTED\n"),
             "{printed}"
         );
@@ -3196,7 +3232,26 @@ mod tests {
                 .expect_err("not bech32"),
         );
         let printed = render_error(&malformed);
+        assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
+    }
+
+    /// A DID of another method is refused before any request, and the
+    /// printed cause says in a sentence which method is not supported.
+    #[test]
+    fn render_error_explains_a_did_method_that_is_not_supported() {
+        let err = run_resolve("did:example:abc", None, None, None, None)
+            .expect_err("another method is refused");
+        assert!(matches!(err, CliRunError::DidParse(_)), "{err:?}");
+        let printed = render_error(&err);
+        assert_eq!(
+            printed,
+            "Error: invalid or unsupported DID\n  Caused by: DID method `example` is not supported\n  Code: METHOD_NOT_SUPPORTED\n"
+        );
+        assert!(printed.contains("not supported"), "{printed}");
     }
 
     /// An `--esplora-url` request URIs cannot be formed from is refused
@@ -3262,6 +3317,263 @@ mod tests {
             );
             assert!(!printed.contains("Code:"), "{err:?} printed: {printed}");
         }
+    }
+
+    /// An I/O failure, opening an input file or reading the secret key,
+    /// displays its own message only: the operating system's reason is the
+    /// source, printed once, as its own `Caused by:` line.
+    #[test]
+    fn cause_is_printed_once() {
+        const REASON: &str = "the disk went away";
+        for (err, own) in [
+            (
+                CliRunError::Io(std::io::Error::other(REASON)),
+                "Error: I/O error\n",
+            ),
+            (
+                CliRunError::Key(keyload::KeyError::Io(std::io::Error::other(REASON))),
+                "  Caused by: I/O error reading the secret key\n",
+            ),
+        ] {
+            assert!(!err.to_string().contains(REASON), "{err}");
+            let printed = render_error(&err);
+            assert!(printed.contains(own), "{printed}");
+            assert_eq!(printed.matches(REASON).count(), 1, "{printed}");
+            assert!(
+                printed.contains(&format!("  Caused by: {REASON}\n")),
+                "{printed}"
+            );
+            assert_eq!(
+                caused_by_lines(&printed),
+                err.sources().skip(1).count(),
+                "{printed}"
+            );
+        }
+    }
+
+    /// The variants of the top-level `enum {name}` in `src`, each paired with
+    /// whether an `#[error` attribute precedes it.
+    ///
+    /// Reads rustfmt's layout, which CI enforces: a variant and its attributes
+    /// are indented by exactly four spaces (fields, message continuations and
+    /// doc comments are not variant lines), and the enum ends at a line that is
+    /// only `}`.
+    fn error_variants(src: &str, name: &str) -> Vec<(String, bool)> {
+        let header = format!("enum {name} {{\n");
+        let start = src
+            .find(&header)
+            .unwrap_or_else(|| panic!("no `enum {name}` in the scanned source"))
+            + header.len();
+        let mut variants = Vec::new();
+        let mut has_message = false;
+        for line in src[start..].lines().take_while(|line| *line != "}") {
+            let Some(item) = line.strip_prefix("    ").filter(|i| !i.starts_with(' ')) else {
+                continue;
+            };
+            if item.starts_with("#[error") {
+                has_message = true;
+            } else if item.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let variant = item
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or(item);
+                variants.push((variant.to_string(), has_message));
+                has_message = false;
+            }
+        }
+        assert!(!variants.is_empty(), "`enum {name}` has no variants");
+        variants
+    }
+
+    /// A variant with no `#[error]` prints its doc comment, so a maintainer
+    /// note edited there would become user-facing output. The message tests
+    /// below only check the variants they hold a sample for; this scan of the
+    /// source checks every variant, sampled or not.
+    #[test]
+    fn every_error_variant_has_an_explicit_message() {
+        let enums = [
+            (include_str!("main.rs"), "CliRunError", 13),
+            (include_str!("keyload.rs"), "KeyError", 5),
+        ];
+        for (src, name, count) in enums {
+            let variants = error_variants(src, name);
+            let missing: Vec<&str> = variants
+                .iter()
+                .filter(|(_, has_message)| !has_message)
+                .map(|(variant, _)| variant.as_str())
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{name} variants with no #[error]: {missing:?}"
+            );
+            assert_eq!(variants.len(), count, "{name}: {variants:?}");
+        }
+    }
+
+    /// Every CLI error prints a one-line message of its own: a variant without
+    /// an explicit message would print its doc comment, so a maintainer note
+    /// edited there would become user-facing output. The `match` in
+    /// `variant_name` forces an arm for a new variant, not a sample; the count
+    /// below is raised by hand with each new sample, and
+    /// `every_error_variant_has_an_explicit_message` catches a variant with no
+    /// `#[error]` whether or not it has a sample here.
+    #[test]
+    fn every_cli_error_message_is_one_plain_line() {
+        fn variant_name(e: &CliRunError) -> &'static str {
+            match e {
+                CliRunError::Cli(_) => "Cli",
+                CliRunError::DidParse(_) => "DidParse",
+                CliRunError::Client(_) => "Client",
+                CliRunError::Key(_) => "Key",
+                CliRunError::Json(_) => "Json",
+                CliRunError::PatchRepeatsMember { .. } => "PatchRepeatsMember",
+                CliRunError::Io(_) => "Io",
+                CliRunError::StdoutClosed(_) => "StdoutClosed",
+                CliRunError::StdinConflict => "StdinConflict",
+                CliRunError::CreateKeySourceConflict => "CreateKeySourceConflict",
+                CliRunError::PatchRefused(_) => "PatchRefused",
+                CliRunError::ChangeWithoutBitcoinNetwork(_) => "ChangeWithoutBitcoinNetwork",
+                CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
+            }
+        }
+
+        let hash = "ab".repeat(32);
+        let announcement = format!(
+            "the sidecar holds an update for targetVersionId 2 (update hash {hash}), but a fresh \
+             resolution returns versionId 1: that update's announcement is not processed yet; \
+             wait until its beacon signal has 6 confirmations, then run this command again; a \
+             sidecar for another DID also trips this check"
+        );
+        let samples: Vec<(CliRunError, &str)> = vec![
+            (
+                CliRunError::Cli(
+                    Args::parse(args_from_strings(&[
+                        "resolve",
+                        "--min-conf",
+                        "six",
+                        SAMPLE_DID,
+                    ]))
+                    .expect_err("`six` is not a minConf"),
+                ),
+                "invalid command-line arguments",
+            ),
+            (
+                CliRunError::DidParse(did_btcr2::error::Btcr2Error::invalid_did("x")),
+                "invalid or unsupported DID",
+            ),
+            (
+                CliRunError::Client(did_btcr2_client::Error::UnknownNetwork("bogus".to_string())),
+                "the operation failed",
+            ),
+            (
+                CliRunError::Key(keyload::KeyError::Io(std::io::Error::other("gone"))),
+                "the secret key could not be loaded",
+            ),
+            (
+                CliRunError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "JSON (de)serialization failed",
+            ),
+            (
+                CliRunError::PatchRepeatsMember {
+                    pointer: "/0/value/a".to_string(),
+                },
+                "--patch repeats the member name at `/0/value/a`",
+            ),
+            (CliRunError::Io(std::io::Error::other("gone")), "I/O error"),
+            (
+                CliRunError::StdoutClosed(std::io::Error::other("closed")),
+                "stdout write failed: closed",
+            ),
+            (
+                CliRunError::StdinConflict,
+                "--key-stdin cannot be combined with an interactive confirm prompt; pass --yes \
+                 or use --key-file",
+            ),
+            (
+                CliRunError::CreateKeySourceConflict,
+                "use either --generate or a key source (--key-file/--key-stdin/DIDBTCR2_KEY), \
+                 not both",
+            ),
+            (
+                CliRunError::PatchRefused(
+                    did_btcr2::Update::check_patch_operations(&serde_json::json!([1]))
+                        .expect_err("not an object"),
+                ),
+                "--patch is not an RFC 6902 JSON Patch: the update's JSON Patch operation at \
+                 index 0 is not a JSON object",
+            ),
+            (
+                CliRunError::ChangeWithoutBitcoinNetwork(did_btcr2::identifier::Network::Custom(
+                    12,
+                )),
+                "--change cannot be checked: the DID's network Custom(12) has no Bitcoin network",
+            ),
+            (
+                CliRunError::UnprocessedAnnouncement {
+                    resolved: 1,
+                    announced: 2,
+                    update_hash: hash.clone(),
+                    min_conf: 6,
+                },
+                &announcement,
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(err, _)| variant_name(err)).collect();
+        assert_eq!(names.len(), 13, "one sample per variant: {names:?}");
+
+        for (err, expected) in &samples {
+            let message = err.to_string();
+            assert_eq!(&message, expected, "{err:?}");
+            assert!(!message.contains('\n'), "{message}");
+            let mut c = message.chars();
+            assert!(
+                !matches!((c.next(), c.next()), (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()),
+                "sentence case: {message}"
+            );
+            assert!(!message.ends_with('.'), "{message}");
+            let printed = render_error(err);
+            assert_eq!(
+                printed.lines().next(),
+                Some(format!("Error: {expected}").as_str()),
+                "{printed}"
+            );
+        }
+    }
+
+    /// A driver precondition the resolver refused is an `INTERNAL_ERROR`:
+    /// the rendered error ends with that code, after a `Caused by:` line
+    /// carrying the driver error's own message.
+    #[test]
+    fn render_error_prints_internal_error_for_a_driver_precondition() {
+        let driver = did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+            address: "bc1qexample".to_string(),
+        };
+        let message = driver.to_string();
+        let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
+            did_btcr2::error::Btcr2Error::from(driver),
+        ));
+        let printed = render_error(&err);
+        assert!(printed.starts_with("Error: "), "{printed}");
+        assert_eq!(
+            caused_by_lines(&printed),
+            err.sources().skip(1).count(),
+            "{printed}"
+        );
+        assert!(
+            printed
+                .lines()
+                .any(|l| l.starts_with("  Caused by: ") && l.contains(&message)),
+            "a Caused by: line carries the driver error: {printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INTERNAL_ERROR"),
+            "the code follows the cause chain: {printed}"
+        );
     }
 
     /// Control characters and the Unicode bidi controls are escaped; every
@@ -3392,7 +3704,7 @@ mod tests {
     /// parses back to the resolution triple.
     #[test]
     fn resolution_output_escapes_terminal_controls_in_the_document() {
-        use did_btcr2::document::{DocumentMetadata, InitialDocument, ResolutionMetadata};
+        use did_btcr2::document::{DocumentMetadata, InitialDocument};
         use std::num::NonZeroU64;
         use std::str::FromStr as _;
 
@@ -3414,18 +3726,10 @@ mod tests {
                 "serviceEndpoint": format!("https://hub.example/{hostile}"),
             }));
         let document = did_btcr2::Document::from_json_value(json).expect("the document parses");
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        let result = ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated: false,
-                updated: None,
-            },
-        };
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
 
         let printed = resolution_output(&result).expect("serialises");
         for c in hostile.chars() {
@@ -3488,7 +3792,7 @@ mod tests {
     #[test]
     fn render_error_cannot_forge_a_code_line() {
         let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
-            did_btcr2::error::Btcr2Error::InvalidDidUpdate("bad\n  Code: INVALID_DID".into()),
+            did_btcr2::error::Btcr2Error::invalid_did_update("bad\n  Code: INVALID_DID"),
         ));
         let printed = render_error(&err);
         let codes: Vec<&str> = printed
@@ -3660,6 +3964,49 @@ mod tests {
 
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// After a successful broadcast, a sidecar that cannot be written gets a
+    /// recovery note, then the returned error; together they name the
+    /// operating system's reason exactly once, in the error's cause chain.
+    #[test]
+    fn a_failed_sidecar_write_names_the_reason_once() {
+        let missing_dir = unique_temp_path("no-such-dir");
+        assert!(!missing_dir.exists());
+        let out = missing_dir.join("sidecar.json");
+        let sc = SidecarData::new(None, Vec::new(), None, None);
+
+        let err = write_sidecar_atomic(&out, &sc).expect_err("the directory does not exist");
+        let CliRunError::Io(io) = &err else {
+            panic!("expected an I/O error, got {err:?}");
+        };
+        assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+        assert!(
+            io.raw_os_error().is_some(),
+            "the cause is the OS's own error"
+        );
+
+        let txid: esploda::bitcoin::Txid =
+            "0000000000000000000000000000000000000000000000000000000000000001"
+                .parse()
+                .unwrap();
+        let note = sidecar_write_failure(&txid, &out);
+        assert_eq!(
+            note,
+            format!(
+                "broadcast txid {txid} succeeded but writing sidecar {} failed\n\
+                 re-run the identical update/deactivate command to regenerate this payload \
+                 (signing is deterministic)",
+                out.display()
+            )
+        );
+        let stderr = format!("{note}\n{}", render_error(&err));
+        let reason = escape_control(&io.to_string());
+        assert_eq!(stderr.matches(reason.as_str()).count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(&format!("  Caused by: {reason}\n")),
+            "{stderr}"
+        );
     }
 
     #[test]
@@ -3918,10 +4265,7 @@ mod tests {
         let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)
             .expect_err("a repeat inside genesisDocument is refused");
         assert!(
-            is_core_error(&err, |e| matches!(
-                e,
-                did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
-            )),
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
             "got {err:?}"
         );
         let printed = render_error(&err);
@@ -3941,10 +4285,7 @@ mod tests {
         ] {
             let err = load_sidecar_bytes(text).expect_err("a repeated member is refused");
             assert!(
-                is_core_error(&err, |e| matches!(
-                    e,
-                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
-                )),
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidOptions),
                 "got {err:?}"
             );
             let printed = render_error(&err);
@@ -3972,10 +4313,7 @@ mod tests {
         ] {
             let err = load_sidecar_bytes(text).expect_err("not sidecar data");
             assert!(
-                is_core_error(&err, |e| matches!(
-                    e,
-                    did_btcr2::error::Btcr2Error::InvalidOptions(_)
-                )),
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidOptions),
                 "{text:?}: got {err:?}"
             );
             let printed = render_error(&err);
@@ -3995,6 +4333,43 @@ mod tests {
         assert!(matches!(err, CliRunError::Io(_)), "got {err:?}");
         let printed = render_error(&err);
         assert!(!printed.contains("Code:"), "{printed}");
+    }
+
+    /// A `--sidecar` file that is not UTF-8 keeps the UTF-8 decoder's refusal
+    /// as the source: printed once, as its own `Caused by:` line, after an
+    /// `Error:` line that does not repeat it.
+    #[test]
+    fn non_utf8_sidecar_keeps_its_cause() {
+        let err = parse_sidecar(&[b'{', 0xff, b'}']).expect_err("not UTF-8");
+        let CliRunError::Client(did_btcr2_client::Error::Btcr2(core)) = &err else {
+            panic!("expected a core error, got {err:?}");
+        };
+        assert_eq!(core.code(), ErrorCode::InvalidOptions, "{core:?}");
+        assert_eq!(
+            core.detail(),
+            "the sidecar is not JSON: it is not UTF-8 text"
+        );
+        let cause = std::error::Error::source(core)
+            .and_then(|e| e.downcast_ref::<std::str::Utf8Error>())
+            .unwrap_or_else(|| panic!("the UTF-8 refusal is the source: {core:?}"));
+        assert!(!core.to_string().contains(&cause.to_string()), "{core}");
+        assert!(
+            core.problem_details()["detail"]
+                .as_str()
+                .is_some_and(|d| d.ends_with(&format!("UTF-8 text: {cause}"))),
+            "{}",
+            core.problem_details()
+        );
+        let printed = render_error(&err);
+        assert_eq!(
+            printed.matches(&cause.to_string()).count(),
+            1,
+            "the cause is printed once: {printed}"
+        );
+        assert!(
+            printed.contains(&format!("  Caused by: {cause}\n")),
+            "{printed}"
+        );
     }
 
     /// `update --sidecar` read its file as a `Value`, which kept the last of a
@@ -4103,6 +4478,46 @@ mod tests {
         assert_eq!(
             printed.lines().last(),
             Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+            "{printed}"
+        );
+        assert_eq!(post_count.get(), 0);
+        assert_eq!(utxo_count.get(), 0);
+    }
+
+    /// An intermediate document that is not a conformant DID document (here
+    /// it has no `@context`) is the core's `INVALID_DID_DOCUMENT`: the printed
+    /// error names the missing member once and ends with the code, and
+    /// nothing reaches the network.
+    #[test]
+    fn create_external_of_a_non_conformant_document_prints_invalid_did_document() {
+        use did_btcr2::identifier::Network;
+
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+        let mut genesis = x1_intermediate_json();
+        genesis
+            .as_object_mut()
+            .expect("the intermediate document is an object")
+            .remove("@context");
+
+        let err = create_external_and_print(&client, genesis, Network::Regtest, None)
+            .expect_err("a document without @context is refused");
+        assert!(
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
+            "got {err:?}"
+        );
+        let printed = render_error(&err);
+        assert_eq!(
+            printed.matches("`@context` does not exist").count(),
+            1,
+            "{printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID_DOCUMENT"),
             "{printed}"
         );
         assert_eq!(post_count.get(), 0);
@@ -4238,10 +4653,7 @@ mod tests {
             .expect_err("a repeated member is refused");
             let _ = std::fs::remove_file(&path);
             assert!(
-                is_core_error(&err, |e| matches!(
-                    e,
-                    did_btcr2::error::Btcr2Error::InvalidDidDocument(_)
-                )),
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
                 "got {err:?}"
             );
             let printed = render_error(&err);
@@ -4376,7 +4788,7 @@ mod tests {
                     matches!(
                         err,
                         CliRunError::PatchRefused(
-                            did_btcr2::UpdateError::PatchOperationNotObject { index: i }
+                            did_btcr2::PatchShapeError::OperationNotObject { index: i }
                         ) if i == index
                     ),
                     "{patch}: got {err:?}"
@@ -4409,6 +4821,29 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = result.expect_err("a truncated patch is refused");
         assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+    }
+
+    /// A `--change` address is checked against the DID's Bitcoin network. A
+    /// custom network has none, which is an input refusal naming `--change`
+    /// with no specification code; the DID itself parsed.
+    #[test]
+    fn change_network_refuses_a_network_without_a_bitcoin_network() {
+        use did_btcr2::identifier::Network;
+        assert!(matches!(
+            change_network(Network::Signet),
+            Ok(esploda::bitcoin::Network::Signet)
+        ));
+        let err = change_network(Network::Custom(12)).expect_err("no Bitcoin network");
+        assert!(
+            matches!(
+                err,
+                CliRunError::ChangeWithoutBitcoinNetwork(Network::Custom(12))
+            ),
+            "{err:?}"
+        );
+        let printed = render_error(&err);
+        assert!(printed.contains("--change"), "{printed}");
+        assert!(!printed.contains("Code:"), "{printed}");
     }
 
     // ── an earlier announcement that is not processed yet ───────────────────
@@ -4508,10 +4943,10 @@ mod tests {
 
     /// Asserts `err` is the refusal for U1 (`targetVersionId` 2 over a fresh
     /// resolution at version 1, at `min_conf` confirmations), that its text
-    /// names both versions, U1's hash, the confirmations to wait for,
-    /// update.md:63 and the other cause of the same refusal (a sidecar for
-    /// another DID), gives no advice to remove the update, and prints no
-    /// `Code:` line.
+    /// names both versions, U1's hash, the confirmations to wait for and the
+    /// other cause of the same refusal (a sidecar for another DID), cites no
+    /// specification file, ends without a period, gives no advice to remove
+    /// the update, and prints no `Code:` line.
     fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
         match err {
             CliRunError::UnprocessedAnnouncement {
@@ -4528,12 +4963,13 @@ mod tests {
             u1_hash,
             "versionId 1",
             &format!("{min_conf} confirmations"),
-            "update.md:63",
-            "Wait until",
-            "A sidecar for another DID also trips this check.",
+            "wait until",
+            "a sidecar for another DID also trips this check",
         ] {
             assert!(msg.contains(needle), "{needle:?} is missing from: {msg}");
         }
+        assert!(!msg.ends_with('.'), "{msg}");
+        assert!(!msg.contains("update.md"), "{msg}");
         assert!(
             !msg.to_lowercase().contains("remov"),
             "the refusal gives no advice to remove the update: {msg}"

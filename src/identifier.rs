@@ -16,7 +16,8 @@
 //! ## Examples
 //!
 //! ```rust
-//! use did_btcr2::identifier::{Network, IdType, Error, DidVersion, Did};
+//! use did_btcr2::error::Btcr2Error;
+//! use did_btcr2::identifier::{Network, IdType, DidVersion, Did};
 //! use did_btcr2::key::{PublicKeyExt};
 //!
 //! // Parse a DID identifier
@@ -34,9 +35,10 @@
 //!     println!("{}", public_key.to_multikey());
 //! }
 //!
-//! # Ok::<(), Error>(())
+//! # Ok::<(), Btcr2Error>(())
 //! ```
 
+use crate::error::Btcr2Error;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bech32_rust::{Bech32Error, DecodedResult, Encoding, decode, encode};
@@ -58,11 +60,13 @@ pub const HRP_EXTERNAL: &str = "x";
 /// Expected length of a SHA-256 hash
 pub const SHA256_HASH_LEN: usize = 32;
 
-/// Errors that can occur during DID identifier encoding/decoding
+/// Errors that can occur during DID identifier encoding/decoding. Internal:
+/// every public entry point classifies one into a [`Btcr2Error`]
+/// (`METHOD_NOT_SUPPORTED`, or `INVALID_DID` with this error as its source).
 #[derive(Debug, Error)]
-pub enum Error {
+pub(crate) enum Error {
     /// Invalid DID format - missing or incorrect prefix
-    #[error("Invalid DID format: {0}")]
+    #[error("invalid DID format: {0}")]
     InvalidDidFormat(String),
 
     /// Invalid version number
@@ -70,19 +74,20 @@ pub enum Error {
     InvalidVersion(u8),
 
     /// Invalid network identifier
-    #[error("Invalid network identifier: {0}")]
+    #[error("invalid network identifier: {0}")]
     InvalidNetwork(u8),
 
     /// Invalid human-readable part
-    #[error("Invalid HRP: {0} (must be 'k' or 'x')")]
+    #[error("invalid HRP: {0} (must be 'k' or 'x')")]
     InvalidHrp(String),
 
     /// Invalid genesis bytes length
-    #[error("Invalid genesis bytes length: {0} (expected {1})")]
+    #[error("invalid genesis bytes length: {0} (expected {1})")]
     InvalidGenesisLength(usize, usize),
 
-    /// Bech32 encoding/decoding error
-    #[error("Bech32 error: {0}")]
+    /// The method-specific-id does not decode as Bech32; the decoder's
+    /// reason is the source.
+    #[error("the method-specific-id does not decode as Bech32")]
     Bech32(#[from] Bech32Error),
 
     /// The method-specific-id carries a valid Bech32 (BIP173, checksum
@@ -96,10 +101,11 @@ pub enum Error {
     NotBech32m,
 
     /// Invalid secp256k1 public key (length-correct but not a valid curve point)
-    #[error("Invalid secp256k1 public key point: {0}")]
+    #[error("invalid secp256k1 public key point: {0}")]
     InvalidPublicKeyPoint(secp256k1::Error),
 
     /// Invalid hash length
+    #[error("invalid hash length")]
     InvalidHashLength,
 
     /// The DID is well-formed under DID Core §3.1 but names a method other than
@@ -133,8 +139,12 @@ pub struct Did {
     components: DidComponents,
 }
 
+/// A string that is not a did:btcr2 DID is `INVALID_DID`, with the parse
+/// failure as source; a well-formed DID of another method is
+/// `METHOD_NOT_SUPPORTED`, whose detail is
+/// ``DID method `<method>` is not supported``.
 impl FromStr for Did {
-    type Err = Error;
+    type Err = Btcr2Error;
 
     fn from_str(did: &str) -> Result<Self, Self::Err> {
         let components = parse_did_identifier(did)?;
@@ -146,8 +156,9 @@ impl FromStr for Did {
     }
 }
 
+/// Components that do not encode are `INVALID_DID`.
 impl TryFrom<DidComponents> for Did {
-    type Error = Error;
+    type Error = Btcr2Error;
 
     fn try_from(components: DidComponents) -> Result<Self, Self::Error> {
         let encoded =
@@ -195,14 +206,19 @@ pub enum DidVersion {
     One = 1,
 }
 
+/// A version other than 1 is `INVALID_DID`.
 impl TryFrom<u8> for DidVersion {
-    type Error = Error;
+    type Error = Btcr2Error;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            1 => Ok(Self::One),
-            _ => Err(Error::InvalidVersion(value)),
-        }
+        Ok(version_from_u8(value)?)
+    }
+}
+
+fn version_from_u8(value: u8) -> Result<DidVersion, Error> {
+    match value {
+        1 => Ok(DidVersion::One),
+        _ => Err(Error::InvalidVersion(value)),
     }
 }
 
@@ -233,21 +249,26 @@ pub enum Network {
     Custom(u8),
 }
 
+/// A reserved or out-of-range network value is `INVALID_DID`.
 impl TryFrom<u8> for Network {
-    type Error = Error;
+    type Error = Btcr2Error;
     fn try_from(nibble: u8) -> Result<Self, Self::Error> {
-        match nibble {
-            0 => Ok(Network::Mainnet),
-            1 => Ok(Network::Signet),
-            2 => Ok(Network::Regtest),
-            3 => Ok(Network::TestnetV3),
-            4 => Ok(Network::TestnetV4),
-            5 => Ok(Network::Mutinynet),
-            // Spec algorithms.md Table 1: 6..=11 are reserved and MUST be
-            // rejected; 12..=15 are custom networks.
-            12..=15 => Ok(Network::Custom(nibble)),
-            _ => Err(Error::InvalidNetwork(nibble)),
-        }
+        Ok(network_from_nibble(nibble)?)
+    }
+}
+
+fn network_from_nibble(nibble: u8) -> Result<Network, Error> {
+    match nibble {
+        0 => Ok(Network::Mainnet),
+        1 => Ok(Network::Signet),
+        2 => Ok(Network::Regtest),
+        3 => Ok(Network::TestnetV3),
+        4 => Ok(Network::TestnetV4),
+        5 => Ok(Network::Mutinynet),
+        // Spec algorithms.md Table 1: 6..=11 are reserved and MUST be
+        // rejected; 12..=15 are custom networks.
+        12..=15 => Ok(Network::Custom(nibble)),
+        _ => Err(Error::InvalidNetwork(nibble)),
     }
 }
 
@@ -265,22 +286,24 @@ impl From<Network> for u8 {
     }
 }
 
-impl TryFrom<Network> for esploda::bitcoin::Network {
-    type Error = Error;
-
-    fn try_from(value: Network) -> Result<Self, Error> {
-        match value {
-            Network::Mainnet => Ok(Self::Bitcoin),
-            Network::TestnetV3 => Ok(Self::Testnet),
+impl Network {
+    /// The Bitcoin network whose addresses this DID network's beacons use,
+    /// or `None` for a custom network, which has none this implementation
+    /// knows.
+    pub fn bitcoin_network(self) -> Option<esploda::bitcoin::Network> {
+        use esploda::bitcoin::Network as BitcoinNetwork;
+        match self {
+            Network::Mainnet => Some(BitcoinNetwork::Bitcoin),
+            Network::TestnetV3 => Some(BitcoinNetwork::Testnet),
             // The bitcoin crate this workspace uses has no testnet4 variant.
             // testnet4 shares testnet3's address prefixes (`tb`, `m`/`n`,
             // `2`), so its addresses encode and validate under `Testnet`.
             // The DID keeps network value 4, so a testnet3 DID and a
             // testnet4 DID never share an identifier.
-            Network::TestnetV4 => Ok(Self::Testnet),
-            Network::Regtest => Ok(Self::Regtest),
-            Network::Signet | Network::Mutinynet => Ok(Self::Signet),
-            Network::Custom(n) => Err(Error::InvalidNetwork(n)),
+            Network::TestnetV4 => Some(BitcoinNetwork::Testnet),
+            Network::Regtest => Some(BitcoinNetwork::Regtest),
+            Network::Signet | Network::Mutinynet => Some(BitcoinNetwork::Signet),
+            Network::Custom(_) => None,
         }
     }
 }
@@ -315,12 +338,12 @@ impl From<[u8; SHA256_HASH_LEN]> for Sha256Hash {
     }
 }
 
+/// A length other than 32 bytes is the standard slice-to-array failure.
 impl TryFrom<Vec<u8>> for Sha256Hash {
-    type Error = Error;
+    type Error = std::array::TryFromSliceError;
 
-    fn try_from(v: Vec<u8>) -> Result<Self, Error> {
-        let arr: [u8; SHA256_HASH_LEN] = v.try_into().map_err(|_| Error::InvalidHashLength)?;
-        Ok(Self(arr))
+    fn try_from(v: Vec<u8>) -> Result<Self, Self::Error> {
+        <[u8; SHA256_HASH_LEN]>::try_from(v.as_slice()).map(Self)
     }
 }
 
@@ -362,49 +385,47 @@ impl<'de> Deserialize<'de> for Sha256Hash {
     }
 }
 
-impl TryFrom<&DecodedResult> for IdType {
-    type Error = Error;
+/// The identifier type of a decoded Bech32m payload, validating the HRP,
+/// the genesis-bytes length and (for a key) the curve point.
+fn id_type_from_decoded(decoded: &DecodedResult) -> Result<IdType, Error> {
+    if decoded.dp.is_empty() {
+        return Err(Error::InvalidDidFormat(
+            "No data in DID identifier".to_string(),
+        ));
+    }
 
-    fn try_from(decoded: &DecodedResult) -> Result<Self, Self::Error> {
-        if decoded.dp.is_empty() {
-            return Err(Error::InvalidDidFormat(
-                "No data in DID identifier".to_string(),
-            ));
+    // Validate bytes length
+    let expected_len = match decoded.hrp.as_str() {
+        HRP_KEY => PUBLIC_KEY_SIZE,
+        HRP_EXTERNAL => SHA256_HASH_LEN,
+        _ => return Err(Error::InvalidHrp(decoded.hrp.clone())),
+    };
+
+    let actual_len = decoded.dp[1..].len();
+    if actual_len != expected_len {
+        return Err(Error::InvalidGenesisLength(actual_len, expected_len));
+    }
+
+    // Determine identifier type from HRP
+    match decoded.hrp.as_str() {
+        HRP_KEY => {
+            // Length already checked above (actual_len == PUBLIC_KEY_SIZE).
+            let payload: [u8; PUBLIC_KEY_SIZE] = decoded.dp[1..].try_into().expect(
+                "decoded.dp[1..] has length PUBLIC_KEY_SIZE per length check immediately above",
+            );
+            // Parse, don't validate: reject 33-byte payloads that are not a
+            // valid secp256k1 curve point, and STORE the parsed key so a
+            // non-curve-point key can never enter a `Did`.
+            let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;
+            Ok(IdType::Key(key))
         }
-
-        // Validate bytes length
-        let expected_len = match decoded.hrp.as_str() {
-            HRP_KEY => PUBLIC_KEY_SIZE,
-            HRP_EXTERNAL => SHA256_HASH_LEN,
-            _ => return Err(Error::InvalidHrp(decoded.hrp.clone())),
-        };
-
-        let actual_len = decoded.dp[1..].len();
-        if actual_len != expected_len {
-            return Err(Error::InvalidGenesisLength(actual_len, expected_len));
+        HRP_EXTERNAL => {
+            let payload: [u8; SHA256_HASH_LEN] = decoded.dp[1..].try_into().expect(
+                "decoded.dp[1..] has length SHA256_HASH_LEN per length check immediately above",
+            );
+            Ok(IdType::External(Sha256Hash(payload)))
         }
-
-        // Determine identifier type from HRP
-        match decoded.hrp.as_str() {
-            HRP_KEY => {
-                // Length already checked above (actual_len == PUBLIC_KEY_SIZE).
-                let payload: [u8; PUBLIC_KEY_SIZE] = decoded.dp[1..].try_into().expect(
-                    "decoded.dp[1..] has length PUBLIC_KEY_SIZE per length check immediately above",
-                );
-                // Parse, don't validate: reject 33-byte payloads that are not a
-                // valid secp256k1 curve point, and STORE the parsed key so a
-                // non-curve-point key can never enter a `Did`.
-                let key = PublicKey::from_slice(&payload).map_err(Error::InvalidPublicKeyPoint)?;
-                Ok(IdType::Key(key))
-            }
-            HRP_EXTERNAL => {
-                let payload: [u8; SHA256_HASH_LEN] = decoded.dp[1..].try_into().expect(
-                    "decoded.dp[1..] has length SHA256_HASH_LEN per length check immediately above",
-                );
-                Ok(IdType::External(Sha256Hash(payload)))
-            }
-            _ => unreachable!("HRP filtered to HRP_KEY/HRP_EXTERNAL by expected_len match above"),
-        }
+        _ => unreachable!("HRP filtered to HRP_KEY/HRP_EXTERNAL by expected_len match above"),
     }
 }
 
@@ -415,8 +436,9 @@ impl From<PublicKey> for IdType {
 }
 
 impl IdType {
-    /// Create External from byte slice. Slice must be exactly 32 bytes long.
-    pub fn from_sha256_hash(hash: &[u8]) -> Result<Self, Error> {
+    /// Create External from byte slice. Slice must be exactly 32 bytes long;
+    /// any other length is `INVALID_DID`.
+    pub fn from_sha256_hash(hash: &[u8]) -> Result<Self, Btcr2Error> {
         Ok(IdType::External(Sha256Hash(
             hash.try_into().map_err(|_| Error::InvalidHashLength)?,
         )))
@@ -446,11 +468,15 @@ impl DidComponents {
     /// Create validated DID components.
     ///
     /// Rejects a [`Network::Custom`] whose nibble is outside the spec's custom
-    /// range `12..=15` with [`Error::InvalidNetwork`], so a hand-built
-    /// out-of-range Custom network can never enter a validated identifier. The
-    /// other inputs are already type-constrained (`DidVersion` has a single
-    /// variant; the named `Network` variants are all valid).
-    pub fn new(version: DidVersion, network: Network, id_type: IdType) -> Result<Self, Error> {
+    /// range `12..=15` with `INVALID_DID`, so a hand-built out-of-range Custom
+    /// network can never enter a validated identifier. The other inputs are
+    /// already type-constrained (`DidVersion` has a single variant; the named
+    /// `Network` variants are all valid).
+    pub fn new(version: DidVersion, network: Network, id_type: IdType) -> Result<Self, Btcr2Error> {
+        Ok(Self::validated(version, network, id_type)?)
+    }
+
+    fn validated(version: DidVersion, network: Network, id_type: IdType) -> Result<Self, Error> {
         check_custom_network(network)?;
         Ok(Self {
             version,
@@ -495,7 +521,8 @@ pub(crate) enum DidSyntax<'a> {
 /// `idchar = ALPHA / DIGIT / "." / "-" / "_" / pct-encoded`, `pct-encoded = "%" HEXDIG HEXDIG`.
 /// The first `/`, `?` or `#` after at least one idchar starts a DID URL's
 /// path/query/fragment and ends the DID. This is the one DID-syntax parser in
-/// the crate; `json_tools::is_did_syntax` (controller validation) wraps it.
+/// the crate; `json_tools::is_did_syntax` (controller validation) and the
+/// public [`is_did_url`] (DID URL routing) wrap it.
 pub(crate) fn parse_did_syntax(s: &str) -> Result<DidSyntax<'_>, Error> {
     let rest = s
         .strip_prefix("did:")
@@ -546,6 +573,15 @@ pub(crate) fn parse_did_syntax(s: &str) -> Result<DidSyntax<'_>, Error> {
     })
 }
 
+/// Whether `s` is a DID URL under DID Core 1.1 §3.2: a syntactically valid DID
+/// followed by a path, query or fragment. Built on the same parser as DID
+/// parsing, so the two cannot disagree. A DID URL is not a DID: parsing one as
+/// a [`Did`] fails with `INVALID_DID`. A binding that serves both resolution
+/// and dereferencing can use this to route a DID URL before parsing.
+pub fn is_did_url(s: &str) -> bool {
+    matches!(parse_did_syntax(s), Ok(DidSyntax::DidUrl))
+}
+
 /// Parse a DID:BTCR2 identifier string into its components
 ///
 /// The generic DID Core §3.1 syntax is checked first ([`parse_did_syntax`]),
@@ -565,7 +601,8 @@ pub(crate) fn parse_did_syntax(s: &str) -> Result<DidSyntax<'_>, Error> {
 /// * `Err(Error)` - If parsing fails
 ///
 /// Private to match its private inverse [`encode_did_identifier`]; external
-/// callers reach it through the public [`Did`] `FromStr` impl. The former
+/// callers reach it through the public [`Did`] `FromStr` impl, which
+/// classifies the failure into a [`Btcr2Error`]. The former
 /// public doctest is preserved as the `parse_did_identifier_decodes_key_based`
 /// unit test.
 fn parse_did_identifier(did: &str) -> Result<DidComponents, Error> {
@@ -601,16 +638,16 @@ fn parse_did_identifier(did: &str) -> Result<DidComponents, Error> {
     }
 
     // Determine identifier type from HRP
-    let id_type = IdType::try_from(&decoded)?;
+    let id_type = id_type_from_decoded(&decoded)?;
 
     // First byte contains version (high nibble) and network (low nibble)
     let version_network_byte = decoded.dp[0];
     let version = ((version_network_byte >> 4) & 0x0F) + 1; // High nibble + 1
     let network_nibble = version_network_byte & 0x0F; // Low nibble
-    let network = Network::try_from(network_nibble)?;
+    let network = network_from_nibble(network_nibble)?;
 
     // Create and validate components
-    DidComponents::new(version.try_into()?, network, id_type)
+    DidComponents::validated(version_from_u8(version)?, network, id_type)
 }
 
 /// Reject a [`Network::Custom`] whose nibble is outside the spec's custom
@@ -675,6 +712,16 @@ fn encode_did_identifier(
     Ok(format!("{DID_BTCR2_PREFIX}{bech32_part}"))
 }
 
+/// The identifier failure behind a classified `INVALID_DID`, for in-crate
+/// tests that assert which parse rule failed. Panics when `err` has none as
+/// its source: a `METHOD_NOT_SUPPORTED` has no source.
+#[cfg(test)]
+pub(crate) fn identifier_cause(err: &Btcr2Error) -> &Error {
+    std::error::Error::source(err)
+        .and_then(|source| source.downcast_ref::<Error>())
+        .unwrap_or_else(|| panic!("no identifier failure behind {err:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::identifier_test_support::*;
@@ -737,15 +784,17 @@ mod tests {
         // Reserved 6..=11, and every value that does not fit the nibble.
         for value in (6..=11u8).chain(16..=u8::MAX) {
             assert!(
-                matches!(Network::try_from(value), Err(Error::InvalidNetwork(v)) if v == value),
+                matches!(
+                    Network::try_from(value).as_ref().map_err(identifier_cause),
+                    Err(Error::InvalidNetwork(v)) if *v == value
+                ),
                 "network value {value} must be rejected as InvalidNetwork"
             );
         }
     }
 
-    /// Every named network converts to the bitcoin crate's address network
-    /// (testnet4 shares testnet3's `Testnet`), and every custom network is
-    /// rejected with its own network value.
+    /// Every named network maps to the bitcoin crate's address network
+    /// (testnet4 shares testnet3's `Testnet`), and no custom network has one.
     #[test]
     fn bitcoin_network_conversion_covers_every_network() {
         use esploda::bitcoin::Network as BitcoinNetwork;
@@ -760,19 +809,17 @@ mod tests {
         ];
         for (network, expected) in named {
             assert_eq!(
-                BitcoinNetwork::try_from(network).unwrap(),
-                expected,
-                "{network:?} converts to {expected:?}"
+                network.bitcoin_network(),
+                Some(expected),
+                "{network:?} maps to {expected:?}"
             );
         }
 
         for value in 12..=15u8 {
-            assert!(
-                matches!(
-                    BitcoinNetwork::try_from(Network::Custom(value)),
-                    Err(Error::InvalidNetwork(v)) if v == value
-                ),
-                "custom network {value} must be rejected as InvalidNetwork({value})"
+            assert_eq!(
+                Network::Custom(value).bitcoin_network(),
+                None,
+                "custom network {value} has no Bitcoin network"
             );
         }
     }
@@ -824,8 +871,9 @@ mod tests {
         let err = did_str
             .parse::<Did>()
             .expect_err("non-curve-point payload must be rejected at parse time");
+        assert_eq!(err.code(), crate::error::ErrorCode::InvalidDid, "{err:?}");
         assert!(
-            matches!(err, Error::InvalidPublicKeyPoint(_)),
+            matches!(identifier_cause(&err), Error::InvalidPublicKeyPoint(_)),
             "expected InvalidPublicKeyPoint, got: {err:?}"
         );
     }
@@ -927,14 +975,61 @@ mod tests {
         }
     }
 
+    /// `is_did_url` is true exactly when the syntax parser finds a DID URL: a
+    /// valid DID followed by a path, query or fragment. A bare DID, a string
+    /// that is not a DID, and a path after an invalid DID are not DID URLs.
+    #[test]
+    fn is_did_url_matches_the_did_syntax_parser() {
+        const K1: &str =
+            "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
+        let k1_with_path = format!("{K1}/x");
+        let rows: [(&str, bool); 11] = [
+            ("did:example:abc/path", true),
+            ("did:example:abc?service=files", true),
+            ("did:example:abc#key-0", true),
+            (&k1_with_path, true),
+            ("did:example:abc", false),
+            (K1, false),
+            ("did:BAD:x/y", false),
+            ("did:example:/path", false),
+            ("did:example:a:/path", false),
+            ("not a did", false),
+            ("", false),
+        ];
+        for (input, expected) in rows {
+            assert_eq!(is_did_url(input), expected, "{input}");
+            assert_eq!(
+                is_did_url(input),
+                matches!(parse_did_syntax(input), Ok(DidSyntax::DidUrl)),
+                "{input}: agrees with the parser"
+            );
+        }
+        assert!(
+            K1.parse::<Did>().is_ok(),
+            "the bare DID in the table parses as a DID"
+        );
+        assert!(
+            k1_with_path.parse::<Did>().is_err(),
+            "a DID URL never parses as a DID"
+        );
+    }
+
     /// A well-formed DID whose method is not `btcr2` fails at the method
-    /// check, carrying the method name found.
+    /// check: the parser's failure carries the method name found, and the
+    /// `METHOD_NOT_SUPPORTED` the public parse returns names it in its detail
+    /// sentence and has no source.
     #[test]
     fn unsupported_method_is_reported_by_name() {
-        match "did:unsupported:123456789abcdefghi".parse::<Did>() {
+        match parse_did_identifier("did:unsupported:123456789abcdefghi") {
             Err(Error::MethodNotSupported(m)) => assert_eq!(m, "unsupported"),
             other => panic!("expected MethodNotSupported, got {other:?}"),
         }
+        let err = "did:unsupported:123456789abcdefghi"
+            .parse::<Did>()
+            .expect_err("another method");
+        assert_eq!(err.code(), crate::error::ErrorCode::MethodNotSupported);
+        assert_eq!(err.detail(), "DID method `unsupported` is not supported");
+        assert!(std::error::Error::source(&err).is_none(), "{err:?}");
     }
 
     /// A path, query or fragment after a valid method-specific-id is a DID
@@ -947,14 +1042,14 @@ mod tests {
             "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
         for suffix in ["/path", "?service=files", "#key-0"] {
             let input = format!("{K1}{suffix}");
-            match input.parse::<Did>() {
+            match parse_did_identifier(&input) {
                 Err(Error::DidUrl) => {}
                 other => panic!("{input}: expected DidUrl, got {other:?}"),
             }
         }
 
         let input = format!("{K1}%3A");
-        match input.parse::<Did>() {
+        match parse_did_identifier(&input) {
             Err(Error::DidUrl) | Err(Error::MethodNotSupported(_)) | Ok(_) => {
                 panic!("{input}: a pct-encoded suffix must fail the btcr2 decode")
             }
@@ -967,7 +1062,7 @@ mod tests {
         let encoded = bech32_rust::encode(HRP_KEY, b"foo").unwrap();
         let dr: DecodedResult = decode(encoded).unwrap();
 
-        let id_type = IdType::try_from(&dr);
+        let id_type = id_type_from_decoded(&dr);
         assert!(matches!(id_type, Err(Error::InvalidGenesisLength(_, _))));
     }
 
@@ -985,7 +1080,10 @@ mod tests {
         // Reserved (6..=11) nibbles are typed-rejected.
         for n in [6u8, 11] {
             assert!(
-                matches!(Network::try_from(n), Err(Error::InvalidNetwork(m)) if m == n),
+                matches!(
+                    Network::try_from(n).as_ref().map_err(identifier_cause),
+                    Err(Error::InvalidNetwork(m)) if *m == n
+                ),
                 "network nibble {n} must be rejected as InvalidNetwork"
             );
         }
@@ -1000,7 +1098,9 @@ mod tests {
         let key = IdType::from(&valid_secp256k1_pubkey_bytes()[..]);
         assert!(
             matches!(
-                DidComponents::new(DidVersion::One, Network::Custom(200), key),
+                DidComponents::new(DidVersion::One, Network::Custom(200), key)
+                    .as_ref()
+                    .map_err(identifier_cause),
                 Err(Error::InvalidNetwork(200))
             ),
             "Custom(200) must be rejected by DidComponents::new"
@@ -1008,15 +1108,19 @@ mod tests {
         for n in 6u8..=11 {
             assert!(
                 matches!(
-                    DidComponents::new(DidVersion::One, Network::Custom(n), key),
-                    Err(Error::InvalidNetwork(m)) if m == n
+                    DidComponents::new(DidVersion::One, Network::Custom(n), key)
+                        .as_ref()
+                        .map_err(identifier_cause),
+                    Err(Error::InvalidNetwork(m)) if *m == n
                 ),
                 "reserved network nibble {n} must be rejected on encode"
             );
         }
         assert!(
             matches!(
-                DidComponents::new(DidVersion::One, Network::Custom(16), key),
+                DidComponents::new(DidVersion::One, Network::Custom(16), key)
+                    .as_ref()
+                    .map_err(identifier_cause),
                 Err(Error::InvalidNetwork(16))
             ),
             "Custom(16) must be rejected by DidComponents::new"
@@ -1134,20 +1238,18 @@ mod tests {
         );
     }
 
-    /// `IdType::from_sha256_hash` with a wrong-length slice hits
-    /// `hash.try_into().map_err(|_| Error::InvalidHashLength)` in
-    /// `IdType::from_sha256_hash`,
-    /// returning the UNIT variant `InvalidHashLength` — distinct from
+    /// `IdType::from_sha256_hash` with a wrong-length slice is `INVALID_DID`
+    /// whose cause is the unit variant `InvalidHashLength`, distinct from
     /// `InvalidGenesisLength(_, _)`, which belongs to the bech32-decode path.
     #[test]
     fn test_from_sha256_hash_rejects_wrong_length() {
+        let err = IdType::from_sha256_hash(&[0u8; 31]).expect_err("a 31-byte slice");
+        assert_eq!(err.code(), crate::error::ErrorCode::InvalidDid, "{err:?}");
         assert!(
-            matches!(
-                IdType::from_sha256_hash(&[0u8; 31]),
-                Err(Error::InvalidHashLength)
-            ),
-            "a 31-byte slice must be rejected as InvalidHashLength"
+            matches!(identifier_cause(&err), Error::InvalidHashLength),
+            "a 31-byte slice must be rejected as InvalidHashLength, got {err:?}"
         );
+        assert!(IdType::from_sha256_hash(&[0u8; SHA256_HASH_LEN]).is_ok());
     }
 
     /// `Did::public_key` returns `None` for an External (`x1…`) id —
@@ -1216,7 +1318,10 @@ mod tests {
         );
         let result = KEY_BASED_BECH32_PROBE.parse::<Did>();
         assert!(
-            matches!(result, Err(Error::NotBech32m)),
+            matches!(
+                result.as_ref().map_err(identifier_cause),
+                Err(Error::NotBech32m)
+            ),
             "a Bech32 checksum must be rejected as NotBech32m through FromStr, got {result:?}"
         );
 
@@ -1232,7 +1337,10 @@ mod tests {
         );
         let result = EXTERNAL_BECH32.parse::<Did>();
         assert!(
-            matches!(result, Err(Error::NotBech32m)),
+            matches!(
+                result.as_ref().map_err(identifier_cause),
+                Err(Error::NotBech32m)
+            ),
             "a Bech32 checksum must be rejected as NotBech32m through FromStr, got {result:?}"
         );
 
@@ -1335,7 +1443,10 @@ mod tests {
             );
             let result = did.parse::<Did>();
             assert!(
-                matches!(result, Err(Error::InvalidNetwork(m)) if m == n),
+                matches!(
+                    result.as_ref().map_err(identifier_cause),
+                    Err(Error::InvalidNetwork(m)) if *m == n
+                ),
                 "reserved network nibble {n} must be rejected through FromStr, got {result:?}"
             );
         }
@@ -1613,23 +1724,19 @@ mod sha256_hash_newtype_tests {
     use super::*;
 
     // The hardened newtype rejects a wrong-length runtime `Vec<u8>` with the
-    // typed `Error::InvalidHashLength` (the same length variant used by
-    // `IdType::from_sha256_hash`), while `From<[u8; 32]>` is infallible.
+    // standard `TryFromSliceError` (a length is the only invariant), while
+    // `From<[u8; 32]>` is infallible.
 
     #[test]
     fn try_from_rejects_short_vec() {
-        assert!(matches!(
-            Sha256Hash::try_from(vec![0u8; SHA256_HASH_LEN - 1]),
-            Err(Error::InvalidHashLength)
-        ));
+        let _: std::array::TryFromSliceError =
+            Sha256Hash::try_from(vec![0u8; SHA256_HASH_LEN - 1]).expect_err("31 bytes");
     }
 
     #[test]
     fn try_from_rejects_long_vec() {
-        assert!(matches!(
-            Sha256Hash::try_from(vec![0u8; SHA256_HASH_LEN + 1]),
-            Err(Error::InvalidHashLength)
-        ));
+        let _: std::array::TryFromSliceError =
+            Sha256Hash::try_from(vec![0u8; SHA256_HASH_LEN + 1]).expect_err("33 bytes");
     }
 
     #[test]
@@ -1747,7 +1854,7 @@ mod decoding_round_trip_tests {
     use super::pinned_key_based_spec_example_tests::KEY_BASED_DID;
     use super::pinned_mutinynet_vector_tests::MUTINYNET_DID;
     use super::*;
-    use crate::error::Btcr2Error;
+    use crate::error::ErrorCode;
     use std::iter::once;
     use std::path::Path;
 
@@ -1896,10 +2003,10 @@ mod decoding_round_trip_tests {
                     matches!(outcome, Outcome::Error { code } if code == "INVALID_DID");
                 if expects_invalid_did && did != create_did {
                     let err = did.parse::<Did>().expect_err(&ctx);
-                    let converted = Btcr2Error::from(err);
-                    assert!(
-                        matches!(converted, Btcr2Error::InvalidDid(_)),
-                        "{ctx}: expected InvalidDid, got {converted:?}"
+                    assert_eq!(
+                        err.code(),
+                        ErrorCode::InvalidDid,
+                        "{ctx}: expected InvalidDid, got {err:?}"
                     );
                     rejected += 1;
                 } else {
@@ -1932,7 +2039,7 @@ mod invalid_did_boundary_tests {
     use super::identifier_test_support::*;
     use super::pinned_key_based_spec_example_tests::{GENERATOR_POINT, KEY_BASED_DID};
     use super::*;
-    use crate::error::{Btcr2Error, ProblemDetails as _};
+    use crate::error::{Btcr2Error, ErrorCode};
     use std::collections::BTreeSet;
 
     /// Every `Error` variant, by name, kept by hand: Rust cannot enumerate an
@@ -1976,9 +2083,11 @@ mod invalid_did_boundary_tests {
 
     /// Any error raised while encoding (did-btcr2/src/algorithms.md:13) or
     /// decoding (did-btcr2/src/algorithms.md:91) a did:btcr2 identifier MUST
-    /// raise `INVALID_DID`. Each row is a real failing call, and each error
-    /// is checked at the `Btcr2Error` / problem-details boundary a resolver
-    /// client sees.
+    /// raise `INVALID_DID`. Each row is a real failing call through a public
+    /// entry point (or the private encoder, classified the same way), and
+    /// each error is checked at the `Btcr2Error` / problem-details boundary a
+    /// resolver client sees: the own detail, the parser's failure as source
+    /// (named by variant), and the wire detail joining the two.
     ///
     /// `MethodNotSupported` has no row: algorithms.md:95 hands method dispatch
     /// to the DID Resolution algorithm, which raises `METHOD_NOT_SUPPORTED`
@@ -1998,7 +2107,10 @@ mod invalid_did_boundary_tests {
             did.push('7');
             let err = parse_err(&did, "corrupted checksum");
             assert!(
-                matches!(err, Error::Bech32(Bech32Error::InvalidChecksum)),
+                matches!(
+                    identifier_cause(&err),
+                    Error::Bech32(Bech32Error::InvalidChecksum)
+                ),
                 "corrupted checksum: got {err:?}"
             );
             err
@@ -2009,13 +2121,16 @@ mod invalid_did_boundary_tests {
             });
             let err = parse_err(&did, "non-zero padding");
             assert!(
-                matches!(err, Error::Bech32(Bech32Error::BitConversionError)),
+                matches!(
+                    identifier_cause(&err),
+                    Error::Bech32(Bech32Error::BitConversionError)
+                ),
                 "non-zero padding: got {err:?}"
             );
             err
         };
 
-        let rows: Vec<(&str, &str, Error)> = vec![
+        let rows: Vec<(&str, &str, Btcr2Error)> = vec![
             (
                 "uppercase method-specific-id",
                 "InvalidDidFormat",
@@ -2112,8 +2227,10 @@ mod invalid_did_boundary_tests {
             (
                 "encode: Custom(7) network",
                 "InvalidNetwork",
-                encode_did_identifier(DidVersion::One, Network::Custom(7), IdType::Key(key))
-                    .expect_err("encode: Custom(7) network"),
+                Btcr2Error::from(
+                    encode_did_identifier(DidVersion::One, Network::Custom(7), IdType::Key(key))
+                        .expect_err("encode: Custom(7) network"),
+                ),
             ),
             (
                 "encode: 31-byte genesis hash",
@@ -2124,17 +2241,24 @@ mod invalid_did_boundary_tests {
 
         let mut seen = BTreeSet::new();
         for (label, expected, err) in rows {
-            assert_eq!(variant_name(&err), expected, "{label}: got {err:?}");
-            let message = err.to_string();
-            let converted = Btcr2Error::from(err);
-            assert!(
-                matches!(&converted, Btcr2Error::InvalidDid(detail) if *detail == message),
-                "{label}: expected InvalidDid({message:?}), got {converted:?}"
+            assert_eq!(
+                variant_name(identifier_cause(&err)),
+                expected,
+                "{label}: got {err:?}"
             );
-            let details = converted.details().expect("InvalidDid details");
+            let message = identifier_cause(&err).to_string();
+            assert_eq!(err.code(), ErrorCode::InvalidDid, "{label}: got {err:?}");
+            assert_eq!(err.detail(), "the DID is malformed", "{label}");
+            assert_eq!(err.to_string(), "the DID is malformed", "{label}");
+            let details = err.problem_details();
             assert_eq!(
                 details["type"], "https://www.w3.org/ns/did#INVALID_DID",
                 "{label}"
+            );
+            let wire = details["detail"].as_str().expect("a string detail");
+            assert!(
+                wire.starts_with(&format!("the DID is malformed: {message}")),
+                "{label}: the wire detail names the cause after the own detail: {wire}"
             );
             seen.insert(expected);
         }
@@ -2144,5 +2268,139 @@ mod invalid_did_boundary_tests {
             .filter(|name| *name != "MethodNotSupported")
             .collect();
         assert_eq!(seen, identifier_failures);
+    }
+
+    /// One identifier failure has one code at every entry point whose input
+    /// is a DID string or DID components: `Did::from_str`,
+    /// `DidComponents::new`, `Did::try_from` and
+    /// `Document::from_did_components`. A malformed DID (a DID URL included)
+    /// is `INVALID_DID` with the parser's failure as source; another method
+    /// is `METHOD_NOT_SUPPORTED`, whose detail, and so its wire detail, is
+    /// the sentence ``DID method `<method>` is not supported``.
+    ///
+    /// The other entry points that receive a DID string, the HTTP binding
+    /// (400 / 501) and the CLI, go through `Did::from_str` and are asserted
+    /// in their own crates; the client's `resolve` takes a parsed [`Did`]. Beacon parsing reads no identifier
+    /// (its network comes from `Network::bitcoin_network`). A DID inside a
+    /// document is a document failure, `INVALID_DID_DOCUMENT` (pinned in the
+    /// document parser's tests).
+    ///
+    /// Components that do not encode cannot be built through the public API
+    /// (`DidComponents::new` validates them, and a parsed `Did`'s components
+    /// encode); the struct literal below reaches the encode failure anyway, so
+    /// `Did::try_from` and `Document::from_did_components` are pinned too.
+    #[test]
+    fn an_identifier_failure_has_one_code_at_every_entry_point() {
+        use crate::document::{Document, ResolutionOptions};
+        use std::error::Error as _;
+
+        let err = "did:btcr2:notbech32"
+            .parse::<Did>()
+            .expect_err("not Bech32m");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            matches!(identifier_cause(&err), Error::Bech32(_)),
+            "{err:?}"
+        );
+
+        let err = "did:example:abc/path"
+            .parse::<Did>()
+            .expect_err("a DID URL is not a DID");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(matches!(identifier_cause(&err), Error::DidUrl), "{err:?}");
+
+        let err = "did:example:abc"
+            .parse::<Did>()
+            .expect_err("another method");
+        assert_eq!(err.code(), ErrorCode::MethodNotSupported, "{err:?}");
+        assert_eq!(err.detail(), "DID method `example` is not supported");
+        assert!(err.source().is_none(), "{err:?}");
+        assert_eq!(
+            err.problem_details()["detail"],
+            "DID method `example` is not supported"
+        );
+
+        let key = PublicKey::from_slice(&GENERATOR_POINT).expect("the generator point is a key");
+        let err = DidComponents::new(DidVersion::One, Network::Custom(7), IdType::Key(key))
+            .expect_err("a reserved network");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            matches!(identifier_cause(&err), Error::InvalidNetwork(7)),
+            "{err:?}"
+        );
+
+        let unchecked = DidComponents {
+            version: DidVersion::One,
+            network: Network::Custom(7),
+            id_type: IdType::Key(key),
+        };
+        let err = Did::try_from(unchecked.clone()).expect_err("a reserved network");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            matches!(identifier_cause(&err), Error::InvalidNetwork(7)),
+            "{err:?}"
+        );
+        let err = Document::from_did_components(unchecked, ResolutionOptions::default())
+            .map(drop)
+            .expect_err("a reserved network");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            matches!(identifier_cause(&err), Error::InvalidNetwork(7)),
+            "{err:?}"
+        );
+
+        let did = Did::try_from(
+            DidComponents::new(DidVersion::One, Network::Mainnet, IdType::Key(key))
+                .expect("valid components"),
+        )
+        .expect("valid components encode");
+        assert_eq!(did.encode(), KEY_BASED_DID);
+    }
+
+    /// A method-specific-id that fails the Bech32 decode displays its own
+    /// message only; the decoder's reason is its source, so a chain printer
+    /// and the wire detail each carry that reason exactly once.
+    #[test]
+    fn bech32_failure_prints_its_cause_once() {
+        use std::error::Error as StdError;
+
+        // One substituted character always breaks a Bech32 checksum.
+        let mut did = KEY_BASED_DID.to_string();
+        let last = did.pop().expect("a DID is not empty");
+        did.push(if last == 'q' { 'p' } else { 'q' });
+        let err = did
+            .parse::<Did>()
+            .expect_err("the checksum no longer matches");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+
+        let cause = identifier_cause(&err);
+        assert!(
+            matches!(cause, Error::Bech32(Bech32Error::InvalidChecksum)),
+            "{err:?}"
+        );
+        let reason = Bech32Error::InvalidChecksum.to_string();
+        assert_eq!(
+            cause.to_string(),
+            "the method-specific-id does not decode as Bech32"
+        );
+        assert!(
+            cause.source().is_some_and(|s| s.is::<Bech32Error>()),
+            "the decoder's reason is the source: {cause:?}"
+        );
+
+        let chain: Vec<String> =
+            std::iter::successors(Some(&err as &(dyn StdError + 'static)), |&e| e.source())
+                .map(ToString::to_string)
+                .collect();
+        assert_eq!(
+            chain.iter().filter(|m| m.contains(&reason)).count(),
+            1,
+            "{chain:?}"
+        );
+        assert_eq!(chain.last(), Some(&reason), "{chain:?}");
+
+        let detail = err.rendered_detail();
+        assert_eq!(detail.matches(reason.as_str()).count(), 1, "{detail}");
+        assert!(detail.contains("does not decode as Bech32"), "{detail}");
     }
 }

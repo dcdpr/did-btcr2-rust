@@ -36,7 +36,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
-use did_btcr2::error::{Btcr2Error, ProblemDetails};
+use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::Did;
 use did_btcr2_client::network_name;
 use serde::Serialize;
@@ -45,9 +45,7 @@ use serde_json::{Value, json};
 pub use accept::{Mode, negotiate};
 pub use options::{BodyOptions, OptionsError, parse_body_options, parse_options};
 pub use path::{DecodeError, HEALTH_PATH, Route, percent_decode, route};
-pub use problem::{
-    Problem, RESOLUTION_RESULT, error_body, map_client_error, problem_response, status_for,
-};
+pub use problem::{RESOLUTION_RESULT, error_body, map_client_error, problem_response, status_for};
 pub use resolve::{
     CACHE_CAPACITY, CACHE_TTL, CacheOutcome, CachingResolver, ClientResolver, Clock, Resolve,
     SystemClock,
@@ -79,6 +77,37 @@ pub const BODY_LIMIT: usize = 1 << 20;
 /// // The token is private: `Other` cannot be built around `POST`.
 /// let _ = Method::Other(OtherMethod("POST".to_string()));
 /// ```
+///
+/// Non-exhaustive: variants are added as the binding routes more methods,
+/// such as OPTIONS, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2_resolver_http::Method;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &Method) -> u8 {
+///     match value {
+///         Method::Get => 0,
+///         Method::Head => 1,
+///         Method::Post => 2,
+///         Method::Other(_) => 3,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2_resolver_http::Method;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &Method) -> u8 {
+///     match value {
+///         Method::Get => 0,
+///         Method::Head => 1,
+///         Method::Post => 2,
+///         Method::Other(_) => 3,
+///         _ => 4,
+///     }
+/// }
+/// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Method {
     /// `GET`.
@@ -166,6 +195,12 @@ pub struct Response {
     pub diagnostic: Option<String>,
 }
 
+/// A DID path segment that does not percent-decode is `INVALID_DID`, the
+/// decoder's refusal kept as its source.
+fn undecodable_did(err: DecodeError) -> Btcr2Error {
+    Btcr2Error::invalid_did("the DID path segment is not valid percent-encoding").with_source(err)
+}
+
 /// Serve one request. Pure: no I/O, no clock, no logging — the shell owns
 /// those. Steps, in order: route (the liveness route answers here, for GET
 /// and HEAD), method (`GET` or `POST`; a `POST` with a non-JSON
@@ -221,8 +256,8 @@ fn handle_traced(req: &Request, resolver: &impl Resolve) -> Handled {
     };
     let response = match result {
         Err(e) => {
-            let (details, diagnostic) = map_client_error(e);
-            problem_response(details, diagnostic)
+            let (err, diagnostic) = map_client_error(e);
+            problem_response(&err, diagnostic)
         }
         Ok(result) => {
             if result.document_metadata.deactivated {
@@ -266,35 +301,26 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         // exists for it.
         return Err(plain(415, vec![]));
     }
-    let decoded = percent_decode(encoded_did).map_err(|e| {
-        problem_response(
-            details_of(&Btcr2Error::InvalidDid(format!(
-                "the DID path segment is not valid percent-encoding: {e}"
-            ))),
-            None,
-        )
-    })?;
+    let decoded =
+        percent_decode(encoded_did).map_err(|e| problem_response(&undecodable_did(e), None))?;
     if decoded.is_empty() {
         return Err(problem_response(
-            details_of(&Btcr2Error::InvalidDid(
-                "the DID path segment is empty".to_string(),
-            )),
+            &Btcr2Error::invalid_did("the DID path segment is empty"),
             None,
         ));
     }
-    let did: Did = match decoded.parse() {
-        Ok(did) => did,
-        Err(did_btcr2::identifier::Error::DidUrl) => {
-            return Err(problem_response(
-                details_of(&Problem::FeatureNotSupported(
-                    "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment"
-                        .to_string(),
-                )),
-                None,
-            ));
-        }
-        Err(e) => return Err(problem_response(details_of(&Btcr2Error::from(e)), None)),
-    };
+    // The endpoint serves both resolution and dereferencing; a DID URL asks
+    // for dereferencing, which this binding does not perform. Routed before
+    // the DID parse, which answers a DID URL with `INVALID_DID`.
+    if did_btcr2::identifier::is_did_url(&decoded) {
+        return Err(problem_response(
+            &Btcr2Error::feature_not_supported(
+                "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment",
+            ),
+            None,
+        ));
+    }
+    let did: Did = decoded.parse().map_err(|e| problem_response(&e, None))?;
     let (opts, sidecar_updates) = match req.method {
         Method::Post => {
             // A POST carries its options in the body and nothing in the
@@ -306,21 +332,20 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
             // (unknown option), and a POST answers the same.
             if req.query.is_some() {
                 return Err(problem_response(
-                    details_of(&Btcr2Error::InvalidOptions(
-                        "a POST carries its resolution options in the request body, not in the query string"
-                            .to_string(),
-                    )),
+                    &Btcr2Error::invalid_options(
+                        "a POST carries its resolution options in the request body, not in the query string",
+                    ),
                     None,
                 ));
             }
             let BodyOptions {
                 opts,
                 sidecar_updates,
-            } = parse_body_options(&req.body).map_err(|e| problem_response(e.details(), None))?;
+            } = parse_body_options(&req.body).map_err(|e| problem_response(e.error(), None))?;
             (opts, sidecar_updates)
         }
         _ => (
-            parse_options(req.query.as_deref()).map_err(|e| problem_response(e.details(), None))?,
+            parse_options(req.query.as_deref()).map_err(|e| problem_response(e.error(), None))?,
             None,
         ),
     };
@@ -329,10 +354,10 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
         // The 406 exists only because of what `Accept` said: a cache
         // must not hand it to a client whose `Accept` would negotiate.
         let mut response = problem_response(
-            details_of(&Problem::RepresentationNotSupported(format!(
+            &Btcr2Error::representation_not_supported(format!(
                 "none of the requested media types is supported; offered: {}",
                 offered.join(", ")
-            ))),
+            )),
             None,
         );
         response.headers.push(vary_accept());
@@ -487,7 +512,7 @@ fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
                 eprintln!("handler panicked on {shown_target}; the worker continues");
                 Handled {
                     response: problem_response(
-                        problem::internal("the resolver failed internally"),
+                        &problem::internal("the resolver failed internally"),
                         Some(format!("panic: {}", panic_message(payload.as_ref()))),
                     ),
                     cache: None,
@@ -686,11 +711,6 @@ fn plain(status: u16, headers: Vec<(&'static str, String)>) -> Response {
         body: Vec::new(),
         diagnostic: None,
     }
-}
-
-fn details_of(p: &impl ProblemDetails) -> Value {
-    p.details()
-        .expect("spec-shaped errors carry problem details")
 }
 
 /// All values of a header, case-insensitive on the name, joined with `, `
@@ -1190,7 +1210,7 @@ mod tests {
     use std::num::NonZeroU64;
     use std::sync::Mutex;
 
-    use did_btcr2::document::{Document, DocumentMetadata, InitialDocument, ResolutionMetadata};
+    use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
 
     /// The initial document of a key-based DID as a resolution result.
     fn ok_result(did: &Did) -> ResolutionResult {
@@ -1198,18 +1218,11 @@ mod tests {
             InitialDocument::from_did(did, &ResolutionOptions::default())
                 .expect("a k1 DID generates its initial document"),
         );
-        let mut resolution_metadata = ResolutionMetadata::default();
-        resolution_metadata.content_type = Some("application/did".to_string());
-        ResolutionResult {
-            resolution_metadata,
-            document,
-            document_metadata: DocumentMetadata {
-                version_id: NonZeroU64::MIN,
-                confirmations: Some(0),
-                deactivated: false,
-                updated: None,
-            },
-        }
+        let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        document_metadata.confirmations = Some(0);
+        let mut result = ResolutionResult::new(document, document_metadata);
+        result.resolution_metadata.content_type = Some("application/did".to_string());
+        result
     }
 
     /// A resolver that answers every DID with its initial document and
@@ -1265,6 +1278,43 @@ mod tests {
     }
 
     const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
+
+    /// A DID path segment that does not percent-decode is `INVALID_DID` with
+    /// the decoder's refusal as the source; the wire detail names it once,
+    /// after the own detail.
+    #[test]
+    fn undecodable_did_keeps_its_cause() {
+        for cause in [
+            DecodeError::Truncated,
+            DecodeError::NotHex,
+            DecodeError::Utf8,
+        ] {
+            let err = undecodable_did(cause);
+            assert_eq!(
+                err.code(),
+                did_btcr2::error::ErrorCode::InvalidDid,
+                "{err:?}"
+            );
+            let source = std::error::Error::source(&err)
+                .and_then(|e| e.downcast_ref::<DecodeError>())
+                .unwrap_or_else(|| panic!("the decoder's refusal is the source: {err:?}"));
+            assert_eq!(source, &cause);
+            assert!(!err.to_string().contains(&cause.to_string()), "{err}");
+            assert_eq!(
+                err.problem_details()["detail"],
+                format!("the DID path segment is not valid percent-encoding: {cause}")
+            );
+        }
+        let resp = handle(
+            &request("GET", "/1.0/identifiers/did%3G", None),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, 400);
+        assert_eq!(
+            error_detail(&resp),
+            "the DID path segment is not valid percent-encoding: non-hexadecimal percent-escape"
+        );
+    }
 
     /// The method check precedes everything but the route: any method other
     /// than GET or POST on the resolver path is a bodiless 405 naming both,

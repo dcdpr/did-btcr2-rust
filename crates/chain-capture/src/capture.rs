@@ -13,6 +13,7 @@
 
 use chrono::Utc;
 use did_btcr2::document::{ResolutionOptions, ResolutionResult, SidecarData};
+use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::Network;
 use did_btcr2_client::{BtcTransport, Client, TransportError, UreqTransport};
 use error_iter::ErrorIter as _;
@@ -35,18 +36,19 @@ use crate::validate;
 #[derive(Debug, Error)]
 pub enum CaptureError {
     /// The vector, or the endpoint to capture it from, could not be prepared.
+    #[error("the vector or its endpoint could not be prepared")]
     Target(#[from] targets::TargetError),
 
     /// The gate refused the recording, so nothing was written.
+    #[error("the recording was refused")]
     Validation(#[from] validate::ValidateError),
 
     /// The fixture could not be written.
+    #[error("the fixture could not be written")]
     Fixture(#[from] fixture::FixtureError),
 
     /// The vector's sidecar object is not resolution sidecar data.
-    #[error(
-        "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts: {0}"
-    )]
+    #[error("the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts")]
     Sidecar(#[from] serde_json::Error),
 
     /// `--vector` names a vector filed under a different chain than `--network`.
@@ -172,11 +174,10 @@ pub fn resolution_options_for(
     sidecar: &Value,
     chain_tip_height: Option<u32>,
 ) -> Result<ResolutionOptions, CaptureError> {
-    Ok(ResolutionOptions {
-        sidecar_data: Some(SidecarData::from_json_value(sidecar.clone())?),
-        chain_tip_height,
-        ..Default::default()
-    })
+    let mut options = ResolutionOptions::default();
+    options.sidecar_data = Some(SidecarData::from_json_value(sidecar.clone())?);
+    options.chain_tip_height = chain_tip_height;
+    Ok(options)
 }
 
 /// How a captured row's `confirmations` came out.
@@ -477,9 +478,11 @@ pub fn capture_one_with<T: BtcTransport + Clone, C: Clock + Clone>(
 /// resolve fail with a specification error. Which code is right is the test
 /// harness's judgement, made through its single pinned divergence table on the
 /// run that follows the capture — a second table here would have to gain the
-/// same entries, and nothing could check that the two agree. A success, or a
-/// failure with no specification code (a transport or endpoint fault), is
-/// refused.
+/// same entries, and nothing could check that the two agree. A success, a
+/// failure with no specification code (a transport or endpoint fault), or a
+/// failure coded `INTERNAL_ERROR` (a driver precondition or another internal
+/// fault: the recording did not give the resolver what it asked for, which
+/// says nothing about the DID) is refused.
 ///
 /// Returns the resolution for a resolved expectation and `None` for a
 /// reproduced error.
@@ -501,7 +504,12 @@ fn check_outcome(
 
     match &target.expected {
         ExpectedOutcome::Error { code } => match resolved {
-            Err(e) if e.spec_code().is_some() => Ok(None),
+            Err(e)
+                if e.spec_code()
+                    .is_some_and(|code| code != ErrorCode::InternalError) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(failed(e)),
             Ok(result) => Err(mismatch(
                 "error",
@@ -701,9 +709,9 @@ fn render_row(id: &str, row: &Result<CaptureOutcome, CaptureError>) -> String {
 
 /// An error and its whole cause chain on one line.
 ///
-/// A `#[from]` variant's own `Display` is its doc sentence and the detail lives
-/// one level down, so a row that printed only the top line would tell the
-/// operator that something failed without saying what.
+/// A `#[from]` variant's own message names only the step that failed and the
+/// detail lives one level down, so a row that printed only the top line would
+/// tell the operator that something failed without saying what.
 fn error_line(error: &CaptureError) -> String {
     let mut out = error.to_string();
     for source in error.sources().skip(1) {
@@ -1262,6 +1270,162 @@ mod tests {
         );
     }
 
+    /// Every capture error prints a one-line message of its own. The `match` in
+    /// `variant_name` forces an arm for a new variant, not a sample; the count
+    /// below is raised by hand with each new sample, and
+    /// `every_error_variant_has_an_explicit_message` (in main.rs) catches a
+    /// variant with no `#[error]` whether or not it has a sample here.
+    #[test]
+    fn every_capture_error_message_is_one_plain_line() {
+        fn variant_name(e: &CaptureError) -> &'static str {
+            match e {
+                CaptureError::Target(_) => "Target",
+                CaptureError::Validation(_) => "Validation",
+                CaptureError::Fixture(_) => "Fixture",
+                CaptureError::Sidecar(_) => "Sidecar",
+                CaptureError::NetworkMismatch { .. } => "NetworkMismatch",
+                CaptureError::MisfiledVector { .. } => "MisfiledVector",
+                CaptureError::ResolveFailed { .. } => "ResolveFailed",
+                CaptureError::ResolutionMismatch { .. } => "ResolutionMismatch",
+                CaptureError::NoTip { .. } => "NoTip",
+                CaptureError::TipBelowRecorded { .. } => "TipBelowRecorded",
+                CaptureError::NoTargets { .. } => "NoTargets",
+                CaptureError::SessionIncomplete { .. } => "SessionIncomplete",
+            }
+        }
+
+        let vector = || "regtest/k1/x".to_string();
+        let samples: Vec<(CaptureError, &str)> = vec![
+            (
+                CaptureError::Target(TargetError::UnknownNetwork("bogus".to_string())),
+                "the vector or its endpoint could not be prepared",
+            ),
+            (
+                CaptureError::Validation(ValidateError::SignalNotOnChain {
+                    vector: vector(),
+                    txid: "ab".to_string(),
+                }),
+                "the recording was refused",
+            ),
+            (
+                CaptureError::Fixture(fixture::FixtureError::UnsafeVectorId("..".to_string())),
+                "the fixture could not be written",
+            ),
+            (
+                CaptureError::Sidecar(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver \
+                 accepts",
+            ),
+            (
+                CaptureError::NetworkMismatch {
+                    vector: vector(),
+                    network_dir: "signet".to_string(),
+                    filed_under: "regtest".to_string(),
+                },
+                "regtest/k1/x: this session captures `signet`, but that vector is filed under \
+                 `regtest` — re-run with --network naming its own chain. Every chain produces \
+                 different txids, block heights and block times, so a vector is only capturable \
+                 from the chain it was minted on",
+            ),
+            (
+                CaptureError::MisfiledVector {
+                    vector: vector(),
+                    network_dir: "signet".to_string(),
+                    did_network: Network::Regtest,
+                },
+                "regtest/k1/x: the DID names the Regtest chain but the vector is filed under \
+                 `signet` — one of the two is wrong, and capturing would record the wrong \
+                 chain's transactions under this vector's name",
+            ),
+            (
+                CaptureError::ResolveFailed {
+                    vector: vector(),
+                    source: did_btcr2_client::Error::UnknownNetwork("bogus".to_string()),
+                },
+                "regtest/k1/x: resolving against the chain failed, so nothing was captured for \
+                 it — check that the endpoint serves this chain and is reachable",
+            ),
+            (
+                CaptureError::ResolutionMismatch {
+                    vector: vector(),
+                    field: "versionId".to_string(),
+                    expected: "2".to_string(),
+                    got: "1".to_string(),
+                },
+                "regtest/k1/x: the resolve does not reproduce the vector's versionId — expected \
+                 2, got 1. The capture is refused: either the chain no longer carries what the \
+                 vector was minted against, or the resolver disagrees with the vector, and \
+                 writing a fixture would hide which",
+            ),
+            (
+                CaptureError::NoTip { vector: vector() },
+                "regtest/k1/x: the capture recorded no chain tip, so the confirmations the \
+                 fixture pins could not be reproduced — the endpoint answered no \
+                 `/blocks/tip/height`",
+            ),
+            (
+                CaptureError::TipBelowRecorded {
+                    vector: vector(),
+                    live_tip: 212,
+                    recorded_tip: 213,
+                },
+                "regtest/k1/x: the indexer's tip is 212, below the recordedTip 213 the set was \
+                 recorded against — the indexer is behind the chain the set was recorded on, so \
+                 wait for it to catch up or use another endpoint; nothing was written",
+            ),
+            (
+                CaptureError::NoTargets {
+                    network_dir: "signet".to_string(),
+                    drivable: "regtest/k1/x".to_string(),
+                },
+                "no vector this tool captures is filed under `signet` — the drivable set is: \
+                 regtest/k1/x",
+            ),
+            (
+                CaptureError::SessionIncomplete {
+                    failed: 1,
+                    total: 2,
+                },
+                "1 of 2 vector(s) failed to capture; nothing was written for those rows. See \
+                 the session table above for each failure",
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 12, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            crate::assert_plain_line(&error.to_string(), expected);
+        }
+
+        // A wrapper's message names only the step; the row carries the rest.
+        let refused = CaptureError::Validation(ValidateError::SignalNotOnChain {
+            vector: vector(),
+            txid: "ab".to_string(),
+        });
+        let row = error_line(&refused);
+        assert!(
+            row.starts_with("the recording was refused | caused by: "),
+            "{row}"
+        );
+        // The update parser's reason reaches the row as the last cause.
+        let unparsable = CaptureError::Validation(
+            update_hashes("regtest/k1/x", &json!({ "updates": [{ "patch": [] }] }))
+                .expect_err("not a signed update"),
+        );
+        let row = error_line(&unparsable);
+        assert!(
+            row.starts_with(
+                "the recording was refused | caused by: regtest/k1/x: updates[0] does not \
+                 parse as a signed update | caused by: "
+            ),
+            "{row}"
+        );
+        assert!(row.contains("sourceHash"), "{row}");
+    }
+
     #[test]
     fn run_refuses_a_chain_this_tool_captures_nothing_on() {
         // Every tree network now holds drivable sets, so the chain with none is
@@ -1670,22 +1834,15 @@ mod tests {
     /// An offline resolution of the vendor DID: its generated
     /// genesis document with the given metadata.
     fn resolution(version: u64, deactivated: bool, confirmations: Option<u32>) -> ResolutionResult {
-        use did_btcr2::document::{
-            Document, DocumentMetadata, InitialDocument, ResolutionMetadata,
-        };
+        use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
         let did = Did::from_str(REGTEST_DID).expect("a vendor DID parses");
         let genesis = InitialDocument::from_did(&did, &ResolutionOptions::default())
             .expect("a key DID's genesis document generates offline");
-        ResolutionResult {
-            resolution_metadata: ResolutionMetadata::default(),
-            document: Document::from(genesis),
-            document_metadata: DocumentMetadata {
-                version_id: std::num::NonZeroU64::new(version).expect("versions start at 1"),
-                confirmations,
-                deactivated,
-                updated: None,
-            },
-        }
+        let mut document_metadata =
+            DocumentMetadata::new(std::num::NonZeroU64::new(version).expect("versions start at 1"));
+        document_metadata.confirmations = confirmations;
+        document_metadata.deactivated = deactivated;
+        ResolutionResult::new(Document::from(genesis), document_metadata)
     }
 
     /// A target expecting [`resolution`]'s document.
@@ -1711,9 +1868,9 @@ mod tests {
     }
 
     fn missing_update_data() -> did_btcr2_client::Error {
-        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0x11; 32]),
-        })
+        did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::missing_update_data(
+            Sha256Hash::from([0x11; 32]),
+        ))
     }
 
     /// [`check_outcome`] with a recording that carries the announcement
@@ -1906,13 +2063,11 @@ mod tests {
             .expect_err("a failed resolve is not a resolution");
         assert!(
             matches!(
-                error,
+                &error,
                 CaptureError::ResolveFailed {
-                    source: did_btcr2_client::Error::Btcr2(
-                        did_btcr2::error::Btcr2Error::MissingUpdateData { .. }
-                    ),
+                    source: did_btcr2_client::Error::Btcr2(e),
                     ..
-                }
+                } if e.code() == did_btcr2::error::ErrorCode::MissingUpdateData
             ),
             "got: {error:?}"
         );
@@ -1944,10 +2099,10 @@ mod tests {
         // The set spells LATE_PUBLISHING_ERROR; the specification, and this
         // resolver, say LATE_PUBLISHING.
         let target = expecting(expected_error("LATE_PUBLISHING_ERROR"));
-        let late = did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-            did_btcr2::error::Btcr2Error::LatePublishingError("late".to_string()),
+        let late = did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::late_publishing(
+            "late".to_string(),
         ));
-        assert_eq!(late.spec_code().as_deref(), Some("LATE_PUBLISHING"));
+        assert_eq!(late.spec_code(), Some(ErrorCode::LatePublishing));
         assert!(
             judge(&target, Err(late))
                 .expect("a coded failure satisfies an expected error")
@@ -2008,14 +2163,38 @@ mod tests {
         );
     }
 
+    /// A driver precondition is coded `INTERNAL_ERROR`, but it says the
+    /// recording did not give the resolver what it asked for, not that the
+    /// chain makes the DID fail: it is refused like an uncoded failure.
+    #[test]
+    fn outcome_expected_error_refuses_a_driver_precondition() {
+        let target = expecting(expected_error("MISSING_UPDATE_DATA"));
+        let driver = did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::from(
+            did_btcr2::resolver::DriverError::UnrequestedBeaconHistory {
+                address: "bc1qexample".to_string(),
+            },
+        ));
+        assert_eq!(driver.spec_code(), Some(ErrorCode::InternalError));
+        let error = judge(&target, Err(driver))
+            .expect_err("a driver precondition is not a reproduced error");
+        assert!(
+            matches!(
+                &error,
+                CaptureError::ResolveFailed {
+                    source: did_btcr2_client::Error::Btcr2(e),
+                    ..
+                } if e.driver_error().is_some()
+            ),
+            "got: {error:?}"
+        );
+    }
+
     #[test]
     fn outcome_client_error_code_maps_identifier_and_transport() {
         let identifier = Did::from_str("did:btcr2:notbech32").expect_err("not a DID");
         assert_eq!(
-            did_btcr2_client::Error::Identifier(identifier)
-                .spec_code()
-                .as_deref(),
-            Some("INVALID_DID")
+            did_btcr2_client::Error::from(identifier).spec_code(),
+            Some(ErrorCode::InvalidDid)
         );
         let transport = did_btcr2_client::Error::Transport(
             did_btcr2_client::TransportError::Malformed("x".to_string()),
@@ -2713,7 +2892,7 @@ mod tests {
                 matches!(
                     error,
                     CaptureError::ResolveFailed { ref source, .. }
-                        if source.spec_code().as_deref() == Some("MISSING_UPDATE_DATA")
+                        if source.spec_code() == Some(ErrorCode::MissingUpdateData)
                 ),
                 "got: {error:?}"
             );
@@ -2784,11 +2963,13 @@ mod tests {
                         matches!(
                             &capture,
                             CaptureError::ResolveFailed {
-                                source: did_btcr2_client::Error::Resolver(
-                                    did_btcr2::resolver::Error::MissingPrevout { txid: t, .. }
-                                ),
+                                source: did_btcr2_client::Error::Btcr2(e),
                                 ..
-                            } if t.to_string() == txid(1)
+                            } if matches!(
+                                e.driver_error(),
+                                Some(did_btcr2::resolver::DriverError::MissingPrevout { txid: t, .. })
+                                    if t.to_string() == txid(1)
+                            )
                         ),
                         "{case}: got {capture:?}"
                     );
@@ -2796,6 +2977,45 @@ mod tests {
                 }
                 set.cleanup();
             }
+        }
+
+        /// A set that expects an error is not reproduced by a driver
+        /// precondition: a beacon input recorded without its prevout makes
+        /// the resolve fail with `INTERNAL_ERROR`, which says the recording
+        /// is incomplete, not that the chain makes the DID fail. The capture
+        /// refuses it and writes nothing.
+        #[test]
+        fn an_expected_error_set_refuses_a_driver_precondition() {
+            let set = ScratchSet::new(Network::Signet, "signet", "prevout-expected-error");
+            let mut body = tx(
+                &txid(1),
+                op_return(set.update_hash),
+                ANNOUNCED_AT,
+                &set.beacon,
+            );
+            body["vin"][0]["prevout"] = Value::Null;
+            set.indexer.history(&set.beacon, vec![body]);
+            set.make_negative();
+
+            let capture = set
+                .capture()
+                .expect_err("a driver precondition does not reproduce an expected error");
+            assert!(
+                matches!(
+                    &capture,
+                    CaptureError::ResolveFailed {
+                        source: did_btcr2_client::Error::Btcr2(e),
+                        ..
+                    } if matches!(
+                        e.driver_error(),
+                        Some(did_btcr2::resolver::DriverError::MissingPrevout { txid: t, .. })
+                            if t.to_string() == txid(1)
+                    )
+                ),
+                "got {capture:?}"
+            );
+            assert!(set.files_written().is_empty(), "nothing is written");
+            set.cleanup();
         }
 
         /// A resolve that returns a document other than the stated one, with a

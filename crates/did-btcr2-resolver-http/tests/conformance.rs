@@ -17,8 +17,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
-    Document, DocumentMetadata, InitialDocument, ResolutionMetadata, ResolutionOptions,
-    ResolutionResult,
+    Document, DocumentMetadata, InitialDocument, ResolutionOptions, ResolutionResult,
 };
 use did_btcr2::identifier::Did;
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
@@ -77,18 +76,12 @@ fn ok_result(did: &Did, deactivated: bool) -> ResolutionResult {
         InitialDocument::from_did(did, &ResolutionOptions::default())
             .expect("a k1 DID generates its initial document"),
     );
-    let mut resolution_metadata = ResolutionMetadata::default();
-    resolution_metadata.content_type = Some("application/did".to_string());
-    ResolutionResult {
-        resolution_metadata,
-        document,
-        document_metadata: DocumentMetadata {
-            version_id: NonZeroU64::MIN,
-            confirmations: Some(0),
-            deactivated,
-            updated: None,
-        },
-    }
+    let mut document_metadata = DocumentMetadata::new(NonZeroU64::MIN);
+    document_metadata.confirmations = Some(0);
+    document_metadata.deactivated = deactivated;
+    let mut result = ResolutionResult::new(document, document_metadata);
+    result.resolution_metadata.content_type = Some("application/did".to_string());
+    result
 }
 
 fn ok() -> Scripted {
@@ -631,6 +624,27 @@ fn invalid_did_maps_to_400() {
     }
 }
 
+/// The handler's own DID parse: a malformed DID is 400 `INVALID_DID` whose
+/// detail names the parse failure after its own detail; a DID of another
+/// method is 501 `METHOD_NOT_SUPPORTED` whose detail is the sentence naming
+/// the method.
+#[test]
+fn a_did_that_does_not_parse_answers_its_one_code() {
+    let resp = handle(&full(&resolve_path("did:btcr2:notbech32")), &Untouchable);
+    assert_eq!(resp.status, 400);
+    assert_error_result(&resp, INVALID_DID);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.starts_with("the DID is malformed: ") && detail.contains("Bech32"),
+        "{detail}"
+    );
+
+    let resp = handle(&full(&resolve_path("did:example:abc")), &Untouchable);
+    assert_eq!(resp.status, 501);
+    assert_error_result(&resp, METHOD_NOT_SUPPORTED);
+    assert_eq!(error_detail(&resp), "DID method `example` is not supported");
+}
+
 /// 10-bindings.js:213 "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501".
 #[test]
 fn method_not_supported_maps_to_501() {
@@ -644,40 +658,34 @@ fn method_not_supported_maps_to_501() {
 }
 
 /// 10-bindings.js:232 "NOT_FOUND error MUST map to HTTP status 404" —
-/// through every wrapping the facade emits for a `NotFound`:
-/// - `Error::Core(document::Error::Btcr2Error(NotFound))`: genesis-document
-///   retrieval inside `InitialDocument::from_did` (`document.rs`, the
-///   `Btcr2Error::NotFound` return in `from_did`);
-/// - `Error::Resolver(resolver::Error::Btcr2Error(NotFound))`: the resolver
-///   FSM (`resolver.rs`, the `Error::Btcr2Error(Btcr2Error::NotFound(..))`
-///   return while stepping);
-/// - bare `Error::Btcr2(NotFound)`: the facade's direct `From` conversion.
+/// from each place the core raises a `NotFound`, both reaching the facade
+/// as `Error::Btcr2`:
+/// - genesis-document retrieval inside `InitialDocument::from_did`
+///   (`document.rs`, the `Btcr2Error::not_found` return when no sidecar
+///   genesis document is supplied), run here over an x1 DID;
+/// - the resolver FSM (`resolver.rs`, the `Btcr2Error::not_found(..)` return
+///   while stepping).
 ///
 /// Each row is a 404 with `#NOT_FOUND` and the error-result shape.
 #[test]
 fn not_found_maps_to_404() {
     use did_btcr2::error::Btcr2Error;
     use did_btcr2_client::Error;
-    let rows: [(&str, Scripted); 3] = [
+    let rows: [(&str, Scripted); 2] = [
         (
-            "Error::Core(document::Error::Btcr2Error(NotFound)) — genesis retrieval",
-            failing(|| {
-                Error::Core(did_btcr2::document::Error::Btcr2Error(
-                    Btcr2Error::NotFound("no genesis document".into()),
-                ))
-            }),
+            "Error::Btcr2(NotFound) — genesis retrieval in the core",
+            Scripted(Arc::new(|_, _| {
+                let x1: Did = GENESIS_WITHOUT_CONTEXT_DID
+                    .parse()
+                    .expect("a well-formed x1 DID");
+                InitialDocument::from_did(&x1, &ResolutionOptions::default())
+                    .map_err(Error::from)?;
+                panic!("an x1 DID without a genesis document is not found")
+            })),
         ),
         (
-            "Error::Resolver(resolver::Error::Btcr2Error(NotFound)) — resolver step",
-            failing(|| {
-                Error::Resolver(did_btcr2::resolver::Error::Btcr2Error(
-                    Btcr2Error::NotFound("no genesis document".into()),
-                ))
-            }),
-        ),
-        (
-            "Error::Btcr2(NotFound) — bare",
-            failing(|| Error::Btcr2(Btcr2Error::NotFound("no genesis document".into()))),
+            "Error::Btcr2(NotFound) — resolver step, bare",
+            failing(|| Error::Btcr2(Btcr2Error::not_found("no genesis document"))),
         ),
     ];
     for (name, resolver) in rows {
@@ -808,6 +816,33 @@ fn did_url_segment_is_501_feature_not_supported() {
             error_detail(&resp)
         );
     }
+}
+
+/// Only a syntactically valid DID followed by a path, query or fragment is a
+/// DID URL: a path after an invalid DID (`did:BAD:x/y`, an upper-case method
+/// name; `did:example:/path`, an empty method-specific-id) is a 400
+/// `INVALID_DID`, while a DID of another method with a path is still a 501
+/// `FEATURE_NOT_SUPPORTED` naming DID URL dereferencing, before any method
+/// check.
+#[test]
+fn a_path_after_an_invalid_did_is_400_invalid_did_not_a_did_url() {
+    for segment in ["did:BAD:x%2Fy", "did:example:%2Fpath"] {
+        let resp = handle(&full(&resolve_path(segment)), &Untouchable);
+        assert_eq!(resp.status, 400, "{segment}");
+        assert_error_result(&resp, INVALID_DID);
+        assert!(
+            !error_detail(&resp).contains("DID URL"),
+            "{segment}: {}",
+            error_detail(&resp)
+        );
+    }
+    let resp = handle(&full(&resolve_path("did:example:abc%2Fpath")), &Untouchable);
+    assert_eq!(resp.status, 501);
+    assert_error_result(&resp, FEATURE_NOT_SUPPORTED);
+    assert_eq!(
+        error_detail(&resp),
+        "DID URL dereferencing is not supported by this resolver; supply a DID without a path, query or fragment"
+    );
 }
 
 /// A raw `?` on the request-target is the query string, not part of the DID:
@@ -1057,14 +1092,77 @@ fn committed_document_faults_are_500_invalid_did_document() {
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Core(did_btcr2::document::Error::Btcr2Error(
-                Btcr2Error::InvalidDidDocument("genesis service is not an array".into()),
+            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did_document(
+                "genesis service is not an array",
             ))
         }),
     );
     assert_eq!(resp.status, 500);
     assert_error_result(&resp, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT");
     assert_eq!(error_detail(&resp), "genesis service is not an array");
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
+}
+
+/// A committed genesis document with no `@context`: conformant in every other
+/// respect, with the placeholder DID in every `id` position.
+fn genesis_without_context() -> Value {
+    json!({
+        "id": "did:btcr2:_",
+        "verificationMethod": [{
+            "id": "did:btcr2:_#key-0",
+            "type": "Multikey",
+            "controller": "did:btcr2:_",
+            "publicKeyMultibase": "zQ3shTHn9hZ1BHtoZayz4VmPAZT97p2v8swmuPEUwBKHCanTL"
+        }],
+        "authentication": ["did:btcr2:_#key-0"],
+        "assertionMethod": ["did:btcr2:_#key-0"],
+        "capabilityInvocation": ["did:btcr2:_#key-0"],
+        "capabilityDelegation": ["did:btcr2:_#key-0"],
+        "service": [{
+            "id": "did:btcr2:_#service-0",
+            "type": "SingletonBeacon",
+            "serviceEndpoint": "bitcoin:mnDXvNsFTf9cs4hWigPkENCBDp9eJpfyxF"
+        }],
+    })
+}
+
+/// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
+/// `genesis_without_context()`, computed once with the core (this crate has
+/// no hash function). A wrong value answers 400 `INVALID_DID`, so the test
+/// catches it.
+const GENESIS_WITHOUT_CONTEXT_DID: &str =
+    "did:btcr2:x1qgepm8glvrt2qfq77pfx8e05fqp8ewe4ppp8mzh66vh338nlrxwagk3rle5";
+
+/// resolve.md:96: a committed genesis document that is not a conformant DID
+/// document is `INVALID_DID_DOCUMENT`, 500, also when the structure check
+/// that fails is a missing member rather than one of the checks that raise
+/// a spec error themselves. The resolver runs the core's genesis step over
+/// the sidecar the request would carry, so the answer is the core's own.
+#[test]
+fn a_genesis_document_failing_a_non_spec_structure_check_answers_invalid_did_document() {
+    use did_btcr2::document::SidecarData;
+    let resolver = Scripted(Arc::new(|did, _| {
+        let mut options = ResolutionOptions::default();
+        options.sidecar_data = Some(
+            SidecarData::from_json_value(json!({ "genesisDocument": genesis_without_context() }))
+                .expect("the sidecar carries the genesis document unparsed"),
+        );
+        InitialDocument::from_did(did, &options).map_err(did_btcr2_client::Error::from)?;
+        panic!("a genesis document without @context is refused")
+    }));
+    let resp = handle(&full(&resolve_path(GENESIS_WITHOUT_CONTEXT_DID)), &resolver);
+    assert_eq!(resp.status, 500, "{}", error_detail(&resp));
+    assert_error_result(&resp, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT");
+    let detail = error_detail(&resp);
+    assert!(
+        detail.ends_with("`@context` does not exist"),
+        "the detail names the fault: {detail}"
+    );
+    assert_eq!(
+        detail,
+        "a member of the DID document is missing or malformed: \
+         object key `@context` does not exist"
+    );
     assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
 }
 
@@ -1091,8 +1189,8 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::LatePublishingError(
-                "update 2 was published after update 3".into(),
+            did_btcr2_client::Error::Btcr2(Btcr2Error::late_publishing(
+                "update 2 was published after update 3",
             ))
         }),
     );
@@ -1104,12 +1202,14 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     assert_eq!(error_detail(&resp), "update 2 was published after update 3");
     assert!(resp.diagnostic.is_some());
 
-    // The same through the resolver wrapping: a spec-shaped resolver
-    // variant carries its own method-specific details.
+    // A spec error the walk raises is the same core error, carrying its own
+    // method-specific details.
     let resp = handle(
         &full(&resolve_path(VALID_DID)),
         &failing(|| {
-            did_btcr2_client::Error::Resolver(did_btcr2::resolver::Error::UpdateHashMismatch)
+            did_btcr2_client::Error::from(Btcr2Error::invalid_did_update(
+                "the patch does not apply",
+            ))
         }),
     );
     assert_eq!(resp.status, 500);
@@ -1117,6 +1217,7 @@ fn method_specific_errors_are_500_with_uri_verbatim() {
     assert!(kind.starts_with("https://btcr2.dev/"), "{kind}");
     assert!(kind.ends_with("#INVALID_DID_UPDATE"), "{kind}");
     assert_error_result(&resp, &kind);
+    assert_eq!(error_detail(&resp), "the patch does not apply");
     assert!(resp.diagnostic.is_some());
 }
 
@@ -1150,9 +1251,7 @@ fn error_and_410_responses_carry_did_resolution_content_type() {
             handle(
                 &get(&resolve_path(VALID_DID), &bare),
                 &failing(|| {
-                    did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::NotFound(
-                        "g".into(),
-                    ))
+                    did_btcr2_client::Error::Btcr2(did_btcr2::error::Btcr2Error::not_found("g"))
                 }),
             ),
         ),
@@ -1204,26 +1303,26 @@ fn error_and_410_responses_carry_did_resolution_content_type() {
     }
 }
 
-/// An identifier error surfacing from the facade (`Error::Identifier`) is
-/// bridged into the resolution vocabulary exactly as the handler's own DID
-/// parse is: an unsupported method is 501 `METHOD_NOT_SUPPORTED`, any other
-/// parse failure is 400 `INVALID_DID`.
+/// A DID parse failure surfacing from the facade (the core's `Btcr2Error`
+/// in `Error::Btcr2`) answers exactly as the handler's own DID parse does:
+/// an unsupported method is 501 `METHOD_NOT_SUPPORTED`, any other parse
+/// failure is 400 `INVALID_DID`.
 #[test]
 fn facade_identifier_errors_bridge_to_the_resolution_vocabulary() {
-    use did_btcr2::identifier::Error as IdError;
+    use did_btcr2::identifier::Did;
     use did_btcr2_client::Error;
     let rows: [(&str, u16, &str, Scripted); 2] = [
         (
-            "MethodNotSupported",
+            "another method",
             501,
             METHOD_NOT_SUPPORTED,
-            failing(|| Error::Identifier(IdError::MethodNotSupported("other".into()))),
+            failing(|| Error::Btcr2("did:other:x".parse::<Did>().expect_err("another method"))),
         ),
         (
-            "InvalidDidFormat",
+            "malformed",
             400,
             INVALID_DID,
-            failing(|| Error::Identifier(IdError::InvalidDidFormat("bad".into()))),
+            failing(|| Error::Btcr2("did:btcr2:bad".parse::<Did>().expect_err("not Bech32m"))),
         ),
     ];
     for (name, status, kind, resolver) in rows {
@@ -1234,27 +1333,45 @@ fn facade_identifier_errors_bridge_to_the_resolution_vocabulary() {
     }
 }
 
-/// A `Core` or `Resolver` error that is not a spec-shaped `Btcr2Error` has no
-/// problem details of its own, so it is a 500 `INTERNAL_ERROR` with the
-/// generic category and its chain in the diagnostic — never a panic.
+/// A core invariant failing (a key-based DID without a genesis key) is an
+/// `INTERNAL_ERROR`, and so is a driver precondition, whose own detail names
+/// the driver's internals: each is a 500 `INTERNAL_ERROR` with the generic
+/// category and its chain in the diagnostic — never a panic, and never the
+/// driver error's text on the wire.
 #[test]
-fn non_spec_core_and_resolver_errors_are_500_internal_error() {
+fn non_spec_core_errors_and_driver_preconditions_are_500_internal_error() {
+    use did_btcr2::error::Btcr2Error;
+    use did_btcr2::resolver::DriverError;
     use did_btcr2_client::Error;
-    let rows: [(&str, Scripted); 2] = [
+    let driver = || {
+        Error::Btcr2(Btcr2Error::from(DriverError::UnrequestedBeaconHistory {
+            address: "bcrt1qexample".into(),
+        }))
+    };
+    let Error::Btcr2(e) = driver() else {
+        unreachable!("built as a core error")
+    };
+    let driver_text = e
+        .driver_error()
+        .expect("a driver precondition carries its driver error")
+        .to_string();
+    let rows: [(&str, Scripted, Option<&str>); 2] = [
         (
-            "Core(MissingGenesisKey)",
-            failing(|| Error::Core(did_btcr2::document::Error::MissingGenesisKey)),
+            "Btcr2(INTERNAL_ERROR) — a key-based DID without a genesis key",
+            failing(|| {
+                Error::Btcr2(Btcr2Error::internal_error(
+                    "a key-based DID has no genesis public key",
+                ))
+            }),
+            None,
         ),
         (
-            "Resolver(UnrequestedBeaconHistory) — a driver precondition",
-            failing(|| {
-                Error::Resolver(did_btcr2::resolver::Error::UnrequestedBeaconHistory {
-                    address: "bcrt1qexample".into(),
-                })
-            }),
+            "Btcr2(INTERNAL_ERROR from UnrequestedBeaconHistory) — a driver precondition",
+            failing(driver),
+            Some(driver_text.as_str()),
         ),
     ];
-    for (name, resolver) in rows {
+    for (name, resolver, driver_text) in rows {
         let resp = handle(&full(&resolve_path(VALID_DID)), &resolver);
         assert_eq!(resp.status, 500, "{name}");
         assert_error_result(&resp, INTERNAL_ERROR);
@@ -1263,6 +1380,14 @@ fn non_spec_core_and_resolver_errors_are_500_internal_error() {
             "the resolver failed internally",
             "{name}"
         );
-        assert!(resp.diagnostic.is_some(), "{name}");
+        let diagnostic = resp.diagnostic.as_deref().expect("a 500 carries its chain");
+        if let Some(text) = driver_text {
+            assert!(diagnostic.contains(text), "{name}: {diagnostic}");
+            let wire = String::from_utf8_lossy(&resp.body);
+            assert!(
+                !wire.contains("bcrt1qexample"),
+                "{name}: the driver error stays off the wire: {wire}"
+            );
+        }
     }
 }

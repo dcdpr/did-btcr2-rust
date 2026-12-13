@@ -6,7 +6,7 @@ use crate::canonical_hash::CanonicalHash as _;
 use crate::document::{
     AnnouncingBlock, InitialDocument, ResolutionOptions, ResolutionResult, SidecarData,
 };
-use crate::error::{Btcr2Error, ProblemDetails};
+use crate::error::Btcr2Error;
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
@@ -38,32 +38,47 @@ pub const MAX_BEACONS: usize = 32;
 /// supported", does not change it.
 const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 
-/// Errors raised while the resolver FSM walks beacon signals and applies
-/// updates.
-///
-/// Two kinds live here. Spec errors — the [`Btcr2Error`] pass-through and the
-/// two sentinels the walk raises itself — carry a problem-details body via
-/// [`ProblemDetails`]. Driver preconditions (`MissingBlockMediantime`,
-/// `MissingChainTip`, `UnrequestedBeaconHistory`, `MissingPrevout`) do not:
-/// they mean the caller driving the sans-I/O loop did not supply what a
-/// request asked for (or supplied something no request asked for), which is
-/// a bug in the driver and not a statement about the DID, so they are
-/// deliberately not folded into the spec vocabulary.
+/// A precondition the driver of the sans-I/O loop did not meet: it did not
+/// supply what a request asked for, or supplied something no request asked
+/// for. A bug in the driver, not a statement about the DID. Reported as an
+/// `INTERNAL_ERROR` [`Btcr2Error`] whose source is this value
+/// ([`Btcr2Error::driver_error`]).
 ///
 /// Non-exhaustive: driver preconditions are added as the driver contract is
 /// tightened, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::resolver::DriverError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &DriverError) -> u8 {
+///     match value {
+///         DriverError::MissingBlockMediantime { .. } => 0,
+///         DriverError::MissingChainTip { .. } => 1,
+///         DriverError::UnrequestedBeaconHistory { .. } => 2,
+///         DriverError::MissingPrevout { .. } => 3,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::resolver::DriverError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &DriverError) -> u8 {
+///     match value {
+///         DriverError::MissingBlockMediantime { .. } => 0,
+///         DriverError::MissingChainTip { .. } => 1,
+///         DriverError::UnrequestedBeaconHistory { .. } => 2,
+///         DriverError::MissingPrevout { .. } => 3,
+///         _ => 4,
+///     }
+/// }
+/// ```
+// Each `#[error]` message is a single-line literal: the derive copies the
+// literal without processing a `\` line continuation, so a wrapped message
+// would print the backslash, the newline and the indentation.
 #[derive(Error, Debug)]
 #[non_exhaustive]
-pub enum Error {
-    /// Update hash does not match
-    UpdateHashMismatch,
-
-    /// Late Publishing Error
-    LatePublishingError,
-
-    /// DID:BTCR2 error
-    Btcr2Error(#[from] crate::error::Btcr2Error),
-
+pub enum DriverError {
     /// The resolver asked for the `mediantime` of the block that confirmed a
     /// beacon signal (the update's proof carries `expires`, or a
     /// `versionTime` bound is in force) and the caller's answer did not
@@ -82,8 +97,7 @@ pub enum Error {
     /// precondition, not a spec error: the tip is the driver's to fetch, and
     /// applying the signal unchecked would silently ignore the gate.
     #[error(
-        "beacon signal {txid} confirmed at height {block_height} was met with no chain tip \
-         supplied, so its confirmations cannot be counted against minConf"
+        "beacon signal {txid} confirmed at height {block_height} was met with no chain tip supplied, so its confirmations cannot be counted against minConf"
     )]
     MissingChainTip {
         /// Transaction id of the confirmed beacon signal.
@@ -100,8 +114,7 @@ pub enum Error {
     /// read once, in the round that requested it. A driver precondition, not
     /// a spec error: the history is not judged, it is refused.
     #[error(
-        "a history for address {address} was supplied, but the resolver did not request that \
-         address in this round"
+        "a history for address {address} was supplied, but the resolver did not request that address in this round"
     )]
     UnrequestedBeaconHistory {
         /// The address the supplied history was keyed by.
@@ -118,9 +131,7 @@ pub enum Error {
     /// precondition, not a spec error: every history transaction must carry
     /// each input's `prevout`.
     #[error(
-        "transaction {txid} in the history of beacon {address} has the shape of a beacon \
-         signal, but an input came without its prevout, so whether it spends from the \
-         beacon cannot be decided"
+        "transaction {txid} in the history of beacon {address} has the shape of a beacon signal, but an input came without its prevout, so whether it spends from the beacon cannot be decided"
     )]
     MissingPrevout {
         /// Transaction id of the transaction that cannot be judged.
@@ -128,35 +139,6 @@ pub enum Error {
         /// The beacon address whose history carried it.
         address: String,
     },
-}
-
-/// Problem details for the spec-level outcomes of a walk; `None` for a driver
-/// precondition, which has no spec code because it is not a resolution
-/// result.
-///
-/// Note: `MISSING_UPDATE_DATA` is NOT produced here. The sidecar-miss site in
-/// `Resolver::process_beacon_signals` raises
-/// `Btcr2Error::MissingUpdateData { update_hash }` directly, because only the
-/// call site has the missed `update_hash` (the beacon signal bytes) in scope.
-impl ProblemDetails for Error {
-    fn details(&self) -> Option<serde_json::Value> {
-        match self {
-            Error::UpdateHashMismatch => Btcr2Error::InvalidDidUpdate(
-                "update hash does not match the expected beacon-signal hash".into(),
-            )
-            .details(),
-            Error::LatePublishingError => Btcr2Error::LatePublishingError(
-                "late publishing detected at update sort step".into(),
-            )
-            .details(),
-            // Pass-through: the inner spec error is already authoritative.
-            Error::Btcr2Error(e) => e.details(),
-            Error::MissingBlockMediantime { .. }
-            | Error::MissingChainTip { .. }
-            | Error::UnrequestedBeaconHistory { .. }
-            | Error::MissingPrevout { .. } => None,
-        }
-    }
 }
 
 /// State machine for Bitcoin blockchain resolver.
@@ -173,7 +155,7 @@ pub struct Resolver<T = ()> {
     /// Caller-supplied chain tip height, the basis for every confirmation
     /// count: the `minConf` gate in `find_next_signals` and the terminal
     /// `confirmations`. `None` => no confirmed signal can be processed
-    /// (`Error::MissingChainTip`) and `DocumentMetadata.confirmations` is
+    /// ([`DriverError::MissingChainTip`]) and `DocumentMetadata.confirmations` is
     /// `None` (fail-closed).
     chain_tip_height: Option<u32>,
     /// `resolutionOptions.minConf` (default 6): a signal with fewer
@@ -223,8 +205,8 @@ impl Resolver {
         resolution_options: ResolutionOptions,
     ) -> Result<Self, Btcr2Error> {
         if resolution_options.version_id.is_some() && resolution_options.version_time.is_some() {
-            return Err(Btcr2Error::InvalidOptions(
-                "versionId and versionTime are mutually exclusive; supply at most one".into(),
+            return Err(Btcr2Error::invalid_options(
+                "versionId and versionTime are mutually exclusive; supply at most one",
             ));
         }
         let target_condition = TargetCondition::from(&resolution_options);
@@ -282,7 +264,7 @@ impl Resolver {
     /// from a beacon the document no longer declares by the time it is taken
     /// is ignored (Process Next Update step 4).
     // TODO: Better name for this?
-    pub fn resolve(mut self) -> Result<ResolverState, Error> {
+    pub fn resolve(mut self) -> Result<ResolverState, Btcr2Error> {
         // Take the FSM state, leaving the default in its place.
         let mut fsm = ResolverFsm::Init;
         std::mem::swap(&mut self.fsm, &mut fsm);
@@ -380,7 +362,7 @@ impl Resolver {
         mut self,
         signals: Vec<AppliedSignal>,
         may_request: bool,
-    ) -> Result<ResolverState, Error> {
+    ) -> Result<ResolverState, Btcr2Error> {
         // Process Next Update steps 1 and 2 come before the first tuple is
         // taken, so they run here, ahead of the mediantime prefetch: a pool
         // reached after the requested version, or after a deactivation, must
@@ -430,12 +412,12 @@ impl Resolver {
             .collect();
         if let Some(first) = missing.iter().next().copied() {
             if !may_request {
-                return Err(Error::MissingBlockMediantime { block_hash: first });
+                return Err(DriverError::MissingBlockMediantime { block_hash: first }.into());
             }
             let requests = missing
                 .iter()
                 .map(|hash| self.request(&format!("/block/{hash}")))
-                .collect::<Result<Vec<_>, Error>>()?;
+                .collect::<Result<Vec<_>, Btcr2Error>>()?;
             self.fsm = ResolverFsm::ApplySignals(signals);
             return Ok(ResolverState::BlockRequests(
                 self.with_state(WaitingForBlockTimes),
@@ -529,7 +511,7 @@ impl Resolver {
                     .block_mediantimes
                     .get(&block_hash)
                     .copied()
-                    .ok_or(Error::MissingBlockMediantime { block_hash })?;
+                    .ok_or(DriverError::MissingBlockMediantime { block_hash })?;
                 if mediantime > *time {
                     return Ok(ResolverState::Resolved(self.terminal_state()));
                 }
@@ -546,12 +528,11 @@ impl Resolver {
                 // LATE_PUBLISHING (which is reserved for the two
                 // version-ordering cases in "Check update.targetVersionId").
                 if update.source_hash != contemporary_hash {
-                    return Err(Btcr2Error::InvalidDidUpdate(format!(
+                    return Err(Btcr2Error::invalid_did_update(format!(
                         "update sourceHash `{}` does not match the contemporary document hash `{}`",
                         hex::encode(update.source_hash.as_bytes()),
                         hex::encode(contemporary_hash.as_bytes()),
-                    ))
-                    .into());
+                    )));
                 }
 
                 // Step 10.2.2 - 10.2.3.
@@ -577,9 +558,8 @@ impl Resolver {
                 // Step 10.2.7 - 10.2.8.
                 self.update_hash_history
                     .push(unsecured_update.hash().map_err(|e| {
-                        Btcr2Error::InvalidDidUpdate(format!(
-                            "the unsigned update is not I-JSON: {e}"
-                        ))
+                        Btcr2Error::invalid_did_update("the unsigned update is not I-JSON")
+                            .with_source(e)
                     })?);
 
                 // Step 10.2.9.
@@ -621,7 +601,10 @@ impl Resolver {
                     .checked_add(1)
                     .expect("version_id overflow requires 2^64 updates to a single DID")
             {
-                return Err(Error::LatePublishingError);
+                return Err(Btcr2Error::late_publishing(format!(
+                    "found targetVersionId {} while the current versionId is {}",
+                    update.target_version_id, self.current_version_id
+                )));
             }
         }
 
@@ -667,7 +650,7 @@ impl Resolver {
     }
 
     /// Take the stop [`Resolver::stop_before_next_update`] found.
-    fn stop(self, stop: Stop) -> Result<ResolverState, Error> {
+    fn stop(self, stop: Stop) -> Result<ResolverState, Btcr2Error> {
         match stop {
             Stop::Resolve => Ok(ResolverState::Resolved(self.terminal_state())),
             // Once deactivated, resolve the document as it stands and process
@@ -683,11 +666,11 @@ impl Resolver {
     /// step 1 already resolved an equal one, so a `versionId` still in force
     /// here names a version the history never reached, which is `NOT_FOUND`
     /// rather than a silently earlier document.
-    fn history_exhausted(self) -> Result<ResolverState, Error> {
+    fn history_exhausted(self) -> Result<ResolverState, Btcr2Error> {
         if let TargetCondition::VersionId(version_id) = self.target_condition
             && version_id != self.current_version_id
         {
-            return Err(Error::Btcr2Error(Btcr2Error::NotFound(format!(
+            return Err(Btcr2Error::not_found(format!(
                 "versionId {version_id} was requested but the DID's history ends at version {}{}",
                 self.current_version_id,
                 if self.contemporary_doc.fields.deactivated {
@@ -695,7 +678,7 @@ impl Resolver {
                 } else {
                     ""
                 }
-            ))));
+            )));
         }
         Ok(ResolverState::Resolved(self.terminal_state()))
     }
@@ -712,7 +695,7 @@ impl Resolver {
     fn find_next_signals(
         &self,
         mut histories: HashMap<String, Vec<Transaction>>,
-    ) -> Result<Vec<NextSignal>, Error> {
+    ) -> Result<Vec<NextSignal>, Btcr2Error> {
         // `next_signals_requests` builds each request path
         // (`/address/{address}/txs`) and the matching `round_addresses` entry
         // from one string, and the driver keys each history by the address
@@ -725,9 +708,10 @@ impl Resolver {
             .collect();
         unrequested.sort();
         if let Some(address) = unrequested.first() {
-            return Err(Error::UnrequestedBeaconHistory {
+            return Err(DriverError::UnrequestedBeaconHistory {
                 address: (*address).clone(),
-            });
+            }
+            .into());
         }
 
         let mut signals = Vec::new();
@@ -802,7 +786,7 @@ impl Resolver {
                 // transaction — never an error: the signal is not yet part of
                 // the settled history. No tip at all is the driver's omission
                 // and is reported rather than guessed around.
-                let tip = self.chain_tip_height.ok_or(Error::MissingChainTip {
+                let tip = self.chain_tip_height.ok_or(DriverError::MissingChainTip {
                     txid: tx.txid,
                     block_height,
                 })?;
@@ -814,10 +798,11 @@ impl Resolver {
                 // out a prevout is refused rather than skipped: skipping it could drop a
                 // real update and return an older document.
                 if spend == BeaconSpend::Undecidable {
-                    return Err(Error::MissingPrevout {
+                    return Err(DriverError::MissingPrevout {
                         txid: tx.txid,
                         address: address.clone(),
-                    });
+                    }
+                    .into());
                 }
 
                 signals.push(NextSignal {
@@ -839,13 +824,11 @@ impl Resolver {
     /// nothing is new), so no earlier round's set survives. A contemporary
     /// document declaring more than [`MAX_BEACONS`] beacons fails here, before
     /// any request is built.
-    fn next_signals_requests(mut self) -> Result<ResolverState, Error> {
+    fn next_signals_requests(mut self) -> Result<ResolverState, Btcr2Error> {
         let declared = self.contemporary_doc.fields.service.len();
         if declared > MAX_BEACONS {
-            return Err(Error::Btcr2Error(Btcr2Error::ResourceLimitExceeded(
-                format!(
-                    "the DID document declares {declared} beacons; this resolver processes at most {MAX_BEACONS}"
-                ),
+            return Err(Btcr2Error::resource_limit_exceeded(format!(
+                "the DID document declares {declared} beacons; this resolver processes at most {MAX_BEACONS}"
             )));
         }
 
@@ -871,14 +854,14 @@ impl Resolver {
                     }
                 }
                 BeaconType::Cas => {
-                    return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                        "CAS Map beacon resolution is not yet implemented".into(),
-                    )));
+                    return Err(Btcr2Error::unsupported_beacon(
+                        "CAS Map beacon resolution is not yet implemented",
+                    ));
                 }
                 BeaconType::SparseMerkleTree => {
-                    return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                        "Sparse Merkle Tree beacon resolution is not yet implemented".into(),
-                    )));
+                    return Err(Btcr2Error::unsupported_beacon(
+                        "sparse Merkle tree beacon resolution is not yet implemented",
+                    ));
                 }
             }
         }
@@ -891,7 +874,7 @@ impl Resolver {
     fn process_beacon_signals(
         &self,
         beacon_signals: Vec<NextSignal>,
-    ) -> Result<Vec<AppliedSignal>, Error> {
+    ) -> Result<Vec<AppliedSignal>, Btcr2Error> {
         beacon_signals
             .into_iter()
             .map(|beacon_signal| {
@@ -907,19 +890,17 @@ impl Resolver {
                         self.update_lookup_table
                             .get(&beacon_signal.signal_bytes)
                             .cloned()
-                            .ok_or(Error::Btcr2Error(Btcr2Error::MissingUpdateData {
-                                update_hash: beacon_signal.signal_bytes,
-                            }))?
+                            .ok_or(Btcr2Error::missing_update_data(beacon_signal.signal_bytes))?
                     }
                     BeaconType::Cas => {
-                        return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                            "CAS Map beacon resolution is not yet implemented".into(),
-                        )));
+                        return Err(Btcr2Error::unsupported_beacon(
+                            "CAS Map beacon resolution is not yet implemented",
+                        ));
                     }
                     BeaconType::SparseMerkleTree => {
-                        return Err(Error::Btcr2Error(Btcr2Error::Unsupported(
-                            "Sparse Merkle Tree beacon resolution is not yet implemented".into(),
-                        )));
+                        return Err(Btcr2Error::unsupported_beacon(
+                            "sparse Merkle tree beacon resolution is not yet implemented",
+                        ));
                     }
                 };
 
@@ -941,15 +922,16 @@ impl<T> Resolver<T> {
     /// document-derived values (a beacon address, a block hash), and the base
     /// was checked by [`esplora_base`], so a failure here means the two do not
     /// compose into a URI after all; it is reported, not assumed away.
-    fn request(&self, path: &str) -> Result<esploda::Req, Error> {
+    fn request(&self, path: &str) -> Result<esploda::Req, Btcr2Error> {
         esploda::Req::builder()
             .uri(format!("{}{path}", self.rpc_host))
             .body(())
             .map_err(|e| {
-                Error::Btcr2Error(Btcr2Error::InvalidOptions(format!(
-                    "esplora_url `{}` does not form a request URI for `{path}`: {e}",
+                Btcr2Error::invalid_options(format!(
+                    "esplora_url `{}` does not form a request URI for `{path}`",
                     self.rpc_host
-                )))
+                ))
+                .with_source(e)
             })
     }
 
@@ -1024,9 +1006,9 @@ fn confirmations(tip: u32, height: u32) -> u32 {
 /// resolver holds was parsed through the I-JSON check, so the failure is not
 /// expected; it is reported, not assumed away.
 fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, Btcr2Error> {
-    document
-        .hash()
-        .map_err(|e| Btcr2Error::InvalidDidDocument(format!("the DID document is not I-JSON: {e}")))
+    document.hash().map_err(|e| {
+        Btcr2Error::invalid_did_document("the DID document is not I-JSON").with_source(e)
+    })
 }
 
 /// Check the caller's Esplora base URL once, up front, so every request URI
@@ -1039,16 +1021,49 @@ fn contemporary_document_hash(document: &InitialDocument) -> Result<Sha256Hash, 
 /// `INVALID_OPTIONS`.
 fn esplora_base(esplora_url: Option<&str>) -> Result<String, Btcr2Error> {
     let Some(url) = esplora_url else {
-        return Err(Btcr2Error::InvalidOptions(
+        return Err(Btcr2Error::invalid_options(
             "esplora_url is required: the resolver builds every beacon request from it and \
-             has no default endpoint"
-                .into(),
+             has no default endpoint",
         ));
     };
-    esplora_base_url(url).map_err(|e| Btcr2Error::InvalidOptions(format!("esplora_url {e}")))
+    esplora_base_url(url).map_err(|e| Btcr2Error::invalid_options("esplora_url").with_source(e))
 }
 
 /// Why an Esplora base URL was refused by [`esplora_base_url`].
+///
+/// Non-exhaustive: new refusals are added as the accepted URL forms are
+/// tightened, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::resolver::EsploraUrlError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &EsploraUrlError) -> u8 {
+///     match value {
+///         EsploraUrlError::NotAUri { .. } => 0,
+///         EsploraUrlError::NotAbsolute { .. } => 1,
+///         EsploraUrlError::Scheme { .. } => 2,
+///         EsploraUrlError::Query { .. } => 3,
+///         EsploraUrlError::Fragment { .. } => 4,
+///         EsploraUrlError::UserInfo { .. } => 5,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::resolver::EsploraUrlError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &EsploraUrlError) -> u8 {
+///     match value {
+///         EsploraUrlError::NotAUri { .. } => 0,
+///         EsploraUrlError::NotAbsolute { .. } => 1,
+///         EsploraUrlError::Scheme { .. } => 2,
+///         EsploraUrlError::Query { .. } => 3,
+///         EsploraUrlError::Fragment { .. } => 4,
+///         EsploraUrlError::UserInfo { .. } => 5,
+///         _ => 6,
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, onlyerror::Error)]
 #[non_exhaustive]
 pub enum EsploraUrlError {
@@ -1200,11 +1215,11 @@ impl Resolver<WaitingForResponses> {
     /// transactions that spend from the beacon, and refuses a signal-shaped
     /// transaction it would otherwise process (confirmed, in range, at least
     /// `minConf` confirmations) whose spend a missing `prevout` leaves undecided
-    /// ([`Error::MissingPrevout`]). A requested address absent from
+    /// ([`DriverError::MissingPrevout`]). A requested address absent from
     /// the map is an empty history. Any other key — an address the document
     /// declares no beacon at, or a beacon an earlier round already scanned —
     /// was not requested in this round, and the next [`Resolver::resolve`]
-    /// reports it as [`Error::UnrequestedBeaconHistory`] rather than
+    /// reports it as [`DriverError::UnrequestedBeaconHistory`] rather than
     /// attributing its signals to any beacon.
     pub fn process_responses(mut self, histories: HashMap<String, Vec<Transaction>>) -> Resolver {
         self.fsm = ResolverFsm::FindNextSignals(histories);
@@ -1268,7 +1283,7 @@ pub enum ResolverState {
     /// (resolve.md:156), and the driver is the only party that knows which
     /// history came from which request. A requested address left out of the
     /// map is an empty history; an address no request of this round named
-    /// is a driver error ([`Error::UnrequestedBeaconHistory`]). Under each key, the
+    /// is a driver error ([`DriverError::UnrequestedBeaconHistory`]). Under each key, the
     /// COMPLETE confirmed transaction history of that address as Esplora
     /// returns it, oldest included, with `prevout` on every input — not only
     /// the first page an indexer serves. The driver need not filter it: the
@@ -1279,7 +1294,7 @@ pub enum ResolverState {
     /// none of whose supplied prevouts is locked to the beacon, and which has
     /// an input other than a coinbase input without a `prevout`, is refused as
     /// soon as it passes the status, height and `minConf` filters, as
-    /// [`Error::MissingPrevout`] rather than skipped, because the missing
+    /// [`DriverError::MissingPrevout`] rather than skipped, because the missing
     /// prevout could be the spend from the beacon. Esplora answers `/txs` with the first 25
     /// confirmed transactions and pages the rest on
     /// `/txs/chain/{last_seen_txid}`; a driver that fed back a single page
@@ -1451,6 +1466,7 @@ pub(crate) fn history_under_first_request(
 mod tests {
     use super::*;
     use crate::document::Document;
+    use crate::error::ErrorCode;
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, ChainFixture, CodeDivergence, Corpus, DRIVEN_FLOOR,
         ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS, NegativeSetExpectation,
@@ -2775,36 +2791,32 @@ mod tests {
         .unwrap_or_else(|e| panic!("{id}: the resolved document must round-trip: {e}"))
     }
 
-    /// The code and detail an error carries. The code is the fragment after
-    /// `#` of its problem-details `type`, e.g. `NOT_FOUND` out of
-    /// `https://www.w3.org/ns/did#NOT_FOUND`.
+    /// The code and detail an error carries: the code's wire name, e.g.
+    /// `NOT_FOUND`, and the problem-details `detail`.
     ///
-    /// An error with no problem details is a failure of the harness or the
-    /// driver, not an answer the specification defines, so it panics rather than
-    /// being compared against an expected code.
+    /// An `INTERNAL_ERROR` is a failure of the harness or the driver (a driver
+    /// precondition), not an answer the specification defines for the DID, so
+    /// it panics rather than being compared against an expected code. No
+    /// vector expects `INTERNAL_ERROR`; one that does needs this harness to
+    /// compare the code instead.
     ///
     /// Beside the code, the problem-details `detail`: the cause, in this
-    /// crate's words. `Display` is not the cause: a wrapped spec error
-    /// displays only its wrapper's summary. Every spec error carries a string
-    /// detail, so a missing one panics like a missing `type`.
-    fn emitted_code_and_detail<E: ProblemDetails + std::fmt::Display>(
-        err: &E,
-        ctx: &str,
-    ) -> (String, String) {
-        let details = err
-            .details()
-            .unwrap_or_else(|| panic!("{ctx}: `{err}` is a driver error, not a spec error code"));
-        let kind = details["type"].as_str().unwrap_or_else(|| {
-            panic!("{ctx}: the problem details of `{err}` carry no string `type`: {details}")
-        });
-        let code = kind
-            .rsplit_once('#')
-            .map(|(_, code)| code.to_string())
-            .unwrap_or_else(|| panic!("{ctx}: problem-details type `{kind}` has no `#CODE`"));
+    /// crate's words. `Display` is not the cause: it is the error's own detail
+    /// only, without the cause chain the wire `detail` carries.
+    fn emitted_code_and_detail(err: &Btcr2Error, ctx: &str) -> (String, String) {
+        if err.code() == ErrorCode::InternalError {
+            let err = err.rendered_detail();
+            panic!(
+                "{ctx}: `{err}` is a driver error, not a spec error code (INTERNAL_ERROR); \
+                 a vector that expects INTERNAL_ERROR needs this harness to compare the \
+                 code instead of panicking"
+            );
+        }
+        let details = err.problem_details();
         let detail = details["detail"].as_str().unwrap_or_else(|| {
             panic!("{ctx}: the problem details of `{err}` carry no string `detail`: {details}")
         });
-        (code, detail.to_string())
+        (err.code().name().to_string(), detail.to_string())
     }
 
     /// The rejection-cause check of a negative set's main Resolve pair.
@@ -2965,7 +2977,7 @@ mod tests {
 
     /// [`resolve_with_no_signals`] surfacing a walk error instead of panicking,
     /// for a case that expects one.
-    fn try_resolve_with_no_signals(resolver: Resolver) -> Result<ResolutionResult, Error> {
+    fn try_resolve_with_no_signals(resolver: Resolver) -> Result<ResolutionResult, Btcr2Error> {
         let ResolverState::Requests(next_state, _beacons) = resolver.resolve()? else {
             panic!("expected Requests from Init step");
         };
@@ -2983,8 +2995,8 @@ mod tests {
     /// `confirmations` (`None` for an expected error), so a caller can assert
     /// more strictly than the corpus rule does.
     ///
-    /// AN EXPECTED ERROR asserts the CODE: the error's problem-details type
-    /// fragment must equal the recorded code mapped through `divergences`
+    /// AN EXPECTED ERROR asserts the CODE: the error code's wire name must
+    /// equal the recorded code mapped through `divergences`
     /// ([`expected_emitted_code`]). On the main pair of a negative set it also
     /// asserts the CAUSE through `causes` ([`CauseCheck`]): the detail must
     /// carry the scenario's cause substrings, in this crate's own wording. The
@@ -3025,7 +3037,7 @@ mod tests {
 
         let result: Result<ResolutionResult, (String, String)> =
             match field_str(&input, "did", &ctx).parse::<Did>() {
-                Err(e) => Err(emitted_code_and_detail(&Btcr2Error::from(e), &ctx)),
+                Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                 Ok(did) => match Document::resolve(&did, case_options(&input, fixture, &ctx)) {
                     Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                     Ok(resolver) => match fixture {
@@ -4224,7 +4236,10 @@ mod tests {
         let update = source_doc
             .construct_signed_update(patch, target_version_id, vm_id, secret)
             .unwrap_or_else(|e| {
-                panic!("{ctx}: construct_signed_update must succeed for the vector inputs: {e}")
+                panic!(
+                    "{ctx}: construct_signed_update must succeed for the vector inputs: {}",
+                    e.rendered_detail()
+                )
             });
 
         StepFixtures {
@@ -4310,7 +4325,9 @@ mod tests {
             });
 
         match source_doc.construct_signed_update(patch.clone(), target_version_id, vm_id, secret) {
-            Err(Btcr2Error::InvalidDidUpdate(msg)) if msg.contains("deactivated") => {}
+            Err(e)
+                if e.code() == ErrorCode::InvalidDidUpdate
+                    && e.detail().contains("deactivated") => {}
             other => panic!(
                 "{ctx}: construct_signed_update must refuse an update over a deactivated \
                  sourceDocument, got {other:?}"
@@ -5388,9 +5405,8 @@ mod tests {
             },
         )
         .expect_err("a missing esplora_url must be rejected");
-        let Btcr2Error::InvalidOptions(detail) = &err else {
-            panic!("expected InvalidOptions, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
         assert!(
             detail.contains("esplora_url is required"),
             "the detail names the missing option: {detail}"
@@ -5491,12 +5507,11 @@ mod tests {
                 },
             )
             .expect_err("an unusable esplora_url must be rejected");
-            let Btcr2Error::InvalidOptions(detail) = &err else {
-                panic!("expected InvalidOptions for `{url}`, got {err:?}");
-            };
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+            let detail = err.rendered_detail();
             assert!(
                 detail.contains(url) && detail.contains(names),
-                "`{url}`: the detail names the URL and the reason: {detail}"
+                "`{url}`: the wire detail names the URL and the reason: {detail}"
             );
         }
 
@@ -5534,6 +5549,37 @@ mod tests {
         .expect("an upper-case https scheme is accepted");
     }
 
+    /// A refused `esplora_url` is `INVALID_OPTIONS` naming the option, with
+    /// the URL rule's refusal as the source: the wire detail is
+    /// `esplora_url: ` followed by the refusal, `Display` is the option name
+    /// alone.
+    #[test]
+    fn esplora_url_refusal_keeps_its_cause() {
+        let (_did, initial) = chain_initial_document();
+        let err = Resolver::new(
+            initial,
+            ResolutionOptions {
+                esplora_url: Some("ftp://esplora.test/api".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect_err("an ftp esplora_url must be rejected");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(err.detail(), "esplora_url");
+        assert_eq!(err.to_string(), "esplora_url");
+        let cause = crate::error::assert_keeps_cause::<EsploraUrlError>(&err);
+        assert_eq!(
+            cause,
+            &EsploraUrlError::Scheme {
+                url: "ftp://esplora.test/api".into()
+            }
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            "esplora_url: `ftp://esplora.test/api` must use the http or https scheme"
+        );
+    }
+
     /// `versionId` and `versionTime` together are `INVALID_OPTIONS`, raised
     /// by `Resolver::new` before any beacon request is built; either one on
     /// its own is accepted. Pure construction, fully offline.
@@ -5543,8 +5589,6 @@ mod tests {
     /// mutually exclusive).
     #[test]
     fn version_id_and_version_time_together_are_invalid_options() {
-        use crate::error::ProblemDetails as _;
-
         let (_did, initial) = chain_initial_document();
         let err = Resolver::new(
             initial.clone(),
@@ -5555,16 +5599,14 @@ mod tests {
             },
         )
         .expect_err("versionId and versionTime together must be rejected");
-        let Btcr2Error::InvalidOptions(detail) = &err else {
-            panic!("expected InvalidOptions, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
         assert!(
             detail.contains("versionId") && detail.contains("versionTime"),
             "the detail names both options: {detail}"
         );
         assert_eq!(
-            err.details()
-                .expect("InvalidOptions yields problem details")["type"],
+            err.problem_details()["type"],
             "https://www.w3.org/ns/did#INVALID_OPTIONS"
         );
 
@@ -5638,13 +5680,7 @@ mod tests {
             },
         )
         .expect_err("versionId and versionTime together must be rejected");
-        assert!(
-            matches!(
-                err,
-                crate::document::Error::Btcr2Error(Btcr2Error::InvalidOptions(_))
-            ),
-            "expected InvalidOptions, got {err:?}"
-        );
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
     }
 
     /// A spec-form sidecar JSON deserializes into `SidecarData`;
@@ -6191,7 +6227,7 @@ mod tests {
 
     /// Drive a post-`process_block_times` resolver to its terminal state with
     /// empty beacon rounds; a second block request is a test failure.
-    fn drive_after_block_times(resolver: Resolver) -> Result<ResolutionResult, Error> {
+    fn drive_after_block_times(resolver: Resolver) -> Result<ResolutionResult, Btcr2Error> {
         let mut state = resolver.resolve()?;
         loop {
             match state {
@@ -6417,10 +6453,13 @@ mod tests {
         let err = drive_after_block_times(next.process_block_times(mediantimes))
             .expect_err("expires before the mediantime must be rejected");
         match err {
-            Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg)) => assert!(
-                msg.contains("expires is before the announcing block"),
-                "unexpected rejection message: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("expires is before the announcing block"),
+                    "unexpected rejection message: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -6434,47 +6473,44 @@ mod tests {
             .process_block_times(HashMap::new())
             .resolve()
             .expect_err("a withheld mediantime must not apply the update");
-        match &err {
-            Error::MissingBlockMediantime { block_hash } => {
+        match err.driver_error() {
+            Some(DriverError::MissingBlockMediantime { block_hash }) => {
                 assert_eq!(*block_hash, zero_block_hash());
             }
-            other => panic!("expected MissingBlockMediantime, got {other:?}"),
+            other => panic!("expected MissingBlockMediantime, got {other:?} from {err:?}"),
         }
-        // A driver precondition, not a judgement of the update: it carries no
-        // spec problem-details body, so it can never be reported as
-        // INVALID_DID_UPDATE.
+        // A driver precondition, not a judgement of the update: it is an
+        // INTERNAL_ERROR, so it can never be reported as INVALID_DID_UPDATE.
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        let detail = err.problem_details()["detail"].to_string();
         assert!(
-            err.details().is_none(),
-            "a missing mediantime is a driver error with no spec code, got {:?}",
-            err.details()
-        );
-        assert!(
-            err.to_string().contains(&zero_block_hash().to_string()),
-            "the message names the block that was not supplied: {err}"
+            detail.contains(&zero_block_hash().to_string()),
+            "the detail names the block that was not supplied: {detail}"
         );
     }
 
-    /// The spec-level outcomes of a walk keep their problem-details bodies:
-    /// the pass-through and the late-publishing sentinel both render the
-    /// registered `LATE_PUBLISHING` type.
+    /// A spec outcome of a walk is a statement about the DID, not a driver
+    /// precondition: it keeps its own code and has no driver error behind
+    /// it, whether it is raised bare or carries a cause.
     #[test]
-    fn walk_errors_carry_their_spec_problem_details() {
-        let sentinel = Error::LatePublishingError;
-        assert_eq!(
-            sentinel.details().expect("late publishing has a body")["type"]
-                .as_str()
-                .and_then(|t| t.rsplit('#').next()),
-            Some("LATE_PUBLISHING")
-        );
-        let passthrough = Error::Btcr2Error(Btcr2Error::MissingUpdateData {
-            update_hash: Sha256Hash::from([0u8; 32]),
-        });
-        assert_eq!(
-            passthrough.details().expect("a spec error has a body")["type"]
-                .as_str()
-                .and_then(|t| t.rsplit('#').next()),
-            Some("MISSING_UPDATE_DATA")
-        );
+    fn a_spec_error_has_no_driver_error() {
+        let late =
+            Btcr2Error::late_publishing("found targetVersionId 3 while the current versionId is 1");
+        assert_eq!(late.code(), ErrorCode::LatePublishing, "{late:?}");
+        assert!(late.driver_error().is_none(), "{late:?}");
+
+        let missing = Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32]));
+        assert_eq!(missing.code(), ErrorCode::MissingUpdateData, "{missing:?}");
+        assert!(missing.driver_error().is_none(), "{missing:?}");
+
+        let caused = Btcr2Error::invalid_did_update("the patch does not apply")
+            .with_source(std::io::Error::other("a cause that is not a driver error"));
+        assert!(caused.driver_error().is_none(), "{caused:?}");
+
+        // An INTERNAL_ERROR raised for another reason is not a driver
+        // precondition either: only a DriverError source makes one.
+        let internal = Btcr2Error::internal_error("something else failed");
+        assert!(internal.driver_error().is_none(), "{internal:?}");
     }
 
     /// Updates whose proofs carry no `expires` never trigger a block request:
@@ -6564,7 +6600,7 @@ mod tests {
         resolver: Resolver,
         fixture: &ChainFixture,
         id: &str,
-    ) -> (Result<ResolutionResult, Error>, Vec<Vec<String>>) {
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<String>>) {
         drive_capture_within(resolver, fixture, id, CAPTURE_ROUND_BOUND)
     }
 
@@ -6576,7 +6612,7 @@ mod tests {
         fixture: &ChainFixture,
         id: &str,
         max_rounds: usize,
-    ) -> (Result<ResolutionResult, Error>, Vec<Vec<String>>) {
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<String>>) {
         let mut rounds: Vec<Vec<String>> = Vec::new();
         let mut state = match resolver.resolve() {
             Ok(state) => state,
@@ -6668,7 +6704,7 @@ mod tests {
         resolver: Resolver,
         fixture: &ChainFixture,
         id: &str,
-    ) -> Result<ResolutionResult, Error> {
+    ) -> Result<ResolutionResult, Btcr2Error> {
         drive_capture_rounds(resolver, fixture, id).0
     }
 
@@ -6678,7 +6714,7 @@ mod tests {
     fn try_drive_to_resolved(
         resolver: Resolver,
         txs: Vec<Transaction>,
-    ) -> Result<ResolutionResult, Error> {
+    ) -> Result<ResolutionResult, Btcr2Error> {
         try_drive_with_history(resolver, |requests| {
             history_under_first_request(requests, txs)
         })
@@ -6692,7 +6728,7 @@ mod tests {
         history: impl FnOnce(
             &HashMap<BeaconType, Vec<esploda::Req>>,
         ) -> HashMap<String, Vec<Transaction>>,
-    ) -> Result<ResolutionResult, Error> {
+    ) -> Result<ResolutionResult, Btcr2Error> {
         let ResolverState::Requests(next_state, requests) = resolver.resolve()? else {
             panic!("expected Requests from Init step");
         };
@@ -6760,7 +6796,7 @@ mod tests {
         resolver: Resolver,
         txs: Vec<Transaction>,
         mediantimes: &HashMap<BlockHash, DateTime<Utc>>,
-    ) -> (Result<ResolutionResult, Error>, Vec<BlockHash>) {
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<BlockHash>) {
         let mut requested = Vec::new();
         let mut state = match resolver.resolve() {
             Ok(state) => state,
@@ -6943,7 +6979,7 @@ mod tests {
             .resolve()
             .expect_err("a withheld mediantime must not apply the update");
         assert!(
-            matches!(err, Error::MissingBlockMediantime { block_hash } if block_hash == block_hash_of(0xaa)),
+            matches!(err.driver_error(), Some(DriverError::MissingBlockMediantime { block_hash }) if *block_hash == block_hash_of(0xaa)),
             "got {err:?}"
         );
     }
@@ -7104,12 +7140,63 @@ mod tests {
         let (result, _) = try_drive_serving_blocks(resolver, vec![tx_v3], &mediantimes);
 
         let err = result.expect_err("a version gap within versionTime is late publishing");
-        assert!(matches!(err, Error::LatePublishingError), "got {err:?}");
+        let e = &err;
+        assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
-            err.details()
-                .expect("the version gap has a problem-details body")["type"],
+            e.code().type_uri(),
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
+        );
+    }
+
+    /// A skipped version and a conflicting duplicate are the same spec
+    /// failure: both arms report `LATE_PUBLISHING`, so a caller matching the
+    /// code cannot miss either. The skipped-version detail names the
+    /// `targetVersionId` found and the current `versionId`.
+    #[test]
+    fn a_skipped_version_and_a_conflicting_duplicate_share_the_late_publishing_code() {
+        let (initial, update1, update2) = chained_two_updates();
+        let mediantime_cc = 1_700_000_100i64;
+
+        // v3 announced alone: v2 is announced nowhere.
+        let tx_v3 = confirmed_signal_tx_in_block(
+            update2.json_document_hash(),
+            300,
+            1_700_000_050,
+            &"cc".repeat(32),
+            0xc3,
+            &chain_first_beacon(&initial),
+        );
+        let mediantimes = HashMap::from([(block_hash_of(0xcc), ts(mediantime_cc))]);
+        let sidecar = SidecarData::new(None, vec![update2.clone()], None, None);
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (result, _) = try_drive_serving_blocks(resolver, vec![tx_v3], &mediantimes);
+        let err = result.expect_err("a skipped version is late publishing");
+        let gap = &err;
+        assert_eq!(gap.code(), ErrorCode::LatePublishing, "{gap:?}");
+        assert_eq!(
+            gap.detail(),
+            "found targetVersionId 3 while the current versionId is 1"
+        );
+
+        // The duplicate arm: v2 again, against a history whose v2 hash
+        // differs from this update's.
+        assert_eq!(u64::from(update1.target_version_id), 2);
+        let duplicate = update1
+            .confirm_duplicate(&[Sha256Hash::from([0xab; 32])])
+            .expect_err("a conflicting duplicate is late publishing");
+        assert_eq!(duplicate.code(), gap.code(), "{duplicate:?} vs {gap:?}");
+        assert_eq!(
+            duplicate.problem_details()["type"],
+            gap.problem_details()["type"]
+        );
+        assert_eq!(
+            gap.problem_details()["type"],
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING"
         );
     }
 
@@ -7165,8 +7252,6 @@ mod tests {
     /// provided).
     #[test]
     fn version_id_beyond_the_history_is_not_found() {
-        use crate::error::ProblemDetails as _;
-
         let (initial, update1, update2) = chained_two_updates();
         let make = |version_id: u64| {
             let tx_v2 = confirmed_signal_tx(
@@ -7200,15 +7285,15 @@ mod tests {
         }
 
         let err = make(5).expect_err("a version the history never reaches is NOT_FOUND");
-        let Error::Btcr2Error(spec @ Btcr2Error::NotFound(detail)) = &err else {
-            panic!("expected NotFound, got {err:?}");
-        };
+        let spec = &err;
+        assert_eq!(spec.code(), ErrorCode::NotFound, "{spec:?}");
+        let detail = spec.detail();
         assert!(
             detail.contains("versionId 5") && detail.contains("version 3"),
             "the detail names the requested and the reached version: {detail}"
         );
         assert_eq!(
-            spec.details().expect("NotFound yields problem details")["type"],
+            spec.problem_details()["type"],
             "https://www.w3.org/ns/did#NOT_FOUND"
         );
     }
@@ -7256,10 +7341,13 @@ mod tests {
 
         let err = make(3).expect_err("no version follows a deactivation");
         match &err {
-            Error::Btcr2Error(Btcr2Error::NotFound(detail)) => assert!(
-                detail.contains("versionId 3") && detail.contains("deactivated"),
-                "the detail says the history ended deactivated: {detail}"
-            ),
+            e if e.code() == ErrorCode::NotFound => {
+                let detail = e.detail();
+                assert!(
+                    detail.contains("versionId 3") && detail.contains("deactivated"),
+                    "the detail says the history ended deactivated: {detail}"
+                )
+            }
             other => panic!("expected NotFound, got {other:?}"),
         }
 
@@ -7418,12 +7506,15 @@ mod tests {
         }
     }
 
-    /// A confirmed signal met with no chain tip is a typed driver error
+    /// A confirmed signal met with no chain tip is a driver precondition
     /// naming the transaction and its height — not an apply, not a skip: the
-    /// gate cannot be evaluated and the resolver does not guess. It carries
-    /// no spec problem-details body, because it is not a resolution result.
+    /// gate cannot be evaluated and the resolver does not guess. It is an
+    /// `INTERNAL_ERROR`, never a statement about the DID, and its source is
+    /// the typed [`DriverError`], reachable through `driver_error()` and
+    /// through `source()` alike; the wire detail carries the driver error's
+    /// message after the category.
     #[test]
-    fn confirmed_signal_without_chain_tip_is_a_driver_error() {
+    fn a_driver_precondition_is_an_internal_error_with_a_typed_cause() {
         let (initial, update1, _update2) = chained_two_updates();
         let tx = confirmed_signal_tx(
             update1.json_document_hash(),
@@ -7443,17 +7534,89 @@ mod tests {
 
         let err = try_drive_to_resolved(resolver, vec![tx])
             .expect_err("a confirmed signal with no tip to count against must not resolve");
-        match &err {
-            Error::MissingChainTip { txid, block_height } => {
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        let driver = match err.driver_error() {
+            Some(driver @ DriverError::MissingChainTip { txid, block_height }) => {
                 assert_eq!(*txid, expected_txid);
                 assert_eq!(*block_height, 100);
+                driver
             }
-            other => panic!("expected MissingChainTip, got {other:?}"),
-        }
+            other => panic!("expected MissingChainTip, got {other:?} from {err:?}"),
+        };
+        let source = std::error::Error::source(&err).expect("a driver precondition has a source");
         assert!(
-            err.details().is_none(),
-            "a missing tip is a driver error with no spec code"
+            matches!(
+                source.downcast_ref::<DriverError>(),
+                Some(DriverError::MissingChainTip { .. })
+            ),
+            "the source is the typed driver error: {source:?}"
         );
+        assert_eq!(
+            err.problem_details()["detail"],
+            format!("the driver did not follow the resolver's request protocol: {driver}"),
+            "the wire detail is the category followed by the driver error's message"
+        );
+        assert!(
+            !err.to_string().contains(&expected_txid.to_string()),
+            "Display is the own detail only; the txid is in the source: {err}"
+        );
+    }
+
+    /// Each driver precondition keeps its message as its `Display`, and
+    /// converts into an `INTERNAL_ERROR` that gives the same value back.
+    #[test]
+    fn every_driver_precondition_keeps_its_message() {
+        let txid: Txid = "11".repeat(32).parse().expect("a 32-byte hex txid");
+        let cases = [
+            (
+                DriverError::MissingBlockMediantime {
+                    block_hash: block_hash_of(0xaa),
+                },
+                format!(
+                    "mediantime of block {} was requested but not supplied",
+                    block_hash_of(0xaa)
+                ),
+            ),
+            (
+                DriverError::MissingChainTip {
+                    txid,
+                    block_height: 7,
+                },
+                format!(
+                    "beacon signal {txid} confirmed at height 7 was met with no chain tip \
+                     supplied, so its confirmations cannot be counted against minConf"
+                ),
+            ),
+            (
+                DriverError::UnrequestedBeaconHistory {
+                    address: "bc1qexample".to_string(),
+                },
+                "a history for address bc1qexample was supplied, but the resolver did not \
+                 request that address in this round"
+                    .to_string(),
+            ),
+            (
+                DriverError::MissingPrevout {
+                    txid,
+                    address: "bc1qexample".to_string(),
+                },
+                format!(
+                    "transaction {txid} in the history of beacon bc1qexample has the shape of \
+                     a beacon signal, but an input came without its prevout, so whether it \
+                     spends from the beacon cannot be decided"
+                ),
+            ),
+        ];
+        for (driver, message) in cases {
+            assert_eq!(driver.to_string(), message);
+            let err = Btcr2Error::from(driver);
+            assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+            assert_eq!(
+                err.driver_error().map(ToString::to_string),
+                Some(message),
+                "{err:?}"
+            );
+        }
     }
 
     /// With no chain tip a walk that meets no confirmed signal still resolves
@@ -7637,10 +7800,13 @@ mod tests {
         let err = try_drive_to_resolved(resolver, vec![tx])
             .expect_err("a sourceHash mismatch must reject the update");
         match err {
-            Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg)) => assert!(
-                msg.contains("sourceHash"),
-                "unexpected rejection message: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("sourceHash"),
+                    "unexpected rejection message: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -8012,7 +8178,6 @@ mod tests {
     /// `LATE_PUBLISHING` when the hashes differ).
     #[test]
     fn minted_fork_raises_late_publishing() {
-        use crate::error::ProblemDetails as _;
         use crate::identifier::Did;
 
         let id = "minted/late-publishing-fork";
@@ -8104,35 +8269,31 @@ mod tests {
                 resolved.document_metadata.version_id.get()
             ),
         };
-        // Matched on the VARIANT, not on a formatted string: the outer error's
-        // Display is a fixed sentence, so a message comparison would pass for
-        // any FSM error at all. The lower-height branch applies (signals are
-        // sorted ascending by (targetVersionId, block_height)) and the
-        // higher-height one reaches `confirm_duplicate`, whose hash mismatch
-        // raises this.
-        let Error::Btcr2Error(btcr2_error @ Btcr2Error::LatePublishingError(_)) = &error else {
-            panic!("{id}: a forked history must raise a late-publishing error, got {error:?}");
-        };
-
-        // The fixture's recorded expectation IS the crate's problem-details code
-        // for the variant just matched — the two are tied here rather than both
-        // being spelled out as a literal in two places.
-        let details = btcr2_error
-            .details()
-            .unwrap_or_else(|| panic!("{id}: the late-publishing error must carry a details body"));
+        // Matched on the error CODE, not on a formatted string: the outer
+        // error's Display is a fixed sentence, so a message comparison would
+        // pass for any FSM error at all. The lower-height branch applies
+        // (signals are sorted ascending by (targetVersionId, block_height)) and
+        // the higher-height one reaches `confirm_duplicate`, whose hash
+        // mismatch raises this.
+        let btcr2_error = &error;
         assert_eq!(
-            details["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            btcr2_error.code(),
+            ErrorCode::LatePublishing,
+            "{id}: a forked history must raise a late-publishing error, got {btcr2_error:?}"
+        );
+        assert_eq!(
+            btcr2_error.code().type_uri(),
+            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "{id}: the forked history reports the late-publishing problem type"
         );
-        let code = details["type"]
-            .as_str()
-            .and_then(|ty| ty.rsplit('#').next())
-            .unwrap_or_else(|| panic!("{id}: the details body must carry a `type` URL"));
+
+        // The fixture's recorded expectation IS the crate's code for the
+        // error just matched — the two are tied here rather than both being
+        // spelled out as a literal in two places.
         assert_eq!(
             expected["error"].as_str(),
-            Some(code),
-            "{id}: the fixture's expected error must be the problem-details code this variant \
-             reports"
+            Some(btcr2_error.code().name()),
+            "{id}: the fixture's expected error must be the code this error reports"
         );
     }
 
@@ -8226,7 +8387,7 @@ mod tests {
     }
 
     /// a beacon signal whose `signal_bytes` is NOT present in
-    /// `update_lookup_table` raises `Btcr2Error::MissingUpdateData { update_hash }`
+    /// `update_lookup_table` raises `ErrorCode::MissingUpdateData`
     /// directly — not a sidecar-not-found sentinel and not a panic.
     ///
     /// Spec: did-btcr2/src/errors.md:33-35 (MISSING_UPDATE_DATA: data needed to
@@ -8259,15 +8420,19 @@ mod tests {
             .expect_err("missing update must error");
 
         match err {
-            Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash }) => {
-                assert_eq!(update_hash, missing_hash, "error carries the missed hash");
+            e if e.code() == ErrorCode::MissingUpdateData => {
+                assert_eq!(
+                    e.detail(),
+                    format!("update_hash={}", hex::encode(missing_hash.as_bytes())),
+                    "error carries the missed hash"
+                );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
     }
 
     /// a `CASBeacon` signal reaching `process_beacon_signals` (a
-    /// subject-controlled beacon type) returns the typed `Btcr2Error::Unsupported`
+    /// subject-controlled beacon type) returns the typed `ErrorCode::UnsupportedBeacon`
     /// instead of panicking — no remote DoS.
     #[test]
     fn cas_signal_returns_unsupported() {
@@ -8287,13 +8452,13 @@ mod tests {
             .process_beacon_signals(vec![signal])
             .expect_err("CAS beacon must error, not panic");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+            err.code() == ErrorCode::UnsupportedBeacon,
             "expected Unsupported, got {err:?}"
         );
     }
 
     /// an `SMTBeacon` signal reaching `process_beacon_signals` returns
-    /// the typed `Btcr2Error::Unsupported` instead of panicking.
+    /// the typed `ErrorCode::UnsupportedBeacon` instead of panicking.
     #[test]
     fn smt_signal_returns_unsupported() {
         let resolver = resolver_with(SidecarData::default(), None);
@@ -8312,7 +8477,7 @@ mod tests {
             .process_beacon_signals(vec![signal])
             .expect_err("SMT beacon must error, not panic");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+            err.code() == ErrorCode::UnsupportedBeacon,
             "expected Unsupported, got {err:?}"
         );
     }
@@ -8321,7 +8486,7 @@ mod tests {
     /// to `ty` (subject-controlled: the document names the beacon type), once
     /// with no requested version and once at `versionId=1`. Both fail at the
     /// Init step's request build (`next_signals_requests`) with the typed
-    /// `Btcr2Error::Unsupported`, not a panic. `versionId=1` scans the
+    /// `ErrorCode::UnsupportedBeacon`, not a panic. `versionId=1` scans the
     /// genesis beacons too: a beacon this crate cannot scan cannot be shown to
     /// be empty, so even the genesis version cannot be returned.
     ///
@@ -8338,7 +8503,7 @@ mod tests {
                 .resolve()
                 .expect_err("an unscannable beacon's request build must error, not panic");
             assert!(
-                matches!(err, Error::Btcr2Error(Btcr2Error::Unsupported(_))),
+                err.code() == ErrorCode::UnsupportedBeacon,
                 "{ty:?} beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
             );
         }
@@ -8529,10 +8694,14 @@ mod tests {
 
         let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/v1-unknown");
         match result {
-            Err(Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash })) => {
-                assert_eq!(update_hash, unknown, "the error carries the announced hash");
+            Err(e) if e.code() == ErrorCode::MissingUpdateData => {
+                assert_eq!(
+                    e.detail(),
+                    format!("update_hash={}", hex::encode(unknown.as_bytes())),
+                    "the error carries the announced hash"
+                );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
         assert_eq!(
             rounds,
@@ -8662,10 +8831,14 @@ mod tests {
         let (result, rounds) =
             drive_capture_rounds(resolver, &fixture, "test/deactivate-add-unknown");
         match result {
-            Err(Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash })) => {
-                assert_eq!(update_hash, unknown, "the error carries the announced hash");
+            Err(e) if e.code() == ErrorCode::MissingUpdateData => {
+                assert_eq!(
+                    e.detail(),
+                    format!("update_hash={}", hex::encode(unknown.as_bytes())),
+                    "the error carries the announced hash"
+                );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
         assert_eq!(rounds.len(), 2, "the added beacon was scanned: {rounds:?}");
     }
@@ -8771,10 +8944,13 @@ mod tests {
 
     /// Unwrap the resource-limit error a beacon-cap test expects, checking its
     /// problem type and that the detail names the declared count and the limit.
-    fn assert_beacon_limit_exceeded<T: std::fmt::Debug>(result: Result<T, Error>, declared: usize) {
+    fn assert_beacon_limit_exceeded<T: std::fmt::Debug>(
+        result: Result<T, Btcr2Error>,
+        declared: usize,
+    ) {
         match result {
-            Err(Error::Btcr2Error(err @ Btcr2Error::ResourceLimitExceeded(_))) => {
-                let details = err.details().expect("ResourceLimitExceeded has a body");
+            Err(err) if err.code() == ErrorCode::ResourceLimitExceeded => {
+                let details = err.problem_details();
                 assert_eq!(
                     details["type"],
                     "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
@@ -9374,7 +9550,7 @@ mod tests {
         id: &str,
         a_txid_seed: u8,
     ) -> (
-        Result<ResolutionResult, Error>,
+        Result<ResolutionResult, Btcr2Error>,
         Vec<Vec<String>>,
         Vec<String>,
     ) {
@@ -9610,12 +9786,11 @@ mod tests {
 
         let err = result.expect_err("a conflicting announcement at the height is found");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::LatePublishingError(_))),
+            err.code() == ErrorCode::LatePublishing,
             "expected LATE_PUBLISHING from Confirm Duplicate Update, got {err:?}"
         );
         assert_eq!(
-            err.details()
-                .expect("the conflicting announcement has a problem-details body")["type"],
+            err.problem_details()["type"],
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "the conflicting announcement reports the late-publishing problem type"
         );
@@ -9918,7 +10093,10 @@ mod tests {
             .find_next_signals(at)
             .expect_err("a found transaction still needs the chain tip");
         assert!(
-            matches!(err, Error::MissingChainTip { .. }),
+            matches!(
+                err.driver_error(),
+                Some(DriverError::MissingChainTip { .. })
+            ),
             "expected MissingChainTip, got {err:?}"
         );
     }
@@ -9974,14 +10152,17 @@ mod tests {
         let resolver = Resolver::new(initial.clone(), options()).expect("the options are valid");
         let (result, _rounds) = drive_capture_rounds(resolver, &fixture, "test/foreign-hash");
         match result.expect_err("no sidecar update hashes to the signal bytes") {
-            Error::Btcr2Error(Btcr2Error::MissingUpdateData { update_hash }) => {
+            e if e.code() == ErrorCode::MissingUpdateData => {
                 assert_eq!(
-                    update_hash,
-                    other_v2.json_document_hash(),
+                    e.detail(),
+                    format!(
+                        "update_hash={}",
+                        hex::encode(other_v2.json_document_hash().as_bytes())
+                    ),
                     "the error names the signal bytes"
                 );
             }
-            other => panic!("expected MissingUpdateData, got {other:?}"),
+            other => panic!("expected MISSING_UPDATE_DATA, got {other:?}"),
         }
 
         let fixture = capture_fixture(vec![
@@ -10193,13 +10374,10 @@ mod tests {
         let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/version-gap");
 
         let err = result.expect_err("version 3 was never announced anywhere");
-        assert!(
-            matches!(err, Error::LatePublishingError),
-            "expected LatePublishingError, got {err:?}"
-        );
+        let e = &err;
+        assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
-            err.details()
-                .expect("the version gap has a problem-details body")["type"],
+            e.code().type_uri(),
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
         );
@@ -10985,7 +11163,7 @@ mod tests {
         initial: InitialDocument,
         update_v2: Update,
         txs: Vec<Transaction>,
-    ) -> Result<ResolutionResult, Error> {
+    ) -> Result<ResolutionResult, Btcr2Error> {
         let addresses = chain_beacon_addresses(&initial);
         let mut served: Vec<(&str, Vec<Transaction>)> = vec![(addresses[0].as_str(), txs)];
         served.extend(addresses[1..].iter().map(|a| (a.as_str(), Vec::new())));
@@ -11058,15 +11236,16 @@ mod tests {
                 .expect_err("a transaction that cannot be judged is refused");
             assert!(
                 matches!(
-                    &err,
-                    Error::MissingPrevout { txid: t, address }
+                    err.driver_error(),
+                    Some(DriverError::MissingPrevout { txid: t, address })
                         if t.to_string() == txid && *address == beacon
                 ),
                 "{case}: expected MissingPrevout naming the transaction and beacon, got {err:?}"
             );
-            assert!(
-                err.details().is_none(),
-                "{case}: a driver precondition carries no problem details"
+            assert_eq!(
+                err.code(),
+                ErrorCode::InternalError,
+                "{case}: a driver precondition is an internal error, not a spec outcome"
             );
         }
     }
@@ -11279,12 +11458,13 @@ mod tests {
             .resolve()
             .expect_err("a history for an undeclared address is refused");
         assert!(
-            matches!(&err, Error::UnrequestedBeaconHistory { address } if address == ROTATED_BEACON_ADDRESS),
+            matches!(err.driver_error(), Some(DriverError::UnrequestedBeaconHistory { address }) if address == ROTATED_BEACON_ADDRESS),
             "expected UnrequestedBeaconHistory naming the address, got {err:?}"
         );
-        assert!(
-            err.details().is_none(),
-            "a driver precondition carries no spec problem details"
+        assert_eq!(
+            err.code(),
+            ErrorCode::InternalError,
+            "a driver precondition is an internal error, not a spec outcome"
         );
     }
 
@@ -11345,13 +11525,14 @@ mod tests {
             .resolve()
             .expect_err("a genesis history re-supplied in a later round is refused");
         assert!(
-            matches!(&err, Error::UnrequestedBeaconHistory { address } if *address == addresses[0]),
+            matches!(err.driver_error(), Some(DriverError::UnrequestedBeaconHistory { address }) if *address == addresses[0]),
             "expected UnrequestedBeaconHistory naming {}, got {err:?}",
             addresses[0]
         );
-        assert!(
-            err.details().is_none(),
-            "a driver precondition carries no spec problem details"
+        assert_eq!(
+            err.code(),
+            ErrorCode::InternalError,
+            "a driver precondition is an internal error, not a spec outcome"
         );
     }
 
@@ -11381,7 +11562,7 @@ mod tests {
                 .resolve()
                 .expect_err("histories for undeclared addresses are refused");
             assert!(
-                matches!(&err, Error::UnrequestedBeaconHistory { address } if address == ROTATED_BEACON_ADDRESS),
+                matches!(err.driver_error(), Some(DriverError::UnrequestedBeaconHistory { address }) if address == ROTATED_BEACON_ADDRESS),
                 "expected UnrequestedBeaconHistory naming {ROTATED_BEACON_ADDRESS}, got {err:?}"
             );
         }
@@ -11444,8 +11625,8 @@ mod tests {
 
         let err = result.expect_err("an announcement with no update data must error");
         assert!(
-            matches!(err, Error::Btcr2Error(Btcr2Error::MissingUpdateData { .. })),
-            "expected MissingUpdateData, got {err:?}"
+            err.code() == ErrorCode::MissingUpdateData,
+            "expected MISSING_UPDATE_DATA, got {err:?}"
         );
         assert_eq!(
             rounds.len(),
@@ -11545,10 +11726,13 @@ mod tests {
 
         let resolver = chain_resolver(initial, vec![update]);
         match try_drive_to_resolved(resolver, vec![tx]) {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidDidUpdate(msg))) => assert!(
-                msg.contains("targetVersionId must be at least 2"),
-                "unexpected rejection message: {msg}"
-            ),
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("targetVersionId must be at least 2"),
+                    "unexpected rejection message: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -11691,7 +11875,8 @@ mod tests {
         resolver.rpc_host = "http://bad host".to_string();
 
         match resolver.resolve() {
-            Err(Error::Btcr2Error(Btcr2Error::InvalidOptions(detail))) => {
+            Err(e) if e.code() == ErrorCode::InvalidOptions => {
+                let detail = e.detail();
                 assert!(
                     detail.contains("does not form a request URI"),
                     "unexpected detail: {detail}"

@@ -112,23 +112,28 @@ struct Args {
 #[derive(Debug, Error)]
 enum CaptureRunError {
     /// Argument parsing error.
+    #[error("invalid command-line arguments")]
     Cli(#[from] CliError),
 
     /// JSON (de)serialization error (fixture body or scenario state).
+    #[error("JSON (de)serialization failed")]
     Json(#[from] serde_json::Error),
 
     /// I/O error (reading a key/state file, writing a fixture).
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] std::io::Error),
 
     /// An error from the `did-btcr2-client` facade (transport, funding,
     /// broadcast, or a core composition error).
+    #[error("the operation failed")]
     Client(#[from] did_btcr2_client::Error),
 
     /// The capture session failed.
+    #[error("the capture session failed")]
     Capture(#[from] capture::CaptureError),
 
     /// The minting session failed.
+    #[error("the minting session failed")]
     Mint(#[from] mint::MintError),
 
     /// The node credential was named twice, inline and in a file.
@@ -553,10 +558,181 @@ fn main() -> ExitCode {
     }
 }
 
+/// Check one error message against the rules every error in this crate
+/// follows: one line, not sentence case, no trailing period, equal to the
+/// literal the test wrote out by hand. A variant without an explicit message
+/// would print its doc comment, which breaks the first or the last rule.
+#[cfg(test)]
+fn assert_plain_line(message: &str, expected: &str) {
+    assert_eq!(message, expected);
+    assert_plain(message);
+}
+
+/// The rules of [`assert_plain_line`] without the literal, for a message whose
+/// full text a test deliberately does not repeat.
+#[cfg(test)]
+fn assert_plain(message: &str) {
+    assert!(!message.contains('\n'), "more than one line: {message}");
+    let mut c = message.chars();
+    assert!(
+        !matches!((c.next(), c.next()), (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()),
+        "sentence case: {message}"
+    );
+    assert!(!message.ends_with('.'), "trailing period: {message}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    /// The variants of the top-level `enum {name}` in `src`, each paired with
+    /// whether an `#[error` attribute precedes it.
+    ///
+    /// Reads rustfmt's layout, which CI enforces: a variant and its attributes
+    /// are indented by exactly four spaces (fields, message continuations and
+    /// doc comments are not variant lines), and the enum ends at a line that is
+    /// only `}`.
+    fn error_variants(src: &str, name: &str) -> Vec<(String, bool)> {
+        let header = format!("enum {name} {{\n");
+        let start = src
+            .find(&header)
+            .unwrap_or_else(|| panic!("no `enum {name}` in the scanned source"))
+            + header.len();
+        let mut variants = Vec::new();
+        let mut has_message = false;
+        for line in src[start..].lines().take_while(|line| *line != "}") {
+            let Some(item) = line.strip_prefix("    ").filter(|i| !i.starts_with(' ')) else {
+                continue;
+            };
+            if item.starts_with("#[error") {
+                has_message = true;
+            } else if item.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let variant = item
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or(item);
+                variants.push((variant.to_string(), has_message));
+                has_message = false;
+            }
+        }
+        assert!(!variants.is_empty(), "`enum {name}` has no variants");
+        variants
+    }
+
+    /// A variant with no `#[error]` prints its doc comment, so a maintainer
+    /// note edited there would become user-facing output. The message tests
+    /// only check the variants they hold a sample for; this scan of the
+    /// source checks every variant, sampled or not.
+    #[test]
+    fn every_error_variant_has_an_explicit_message() {
+        let enums = [
+            (include_str!("main.rs"), "CaptureRunError", 9),
+            (include_str!("capture.rs"), "CaptureError", 12),
+            (include_str!("chain.rs"), "ChainError", 10),
+            (include_str!("fixture.rs"), "FixtureError", 3),
+            (include_str!("mint.rs"), "MintError", 28),
+            (include_str!("targets.rs"), "TargetError", 14),
+            (include_str!("validate.rs"), "ValidateError", 9),
+        ];
+        for (src, name, count) in enums {
+            let variants = error_variants(src, name);
+            let missing: Vec<&str> = variants
+                .iter()
+                .filter(|(_, has_message)| !has_message)
+                .map(|(variant, _)| variant.as_str())
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{name} variants with no #[error]: {missing:?}"
+            );
+            assert_eq!(variants.len(), count, "{name}: {variants:?}");
+        }
+    }
+
+    /// Every session error prints a one-line message of its own. The `match` in
+    /// `variant_name` forces an arm for a new variant, not a sample; the count
+    /// below is raised by hand with each new sample, and
+    /// `every_error_variant_has_an_explicit_message` catches a variant with no
+    /// `#[error]` whether or not it has a sample here.
+    #[test]
+    fn every_capture_run_error_message_is_one_plain_line() {
+        fn variant_name(e: &CaptureRunError) -> &'static str {
+            match e {
+                CaptureRunError::Cli(_) => "Cli",
+                CaptureRunError::Json(_) => "Json",
+                CaptureRunError::Io(_) => "Io",
+                CaptureRunError::Client(_) => "Client",
+                CaptureRunError::Capture(_) => "Capture",
+                CaptureRunError::Mint(_) => "Mint",
+                CaptureRunError::AmbiguousBitcoindAuth { .. } => "AmbiguousBitcoindAuth",
+                CaptureRunError::CredentialFileUnreadable { .. } => "CredentialFileUnreadable",
+                CaptureRunError::CredentialFileEmpty { .. } => "CredentialFileEmpty",
+            }
+        }
+
+        let samples: Vec<(CaptureRunError, &str)> = vec![
+            (
+                CaptureRunError::Cli(CliError::MissingRequired("--network".to_string())),
+                "invalid command-line arguments",
+            ),
+            (
+                CaptureRunError::Json(
+                    serde_json::from_str::<serde_json::Value>("{").expect_err("truncated"),
+                ),
+                "JSON (de)serialization failed",
+            ),
+            (
+                CaptureRunError::Io(std::io::Error::other("gone")),
+                "I/O error",
+            ),
+            (
+                CaptureRunError::Client(did_btcr2_client::Error::UnknownNetwork(
+                    "bogus".to_string(),
+                )),
+                "the operation failed",
+            ),
+            (
+                CaptureRunError::Capture(capture::CaptureError::NoTip {
+                    vector: "regtest/k1/x".to_string(),
+                }),
+                "the capture session failed",
+            ),
+            (
+                CaptureRunError::Mint(mint::MintError::Declined),
+                "the minting session failed",
+            ),
+            (
+                CaptureRunError::AmbiguousBitcoindAuth {
+                    path: "/tmp/k".to_string(),
+                },
+                "--bitcoind-auth and --bitcoind-auth-file both name a credential (/tmp/k) — pass \
+                 one. Prefer the file: a value passed as an argument is readable in \
+                 /proc/<pid>/cmdline by any user for the life of the process, lands in shell \
+                 history, and appears in `ps`",
+            ),
+            (
+                CaptureRunError::CredentialFileUnreadable {
+                    path: "/tmp/k".to_string(),
+                    source: std::io::Error::other("gone"),
+                },
+                "/tmp/k: --bitcoind-auth-file could not be read",
+            ),
+            (
+                CaptureRunError::CredentialFileEmpty {
+                    path: "/tmp/k".to_string(),
+                },
+                "/tmp/k: --bitcoind-auth-file is empty — it must hold `user:password`",
+            ),
+        ];
+
+        let names: std::collections::BTreeSet<&str> =
+            samples.iter().map(|(e, _)| variant_name(e)).collect();
+        assert_eq!(names.len(), 9, "one sample per variant: {names:?}");
+        for (error, expected) in &samples {
+            assert_plain_line(&error.to_string(), expected);
+        }
+    }
 
     fn args_from_strings(strings: &[&str]) -> Vec<OsString> {
         strings.iter().map(OsString::from).collect()
@@ -1088,5 +1264,56 @@ mod tests {
             .expect_err("an unknown flag is rejected"),
             CliError::Unknown(_)
         ));
+    }
+
+    /// The messages `main` prints for an error and its chain.
+    fn printed_chain(error: &CaptureRunError) -> Vec<String> {
+        error.sources().map(ToString::to_string).collect()
+    }
+
+    /// An I/O failure at any layer, and a vector sidecar that is not sidecar
+    /// data, display their own message only: the underlying reason is the
+    /// source, so `main` prints it once, as the last `Caused by:` line.
+    #[test]
+    fn cause_is_printed_once() {
+        const REASON: &str = "the disk went away";
+        let io = || std::io::Error::other(REASON);
+        for (error, own) in [
+            (CaptureRunError::Io(io()), "I/O error"),
+            (
+                CaptureRunError::Capture(capture::CaptureError::Fixture(
+                    fixture::FixtureError::Io(io()),
+                )),
+                "I/O error",
+            ),
+            (
+                CaptureRunError::Mint(mint::MintError::Io(io())),
+                "I/O error",
+            ),
+        ] {
+            let chain = printed_chain(&error);
+            assert_eq!(
+                chain.iter().filter(|m| m.contains(REASON)).count(),
+                1,
+                "{chain:?}"
+            );
+            assert_eq!(chain.last().map(String::as_str), Some(REASON), "{chain:?}");
+            assert_eq!(chain[chain.len() - 2], own, "{chain:?}");
+        }
+
+        let not_sidecar = serde_json::from_str::<serde_json::Value>("{").expect_err("truncated");
+        let reason = not_sidecar.to_string();
+        let error = CaptureRunError::Capture(capture::CaptureError::Sidecar(not_sidecar));
+        let chain = printed_chain(&error);
+        assert_eq!(
+            chain.iter().filter(|m| m.contains(&reason)).count(),
+            1,
+            "{chain:?}"
+        );
+        assert_eq!(
+            chain[chain.len() - 2],
+            "the vector's `resolutionOptions.sidecar` is not sidecar data the resolver accepts",
+            "{chain:?}"
+        );
     }
 }

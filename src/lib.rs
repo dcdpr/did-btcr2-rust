@@ -18,6 +18,7 @@
 //! parsed identifiers, and [`Resolver`](resolver::Resolver) for resolution.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![deny(unnameable_types)]
 
 pub mod beacon;
 pub mod document;
@@ -51,4 +52,4 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
-pub use update::{Error as UpdateError, UPDATE_CONTEXT, Update};
+pub use update::{PatchShapeError, UPDATE_CONTEXT, Update};

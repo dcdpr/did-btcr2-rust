@@ -19,12 +19,15 @@ use serde_json::{Number, Value};
 use sha2::{Digest as _, Sha256};
 
 /// Why a JSON value cannot be canonicalized faithfully.
+//
+// Each message is one literal: onlyerror copies an `#[error]` literal as
+// written, so a `\` line continuation would print the backslash, the newline
+// and the indentation.
 #[derive(Debug, onlyerror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     /// An integer that no IEEE 754 double holds exactly.
     #[error(
-        "the integer {0} is not exactly representable as an IEEE 754 double, as RFC 8785 \
-         requires of every number it canonicalizes"
+        "the integer {0} is not exactly representable as an IEEE 754 double, as RFC 8785 requires of every number it canonicalizes"
     )]
     InexactInteger(Number),
 
@@ -339,6 +342,17 @@ mod tests {
             );
             assert!(err.to_string().contains(&digits), "{text}: {err}");
         }
+    }
+
+    /// The refusal of an inexact integer is one line naming the integer.
+    #[test]
+    fn an_inexact_integer_refusal_is_one_line() {
+        let value: Value = serde_json::from_str("9007199254740993").unwrap();
+        let err = check_numbers(&value).expect_err("2^53 + 1 is not a double");
+        assert_eq!(
+            err.to_string(),
+            "the integer 9007199254740993 is not exactly representable as an IEEE 754 double, as RFC 8785 requires of every number it canonicalizes"
+        );
     }
 
     /// Every integer a double holds exactly passes, up to 2^64 - 2^11, the

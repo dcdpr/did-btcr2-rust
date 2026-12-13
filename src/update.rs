@@ -5,27 +5,25 @@ use crate::{canonical_hash::CanonicalHash, error::Btcr2Error, identifier::Sha256
 use json_patch::Patch;
 use onlyerror::Error;
 use serde_json::Value;
-use std::{fs, num::NonZeroU64, path::Path};
+use std::num::NonZeroU64;
 
-/// Why a signed update could not be read or was refused by the update
-/// parser. Re-exported as [`crate::UpdateError`].
-///
-/// Non-exhaustive: new refusals are added as the update rules follow the
-/// specification, so a match outside this crate needs a wildcard arm.
+/// Why the update parser refused a signed update. Callers outside this crate
+/// see it only as the source of the `INVALID_DID_UPDATE` error the parser
+/// returns.
 #[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum Error {
-    /// I/O error
-    Io(#[from] std::io::Error),
-
-    /// JSON parse error
+pub(crate) enum Error {
+    /// The update text, or its proof or patch, does not parse.
+    #[error("the update's JSON is malformed")]
     Json(#[from] serde_json::Error),
 
-    /// JSON value parse error
+    /// A member the update needs is missing or has the wrong type or form.
+    #[error("a member of the update is missing or malformed")]
     JsonValue(#[from] json_tools::JsonError),
 
-    /// Invalid targetVersionId
-    InvalidTargetVersionId,
+    /// `targetVersionId` is not a positive integer: negative, or zero. The
+    /// integer conversion's refusal is the source.
+    #[error("the update's targetVersionId is not a positive integer")]
+    InvalidTargetVersionId(#[source] std::num::TryFromIntError),
 
     /// The update's JSON Patch has more operations than the limit.
     #[error("the update's JSON Patch has {count} operations; the limit is {limit}")]
@@ -49,39 +47,79 @@ pub enum Error {
         pointer: String,
     },
 
-    /// An operation in the update's JSON Patch is not a JSON object
-    /// (RFC 6902 §3: a JSON Patch is an array of operation objects).
+    /// The update's JSON Patch does not have the shape RFC 6902 §3 gives one.
+    #[error("the update's JSON Patch is not an RFC 6902 JSON Patch")]
+    PatchShape(#[from] PatchShapeError),
+}
+
+/// Every update the parser refuses is an `INVALID_DID_UPDATE`. An update over
+/// the patch-operation limit says so in its own detail; every other refusal
+/// keeps its reason as the error's source, and a JSON Patch of the wrong
+/// shape keeps the [`PatchShapeError`] itself as the source, so a caller can
+/// read the operation's index through a downcast. Inside a sidecar the
+/// sidecar deserializer reports the same refusal, with its reason, as a
+/// sidecar that does not parse.
+impl From<Error> for Btcr2Error {
+    fn from(err: Error) -> Self {
+        match err {
+            Error::TooManyPatchOperations { count, limit } => Btcr2Error::invalid_did_update(
+                format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
+            ),
+            Error::PatchShape(shape) => {
+                Btcr2Error::invalid_did_update("the update is invalid").with_source(shape)
+            }
+            other => Btcr2Error::invalid_did_update("the update is invalid").with_source(other),
+        }
+    }
+}
+
+/// The update parser's own refusal behind an `INVALID_DID_UPDATE`, for tests
+/// that check which refusal it was. Panics if `err` has no such source.
+#[cfg(test)]
+pub(crate) fn update_cause(err: &Btcr2Error) -> &Error {
+    std::error::Error::source(err)
+        .and_then(|source| source.downcast_ref::<Error>())
+        .unwrap_or_else(|| panic!("the update parser's refusal is the source of {err:?}"))
+}
+
+/// Why a JSON Patch was refused before it was parsed: its shape is not the
+/// one RFC 6902 §3 gives a JSON Patch. Returned by
+/// [`Update::check_patch_operations`]; update parsing reports it as the
+/// source of an `INVALID_DID_UPDATE` error. It carries no specification error
+/// code of its own.
+///
+/// Non-exhaustive: new refusals are added as the patch checks follow
+/// RFC 6902, so a match outside this crate needs a wildcard arm.
+///
+/// ```compile_fail
+/// use did_btcr2::PatchShapeError;
+/// // Every variant and no wildcard arm: refused outside this crate.
+/// fn arm(value: &PatchShapeError) -> u8 {
+///     match value {
+///         PatchShapeError::OperationNotObject { .. } => 0,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use did_btcr2::PatchShapeError;
+/// // The same match with the wildcard arm compiles.
+/// fn arm(value: &PatchShapeError) -> u8 {
+///     match value {
+///         PatchShapeError::OperationNotObject { .. } => 0,
+///         _ => 1,
+///     }
+/// }
+/// ```
+#[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PatchShapeError {
+    /// An operation in the JSON Patch is not a JSON object.
     #[error("the update's JSON Patch operation at index {index} is not a JSON object")]
-    PatchOperationNotObject {
+    OperationNotObject {
         /// Zero-based index of the first operation that is not an object.
         index: usize,
     },
-}
-
-/// Direct callers of the update parser (library users, and the
-/// `did-btcr2-client` error-code lookup the CLI prints) get the spec error
-/// code for an update this crate refuses to parse on a limit or because it is
-/// not I-JSON: a number no IEEE 754 double holds, or, in update text, a member
-/// name repeated inside one object; and for a JSON Patch operation that is not
-/// a JSON object. Inside a sidecar the sidecar deserializer reports any
-/// malformed update, these included, as a sidecar that does not parse.
-impl crate::error::ProblemDetails for Error {
-    fn details(&self) -> Option<Value> {
-        match self {
-            Error::TooManyPatchOperations { count, limit } => Btcr2Error::InvalidDidUpdate(
-                format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
-            )
-            .details(),
-            Error::NotIJson(_)
-            | Error::DuplicateMember { .. }
-            | Error::PatchOperationNotObject { .. } => {
-                Btcr2Error::InvalidDidUpdate(self.to_string()).details()
-            }
-            Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
-                None
-            }
-        }
-    }
 }
 
 /// The `@context` every BTCR2 Unsigned Update carries, in this exact order
@@ -119,33 +157,36 @@ pub struct Update {
 }
 
 impl Update {
-    /// Read and parse a signed update from a JSON file on disk.
-    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
-        let json = fs::read_to_string(path)?;
-
-        Self::from_json_string(&json)
-    }
-
     /// Parse a signed update from a JSON string.
     ///
-    /// The text is refused if any object in it repeats a member name
-    /// ([`Error::DuplicateMember`]): a parsed value keeps only the last
-    /// occurrence, so two texts differing in an earlier one would hash and
-    /// verify alike (RFC 8785 §3.1, §5).
-    pub fn from_json_string(json: &str) -> Result<Self, Error> {
-        crate::json::check_member_names(json.as_bytes()).map_err(|e| match e {
-            crate::json::MemberNameError::Duplicate { pointer } => {
-                Error::DuplicateMember { pointer }
-            }
-            crate::json::MemberNameError::Syntax(e) => Error::Json(e),
-        })?;
-        let json = serde_json::from_str(json)?;
-
-        Self::from_json_value(json)
+    /// Every refusal is an `INVALID_DID_UPDATE` error whose source gives the
+    /// reason. The text is refused if any object in it repeats a member name:
+    /// a parsed value keeps only the last occurrence, so two texts differing
+    /// in an earlier one would hash and verify alike (RFC 8785 §3.1, §5).
+    pub fn from_json_string(json: &str) -> Result<Self, Btcr2Error> {
+        Ok(Self::parse_json_string(json)?)
     }
 
     /// Parse a signed update from an already-deserialized JSON [`Value`].
-    pub fn from_json_value(json: Value) -> Result<Self, Error> {
+    ///
+    /// Every refusal is an `INVALID_DID_UPDATE` error. An update over the
+    /// patch-operation limit says so in its detail; any other refusal gives
+    /// its reason as the error's source, a [`PatchShapeError`] for a JSON
+    /// Patch of the wrong shape.
+    pub fn from_json_value(json: Value) -> Result<Self, Btcr2Error> {
+        Ok(Self::parse_json_value(json)?)
+    }
+
+    fn parse_json_string(json: &str) -> Result<Self, Error> {
+        if let Some(pointer) = crate::json::first_repeat(json.as_bytes())? {
+            return Err(Error::DuplicateMember { pointer });
+        }
+        let json = serde_json::from_str(json)?;
+
+        Self::parse_json_value(json)
+    }
+
+    fn parse_json_value(json: Value) -> Result<Self, Error> {
         use json_tools::*;
 
         // TODO: Can we replace this with serde?
@@ -161,9 +202,9 @@ impl Update {
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
-            .map_err(|_| Error::InvalidTargetVersionId)?
+            .map_err(Error::InvalidTargetVersionId)?
             .try_into()
-            .map_err(|_| Error::InvalidTargetVersionId)?;
+            .map_err(Error::InvalidTargetVersionId)?;
         // Refuse an oversized patch before cloning and deserializing it.
         if let Some(ops) = json.get("patch").and_then(Value::as_array)
             && ops.len() > crate::limits::MAX_PATCH_OPERATIONS
@@ -207,14 +248,14 @@ impl Update {
     /// The JSON Patch deserializer also reads an operation written as an array
     /// (`["add", "/x", 1]`: the `op` first, then the other members in order),
     /// so the shape is checked on the value before it is deserialized. A
-    /// `patch` that is not an array is left to the deserializer, which refuses
-    /// it as [`Error::Json`].
-    pub fn check_patch_operations(patch: &Value) -> Result<(), Error> {
+    /// `patch` that is not an array passes here and is left to the
+    /// deserializer; update parsing refuses it as `INVALID_DID_UPDATE`.
+    pub fn check_patch_operations(patch: &Value) -> Result<(), PatchShapeError> {
         match patch
             .as_array()
             .and_then(|ops| ops.iter().position(|op| !op.is_object()))
         {
-            Some(index) => Err(Error::PatchOperationNotObject { index }),
+            Some(index) => Err(PatchShapeError::OperationNotObject { index }),
             None => Ok(()),
         }
     }
@@ -239,14 +280,13 @@ impl Update {
     pub(crate) fn ensure_pinned_context(&self) -> Result<(), Btcr2Error> {
         let pinned = serde_json::json!(UPDATE_CONTEXT);
         if self.json["@context"] != pinned {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "update @context is not the pinned BTCR2 Unsigned Update context array".into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "update @context is not the pinned BTCR2 Unsigned Update context array",
             ));
         }
         if self.json["proof"]["@context"] != pinned {
-            return Err(Btcr2Error::InvalidDidUpdate(
-                "update proof @context is not the pinned BTCR2 Unsigned Update context array"
-                    .into(),
+            return Err(Btcr2Error::invalid_did_update(
+                "update proof @context is not the pinned BTCR2 Unsigned Update context array",
             ));
         }
         Ok(())
@@ -255,12 +295,12 @@ impl Update {
     // Spec section 7.2.2.4
     pub(crate) fn confirm_duplicate(&self, hash_history: &[Sha256Hash]) -> Result<(), Btcr2Error> {
         let update_hash = UnsecuredUpdate::from(self).hash().map_err(|e| {
-            Btcr2Error::InvalidDidUpdate(format!("the unsigned update is not I-JSON: {e}"))
+            Btcr2Error::invalid_did_update("the unsigned update is not I-JSON").with_source(e)
         })?;
         // target_version_id is u64; on 32-bit hosts a sufficiently long update
         // history would overflow usize. Legitimately fallible -> Result.
-        // Btcr2Error::InvalidDidUpdate is the closest existing variant; we do
-        // not introduce a new error variant here.
+        // ErrorCode::InvalidDidUpdate is the closest existing code; we do
+        // not introduce a new error code here.
         //
         // checked_sub(2) also defends against the prior u64 underflow when
         // target_version_id == 1 (NonZeroU64 enforces non-zero, not >= 2);
@@ -273,18 +313,19 @@ impl Update {
         let update_hash_index = u64::from(self.target_version_id)
             .checked_sub(2)
             .ok_or_else(|| {
-                Btcr2Error::InvalidDidUpdate(format!(
+                Btcr2Error::invalid_did_update(format!(
                     "targetVersionId is {}, but an update's targetVersionId must be at least 2",
                     self.target_version_id
                 ))
             })?;
-        let update_hash_index = usize::try_from(update_hash_index).map_err(|_| {
-            Btcr2Error::InvalidDidUpdate(
-                "target_version_id overflows usize on this host (32-bit limit)".into(),
+        let update_hash_index = usize::try_from(update_hash_index).map_err(|e| {
+            Btcr2Error::invalid_did_update(
+                "target_version_id overflows usize on this host (32-bit limit)",
             )
+            .with_source(e)
         })?;
         let historical_update_hash = *hash_history.get(update_hash_index).ok_or_else(|| {
-            Btcr2Error::InvalidDidUpdate(format!(
+            Btcr2Error::invalid_did_update(format!(
                 "targetVersionId is {}, but the update hash history holds {} entries, so it has \
                  no update_hash_history[targetVersionId - 2] to compare with",
                 self.target_version_id,
@@ -293,7 +334,7 @@ impl Update {
         })?;
 
         if historical_update_hash != update_hash {
-            Err(Btcr2Error::late_publishing(
+            Err(Btcr2Error::late_publishing_mismatch(
                 update_hash,
                 historical_update_hash,
             ))
@@ -560,6 +601,7 @@ impl CanonicalHash for UnsecuredUpdate {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorCode;
     use crate::json_tools::JsonError;
 
     /// `confirm_duplicate` must NOT panic when the
@@ -572,8 +614,8 @@ mod tests {
     ///
     /// The first update in `sidecar-two-updates.json` carries
     /// `targetVersionId: 2` → index 0; an EMPTY `hash_history` makes `0 >= 0`, the
-    /// out-of-range path. Must return `Err(Btcr2Error::InvalidDidUpdate(_))`, never
-    /// a panic and never `LatePublishingError` (which is only reachable once the
+    /// out-of-range path. Must return an `ErrorCode::InvalidDidUpdate` error, never
+    /// a panic and never `LATE_PUBLISHING` (which is only reachable once the
     /// index is in range).
     #[test]
     fn confirm_duplicate_index_past_end_returns_err() {
@@ -591,11 +633,14 @@ mod tests {
             .expect_err("out-of-range index must error, not panic");
 
         match err {
-            Btcr2Error::InvalidDidUpdate(message) => assert_eq!(
-                message,
-                "targetVersionId is 2, but the update hash history holds 0 entries, so it has \
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let message = e.detail();
+                assert_eq!(
+                    message,
+                    "targetVersionId is 2, but the update hash history holds 0 entries, so it has \
                  no update_hash_history[targetVersionId - 2] to compare with"
-            ),
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
     }
@@ -618,11 +663,9 @@ mod tests {
         let err = update
             .confirm_duplicate(&[])
             .expect_err("a targetVersionId below 2 is refused");
-        let Btcr2Error::InvalidDidUpdate(message) = err else {
-            panic!("expected InvalidDidUpdate, got {err:?}");
-        };
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert_eq!(
-            message,
+            err.detail(),
             "targetVersionId is 1, but an update's targetVersionId must be at least 2"
         );
     }
@@ -630,7 +673,7 @@ mod tests {
     /// resolve.md:220 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
     /// Confirm Duplicate Update index (`targetVersionId - 2`) is
     /// IN RANGE but the historical update hash at that index differs from this
-    /// update's hash, `confirm_duplicate` MUST raise `LatePublishingError` (a
+    /// update's hash, `confirm_duplicate` MUST raise `LATE_PUBLISHING` (a
     /// previously-published, conflicting update at the same version height is the
     /// late-publishing condition the spec forbids resolving past).
     ///
@@ -638,11 +681,10 @@ mod tests {
     /// `targetVersionId: 2` → index 0. A `hash_history` of length 1 whose single
     /// entry is a DIFFERENT hash makes `0` in range AND mismatching, driving the
     /// `historical_update_hash != update_hash` branch. Must return
-    /// `Err(Btcr2Error::LatePublishingError(_))`, distinct from the out-of-range
+    /// an `ErrorCode::LatePublishing` error, distinct from the out-of-range
     /// `InvalidDidUpdate` path asserted above.
     #[test]
     fn confirm_duplicate_in_range_mismatch_is_late_publishing() {
-        use crate::error::ProblemDetails as _;
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
         let value: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
         let first_update_json = value["updates"][0].clone();
@@ -656,17 +698,16 @@ mod tests {
         let hash_history: Vec<Sha256Hash> = vec![wrong_hash];
         let err = update
             .confirm_duplicate(&hash_history)
-            .expect_err("an in-range hash mismatch must raise LatePublishingError");
+            .expect_err("an in-range hash mismatch must raise LATE_PUBLISHING");
 
         assert_eq!(
-            err.details()
-                .expect("a duplicate-arm conflict has a problem-details body")["type"],
+            err.problem_details()["type"],
             "https://btcr2.dev/context/v1#LATE_PUBLISHING",
             "a conflicting update at the same version reports the late-publishing problem type"
         );
         match err {
-            Btcr2Error::LatePublishingError(_) => {}
-            other => panic!("expected LatePublishingError, got {other:?}"),
+            e if e.code() == ErrorCode::LatePublishing => {}
+            other => panic!("expected LATE_PUBLISHING, got {other:?}"),
         }
     }
 
@@ -768,10 +809,13 @@ mod tests {
                 .ensure_pinned_context()
                 .expect_err("a non-pinned update @context must be rejected");
             match err {
-                Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                    msg.contains("update @context") && !msg.contains("proof @context"),
-                    "{label}: message must name the update @context, got: {msg}"
-                ),
+                e if e.code() == ErrorCode::InvalidDidUpdate => {
+                    let msg = e.detail();
+                    assert!(
+                        msg.contains("update @context") && !msg.contains("proof @context"),
+                        "{label}: message must name the update @context, got: {msg}"
+                    )
+                }
                 other => panic!("{label}: expected InvalidDidUpdate, got {other:?}"),
             }
         }
@@ -783,10 +827,13 @@ mod tests {
             .ensure_pinned_context()
             .expect_err("a proof @context that is not the pinned array must be rejected");
         match err {
-            Btcr2Error::InvalidDidUpdate(msg) => assert!(
-                msg.contains("proof @context"),
-                "message must name the proof @context, got: {msg}"
-            ),
+            e if e.code() == ErrorCode::InvalidDidUpdate => {
+                let msg = e.detail();
+                assert!(
+                    msg.contains("proof @context"),
+                    "message must name the proof @context, got: {msg}"
+                )
+            }
             other => panic!("expected InvalidDidUpdate, got {other:?}"),
         }
 
@@ -799,7 +846,7 @@ mod tests {
         let update = Update::from_json_value(json).expect("an update without @context parses");
         assert!(matches!(
             update.ensure_pinned_context(),
-            Err(Btcr2Error::InvalidDidUpdate(_))
+            Err(e) if e.code() == ErrorCode::InvalidDidUpdate
         ));
     }
 
@@ -880,8 +927,8 @@ mod tests {
     // `Update::from_json_value` (update.rs:54) consumes the signed-update JSON
     // pulled from an OP_RETURN / sidecar, which is attacker-controllable. Each
     // test below starts from the golden signed update (a real, valid update),
-    // mutates ONE field into a malformed value, and asserts the CONCRETE typed
-    // variant `from_json_value` returns — proving every malformed field class is
+    // mutates ONE field into a malformed value, and asserts the INVALID_DID_UPDATE
+    // code and the CONCRETE parser refusal behind it — proving every malformed field class is
     // rejected, never partially applied. Variants were confirmed by reading the
     // control flow (update.rs:54-86, json_tools.rs hash_from_object/int_from_object).
 
@@ -892,6 +939,26 @@ mod tests {
         serde_json::from_str(raw).expect("golden signed update is valid JSON")
     }
 
+    /// The refusal of a `targetVersionId` that is not a positive integer:
+    /// the update error names the member, and its source is the integer
+    /// conversion's refusal.
+    fn assert_target_version_id_keeps_its_conversion_failure(err: &Btcr2Error) {
+        let cause = update_cause(err);
+        assert!(
+            matches!(cause, Error::InvalidTargetVersionId(_)),
+            "expected InvalidTargetVersionId, got {cause:?}"
+        );
+        assert_eq!(
+            cause.to_string(),
+            "the update's targetVersionId is not a positive integer"
+        );
+        assert!(
+            std::error::Error::source(cause)
+                .is_some_and(|source| source.is::<std::num::TryFromIntError>()),
+            "the conversion failure is not the source: {cause:?}"
+        );
+    }
+
     /// `targetVersionId: 0` — the field deserializes to `NonZeroU64`, so 0 is
     /// rejected at the `.try_into()` step (update.rs:71) as `InvalidTargetVersionId`.
     #[test]
@@ -899,10 +966,8 @@ mod tests {
         let mut bad = valid_update_value();
         bad["targetVersionId"] = serde_json::json!(0);
         let err = Update::from_json_value(bad).expect_err("targetVersionId 0 must be rejected");
-        match err {
-            Error::InvalidTargetVersionId => {}
-            other => panic!("expected InvalidTargetVersionId, got {other:?}"),
-        }
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_target_version_id_keeps_its_conversion_failure(&err);
     }
 
     /// `targetVersionId: -1` — a negative IS a valid JSON number, so `as_i64`
@@ -916,10 +981,8 @@ mod tests {
         bad["targetVersionId"] = serde_json::json!(-1);
         let err =
             Update::from_json_value(bad).expect_err("negative targetVersionId must be rejected");
-        match err {
-            Error::InvalidTargetVersionId => {}
-            other => panic!("expected InvalidTargetVersionId, got {other:?}"),
-        }
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_target_version_id_keeps_its_conversion_failure(&err);
     }
 
     /// `targetVersionId` absent — `int_from_object` returns `JsonMissingKey`,
@@ -932,7 +995,8 @@ mod tests {
             .remove("targetVersionId");
         let err =
             Update::from_json_value(bad).expect_err("missing targetVersionId must be rejected");
-        match err {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
             Error::JsonValue(JsonError::JsonMissingKey(_)) => {}
             other => panic!("expected JsonValue(JsonMissingKey), got {other:?}"),
         }
@@ -949,7 +1013,8 @@ mod tests {
             .expect("update is a JSON object")
             .remove("proof");
         let err = Update::from_json_value(bad).expect_err("missing proof must be rejected");
-        match err {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
             Error::Json(_) => {}
             other => panic!("expected Json, got {other:?}"),
         }
@@ -964,7 +1029,8 @@ mod tests {
             .expect("update is a JSON object")
             .remove("patch");
         let err = Update::from_json_value(bad).expect_err("missing patch must be rejected");
-        match err {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
             Error::Json(_) => {}
             other => panic!("expected Json, got {other:?}"),
         }
@@ -979,29 +1045,40 @@ mod tests {
             .expect("update is a JSON object")
             .remove("sourceHash");
         let err = Update::from_json_value(bad).expect_err("missing sourceHash must be rejected");
-        match err {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
             Error::JsonValue(JsonError::JsonMissingKey(_)) => {}
             other => panic!("expected JsonValue(JsonMissingKey), got {other:?}"),
         }
     }
 
     /// `sourceHash` present but not base64url-no-pad — the `URL_SAFE_NO_PAD`
-    /// decode fails, yielding `JsonError::InvalidHash` through `JsonValue`.
+    /// decode fails, yielding `JsonError::InvalidHashEncoding` through
+    /// `JsonValue`, with the decoder's refusal in the chain.
     #[test]
     fn test_from_json_value_rejects_source_hash_not_base64url() {
         let mut bad = valid_update_value();
         bad["sourceHash"] = serde_json::json!("!!!not base64!!!");
         let err =
             Update::from_json_value(bad).expect_err("non-base64url sourceHash must be rejected");
-        match err {
-            Error::JsonValue(JsonError::InvalidHash(_)) => {}
-            other => panic!("expected JsonValue(InvalidHash), got {other:?}"),
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::JsonValue(JsonError::InvalidHashEncoding { key, .. }) => {
+                assert_eq!(key, "sourceHash");
+            }
+            other => panic!("expected JsonValue(InvalidHashEncoding), got {other:?}"),
         }
+        assert!(
+            std::iter::successors(std::error::Error::source(&err), |e| e.source())
+                .any(|e| e.is::<base64::DecodeError>()),
+            "no base64 decode error in the chain: {err:?}"
+        );
     }
 
     /// `targetHash` decodes cleanly but to the wrong length (31 bytes, not 32)
     /// — the `try_into::<[u8; 32]>()` fails, yielding `JsonError::InvalidHash`
-    /// through `JsonValue` (the decoded-length class, distinct from a decode error).
+    /// through `JsonValue` (the decoded-length class, distinct from a decode
+    /// error). It keeps no cause: the length is the whole failure.
     #[test]
     fn test_from_json_value_rejects_target_hash_wrong_length() {
         use base64::Engine as _;
@@ -1011,8 +1088,11 @@ mod tests {
         bad["targetHash"] = serde_json::json!(URL_SAFE_NO_PAD.encode([0u8; 31]));
         let err =
             Update::from_json_value(bad).expect_err("wrong-length targetHash must be rejected");
-        match err {
-            Error::JsonValue(JsonError::InvalidHash(_)) => {}
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::JsonValue(cause @ JsonError::InvalidHash(_)) => {
+                assert!(std::error::Error::source(cause).is_none(), "{cause:?}");
+            }
             other => panic!("expected JsonValue(InvalidHash), got {other:?}"),
         }
     }
@@ -1180,12 +1260,10 @@ mod tests {
             update_files.push(case["file"].as_str().expect("an update case names a file"));
             let value = js_crosscheck_case_value(case);
             if name == NOT_I_JSON_CASE {
+                let err = Update::from_json_value(value.clone()).expect_err(name);
                 assert!(
-                    matches!(
-                        Update::from_json_value(value.clone()),
-                        Err(Error::NotIJson(_))
-                    ),
-                    "case {name} is refused as not I-JSON"
+                    matches!(update_cause(&err), Error::NotIJson(_)),
+                    "case {name} is refused as not I-JSON: {err:?}"
                 );
                 assert!(
                     Update::from_json_value(with_nearest_double(value)).is_ok(),
@@ -1311,7 +1389,10 @@ mod tests {
             if input["kind"] == "update" {
                 let update = match Update::from_json_value(value.clone()) {
                     Ok(update) => update,
-                    Err(Error::NotIJson(_)) if name == NOT_I_JSON_CASE => {
+                    Err(e)
+                        if name == NOT_I_JSON_CASE
+                            && matches!(update_cause(&e), Error::NotIJson(_)) =>
+                    {
                         refused_checked += 1;
                         Update::from_json_value(with_nearest_double(value)).unwrap_or_else(|e| {
                             panic!("case {name}: parses with 2^53 in place of 2^53 + 1: {e}")
@@ -2009,15 +2090,10 @@ mod tests {
     fn from_json_value_rejects_a_patch_over_the_operation_limit() {
         let json = signed_update_json_with_operations(crate::limits::MAX_PATCH_OPERATIONS + 1);
         let err = Update::from_json_value(json).expect_err("1001 operations are refused");
-        assert!(
-            matches!(
-                err,
-                Error::TooManyPatchOperations {
-                    count: 1001,
-                    limit: 1000
-                }
-            ),
-            "{err:?}"
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "the update's JSON Patch has 1001 operations; the limit is 1000"
         );
     }
 
@@ -2028,32 +2104,90 @@ mod tests {
         assert_eq!(update.patch.len(), 1000);
     }
 
+    /// The operation limit is an `INVALID_DID_UPDATE` that names the count
+    /// and the limit in its own detail, with no source behind it.
     #[test]
     fn too_many_patch_operations_reports_invalid_did_update() {
-        use crate::error::ProblemDetails;
-        let details = Error::TooManyPatchOperations {
+        let err = Btcr2Error::from(Error::TooManyPatchOperations {
             count: 1001,
             limit: 1000,
-        }
-        .details()
-        .expect("the operation cap has a spec code");
+        });
+        let details = err.problem_details();
         assert_eq!(
             details["type"],
             "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
         );
-        let detail = details["detail"].as_str().expect("detail is a string");
-        assert!(detail.contains("1001"), "{detail}");
-        assert!(detail.contains("1000"), "{detail}");
+        assert_eq!(
+            details["detail"],
+            "the update's JSON Patch has 1001 operations; the limit is 1000"
+        );
+        assert!(std::error::Error::source(&err).is_none(), "{err:?}");
     }
 
+    /// Every other refusal of the update parser is an `INVALID_DID_UPDATE`
+    /// whose own detail is "the update is invalid" and whose source is the
+    /// parser's refusal: the wire detail is the own detail, then the
+    /// refusal's message, then any cause behind it. A JSON Patch of the
+    /// wrong shape has the `PatchShapeError` itself as its source.
     #[test]
-    fn update_errors_without_a_spec_code_have_no_problem_details() {
-        use crate::error::ProblemDetails;
-        assert!(Error::InvalidTargetVersionId.details().is_none());
-        let json_err = serde_json::from_str::<Value>("{").expect_err("truncated JSON");
-        assert!(Error::Json(json_err).details().is_none());
-        let io_err = std::io::Error::other("unreadable");
-        assert!(Error::Io(io_err).details().is_none());
+    fn update_failures_keep_their_cause_as_source() {
+        use serde_json::json;
+        let mut not_i_json = valid_update_value();
+        not_i_json["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
+        let mut wrong_shape = valid_update_value();
+        wrong_shape
+            .as_object_mut()
+            .expect("update is a JSON object")
+            .remove("sourceHash");
+        let mut bad_version = valid_update_value();
+        bad_version["targetVersionId"] = json!(0);
+        let mut bad_proof = valid_update_value();
+        bad_proof["proof"] = json!("not a proof");
+        let duplicate =
+            valid_update_value()
+                .to_string()
+                .replacen('{', r#"{"targetVersionId":2,"#, 1);
+
+        let cases: [(&str, Result<Update, Btcr2Error>); 6] = [
+            ("not I-JSON", Update::from_json_value(not_i_json)),
+            ("duplicate member", Update::from_json_string(&duplicate)),
+            ("malformed JSON text", Update::from_json_string("{")),
+            ("malformed proof", Update::from_json_value(bad_proof)),
+            ("missing member", Update::from_json_value(wrong_shape)),
+            (
+                "invalid targetVersionId",
+                Update::from_json_value(bad_version),
+            ),
+        ];
+        for (label, result) in cases {
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+            assert_eq!(err.detail(), "the update is invalid", "{label}");
+            assert_eq!(err.to_string(), "the update is invalid", "{label}");
+            let source = std::error::Error::source(&err)
+                .unwrap_or_else(|| panic!("{label}: the refusal is the source"));
+            assert!(source.downcast_ref::<Error>().is_some(), "{label}: {err:?}");
+            let rendered = err.rendered_detail();
+            assert!(
+                rendered.starts_with(&format!("the update is invalid: {source}")),
+                "{label}: {rendered}"
+            );
+            assert_eq!(err.problem_details()["detail"], rendered, "{label}");
+        }
+
+        let mut array_operation = valid_update_value();
+        array_operation["patch"] =
+            json!([valid_update_value()["patch"][0].clone(), ["remove", "/x"]]);
+        let err = Update::from_json_value(array_operation).expect_err("an array operation");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(
+            std::error::Error::source(&err).and_then(|s| s.downcast_ref::<PatchShapeError>()),
+            Some(&PatchShapeError::OperationNotObject { index: 1 })
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            "the update is invalid: the update's JSON Patch operation at index 1 is not a JSON object"
+        );
     }
 
     /// RFC 8785 §3.1 and §5: an update holding an integer no IEEE 754 double
@@ -2075,8 +2209,10 @@ mod tests {
             ("targetVersionId", as_version),
             ("proof", in_proof),
         ] {
-            match Update::from_json_value(json) {
-                Err(Error::NotIJson(e)) => {
+            let err = Update::from_json_value(json).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+            match update_cause(&err) {
+                Error::NotIJson(e) => {
                     assert!(e.to_string().contains("9007199254740993"), "{label}: {e}");
                 }
                 other => panic!("{label}: expected NotIJson, got {other:?}"),
@@ -2108,9 +2244,11 @@ mod tests {
         let text = serde_json::to_string(&json)
             .expect("an update serializes")
             .replace("\"@@VALUE@@\"", "1e400");
-        match Update::from_json_string(&text) {
-            Err(Error::Json(e)) => assert!(e.to_string().contains("number out of range"), "{e}"),
-            Err(Error::NotIJson(crate::jcs::Error::NotFinite(n))) => {
+        let err = Update::from_json_string(&text).expect_err("1e400 is refused");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::Json(e) => assert!(e.to_string().contains("number out of range"), "{e}"),
+            Error::NotIJson(crate::jcs::Error::NotFinite(n)) => {
                 assert!(n.as_f64().is_none(), "{n}");
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -2123,11 +2261,10 @@ mod tests {
     /// update that is not I-JSON, with the integer in the detail.
     #[test]
     fn not_i_json_reports_invalid_did_update() {
-        use crate::error::ProblemDetails;
         let mut json = valid_update_value();
         json["patch"][0]["value"] = serde_json::json!(u64::MAX);
         let err = Update::from_json_value(json).expect_err("u64::MAX is not I-JSON");
-        let details = err.details().expect("the I-JSON refusal has a spec code");
+        let details = err.problem_details();
         assert_eq!(
             details["type"],
             "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
@@ -2140,10 +2277,9 @@ mod tests {
     /// one object is refused before it is parsed, wherever the repeat sits
     /// (top level, a patch value, the proof), as `INVALID_DID_UPDATE` naming
     /// the repeated member. The same text without the repeat parses, and text
-    /// that is not JSON keeps its uncoded parse error.
+    /// that is not JSON is refused as malformed JSON.
     #[test]
     fn duplicate_member_names_report_invalid_did_update() {
-        use crate::error::ProblemDetails;
         let compact = valid_update_value().to_string();
         let top_level = compact.replacen('{', r#"{"targetVersionId":2,"#, 1);
         let mut with_object_value = valid_update_value();
@@ -2164,11 +2300,11 @@ mod tests {
         ] {
             assert_ne!(base, text, "{label}: the repeat was inserted");
             let err = Update::from_json_string(text).expect_err(label);
-            match &err {
+            match update_cause(&err) {
                 Error::DuplicateMember { pointer: found } => assert_eq!(found, pointer, "{label}"),
                 other => panic!("{label}: expected DuplicateMember, got {other:?}"),
             }
-            let details = err.details().expect("problem details");
+            let details = err.problem_details();
             assert_eq!(
                 details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
                 "{label}"
@@ -2182,8 +2318,10 @@ mod tests {
 
         Update::from_json_string(&compact).expect("the update without a repeat parses");
         Update::from_json_string(&object_value).expect("the object patch value parses");
-        match Update::from_json_string("{") {
-            Err(Error::Json(_)) => {}
+        let err = Update::from_json_string("{").expect_err("not JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::Json(_) => {}
             other => panic!("expected Json, got {other:?}"),
         }
     }
@@ -2191,12 +2329,12 @@ mod tests {
     /// RFC 6902 §3-§4: a JSON Patch is an array of operation objects. The
     /// patch deserializer also reads an operation written as an array, which
     /// a resolver following the RFC refuses, so the update parser refuses it
-    /// as `INVALID_DID_UPDATE`, naming the first such operation. A patch that
-    /// is not an array keeps its uncoded parse error, and an object-form patch
-    /// still parses and applies.
+    /// as `INVALID_DID_UPDATE` whose source is the [`PatchShapeError`] naming
+    /// the first such operation, the error the patch check itself returns. A
+    /// patch that is not an array is also `INVALID_DID_UPDATE`, refused by the
+    /// patch deserializer, and an object-form patch still parses and applies.
     #[test]
     fn patch_operations_that_are_not_objects_report_invalid_did_update() {
-        use crate::error::ProblemDetails;
         use serde_json::json;
         let first_operation = valid_update_value()["patch"][0].clone();
         for (patch, index) in [
@@ -2207,27 +2345,36 @@ mod tests {
             let mut update = valid_update_value();
             update["patch"] = patch.clone();
             let err = Update::from_json_value(update).expect_err("an array operation");
-            match &err {
-                Error::PatchOperationNotObject { index: found } => {
-                    assert_eq!(*found, index, "{patch}");
-                }
-                other => panic!("{patch}: expected PatchOperationNotObject, got {other:?}"),
-            }
-            assert!(
-                err.to_string().contains(&format!("index {index}")),
-                "{patch}: {err}"
-            );
-            let details = err.details().expect("problem details");
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{patch}: {err:?}");
+            let expected = PatchShapeError::OperationNotObject { index };
             assert_eq!(
-                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                std::error::Error::source(&err).and_then(|s| s.downcast_ref::<PatchShapeError>()),
+                Some(&expected),
+                "{patch}"
+            );
+            let rendered = err.rendered_detail();
+            assert!(
+                rendered.contains(&format!("index {index}")),
+                "{patch}: {rendered}"
+            );
+            assert_eq!(
+                err.problem_details()["type"],
+                "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "{patch}"
+            );
+            assert_eq!(
+                Update::check_patch_operations(&patch),
+                Err(expected),
                 "{patch}"
             );
         }
 
         let mut not_an_array = valid_update_value();
         not_an_array["patch"] = json!({});
-        match Update::from_json_value(not_an_array) {
-            Err(Error::Json(_)) => {}
+        let err = Update::from_json_value(not_an_array).expect_err("a patch that is an object");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        match update_cause(&err) {
+            Error::Json(_) => {}
             other => panic!("expected Json, got {other:?}"),
         }
 
