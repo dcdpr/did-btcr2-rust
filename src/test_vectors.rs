@@ -35,6 +35,48 @@ pub(crate) fn chain_fixture_path(vector_id: &str) -> PathBuf {
     chain_fixture_root().join(format!("{vector_id}.json"))
 }
 
+/// The `ALL_CHAIN_FIXTURES` key of a file under the chain-fixture root, given
+/// its path relative to that root: the path without `.json`. Anything that
+/// is not a `.json` file (a README, notes) or that sits under or is a dot
+/// entry is not a fixture and yields `None`.
+fn chain_fixture_key(rel: &Path) -> Option<String> {
+    if rel.extension().is_none_or(|ext| ext != "json") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in rel.with_extension("").components() {
+        let name = component.as_os_str().to_str()?;
+        if is_dot_entry(name) {
+            return None;
+        }
+        parts.push(name.to_string());
+    }
+    Some(parts.join("/"))
+}
+
+/// Every fixture key under `root`, found by walking the tree. An unreadable
+/// directory panics naming it: a walk that silently stops short would let the
+/// list guard pass on a partial view.
+fn chain_fixture_keys_on_disk(root: &Path) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry
+                .unwrap_or_else(|e| panic!("cannot read an entry of {}: {e}", dir.display()))
+                .path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Some(key) = path.strip_prefix(root).ok().and_then(chain_fixture_key) {
+                keys.insert(key);
+            }
+        }
+    }
+    keys
+}
+
 /// One corpus of operation vectors in the test-suite layout, together with the
 /// captured chain snapshots that go with it.
 ///
@@ -272,6 +314,9 @@ pub(crate) const SYNTHETIC_CHAIN_FIXTURES_AT_EARLIER_TIP: &[(&str, &str, &str, u
 /// were read against, and the signals found in them.
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ChainFixture {
+    /// The set the capture was taken for, e.g. `regtest/k1/qgph7nre` or
+    /// `minted/clean-rotating-beacons`; names the fixture in reader panics.
+    pub(crate) vector: String,
     /// The Esplora endpoint the snapshot was read from. Recorded, not used as a
     /// routing key: replay keys on the ADDRESS, because the resolver builds its
     /// request URIs from its own `rpc_host`.
@@ -613,8 +658,11 @@ impl ChainFixture {
     /// other announcement. Without that, a lower announcement on a beacon added
     /// by a later update would be below the `current_block_height` the beacon is
     /// scanned at, Find Beacon Signals would not find it, and the resolver would
-    /// measure from a higher block. The capture-time gate enforces the same rule
-    /// and picks the same signal.
+    /// measure from a higher block. The capture gate (`validate_signals` in the
+    /// chain-capture crate) does not check this rule: it matches the chain
+    /// against the set's `signals.json` exactly and reads nothing from the
+    /// sidecar. The rule is enforced only here, on fixture read, by
+    /// [`assert_version_and_height_agree`].
     ///
     /// A fixture that carries no sidecar of its own (every vendor row: the
     /// sidecar lives in the test-suite tree) falls back to the highest block.
@@ -644,20 +692,19 @@ impl ChainFixture {
         use crate::canonical_hash::CanonicalHash as _;
 
         let updates = self.sidecar.as_ref()?.get("updates")?.as_array()?;
-        let last = updates.iter().max_by_key(|update| {
-            update
-                .get("targetVersionId")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0)
-        })?;
+        let (_, last) = updates
+            .iter()
+            .enumerate()
+            .max_by_key(|(index, update)| self.sidecar_target_version(*index, update))?;
         let parsed = crate::Update::from_json_value(last.clone()).ok()?;
         Some(hex::encode(parsed.hash().as_bytes()))
     }
 
     /// `(announcement hash, targetVersionId)` for every sidecar update this
     /// fixture carries, hashed the same way as [`Self::applied_update_hash`].
-    /// Empty when the fixture has no sidecar of its own; an update the core
-    /// cannot parse is left out, because no signal can announce it.
+    /// Empty when the fixture has no sidecar of its own. Every update's
+    /// `targetVersionId` is read strictly first; an update the core cannot
+    /// parse is then left out, because no signal can announce it.
     fn sidecar_update_versions(&self) -> Vec<(String, u64)> {
         use crate::canonical_hash::CanonicalHash as _;
 
@@ -671,12 +718,25 @@ impl ChainFixture {
         };
         updates
             .iter()
-            .filter_map(|update| {
-                let version = update.get("targetVersionId")?.as_u64()?;
+            .enumerate()
+            .filter_map(|(index, update)| {
+                let version = self.sidecar_target_version(index, update);
                 let parsed = crate::Update::from_json_value(update.clone()).ok()?;
                 Some((hex::encode(parsed.hash().as_bytes()), version))
             })
             .collect()
+    }
+
+    /// `sidecar.updates[index].targetVersionId`, read strictly: anything but
+    /// a non-negative JSON integer, including a missing member, panics by
+    /// fixture and index.
+    fn sidecar_target_version(&self, index: usize, update: &serde_json::Value) -> u64 {
+        update_version_number(
+            update
+                .get("targetVersionId")
+                .unwrap_or(&serde_json::Value::Null),
+            &format!("{} sidecar.updates[{index}].targetVersionId", self.vector),
+        )
     }
 
     /// The minimum `block_time` across the signals — the anchor for a
@@ -819,12 +879,17 @@ fn assert_signals_consistent(fixture: &ChainFixture, vector_id: &str) {
 /// Require the fixture's signals to be ordered the same way by version and by
 /// height.
 ///
-/// Two rules, the same two the capture-time gate enforces:
+/// Two rules, enforced here when a fixture is read:
 ///
 /// - every announcement of an update sits at or above every announcement of an
 ///   update with a lower `targetVersionId`; and
 /// - every announcement of the last update sits in one block, at or above every
 ///   other announcement.
+///
+/// The capture gate (`validate_signals` in the chain-capture crate) does not
+/// apply them: it matches the chain against `signals.json` exactly and reads
+/// nothing from the sidecar, so a set breaking either rule is captured and
+/// then fails here.
 ///
 /// Find Beacon Signals does not find a transaction below the
 /// `current_block_height` in force when its beacon is scanned — the block of
@@ -1430,6 +1495,23 @@ pub(crate) fn network_dirs_with_vectors_in(root: &Path) -> Vec<String> {
 /// network directory that ships only documentation (`signet/`) does not count.
 pub(crate) fn test_suite_checked_out() -> bool {
     !network_dirs_with_vectors().is_empty()
+}
+
+/// Set (non-empty) to make an absent test-suite submodule a failure rather
+/// than a skip. CI sets it; a local non-recursive clone leaves it unset.
+pub(crate) const REQUIRE_TEST_SUITE_VAR: &str = "BTCR2_REQUIRE_TEST_SUITE";
+
+/// Whether the run may go ahead: always when the variable is unset or empty,
+/// otherwise only when the suite is checked out.
+fn require_test_suite(var: Option<&std::ffi::OsStr>, present: bool) -> Result<(), String> {
+    if present || var.is_none_or(|v| v.is_empty()) {
+        return Ok(());
+    }
+    Err(format!(
+        "{REQUIRE_TEST_SUITE_VAR} is set but the test-suite submodule is absent: run \
+         `git submodule update --init --recursive`, or unset {REQUIRE_TEST_SUITE_VAR} to let \
+         the vector tests skip"
+    ))
 }
 
 /// Read a fixture from the nested `test-suite/` submodule at RUNTIME.
@@ -2376,10 +2458,12 @@ pub(crate) enum SkipReason {
     /// code. Both are recorded when both apply.
     UnsupportedBeaconType,
     /// The set's main `resolve/output.json` carries
-    /// `didResolutionMetadata.error`. Applies to UpdateCrypto and EndState: the
-    /// set is built to fail resolution, so its Resolve row asserts the error
-    /// code and there is no expected end state to reproduce. Derivation and
-    /// GenesisKey stay driven, because `create/` still holds a valid DID.
+    /// `didResolutionMetadata.error`. Applies to EndState only: the set is
+    /// built to fail resolution, so there is no end state to reproduce; its
+    /// update steps are still driven against the negative-set expectation
+    /// table ([`NEGATIVE_SET_EXPECTATIONS`]), and its Resolve row asserts the
+    /// error code. Derivation and GenesisKey stay driven, because `create/`
+    /// still holds a valid DID.
     ExpectedError,
     /// A one-off no derived rule expresses; the payload is the stated reason.
     Override(&'static str),
@@ -2394,7 +2478,7 @@ impl fmt::Display for SkipReason {
                 "resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)",
             ),
             Self::ExpectedError => f.write_str(
-                "the set's expected result is an error; its Resolve row asserts the code",
+                "the set's expected result is an error; there is no end state to reproduce",
             ),
             Self::Override(reason) => f.write_str(reason),
         }
@@ -2579,7 +2663,7 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
     (AssertionKind::Derivation, 236),
     (AssertionKind::GenesisKey, 236),
     (AssertionKind::Resolve, 164),
-    (AssertionKind::UpdateCrypto, 108),
+    (AssertionKind::UpdateCrypto, 200),
     (AssertionKind::EndState, 108),
     (AssertionKind::ResolveOption, 53),
 ];
@@ -2762,11 +2846,13 @@ impl Vector {
     ///   rules of [`derived_resolve_skip_reasons`]. A
     ///   resolve case inherits exactly its set's reasons: a case of a
     ///   CAS-delivered set is as undeliverable as the main pair.
-    /// - `UpdateCrypto` and `EndState`: `ExpectedError` when the set's main
-    ///   resolve pair expects an error. The delivery reasons say nothing about
-    ///   whether a patch sequence reproduces a document, so a CAS-delivered
-    ///   set still drives both.
-    /// - `Derivation` and `GenesisKey`: none.
+    /// - `EndState`: `ExpectedError` when the set's main resolve pair expects
+    ///   an error. The delivery reasons say nothing about whether a patch
+    ///   sequence reproduces a document, so a CAS-delivered set still drives
+    ///   it.
+    /// - `Derivation`, `GenesisKey` and `UpdateCrypto`: none. A negative
+    ///   set's update steps are driven, and held to its entry in
+    ///   [`NEGATIVE_SET_EXPECTATIONS`].
     ///
     /// An override applies when it names this set, this kind and this case.
     pub(crate) fn row_skip_reasons(
@@ -2783,12 +2869,13 @@ impl Vector {
                     &self.genesis_service_types,
                 ));
             }
-            AssertionKind::UpdateCrypto | AssertionKind::EndState => {
+            AssertionKind::EndState => {
                 if self.is_negative() {
                     reasons.insert(SkipReason::ExpectedError);
                 }
             }
-            AssertionKind::Derivation | AssertionKind::GenesisKey => {}
+            AssertionKind::Derivation | AssertionKind::GenesisKey | AssertionKind::UpdateCrypto => {
+            }
         }
 
         for entry in overrides {
@@ -2991,8 +3078,8 @@ pub(crate) fn stale_overrides(overrides: &[SkipOverride], vectors: &[Vector]) ->
 /// rather than a reconciliation failure.
 ///
 /// Scope: derived reasons now reach Resolve, ResolveOption (the delivery,
-/// anchoring, beacon and stale-context rules), and UpdateCrypto and EndState
-/// (`ExpectedError` on a negative set). `Derivation` and `GenesisKey` carry no
+/// anchoring, beacon and stale-context rules), and EndState (`ExpectedError`
+/// on a negative set). `Derivation`, `GenesisKey` and `UpdateCrypto` carry no
 /// derived reason, so the loop `continue`s for those rows unconditionally.
 pub(crate) fn redundant_overrides(vectors: &[Vector], overrides: &[SkipOverride]) -> Vec<String> {
     let mut rows = Vec::new();
@@ -4808,6 +4895,142 @@ fn chain_fixture_envelope(
     .expect("the synthetic envelope matches the captured fixture shape")
 }
 
+/// A string `targetVersionId` on a fixture's own sidecar fails by fixture and
+/// index when picking the applied update, instead of reading as version 0.
+#[test]
+#[should_panic(
+    expected = "regtest/k1/synthetic sidecar.updates[0].targetVersionId: must be a JSON integer, found a string"
+)]
+fn applied_update_hash_rejects_a_string_target_version_id() {
+    let mut fixture = chain_fixture_envelope(serde_json::json!([]), serde_json::json!({}));
+    fixture.sidecar = Some(serde_json::json!({"updates": [{"targetVersionId": "2"}]}));
+    let _ = fixture.applied_update_hash();
+}
+
+/// The same string `targetVersionId` fails the version listing too, instead of
+/// dropping the update from it.
+#[test]
+#[should_panic(
+    expected = "regtest/k1/synthetic sidecar.updates[0].targetVersionId: must be a JSON integer, found a string"
+)]
+fn sidecar_update_versions_rejects_a_string_target_version_id() {
+    let mut fixture = chain_fixture_envelope(serde_json::json!([]), serde_json::json!({}));
+    fixture.sidecar = Some(serde_json::json!({"updates": [{"targetVersionId": "2"}]}));
+    let _ = fixture.sidecar_update_versions();
+}
+
+/// A float, a negative number and a missing member each fail both sidecar
+/// readers, naming the fixture and the field.
+#[test]
+fn sidecar_target_version_rejects_every_non_integer_form() {
+    type Reader = fn(&ChainFixture);
+    let updates = [
+        serde_json::json!({"targetVersionId": 2.5}),
+        serde_json::json!({"targetVersionId": -1}),
+        serde_json::json!({"patch": []}),
+    ];
+    for update in updates {
+        let mut fixture = chain_fixture_envelope(serde_json::json!([]), serde_json::json!({}));
+        fixture.sidecar = Some(serde_json::json!({"updates": [update.clone()]}));
+        let readers: [(&str, Reader); 2] = [
+            ("applied_update_hash", |f| {
+                let _ = f.applied_update_hash();
+            }),
+            ("sidecar_update_versions", |f| {
+                let _ = f.sidecar_update_versions();
+            }),
+        ];
+        for (name, read) in readers {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&fixture)))
+                .expect_err(&format!("{name} accepted {update}"));
+            let message = panic_message(payload);
+            assert!(
+                message.contains("regtest/k1/synthetic") && message.contains("targetVersionId"),
+                "{name} on {update}: {message}"
+            );
+        }
+    }
+}
+
+/// A fixture key is the relative path of a `.json` file without its
+/// extension; READMEs, extensionless files and anything under or named by a
+/// dot entry are not fixtures.
+#[test]
+fn chain_fixture_key_keeps_json_and_ignores_everything_else() {
+    for (rel, key) in [
+        ("regtest/k1/qgph7nre.json", Some("regtest/k1/qgph7nre")),
+        (
+            "minted/clean-rotating-beacons.json",
+            Some("minted/clean-rotating-beacons"),
+        ),
+        ("README.md", None),
+        ("regtest/README", None),
+        ("regtest/.DS_Store", None),
+        (".git/x.json", None),
+        ("regtest/k1/.hidden.json", None),
+    ] {
+        assert_eq!(
+            chain_fixture_key(Path::new(rel)).as_deref(),
+            key,
+            "chain_fixture_key({rel:?})"
+        );
+    }
+}
+
+/// Every fixture on disk is listed, and every listed fixture is on disk. An
+/// unlisted capture would never go through the consistency check; a listed
+/// one that is gone would fail only where it is read, not as a list drift.
+#[test]
+fn chain_fixture_tree_matches_the_list() {
+    let on_disk = chain_fixture_keys_on_disk(&chain_fixture_root());
+    let declared: BTreeSet<String> = ALL_CHAIN_FIXTURES.iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        ALL_CHAIN_FIXTURES.len(),
+        declared.len(),
+        "ALL_CHAIN_FIXTURES lists a fixture more than once"
+    );
+    let only_on_disk: Vec<&String> = on_disk.difference(&declared).collect();
+    let only_declared: Vec<&String> = declared.difference(&on_disk).collect();
+    assert!(
+        only_on_disk.is_empty() && only_declared.is_empty(),
+        "fixtures/chain/ does not match ALL_CHAIN_FIXTURES.\n \
+         on disk but not declared: {only_on_disk:?}\n \
+         declared but not on disk: {only_declared:?}"
+    );
+}
+
+/// With `BTCR2_REQUIRE_TEST_SUITE` set, an empty submodule fails here by
+/// name instead of letting every vector test skip green.
+#[test]
+fn test_suite_is_checked_out_when_required() {
+    require_test_suite(
+        std::env::var_os(REQUIRE_TEST_SUITE_VAR).as_deref(),
+        test_suite_checked_out(),
+    )
+    .unwrap_or_else(|message| panic!("{message}"));
+}
+
+/// The decision table: only a set, non-empty variable with no checkout fails,
+/// and its message names the variable and the command that fixes it.
+#[test]
+fn require_test_suite_decides_from_the_variable_and_the_checkout() {
+    let set = Some(std::ffi::OsStr::new("1"));
+    let empty = Some(std::ffi::OsStr::new(""));
+    for (var, present) in [(None, false), (empty, false), (set, true), (None, true)] {
+        assert_eq!(
+            require_test_suite(var, present),
+            Ok(()),
+            "var {var:?}, present {present}"
+        );
+    }
+    let message = require_test_suite(set, false).expect_err("set and absent must fail");
+    assert!(
+        message.contains("BTCR2_REQUIRE_TEST_SUITE")
+            && message.contains("git submodule update --init --recursive"),
+        "{message}"
+    );
+}
+
 /// A vector id resolves under the crate's own `fixtures/chain/` tree, not the
 /// `test-suite/` submodule.
 #[test]
@@ -5435,7 +5658,7 @@ fn unsupported_beacon_type_does_not_follow_from_a_delivery_declaration() {
 /// `other.json.scenarioId` (`09a` for `09a-x1-cas-update-announcement`). Every
 /// network ships the same scenarios under different ids, so the corpus pins
 /// below name scenarios and check them on every network.
-fn scenario_number(v: &Vector) -> &str {
+pub(crate) fn scenario_number(v: &Vector) -> &str {
     let id = v
         .scenario_id
         .as_deref()
@@ -5456,6 +5679,392 @@ fn on_every_network(scenarios: &[&str]) -> BTreeSet<(String, String)> {
                 .map(move |s| (n.to_string(), s.to_string()))
         })
         .collect()
+}
+
+/// What the update-crypto driver must observe on a negative set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateCryptoExpectation {
+    /// Every step's own proof verifies, and every step re-derives, links and
+    /// verifies: the set's rejection comes from somewhere other than its
+    /// update's hashes or signature.
+    Passes,
+    /// The driver fails, and its message contains every one of these: the
+    /// check that failed and the reason it gives.
+    FailsAt(&'static [&'static str]),
+    /// The set ships no update steps, so there is nothing for update-crypto to
+    /// check; the driver never runs on it.
+    NoUpdateSteps,
+}
+
+/// A negative scenario's expectations, the same on every network.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NegativeSetExpectation {
+    /// `other.json.scenarioId` prefix, e.g. `n24`.
+    pub(crate) scenario: &'static str,
+    /// What the update-crypto driver observes; `NoUpdateSteps` exactly when
+    /// the set ships no update steps.
+    pub(crate) update_crypto: UpdateCryptoExpectation,
+    /// Text the rejection's problem-details detail must contain, in this
+    /// crate's own wording; empty exactly when the set's Resolve row is not
+    /// driven.
+    pub(crate) cause: &'static [&'static str],
+    /// Why the outcome is what it is when that is not obvious from the
+    /// scenario (a vector that differs from what its scenario describes, a
+    /// fault caught by an earlier check); empty otherwise.
+    pub(crate) note: &'static str,
+}
+
+/// Every negative scenario of the checked-out suite. Synthetic corpora have
+/// no entry.
+///
+/// Each entry is what the update-crypto driver observes on that scenario's
+/// sets, on every network, and the text the Resolve row's rejection detail
+/// must carry. The invalid-DID scenarios n01-n04 ship no update steps and
+/// carry `NoUpdateSteps`; their cause names the scenario's fault and differs
+/// between the four, so a set rejected on another parse path, or failing to
+/// parse where it should reach the genesis-hash comparison, fails. A cause is this crate's own wording, never the vector's
+/// `errorMessage`, which is another implementation's text; the same
+/// fault-class text may serve two scenarios. An upstream change to a negative scenario is taken
+/// in by re-observing the sets and editing the entry, never by editing the
+/// vector.
+pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
+    NegativeSetExpectation {
+        scenario: "n01",
+        update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
+        cause: &["Bech32 error:", "invalid checksum"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n02",
+        update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
+        cause: &["Bech32 error:", "failed to convert bits"],
+        note: "the bech32 decoder reports bad padding as a failed 5-to-8-bit conversion; \
+               that is the only failure of the conversion on decode",
+    },
+    NegativeSetExpectation {
+        scenario: "n03",
+        update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
+        cause: &["Invalid network identifier"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n04",
+        update_crypto: UpdateCryptoExpectation::NoUpdateSteps,
+        cause: &["genesisDocument does not match the DID's genesis hash"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n05",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &["update_hash="],
+        note: "the update is sound; the set is rejected because the update data is missing \
+               at resolution",
+    },
+    NegativeSetExpectation {
+        scenario: "n10",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "Proof context does not match update context",
+        ]),
+        cause: &["update @context is not the pinned BTCR2 Unsigned Update context array"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n11",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "Proof context does not match update context",
+        ]),
+        cause: &["update @context is not the pinned BTCR2 Unsigned Update context array"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n12",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "Proof context does not match update context",
+        ]),
+        cause: &["update proof @context is not the pinned BTCR2 Unsigned Update context array"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n13",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &["proof capabilityAction is not \"Write\""],
+        note: "the wrong capabilityAction is signed data under a valid proof; only the \
+               resolver checks its value",
+    },
+    NegativeSetExpectation {
+        scenario: "n14",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &["proof capability is not the root capability URN of this DID"],
+        note: "the wrong capability is signed data under a valid proof; only the resolver \
+               checks its value",
+    },
+    NegativeSetExpectation {
+        scenario: "n15",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "Proof purpose was expected to be capabilityInvocation",
+        ]),
+        cause: &["proof proofPurpose is not capabilityInvocation"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n16",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "verificationMethod id not present in the capabilityInvocation set",
+        ]),
+        cause: &["verificationMethod id not present in the capabilityInvocation set"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n17",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "verificationMethod id not present in the capabilityInvocation set",
+        ]),
+        cause: &["verificationMethod id not present in the capabilityInvocation set"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n18",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "the vendor signedUpdate proof must verify",
+            "Verification failed",
+        ]),
+        cause: &["update proof failed verification", "Verification failed"],
+        note: "",
+    },
+    NegativeSetExpectation {
+        scenario: "n19",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&["update sourceHash"]),
+        cause: &[
+            "update sourceHash",
+            "does not match the contemporary document hash",
+        ],
+        note: "the re-derived sourceHash differs from the stated one; the check names only \
+               the field",
+    },
+    NegativeSetExpectation {
+        scenario: "n20",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&["update targetHash"]),
+        cause: &["Hash of updated document does not match target hash"],
+        note: "the re-derived targetHash differs from the stated one; the check names only \
+               the field",
+    },
+    NegativeSetExpectation {
+        scenario: "n21",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "signedUpdate.targetVersionId must be sourceVersionId + 1",
+        ]),
+        cause: &["late publishing detected at update sort step"],
+        note: "the update skips a version; the version-linkage check refuses it before any \
+               hash is derived",
+    },
+    NegativeSetExpectation {
+        scenario: "n22",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "construct_signed_update must succeed",
+            "Unable to apply JSON Patch",
+            "'/service/9'",
+        ]),
+        cause: &["Unable to apply JSON Patch"],
+        note: "the patch replaces a service entry that does not exist, so the update cannot \
+               be built",
+    },
+    NegativeSetExpectation {
+        scenario: "n23",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "construct_signed_update must succeed",
+            "update may not change the DID document id",
+        ]),
+        cause: &["may not change the DID document id"],
+        note: "the patch changes the document id, so the update cannot be built",
+    },
+    NegativeSetExpectation {
+        scenario: "n24",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&[
+            "construct_signed_update must succeed",
+            "patched document is non-conformant",
+            "not Multikey",
+        ]),
+        cause: &["Updated DID document is non-conformant", "not Multikey"],
+        note: "the patch leaves a non-conformant verification method, so the update cannot be \
+               built",
+    },
+    NegativeSetExpectation {
+        scenario: "n25",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &["proof created is after the announcing block's header timestamp"],
+        note: "the fault is the proof's created time against the announcing block, which only \
+               the resolver sees",
+    },
+    NegativeSetExpectation {
+        scenario: "n26",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &["proof expires is before the announcing block's mediantime"],
+        note: "the fault is the proof's expires time against the announcing block, which only \
+               the resolver sees",
+    },
+    NegativeSetExpectation {
+        scenario: "n27",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &["proof expires is before the announcing block's mediantime"],
+        note: "expires is before created, but on every network it is also before the \
+               announcing block's mediantime, so the vector never isolates the \
+               created-versus-expires fault; the fault is only the resolver's to see \
+               (raised upstream)",
+    },
+    NegativeSetExpectation {
+        scenario: "n28",
+        update_crypto: UpdateCryptoExpectation::FailsAt(&["must be update number 2 in the chain"]),
+        cause: &["Found hash", ", expected"],
+        note: "the second update is a conflicting update for version 2; the version-linkage \
+               check refuses it, and both proofs verify",
+    },
+    NegativeSetExpectation {
+        scenario: "n29",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &[],
+        note: "the fault is in the SMT proof, which the update itself does not carry",
+    },
+    NegativeSetExpectation {
+        scenario: "n30",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &[],
+        note: "the fault is in the SMT proof, which the update itself does not carry",
+    },
+    NegativeSetExpectation {
+        scenario: "n31",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &[],
+        note: "the fault is in the SMT proof, which the update itself does not carry",
+    },
+];
+
+/// The table entry for a negative set's scenario, or `None` when the set has
+/// no scenario id or the table does not name its scenario. Completeness over
+/// the live corpus is the guard test's job, not this lookup's.
+pub(crate) fn negative_set_expectation<'t>(
+    table: &'t [NegativeSetExpectation],
+    vector: &Vector,
+) -> Option<&'t NegativeSetExpectation> {
+    let id = vector.scenario_id.as_deref()?;
+    let scenario = id.split('-').next().unwrap_or(id);
+    table.iter().find(|entry| entry.scenario == scenario)
+}
+
+/// Fewest letters and digits a negative-set substring may carry.
+///
+/// The shortest live substrings carry exactly eight: `", expected"` in a cause
+/// list and `"'/service/9'"` in an update-crypto `FailsAt` list. Eight rejects
+/// the short lone words that turn up in almost any harness panic (`hash`,
+/// `error`, `failed`, `update`, `invalid`). Every substring is an excerpt of a
+/// real failure message, so one that is too short can always be lengthened
+/// from that same message.
+pub(crate) const MIN_SUBSTRING_ALNUM: usize = 8;
+
+/// Whether `s` is too weak to pin a failure: blank, padded with leading or
+/// trailing whitespace, or carrying fewer than [`MIN_SUBSTRING_ALNUM`] letters
+/// and digits. Such a substring matches almost any failure, the harness's own
+/// panics included, so an expectation built on it proves nothing.
+///
+/// Letters and digits are counted rather than non-whitespace characters:
+/// `"::::::::"` is eight characters long and matches any Rust path in a
+/// panic. This does not check which check the substring names.
+pub(crate) fn vacuous_substring(s: &str) -> bool {
+    s != s.trim() || s.chars().filter(|c| c.is_alphanumeric()).count() < MIN_SUBSTRING_ALNUM
+}
+
+/// What is wrong with the cause column of `table` over the live negative
+/// sets of `vectors`, one line per fault; empty when the column is sound.
+///
+/// A cause list is empty exactly when the set's Resolve row is not driven
+/// under `overrides`: a driven row with no cause would pass on the code
+/// alone, and a cause on an undriven row is never checked. Every cause names
+/// the fault: it is not vacuous (see [`vacuous_substring`]) and not
+/// code-shaped (only upper-case letters and underscores). A set with no entry is the scenario-level guard's to report,
+/// not this one's.
+pub(crate) fn cause_column_problems(
+    table: &[NegativeSetExpectation],
+    vectors: &[Vector],
+    overrides: &[SkipOverride],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for v in vectors.iter().filter(|v| v.is_negative()) {
+        let Some(entry) = negative_set_expectation(table, v) else {
+            continue;
+        };
+        let (id, scenario) = (&v.id, entry.scenario);
+        if entry.cause.is_empty() == v.should_drive_with(AssertionKind::Resolve, overrides) {
+            problems.push(format!(
+                "{id} ({scenario}): cause list must be empty exactly when the Resolve row is \
+                 not driven"
+            ));
+        }
+        for s in entry.cause {
+            if vacuous_substring(s) || s.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+                problems.push(format!(
+                    "{id} ({scenario}): cause {s:?} must name the fault, not only the code"
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// What is wrong with the update-crypto column of `table` over the negative
+/// sets of `vectors`, one line per fault; empty when the column is sound.
+///
+/// An entry is `NoUpdateSteps` exactly when its set ships no update steps:
+/// update-crypto never drives such a set, so any other expectation on it is
+/// never checked, and `NoUpdateSteps` on a set with steps would hide what the
+/// driver observes. A set with no entry is the scenario-level guard's to
+/// report, not this one's.
+///
+/// Every `FailsAt` entry, with or without a set, carries at least one
+/// substring and none is vacuous (see [`vacuous_substring`]): an empty list or
+/// a vacuous substring matches almost any failure, so it would accept a
+/// harness panic as the expected one.
+pub(crate) fn update_crypto_column_problems(
+    table: &[NegativeSetExpectation],
+    vectors: &[Vector],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for entry in table {
+        let UpdateCryptoExpectation::FailsAt(subs) = entry.update_crypto else {
+            continue;
+        };
+        let scenario = entry.scenario;
+        if subs.is_empty() {
+            problems.push(format!(
+                "{scenario}: update-crypto FailsAt needs at least one substring; \
+                 an empty list matches any failure"
+            ));
+        }
+        for s in subs.iter().filter(|s| vacuous_substring(s)) {
+            problems.push(format!(
+                "{scenario}: update-crypto FailsAt substring {s:?} matches any failure"
+            ));
+        }
+    }
+    for v in vectors.iter().filter(|v| v.is_negative()) {
+        let Some(entry) = negative_set_expectation(table, v) else {
+            continue;
+        };
+        let (id, scenario) = (&v.id, entry.scenario);
+        if (entry.update_crypto == UpdateCryptoExpectation::NoUpdateSteps)
+            != v.update_layout.step_prefixes().is_empty()
+        {
+            problems.push(format!(
+                "{id} ({scenario}): update-crypto is NoUpdateSteps exactly when the set ships \
+                 no update steps"
+            ));
+        }
+    }
+    problems
 }
 
 /// The scenarios whose genesis document declares a CAS or SMT beacon.
@@ -5573,6 +6182,335 @@ fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
         );
     }
     assert_eq!(observed.len(), 164, "the floor and this set must agree");
+}
+
+/// The negative-set expectation table names exactly every negative scenario
+/// of the checked-out suite, each once, and every negative set on every
+/// network has an entry whose cause and update-crypto columns agree with the
+/// set. An upstream negative scenario appearing, gaining or losing its update
+/// steps or disappearing fails here by name.
+#[test]
+fn negative_set_table_matches_the_corpus() {
+    if !test_suite_checked_out() {
+        eprintln!(
+            "SKIP: test-suite submodule absent; \
+             run `git submodule update --init --recursive` to enable"
+        );
+        return;
+    }
+    let vectors = discover_in(&Corpus::test_suite());
+    assert!(!vectors.is_empty());
+
+    let derived: BTreeSet<(String, String)> = vectors
+        .iter()
+        .filter(|v| v.is_negative())
+        .map(|v| (v.network_dir.clone(), scenario_number(v).to_string()))
+        .collect();
+    let scenarios: Vec<&str> = NEGATIVE_SET_EXPECTATIONS
+        .iter()
+        .map(|e| e.scenario)
+        .collect();
+    let declared = on_every_network(&scenarios);
+
+    let only_derived: Vec<&(String, String)> = derived.difference(&declared).collect();
+    let only_declared: Vec<&(String, String)> = declared.difference(&derived).collect();
+    assert!(
+        only_derived.is_empty() && only_declared.is_empty(),
+        "negative sets without a table entry: {only_derived:?}\n \
+         table entries with no negative set: {only_declared:?}"
+    );
+    assert_eq!(derived.len(), 108, "27 scenarios on each of four networks");
+    assert_eq!(
+        scenarios.iter().collect::<BTreeSet<_>>().len(),
+        scenarios.len(),
+        "each scenario has one entry: {scenarios:?}"
+    );
+
+    let problems = cause_column_problems(NEGATIVE_SET_EXPECTATIONS, &vectors, SKIP_OVERRIDES);
+    assert!(
+        problems.is_empty(),
+        "the cause column disagrees with the corpus:\n{}",
+        problems.join("\n")
+    );
+    let problems = update_crypto_column_problems(NEGATIVE_SET_EXPECTATIONS, &vectors);
+    assert!(
+        problems.is_empty(),
+        "the update-crypto column disagrees with the corpus:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// The cause-column check refuses an empty list on a driven Resolve row, a
+/// list on an undriven one, a vacuous substring and a bare code, and accepts
+/// a fault-describing list on a driven row and an empty one on an undriven
+/// row. A set with no update steps is checked like any other; a set outside
+/// the table is left to the scenario-level guard.
+#[test]
+fn cause_column_problems_names_each_fault() {
+    const SET: &str = "regtest/k1/qgppexmy";
+    const RESOLVE_SKIPPED: &[SkipOverride] = &[SkipOverride {
+        vector: SET,
+        kind: AssertionKind::Resolve,
+        case: None,
+        reason: "a hand-written skip for this test",
+    }];
+    fn table(cause: &'static [&'static str]) -> [NegativeSetExpectation; 1] {
+        [NegativeSetExpectation {
+            scenario: "n24",
+            update_crypto: UpdateCryptoExpectation::Passes,
+            cause,
+            note: "",
+        }]
+    }
+    let mut v = negative_vector(SET, "k1");
+    v.scenario_id = Some("n24-x".into());
+    assert!(v.should_drive_with(AssertionKind::Resolve, &[]));
+    assert!(!v.should_drive_with(AssertionKind::Resolve, RESOLVE_SKIPPED));
+    let vectors = [v];
+
+    assert_eq!(
+        cause_column_problems(&table(&["not Multikey"]), &vectors, &[]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        cause_column_problems(&table(&[]), &vectors, RESOLVE_SKIPPED),
+        Vec::<String>::new()
+    );
+
+    let empty_on_driven = cause_column_problems(&table(&[]), &vectors, &[]);
+    assert_eq!(empty_on_driven.len(), 1, "{empty_on_driven:?}");
+    assert!(
+        empty_on_driven[0].contains(SET)
+            && empty_on_driven[0].contains("(n24)")
+            && empty_on_driven[0]
+                .contains("cause list must be empty exactly when the Resolve row is not driven"),
+        "{empty_on_driven:?}"
+    );
+
+    let listed_on_undriven =
+        cause_column_problems(&table(&["not Multikey"]), &vectors, RESOLVE_SKIPPED);
+    assert_eq!(listed_on_undriven, empty_on_driven);
+
+    let bad_lists: [&'static [&'static str]; 6] = [
+        &[""],
+        &["INVALID_DID_UPDATE"],
+        &[" "],
+        &[":"],
+        &["hash"],
+        &[" not Multikey"],
+    ];
+    for causes in bad_lists {
+        let bad = causes[0];
+        let problems = cause_column_problems(&table(causes), &vectors, &[]);
+        assert_eq!(problems.len(), 1, "{bad:?}: {problems:?}");
+        assert!(
+            problems[0].contains(&format!("cause {bad:?} must name the fault")),
+            "{problems:?}"
+        );
+    }
+
+    let mut no_steps = vectors[0].clone();
+    no_steps.update_layout = UpdateLayout::None;
+    assert!(no_steps.should_drive_with(AssertionKind::Resolve, &[]));
+    let empty_without_steps = cause_column_problems(&table(&[]), &[no_steps], &[]);
+    assert_eq!(empty_without_steps, empty_on_driven);
+
+    let mut outside = vectors[0].clone();
+    outside.scenario_id = Some("n99-x".into());
+    assert!(cause_column_problems(&table(&[]), &[outside], &[]).is_empty());
+}
+
+/// The update-crypto column check ties `NoUpdateSteps` to a set without
+/// update steps: it accepts `NoUpdateSteps` on such a set and `Passes` or
+/// `FailsAt` on a set with steps, and refuses every other pairing, naming the
+/// set and its scenario. It also refuses a `FailsAt` entry with no substring
+/// or a vacuous one (blank, padded or too short), which would match almost any
+/// failure, with no set needed.
+#[test]
+fn update_crypto_column_problems_names_each_fault() {
+    const SET: &str = "regtest/k1/qgppexmy";
+    fn table(update_crypto: UpdateCryptoExpectation) -> [NegativeSetExpectation; 1] {
+        [NegativeSetExpectation {
+            scenario: "n24",
+            update_crypto,
+            cause: &["x"],
+            note: "",
+        }]
+    }
+    let mut stepped = negative_vector(SET, "k1");
+    stepped.scenario_id = Some("n24-x".into());
+    let mut no_steps = stepped.clone();
+    no_steps.update_layout = UpdateLayout::None;
+    assert!(!stepped.update_layout.step_prefixes().is_empty());
+    assert!(no_steps.update_layout.step_prefixes().is_empty());
+
+    let fine = [
+        (UpdateCryptoExpectation::NoUpdateSteps, &no_steps),
+        (UpdateCryptoExpectation::Passes, &stepped),
+        (
+            UpdateCryptoExpectation::FailsAt(&["not Multikey"]),
+            &stepped,
+        ),
+    ];
+    for (expectation, v) in fine {
+        assert_eq!(
+            update_crypto_column_problems(&table(expectation), std::slice::from_ref(v)),
+            Vec::<String>::new(),
+            "{expectation:?}"
+        );
+    }
+
+    let wrong = [
+        (UpdateCryptoExpectation::NoUpdateSteps, &stepped),
+        (UpdateCryptoExpectation::Passes, &no_steps),
+        (
+            UpdateCryptoExpectation::FailsAt(&["not Multikey"]),
+            &no_steps,
+        ),
+    ];
+    for (expectation, v) in wrong {
+        let problems = update_crypto_column_problems(&table(expectation), std::slice::from_ref(v));
+        assert_eq!(problems.len(), 1, "{expectation:?}: {problems:?}");
+        assert!(
+            problems[0].contains(SET)
+                && problems[0].contains("(n24)")
+                && problems[0].contains("NoUpdateSteps exactly when the set ships no update steps"),
+            "{expectation:?}: {problems:?}"
+        );
+    }
+
+    let vacuous: [(&'static [&'static str], &str); 8] = [
+        (
+            &[],
+            "update-crypto FailsAt needs at least one substring; an empty list matches any failure",
+        ),
+        (
+            &[""],
+            "update-crypto FailsAt substring \"\" matches any failure",
+        ),
+        (
+            &["not Multikey", ""],
+            "update-crypto FailsAt substring \"\" matches any failure",
+        ),
+        (
+            &[" "],
+            "update-crypto FailsAt substring \" \" matches any failure",
+        ),
+        (
+            &[":"],
+            "update-crypto FailsAt substring \":\" matches any failure",
+        ),
+        (
+            &["hash"],
+            "update-crypto FailsAt substring \"hash\" matches any failure",
+        ),
+        (
+            &[" update sourceHash"],
+            "update-crypto FailsAt substring \" update sourceHash\" matches any failure",
+        ),
+        (
+            &["update sourceHash", ":"],
+            "update-crypto FailsAt substring \":\" matches any failure",
+        ),
+    ];
+    for (subs, want) in vacuous {
+        let problems =
+            update_crypto_column_problems(&table(UpdateCryptoExpectation::FailsAt(subs)), &[]);
+        assert_eq!(problems.len(), 1, "{subs:?}: {problems:?}");
+        assert!(
+            problems[0].contains("n24") && problems[0].contains(want),
+            "{subs:?}: {problems:?}"
+        );
+    }
+}
+
+/// The lookup finds an entry by the scenario prefix of the set's scenario id,
+/// and gives `None` for a scenario the table does not name and for a set with
+/// no scenario id: the lookup never invents an expectation.
+#[test]
+fn negative_set_expectation_is_none_outside_the_table() {
+    const TABLE: &[NegativeSetExpectation] = &[
+        NegativeSetExpectation {
+            scenario: "n10",
+            update_crypto: UpdateCryptoExpectation::FailsAt(&["x"]),
+            cause: &["x"],
+            note: "",
+        },
+        NegativeSetExpectation {
+            scenario: "n24",
+            update_crypto: UpdateCryptoExpectation::Passes,
+            cause: &["y"],
+            note: "",
+        },
+    ];
+    let mut v = negative_vector("regtest/k1/qgppexmy", "k1");
+
+    v.scenario_id = Some("n99-x".into());
+    assert!(negative_set_expectation(TABLE, &v).is_none());
+
+    v.scenario_id = Some("n24-x".into());
+    let entry = negative_set_expectation(TABLE, &v).expect("n24 has an entry");
+    assert_eq!(entry.scenario, "n24");
+    assert_eq!(entry.update_crypto, UpdateCryptoExpectation::Passes);
+
+    v.scenario_id = None;
+    assert!(negative_set_expectation(TABLE, &v).is_none());
+}
+
+/// A substring is vacuous when it is blank, padded, or carries fewer than
+/// eight letters and digits, however long it is in characters; a real excerpt
+/// of a failure message at or above the floor is not.
+#[test]
+fn vacuous_substring_rejects_blank_padded_and_short() {
+    for s in [
+        "",
+        " ",
+        ":",
+        "::::::::",
+        "hash",
+        "failed",
+        " not Multikey",
+        "not Multikey ",
+    ] {
+        assert!(vacuous_substring(s), "{s:?} must be vacuous");
+    }
+    for s in [
+        ", expected",
+        "'/service/9'",
+        "not Multikey",
+        "update sourceHash",
+    ] {
+        assert!(!vacuous_substring(s), "{s:?} must not be vacuous");
+    }
+}
+
+/// Every cause and update-crypto substring of the live expectation table is
+/// strong enough to pin its failure. Needs no test-suite checkout: it reads
+/// only the table.
+#[test]
+fn negative_set_substrings_are_not_vacuous() {
+    let mut checked = 0;
+    for entry in NEGATIVE_SET_EXPECTATIONS {
+        for s in entry.cause {
+            assert!(
+                !vacuous_substring(s),
+                "{}: cause {s:?} is vacuous",
+                entry.scenario
+            );
+            checked += 1;
+        }
+        if let UpdateCryptoExpectation::FailsAt(subs) = entry.update_crypto {
+            for s in subs {
+                assert!(
+                    !vacuous_substring(s),
+                    "{}: update-crypto FailsAt substring {s:?} is vacuous",
+                    entry.scenario
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "the table carries substrings to check");
 }
 
 /// `Override` stays LAST in the derived ordering: `PartialOrd`/`Ord` are derived
@@ -5828,23 +6766,23 @@ fn resolve_option_override_names_one_case() {
     );
 }
 
-/// On a negative set, the update-crypto and end-state rows skip with
-/// `ExpectedError`; the Resolve row carries the assertion, and derivation and
-/// genesis-key stay driven because `create/` still holds a valid DID.
+/// On a negative set, only the end-state row skips with `ExpectedError`: there
+/// is no end state to reproduce. The update-crypto row is driven against the
+/// negative-set expectation table, the Resolve row carries the error code, and
+/// derivation and genesis-key stay driven because `create/` still holds a
+/// valid DID.
 #[test]
-fn expected_error_skips_the_update_rows_of_a_negative_set() {
+fn expected_error_skips_only_the_end_state_row_of_a_negative_set() {
     let v = negative_vector("regtest/k1/qgppexmy", "k1");
     assert!(v.is_negative());
 
-    for kind in [AssertionKind::UpdateCrypto, AssertionKind::EndState] {
-        assert_eq!(
-            v.skip_reasons_with(kind, &[]),
-            BTreeSet::from([SkipReason::ExpectedError]),
-            "{kind}"
-        );
-        assert!(!v.should_drive_with(kind, &[]), "{kind}");
-    }
+    assert_eq!(
+        v.skip_reasons_with(AssertionKind::EndState, &[]),
+        BTreeSet::from([SkipReason::ExpectedError]),
+    );
+    assert!(!v.should_drive_with(AssertionKind::EndState, &[]));
     for kind in [
+        AssertionKind::UpdateCrypto,
         AssertionKind::Derivation,
         AssertionKind::GenesisKey,
         AssertionKind::Resolve,

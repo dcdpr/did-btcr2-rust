@@ -1121,14 +1121,16 @@ mod tests {
     use crate::document::Document;
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, ChainFixture, CodeDivergence, Corpus, DRIVEN_FLOOR,
-        ERROR_CODE_DIVERGENCES, GenesisDelivery, Outcome, RowKey, SKIP_OVERRIDES, SkipOverride,
-        SkipReason, Vector, VectorIdType, confirmations_exact, discover_in, expected_driven_with,
+        ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS, NegativeSetExpectation,
+        Outcome, RowKey, SKIP_OVERRIDES, SkipOverride, SkipReason, UpdateCryptoExpectation, Vector,
+        VectorIdType, confirmations_exact, discover_in, expected_driven_with,
         expected_emitted_code, field_hex, field_nonzero_version_id, field_str, field_u64,
-        field_version_id, fixture_announcements, network_dirs_with_vectors, parse_outcome,
-        read_chain_fixture, read_chain_fixture_in, read_vendor_copy, reconcile_driven_with,
-        redundant_overrides, render_minted_summary, render_summary_with, replayed_confirmations,
-        signals_match, stale_overrides, test_suite_checked_out, unclassified_rows_with,
-        unused_divergences, version_id_matches,
+        field_version_id, fixture_announcements, negative_set_expectation,
+        network_dirs_with_vectors, parse_outcome, read_chain_fixture, read_chain_fixture_in,
+        read_vendor_copy, reconcile_driven_with, redundant_overrides, render_minted_summary,
+        render_summary_with, replayed_confirmations, signals_match, stale_overrides,
+        test_suite_checked_out, unclassified_rows_with, unused_divergences, vacuous_substring,
+        version_id_matches,
     };
     use std::collections::BTreeMap;
 
@@ -2083,14 +2085,16 @@ mod tests {
 
     /// The version cutoff only trims the end of the walk: an inflated target
     /// on a step before the last fails both update drivers, naming the step,
-    /// before the cutoff can skip it.
+    /// before the cutoff can skip it. The step is re-signed at the inflated
+    /// target, so its own proof verifies and the version check is what fails.
     #[test]
     fn update_drivers_reject_an_inflated_target_version_before_the_last_step() {
         let suite = keyed_suite("inflated-target-early");
         let set = keyed_k1_rotation_set();
         suite.write(&set);
+        let resigned = keyed_resigned_at_target(&set.steps[0].0, 5, KEYED_GENESIS_SECRET);
         suite.edit(&set, "update/01/output.json", |output| {
-            output["signedUpdate"]["targetVersionId"] = serde_json::json!(5);
+            output["signedUpdate"] = resigned;
         });
         let vectors = suite.vectors();
         for message in [
@@ -2108,7 +2112,7 @@ mod tests {
 
     /// An inflated target on the final step would otherwise drop that step
     /// from the end-state walk unseen: a set resolved at version 3 whose
-    /// expected document is the version-2 one, with update/02 claiming to
+    /// expected document is the version-2 one, with update/02 re-signed to
     /// target version 4, fails both update drivers, naming the step.
     #[test]
     fn update_drivers_reject_an_inflated_target_version_on_the_last_step() {
@@ -2119,8 +2123,9 @@ mod tests {
         suite.edit(&set, "resolve/output.json", |output| {
             output["didDocument"] = v2;
         });
+        let resigned = keyed_resigned_at_target(&set.steps[1].0, 4, KEYED_EXTRA_SECRET);
         suite.edit(&set, "update/02/output.json", |output| {
-            output["signedUpdate"]["targetVersionId"] = serde_json::json!(4);
+            output["signedUpdate"] = resigned;
         });
         let vectors = suite.vectors();
         for message in [
@@ -2134,6 +2139,43 @@ mod tests {
                 "got: {message}"
             );
         }
+    }
+
+    /// A step's `signedUpdate` re-signed over the same source, patch and
+    /// method at `target_version_id`, so its proof still verifies.
+    fn keyed_resigned_at_target(
+        input: &serde_json::Value,
+        target_version_id: u64,
+        secret: [u8; 32],
+    ) -> serde_json::Value {
+        let source = InitialDocument::from_json_string(&input["sourceDocument"].to_string())
+            .expect("the keyed step's sourceDocument is an initial document");
+        let vm_id = input["verificationMethodId"]
+            .as_str()
+            .expect("the keyed step names its method");
+        keyed_hand_signed_update(&source, &input["patches"], target_version_id, vm_id, secret)
+    }
+
+    /// Each step's own proof is checked before any other update-crypto check:
+    /// an edited `targetVersionId` left unsigned fails on the proof, naming
+    /// the step, not on the version linkage the edit also breaks.
+    #[test]
+    fn update_crypto_checks_each_step_proof_before_its_versions() {
+        let suite = keyed_suite("unsigned-target-edit");
+        let set = keyed_k1_rotation_set();
+        suite.write(&set);
+        suite.edit(&set, "update/02/output.json", |output| {
+            output["signedUpdate"]["targetVersionId"] = serde_json::json!(4);
+        });
+        let vectors = suite.vectors();
+        let message = panic_text(|| drive_update_crypto(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("update/02")
+                && message.contains("the vendor signedUpdate proof must verify under the key")
+                && !message.contains("targetVersionId must be sourceVersionId + 1"),
+            "got: {message}"
+        );
     }
 
     /// The version cutoff trusts the vendor's resolved version, so it is
@@ -2401,22 +2443,83 @@ mod tests {
         .unwrap_or_else(|e| panic!("{id}: the resolved document must round-trip: {e}"))
     }
 
-    /// The code an error carries: the fragment after `#` of its problem-details
-    /// `type`, e.g. `NOT_FOUND` out of `https://www.w3.org/ns/did#NOT_FOUND`.
+    /// The code and detail an error carries. The code is the fragment after
+    /// `#` of its problem-details `type`, e.g. `NOT_FOUND` out of
+    /// `https://www.w3.org/ns/did#NOT_FOUND`.
     ///
     /// An error with no problem details is a failure of the harness or the
     /// driver, not an answer the specification defines, so it panics rather than
     /// being compared against an expected code.
-    fn emitted_code<E: ProblemDetails + std::fmt::Display>(err: &E, ctx: &str) -> String {
+    ///
+    /// Beside the code, the problem-details `detail`: the cause, in this
+    /// crate's words. `Display` is not the cause: a wrapped spec error
+    /// displays only its wrapper's summary. Every spec error carries a string
+    /// detail, so a missing one panics like a missing `type`.
+    fn emitted_code_and_detail<E: ProblemDetails + std::fmt::Display>(
+        err: &E,
+        ctx: &str,
+    ) -> (String, String) {
         let details = err
             .details()
             .unwrap_or_else(|| panic!("{ctx}: `{err}` is a driver error, not a spec error code"));
         let kind = details["type"].as_str().unwrap_or_else(|| {
             panic!("{ctx}: the problem details of `{err}` carry no string `type`: {details}")
         });
-        kind.rsplit_once('#')
+        let code = kind
+            .rsplit_once('#')
             .map(|(_, code)| code.to_string())
-            .unwrap_or_else(|| panic!("{ctx}: problem-details type `{kind}` has no `#CODE`"))
+            .unwrap_or_else(|| panic!("{ctx}: problem-details type `{kind}` has no `#CODE`"));
+        let detail = details["detail"].as_str().unwrap_or_else(|| {
+            panic!("{ctx}: the problem details of `{err}` carry no string `detail`: {details}")
+        });
+        (code, detail.to_string())
+    }
+
+    /// The rejection-cause check of a negative set's main Resolve pair.
+    ///
+    /// A set with an entry in `table` must be rejected with a detail that
+    /// contains every one of the entry's cause substrings. Every live negative
+    /// set has an entry, enforced by `negative_set_table_matches_the_corpus`;
+    /// an entry whose cause list is empty is one whose Resolve row is not
+    /// driven. Only synthetic corpora and keyed suites have no entry, and they
+    /// are held to their code alone. The mismatches are collected and reported together by [`CauseCheck::finish`],
+    /// so a wrong entry names every set it touches, on every network.
+    struct CauseCheck<'t> {
+        table: &'t [NegativeSetExpectation],
+        mismatches: Vec<String>,
+    }
+
+    impl<'t> CauseCheck<'t> {
+        fn new(table: &'t [NegativeSetExpectation]) -> Self {
+            Self {
+                table,
+                mismatches: Vec::new(),
+            }
+        }
+
+        fn check(&mut self, vector: &Vector, ctx: &str, detail: &str) {
+            let Some(entry) = negative_set_expectation(self.table, vector) else {
+                return;
+            };
+            for want in entry.cause {
+                if !detail.contains(want) {
+                    self.mismatches.push(format!(
+                        "{ctx} ({}): the rejection cause must contain {want:?}, got detail \
+                         {detail:?}",
+                        entry.scenario
+                    ));
+                }
+            }
+        }
+
+        fn finish(self) {
+            assert!(
+                self.mismatches.is_empty(),
+                "{} rejection(s) differ from their scenario's cause:\n{}",
+                self.mismatches.len(),
+                self.mismatches.join("\n")
+            );
+        }
     }
 
     /// The chain snapshot a set's resolves replay, or `None` for a set resolved
@@ -2548,10 +2651,13 @@ mod tests {
     /// `confirmations` (`None` for an expected error), so a caller can assert
     /// more strictly than the corpus rule does.
     ///
-    /// AN EXPECTED ERROR asserts the CODE only: the error's problem-details
-    /// type fragment must equal the recorded code mapped through
-    /// `divergences` ([`expected_emitted_code`]). The recorded `errorMessage`
-    /// is another implementation's text and is not compared. A DID that does
+    /// AN EXPECTED ERROR asserts the CODE: the error's problem-details type
+    /// fragment must equal the recorded code mapped through `divergences`
+    /// ([`expected_emitted_code`]). On the main pair of a negative set it also
+    /// asserts the CAUSE through `causes` ([`CauseCheck`]): the detail must
+    /// carry the scenario's cause substrings, in this crate's own wording. The
+    /// recorded `errorMessage` is another implementation's text and is never
+    /// compared. A DID that does
     /// not parse is an outcome too (`INVALID_DID` / `METHOD_NOT_SUPPORTED`), as
     /// is an error `Document::resolve` raises before any request
     /// (`INVALID_OPTIONS`).
@@ -2576,6 +2682,7 @@ mod tests {
         outcome: &Outcome,
         fixture: Option<&ChainFixture>,
         divergences: &[CodeDivergence],
+        causes: &mut CauseCheck,
     ) -> Option<u32> {
         use crate::identifier::Did;
 
@@ -2584,16 +2691,16 @@ mod tests {
         let input = vector.fixture(&format!("{case_dir}/input.json"));
         let output = vector.fixture(&format!("{case_dir}/output.json"));
 
-        let result: Result<ResolutionResult, String> =
+        let result: Result<ResolutionResult, (String, String)> =
             match field_str(&input, "did", &ctx).parse::<Did>() {
-                Err(e) => Err(emitted_code(&Btcr2Error::from(e), &ctx)),
+                Err(e) => Err(emitted_code_and_detail(&Btcr2Error::from(e), &ctx)),
                 Ok(did) => match Document::resolve(&did, case_options(&input, fixture, &ctx)) {
-                    Err(e) => Err(emitted_code(&e, &ctx)),
+                    Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                     Ok(resolver) => match fixture {
                         Some(f) => drive_to_resolved_from_capture(resolver, f, id),
                         None => try_resolve_with_no_signals(resolver),
                     }
-                    .map_err(|e| emitted_code(&e, &ctx)),
+                    .map_err(|e| emitted_code_and_detail(&e, &ctx)),
                 },
             };
 
@@ -2601,10 +2708,15 @@ mod tests {
             Outcome::Error { code } => {
                 let spec = expected_emitted_code(code, divergences);
                 match result {
-                    Err(emitted) => assert!(
-                        emitted == spec,
-                        "{ctx}: expected error {code} (emit {spec}), got {emitted}"
-                    ),
+                    Err((emitted, detail)) => {
+                        assert!(
+                            emitted == spec,
+                            "{ctx}: expected error {code} (emit {spec}), got {emitted}: {detail}"
+                        );
+                        if case_dir == "resolve" && vector.is_negative() {
+                            causes.check(vector, &ctx, &detail);
+                        }
+                    }
                     Ok(resolved) => panic!(
                         "{ctx}: expected error {code} (emit {spec}), but the resolve succeeded \
                          at versionId {}",
@@ -2626,8 +2738,8 @@ mod tests {
                 Document::from_json_string(&output["didDocument"].to_string()).unwrap_or_else(
                     |e| panic!("{ctx}/output.json didDocument must parse as a Document: {e}"),
                 );
-                let result = result.unwrap_or_else(|code| {
-                    panic!("{ctx}: expected a resolved document, got error {code}")
+                let result = result.unwrap_or_else(|(code, detail)| {
+                    panic!("{ctx}: expected a resolved document, got error {code}: {detail}")
                 });
 
                 // Every content field — id, `@context`, verificationMethod,
@@ -2697,13 +2809,29 @@ mod tests {
     /// real walk from a short-circuit. Mid-walk target conditions are covered
     /// where a set records them, as `resolve/NN/` cases
     /// ([`drive_resolve_options_with`]).
+    ///
+    /// A negative set's rejection is held to its cause in
+    /// [`NEGATIVE_SET_EXPECTATIONS`] as well as to its code
+    /// ([`drive_resolve_with_expectations`]).
     fn drive_resolve_with(
         vectors: &[Vector],
         overrides: &[SkipOverride],
         divergences: &[CodeDivergence],
     ) {
+        drive_resolve_with_expectations(vectors, overrides, divergences, NEGATIVE_SET_EXPECTATIONS);
+    }
+
+    /// [`drive_resolve_with`] over an explicit negative-set table, so a wrong
+    /// expected cause can be exercised in place.
+    fn drive_resolve_with_expectations(
+        vectors: &[Vector],
+        overrides: &[SkipOverride],
+        divergences: &[CodeDivergence],
+        table: &[NegativeSetExpectation],
+    ) {
         use crate::identifier::Did;
 
+        let mut causes = CauseCheck::new(table);
         let mut observed = BTreeSet::new();
         for vector in vectors {
             let id = &vector.id;
@@ -2761,6 +2889,7 @@ mod tests {
                 &vector.outcome,
                 fixture.as_ref(),
                 divergences,
+                &mut causes,
             );
 
             if let (Some(f), true) = (&fixture, walk_probes_apply(vector)) {
@@ -2825,6 +2954,7 @@ mod tests {
 
             observed.insert(RowKey::set(id.clone()));
         }
+        causes.finish();
         reconcile_driven_with(AssertionKind::Resolve, vectors, &observed, overrides);
     }
 
@@ -2857,6 +2987,7 @@ mod tests {
         overrides: &[SkipOverride],
         divergences: &[CodeDivergence],
     ) {
+        let mut causes = CauseCheck::new(NEGATIVE_SET_EXPECTATIONS);
         let mut observed = BTreeSet::new();
         for vector in vectors {
             let cases: Vec<_> = vector
@@ -2881,10 +3012,12 @@ mod tests {
                     &case.outcome,
                     fixture.as_ref(),
                     divergences,
+                    &mut causes,
                 );
                 observed.insert(RowKey::case(vector.id.clone(), case.name.clone()));
             }
         }
+        causes.finish();
         reconcile_driven_with(AssertionKind::ResolveOption, vectors, &observed, overrides);
     }
 
@@ -2974,6 +3107,7 @@ mod tests {
     /// resolved `confirmations` to EQUAL the recorded value. Returns the
     /// `(case, recorded)` pairs checked.
     fn check_exact_confirmations(vectors: &[Vector]) -> Vec<(String, Option<u64>)> {
+        let mut causes = CauseCheck::new(NEGATIVE_SET_EXPECTATIONS);
         let mut checked = Vec::new();
         for vector in vectors {
             let fixture = replay_fixture(vector);
@@ -2993,12 +3127,14 @@ mod tests {
                     outcome,
                     fixture.as_ref(),
                     ERROR_CODE_DIVERGENCES,
+                    &mut causes,
                 );
                 confirmations_exact(resolved, *confirmations)
                     .unwrap_or_else(|e| panic!("{} {case_dir}: {e}", vector.id));
                 checked.push((case_dir, *confirmations));
             }
         }
+        causes.finish();
         checked
     }
 
@@ -3374,28 +3510,28 @@ mod tests {
         );
     }
 
-    /// On both negative sets the update-crypto and end-state rows skip as
-    /// expected-error, and nothing else; derivation, genesis-key and resolve
-    /// stay classified as driven. The genesis-key row is classification only:
-    /// the set carries no signing key.
+    /// On both negative sets the end-state row skips as expected-error, and
+    /// nothing else; derivation, genesis-key, update-crypto and resolve stay
+    /// classified as driven. The genesis-key and update-crypto rows are
+    /// classification only: the set carries no signing key, and those drivers
+    /// are not called on synthetic corpora.
     #[test]
     fn synthetic_negative_sets_skip_update_rows_as_expected_error() {
         for corpus in ["late-code", "withheld"] {
             let vectors = fork_vectors(corpus);
-            for kind in [AssertionKind::UpdateCrypto, AssertionKind::EndState] {
-                assert_eq!(
-                    vectors[0].skip_reasons_with(kind, &[]),
-                    BTreeSet::from([SkipReason::ExpectedError]),
-                    "{corpus}: the {kind} row skips as an expected error"
-                );
-                assert!(
-                    expected_driven_with(kind, &vectors, &[]).is_empty(),
-                    "{corpus}: no {kind} row is driven"
-                );
-            }
+            assert_eq!(
+                vectors[0].skip_reasons_with(AssertionKind::EndState, &[]),
+                BTreeSet::from([SkipReason::ExpectedError]),
+                "{corpus}: the end-state row skips as an expected error"
+            );
+            assert!(
+                expected_driven_with(AssertionKind::EndState, &vectors, &[]).is_empty(),
+                "{corpus}: no end-state row is driven"
+            );
             for kind in [
                 AssertionKind::Derivation,
                 AssertionKind::GenesisKey,
+                AssertionKind::UpdateCrypto,
                 AssertionKind::Resolve,
             ] {
                 assert!(
@@ -3601,6 +3737,117 @@ mod tests {
         drive_update_crypto(&vectors, SKIP_OVERRIDES);
     }
 
+    /// The driver compares each negative set with its table entry: flipping
+    /// one entry's expected outcome makes the driver fail on that scenario's
+    /// set, naming the set and the scenario. Both directions are exercised, a
+    /// passing scenario expected to fail and a failing one expected to pass.
+    #[test]
+    fn a_flipped_negative_set_expectation_fails_naming_the_set() {
+        let Some(vectors) = discovered_vectors_or_skip() else {
+            return;
+        };
+        let find = |pred: fn(&UpdateCryptoExpectation) -> bool| {
+            NEGATIVE_SET_EXPECTATIONS
+                .iter()
+                .position(|e| pred(&e.update_crypto))
+                .expect("the table holds both outcomes")
+        };
+        let passing = find(|u| matches!(u, UpdateCryptoExpectation::Passes));
+        let failing = find(|u| matches!(u, UpdateCryptoExpectation::FailsAt(_)));
+
+        for (index, flipped_to) in [
+            (passing, UpdateCryptoExpectation::FailsAt(&["x"])),
+            (failing, UpdateCryptoExpectation::Passes),
+        ] {
+            let mut flipped = NEGATIVE_SET_EXPECTATIONS.to_vec();
+            flipped[index].update_crypto = flipped_to;
+            let scenario = flipped[index].scenario;
+
+            let subset: Vec<Vector> = vectors
+                .iter()
+                .filter(|v| {
+                    v.network_dir == "regtest"
+                        && v.is_negative()
+                        && negative_set_expectation(&flipped, v).map(|e| e.scenario)
+                            == Some(scenario)
+                })
+                .cloned()
+                .collect();
+            assert_eq!(subset.len(), 1, "{scenario} has one regtest set");
+
+            let message = panic_text(|| drive_update_crypto_with(&subset, &[], &flipped));
+            assert!(
+                message.contains(&subset[0].id) && message.contains(scenario),
+                "{scenario}: the failure names the set and the scenario: {message}"
+            );
+        }
+    }
+
+    /// The Resolve driver compares a negative set's rejection detail with its
+    /// scenario's cause, on a set with update steps (n24) and on one without
+    /// (n04, the genesis-hash comparison): with the scenario's cause replaced
+    /// by text no rejection carries, the driver fails on the regtest set,
+    /// naming the set, the scenario and the cause check, although the code
+    /// still matches.
+    #[test]
+    fn a_wrong_expected_cause_fails_naming_the_set() {
+        let Some(vectors) = discovered_vectors_or_skip() else {
+            return;
+        };
+        for scenario in ["n24", "n04"] {
+            let mut wrong = NEGATIVE_SET_EXPECTATIONS.to_vec();
+            let at = wrong
+                .iter()
+                .position(|e| e.scenario == scenario)
+                .unwrap_or_else(|| panic!("the table has an {scenario} entry"));
+            wrong[at].cause = &["this text is not in any rejection"];
+
+            let subset: Vec<Vector> = vectors
+                .iter()
+                .filter(|v| {
+                    v.network_dir == "regtest"
+                        && v.is_negative()
+                        && negative_set_expectation(&wrong, v).map(|e| e.scenario) == Some(scenario)
+                })
+                .cloned()
+                .collect();
+            assert_eq!(subset.len(), 1, "{scenario} has one regtest set");
+
+            drive_resolve_with_expectations(
+                &subset,
+                &[],
+                ERROR_CODE_DIVERGENCES,
+                NEGATIVE_SET_EXPECTATIONS,
+            );
+            let message = panic_text(|| {
+                drive_resolve_with_expectations(&subset, &[], ERROR_CODE_DIVERGENCES, &wrong)
+            });
+            assert!(
+                message.contains(&subset[0].id)
+                    && message.contains(scenario)
+                    && message.contains("rejection cause"),
+                "the failure names the set, the scenario and the cause check: {message}"
+            );
+        }
+    }
+
+    /// A negative set with no table entry is refused by name, never passed
+    /// silently: here a keyed negative set, which carries no scenario id.
+    #[test]
+    fn update_crypto_refuses_a_negative_set_without_a_table_entry() {
+        let suite = keyed_suite("uc-no-entry");
+        let set = keyed_k1_unknown_method_set(keyed_invalid_update_output());
+        suite.write(&set);
+        let vectors = suite.vectors();
+        assert!(vectors[0].is_negative());
+        let message = panic_text(|| drive_update_crypto(&vectors, &[]));
+        assert!(
+            message.contains(&set.id())
+                && message.contains("needs a negative-set expectation entry"),
+            "got: {message}"
+        );
+    }
+
     /// One update step's fixtures plus the update the crate produced from them.
     struct StepFixtures {
         input: serde_json::Value,
@@ -3780,123 +4027,351 @@ mod tests {
     }
 
     /// The UPDATE-crypto driver body, over an explicit override table so the same
-    /// code path can be exercised with a hand-written skip in place.
-    ///
-    /// A step over a deactivated `sourceDocument` is checked by
-    /// [`check_update_over_deactivated_source`] instead of being re-derived;
-    /// the step linkage checks apply to it like to any other step.
+    /// code path can be exercised with a hand-written skip in place. Negative
+    /// sets are held to their entry in [`NEGATIVE_SET_EXPECTATIONS`].
     fn drive_update_crypto(vectors: &[Vector], overrides: &[SkipOverride]) {
-        use crate::document::InitialDocument;
+        drive_update_crypto_with(vectors, overrides, NEGATIVE_SET_EXPECTATIONS);
+    }
 
-        let to_b64 = hash_b64;
-
+    /// The update-crypto driver over an explicit negative-set expectation
+    /// table.
+    ///
+    /// A positive set must pass every check of [`update_crypto_set`]. A
+    /// negative set must have an entry in `table`, and its outcome must be the
+    /// entry's: a `Passes` set must pass, and a `FailsAt` set must fail with a
+    /// message carrying every recorded substring. A `NoUpdateSteps` set ships
+    /// no update steps, so update-crypto never applies to it; driving one is a
+    /// mismatch. Every mismatching set is
+    /// collected, and the driver then fails naming each set and its scenario.
+    fn drive_update_crypto_with(
+        vectors: &[Vector],
+        overrides: &[SkipOverride],
+        table: &[NegativeSetExpectation],
+    ) {
         let mut observed = BTreeSet::new();
+        let mut mismatches: Vec<String> = Vec::new();
         for vector in vectors {
             if !vector.should_drive_with(AssertionKind::UpdateCrypto, overrides) {
                 continue;
             }
             let id = &vector.id;
+            if vector.is_negative() {
+                let Some(entry) = negative_set_expectation(table, vector) else {
+                    panic!(
+                        "{id}: a negative set driven by update-crypto \
+                         needs a negative-set expectation entry (scenario {:?})",
+                        vector.scenario_id
+                    )
+                };
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    update_crypto_set(vector)
+                }))
+                .map_err(|payload| {
+                    payload
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                });
+                mismatches.extend(update_crypto_mismatch(id, entry, outcome));
+            } else {
+                update_crypto_set(vector);
+            }
+            observed.insert(RowKey::set(id.clone()));
+        }
+        assert!(
+            mismatches.is_empty(),
+            "{} negative set(s) differ from their expectation entry:\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
+        );
+        reconcile_driven_with(AssertionKind::UpdateCrypto, vectors, &observed, overrides);
+    }
 
-            let mut previous_target_hash: Option<String> = None;
-            let mut carried: Option<InitialDocument> = None;
+    /// Whether a negative set's update-crypto outcome differs from its
+    /// entry, as the line to report; `None` when it agrees. `outcome` is the
+    /// panic text of a failing run, or `Err(None)` when the panic payload is
+    /// not text.
+    ///
+    /// A `NoUpdateSteps` entry never agrees: update-crypto does not apply to
+    /// such a set. A `FailsAt` entry with no substrings or a vacuous one (see
+    /// [`vacuous_substring`]) never agrees either: it would match almost any
+    /// failure, the harness's own included. A payload that is not text cannot be matched against any
+    /// entry.
+    fn update_crypto_mismatch(
+        id: &str,
+        entry: &NegativeSetExpectation,
+        outcome: Result<(), Option<String>>,
+    ) -> Option<String> {
+        let scenario = entry.scenario;
+        let note = if entry.note.is_empty() {
+            String::new()
+        } else {
+            format!("\n  recorded: {}", entry.note)
+        };
+        match (entry.update_crypto, outcome) {
+            (UpdateCryptoExpectation::NoUpdateSteps, _) => Some(format!(
+                "{id} ({scenario}): the entry says the set ships no update steps, but \
+                 update-crypto drove it{note}"
+            )),
+            (UpdateCryptoExpectation::FailsAt(subs), _)
+                if subs.is_empty() || subs.iter().any(|s| vacuous_substring(s)) =>
+            {
+                Some(format!(
+                    "{id} ({scenario}): the entry's FailsAt substrings {subs:?} match any \
+                     failure, so they cannot pin this one{note}"
+                ))
+            }
+            (_, Err(None)) => Some(format!(
+                "{id} ({scenario}): update-crypto panicked with a payload that is not text, so \
+                 it cannot be matched against the entry{note}"
+            )),
+            (UpdateCryptoExpectation::Passes, Ok(())) => None,
+            (UpdateCryptoExpectation::Passes, Err(Some(msg))) => Some(format!(
+                "{id} ({scenario}): update-crypto must pass for this negative set, but \
+                 failed: {msg}{note}"
+            )),
+            (UpdateCryptoExpectation::FailsAt(subs), Ok(())) => Some(format!(
+                "{id} ({scenario}): update-crypto must fail with {subs:?} for this \
+                 negative set, but passed{note}"
+            )),
+            (UpdateCryptoExpectation::FailsAt(subs), Err(Some(msg))) => {
+                (!subs.iter().all(|sub| msg.contains(sub))).then(|| {
+                    format!(
+                        "{id} ({scenario}): update-crypto must fail with {subs:?}, but \
+                         failed with: {msg}{note}"
+                    )
+                })
+            }
+        }
+    }
 
-            for (step_index, step) in vector.update_layout.step_prefixes().iter().enumerate() {
-                let input = vector.fixture(&format!("{step}/input.json"));
+    /// The comparison of a negative set's update-crypto outcome with its entry
+    /// refuses what cannot be matched: a `NoUpdateSteps` entry, a `FailsAt`
+    /// entry with no substrings or a vacuous one, and a panic payload that is
+    /// not text. A vacuous substring is refused even when the failure carries
+    /// it: the refusal comes before any matching. It agrees only when a
+    /// `Passes` set passes and a `FailsAt` set fails carrying every substring.
+    #[test]
+    fn update_crypto_mismatch_refuses_what_cannot_be_matched() {
+        const ID: &str = "regtest/k1/qgppexmy";
+        fn entry(update_crypto: UpdateCryptoExpectation) -> NegativeSetExpectation {
+            NegativeSetExpectation {
+                scenario: "n24",
+                update_crypto,
+                cause: &["x"],
+                note: "",
+            }
+        }
+        let fail = |msg: &str| Err(Some(msg.to_string()));
+        use UpdateCryptoExpectation::{FailsAt, NoUpdateSteps, Passes};
 
-                // (a) Version linkage: step NN is update number NN, and it
-                // targets the next version.
-                check_step_versions(
-                    &input,
-                    &vector.fixture(&format!("{step}/output.json")),
-                    step_index,
-                    &format!("{id} {step}"),
-                );
+        assert_eq!(update_crypto_mismatch(ID, &entry(Passes), Ok(())), None);
+        assert_eq!(
+            update_crypto_mismatch(
+                ID,
+                &entry(FailsAt(&["update sourceHash", "not Multikey"])),
+                fail("a update sourceHash b not Multikey c")
+            ),
+            None
+        );
 
-                let (output, update) = if input["sourceDocument"]["deactivated"]
-                    == serde_json::Value::Bool(true)
-                {
+        let carries_them = "the hash of the key: not Multikey";
+        type RunOutcome = Result<(), Option<String>>;
+        let refused: [(UpdateCryptoExpectation, RunOutcome, &str); 14] = [
+            (
+                FailsAt(&["not Multikey"]),
+                Err(None),
+                "a payload that is not text",
+            ),
+            (Passes, Err(None), "a payload that is not text"),
+            (FailsAt(&[]), fail("anything"), "match any failure"),
+            (FailsAt(&[]), Err(None), "match any failure"),
+            (FailsAt(&[""]), fail("anything"), "match any failure"),
+            (FailsAt(&[" "]), fail(carries_them), "match any failure"),
+            (FailsAt(&[":"]), fail(carries_them), "match any failure"),
+            (FailsAt(&["hash"]), fail(carries_them), "match any failure"),
+            (
+                FailsAt(&[" not Multikey"]),
+                fail(carries_them),
+                "match any failure",
+            ),
+            (FailsAt(&["not Multikey"]), Ok(()), "but passed"),
+            (
+                FailsAt(&["not Multikey"]),
+                fail("unrelated failure"),
+                "but failed with: unrelated failure",
+            ),
+            (Passes, fail("y"), "must pass for this negative set"),
+            (NoUpdateSteps, Ok(()), "ships no update steps"),
+            (NoUpdateSteps, fail("y"), "ships no update steps"),
+        ];
+        for (expectation, outcome, want) in refused {
+            let line = update_crypto_mismatch(ID, &entry(expectation), outcome.clone())
+                .unwrap_or_else(|| panic!("{expectation:?} with {outcome:?} must be refused"));
+            assert!(
+                line.contains(ID) && line.contains("(n24)") && line.contains(want),
+                "{expectation:?} with {outcome:?}: {line}"
+            );
+        }
+        let line = update_crypto_mismatch(ID, &entry(NoUpdateSteps), Err(None))
+            .expect("NoUpdateSteps with an unreadable payload is refused");
+        assert!(line.contains("ships no update steps"), "{line}");
+    }
+
+    /// Check a step's own `signedUpdate` proof under the key its
+    /// `sourceDocument` names. `None` for a step over a deactivated source,
+    /// whose proof [`check_update_over_deactivated_source`] already checks.
+    fn vendor_proof(vector: &Vector, step: &str) -> Option<Result<(), String>> {
+        use crate::cryptosuite::CryptoSuite;
+        use crate::zcap::proof::ProofPurpose;
+
+        let input = vector.fixture(&format!("{step}/input.json"));
+        if input["sourceDocument"]["deactivated"] == serde_json::Value::Bool(true) {
+            return None;
+        }
+        let output = vector.fixture(&format!("{step}/output.json"));
+        let check = || -> Result<(), String> {
+            let vendor = Update::from_json_value(output["signedUpdate"].clone())
+                .map_err(|e| format!("signedUpdate does not parse as an update: {e}"))?;
+            let source_doc = Document::from_json_string(&input["sourceDocument"].to_string())
+                .map_err(|e| format!("sourceDocument does not parse: {e}"))?;
+            let key = source_doc
+                .fields
+                .invoking_public_key(&vendor.proof.inner.verification_method)
+                .map_err(|e| format!("no invoking key for the proof's verificationMethod: {e}"))?;
+            CryptoSuite
+                .data_integrity_verify_proof(key, &vendor, &ProofPurpose::CapabilityInvocation)
+                .map_err(|e| format!("proof does not verify: {e}"))
+        };
+        Some(check())
+    }
+
+    /// The update-crypto checks over one set, panicking on the first that
+    /// fails:
+    ///
+    /// - every step's own `signedUpdate` proof verifies under the key its
+    ///   `sourceDocument` names ([`vendor_proof`]), before anything else, so a
+    ///   set that fails a later check still has each signature pinned;
+    /// - (a) version linkage: step NN is update number NN and targets the
+    ///   next version;
+    /// - (b) hash linkage and (c) document linkage to the previous step;
+    /// - (f) the proof's cryptosuite;
+    /// - (d) the re-derived hashes equal the stated ones, and (e) the
+    ///   re-derived proof verifies when the update is applied.
+    ///
+    /// A step over a deactivated `sourceDocument` is checked by
+    /// [`check_update_over_deactivated_source`] instead of being re-derived;
+    /// the step linkage checks apply to it like to any other step.
+    fn update_crypto_set(vector: &Vector) {
+        use crate::document::InitialDocument;
+
+        let to_b64 = hash_b64;
+        let id = &vector.id;
+
+        for step in vector.update_layout.step_prefixes() {
+            if let Some(Err(e)) = vendor_proof(vector, &step) {
+                panic!(
+                    "{id} {step}: \
+                     the vendor signedUpdate proof must verify under the key its sourceDocument names: {e}"
+                )
+            }
+        }
+
+        let mut previous_target_hash: Option<String> = None;
+        let mut carried: Option<InitialDocument> = None;
+
+        for (step_index, step) in vector.update_layout.step_prefixes().iter().enumerate() {
+            let input = vector.fixture(&format!("{step}/input.json"));
+
+            // (a) Version linkage: step NN is update number NN, and it
+            // targets the next version.
+            check_step_versions(
+                &input,
+                &vector.fixture(&format!("{step}/output.json")),
+                step_index,
+                &format!("{id} {step}"),
+            );
+
+            let (output, update) =
+                if input["sourceDocument"]["deactivated"] == serde_json::Value::Bool(true) {
                     (check_update_over_deactivated_source(vector, step), None)
                 } else {
                     let StepFixtures { output, update, .. } = signed_update_for_step(vector, step);
                     (output, Some(update))
                 };
 
-                let stated_source_hash = field_str(&output, "signedUpdate.sourceHash", id);
-                let stated_target_hash = field_str(&output, "signedUpdate.targetHash", id);
+            let stated_source_hash = field_str(&output, "signedUpdate.sourceHash", id);
+            let stated_target_hash = field_str(&output, "signedUpdate.targetHash", id);
 
-                // (b) Hash linkage: this step continues the previous one.
-                if let Some(prev) = &previous_target_hash {
-                    assert_eq!(
-                        stated_source_hash, prev,
-                        "{id}: {step} sourceHash must equal the previous step's targetHash"
-                    );
-                }
-
-                // (c) Document linkage: the document the previous step produced
-                // IS this step's stated source. Compared as `Value`s so the diff
-                // is on content, not key ordering.
-                if let Some(carried_doc) = &carried {
-                    let carried_json: serde_json::Value = carried_doc.as_ref().clone();
-                    assert_eq!(
-                        carried_json, input["sourceDocument"],
-                        "{id}: {step} sourceDocument must equal the document produced \
-                         by the previous step"
-                    );
-                }
-
-                // (f) Structural proof shape.
+            // (b) Hash linkage: this step continues the previous one.
+            if let Some(prev) = &previous_target_hash {
                 assert_eq!(
-                    field_str(&output, "signedUpdate.proof.cryptosuite", id),
-                    "bip340-jcs-2025",
-                    "{id}: {step} vector proof cryptosuite"
+                    stated_source_hash, prev,
+                    "{id}: {step} sourceHash must equal the previous step's targetHash"
                 );
-
-                // A step over a deactivated source was checked on its own terms
-                // and is never applied, so nothing carries past it.
-                let Some(update) = update else {
-                    previous_target_hash = Some(stated_target_hash.to_string());
-                    carried = None;
-                    continue;
-                };
-
-                // (d) Content-bound hashes must equal the vector's
-                // signedUpdate. The target version is not compared here: the
-                // update was built from it, and (a) ties it to the chain.
-                assert_eq!(
-                    to_b64(&update.source_hash),
-                    stated_source_hash,
-                    "{id}: {step} sourceHash"
-                );
-                assert_eq!(
-                    to_b64(&update.target_hash),
-                    stated_target_hash,
-                    "{id}: {step} targetHash"
-                );
-
-                // (e) Proof must VERIFY (not byte-compare proofValue): apply the
-                // produced update back to the source initial document.
-                // apply_update runs full BIP340 proof verification + target-hash
-                // check.
-                let mut initial =
-                    InitialDocument::from_json_string(&input["sourceDocument"].to_string())
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "{id}: {step} sourceDocument must parse as an initial \
-                                 document: {e}"
-                            )
-                        });
-                initial
-                    .apply_update(&update, &AnnouncingBlock::fixed())
-                    .unwrap_or_else(|e| panic!("{id}: {step} produced proof must verify: {e}"));
-
-                // (g) Carry forward into the next step.
-                previous_target_hash = Some(stated_target_hash.to_string());
-                carried = Some(initial);
             }
 
-            observed.insert(RowKey::set(id.clone()));
+            // (c) Document linkage: the document the previous step produced
+            // IS this step's stated source. Compared as `Value`s so the diff
+            // is on content, not key ordering.
+            if let Some(carried_doc) = &carried {
+                let carried_json: serde_json::Value = carried_doc.as_ref().clone();
+                assert_eq!(
+                    carried_json, input["sourceDocument"],
+                    "{id}: {step} sourceDocument must equal the document produced \
+                     by the previous step"
+                );
+            }
+
+            // (f) Structural proof shape.
+            assert_eq!(
+                field_str(&output, "signedUpdate.proof.cryptosuite", id),
+                "bip340-jcs-2025",
+                "{id}: {step} vector proof cryptosuite"
+            );
+
+            // A step over a deactivated source was checked on its own terms
+            // and is never applied, so nothing carries past it.
+            let Some(update) = update else {
+                previous_target_hash = Some(stated_target_hash.to_string());
+                carried = None;
+                continue;
+            };
+
+            // (d) Content-bound hashes must equal the vector's
+            // signedUpdate. The target version is not compared here: the
+            // update was built from it, and (a) ties it to the chain.
+            assert_eq!(
+                to_b64(&update.source_hash),
+                stated_source_hash,
+                "{id}: {step} sourceHash"
+            );
+            assert_eq!(
+                to_b64(&update.target_hash),
+                stated_target_hash,
+                "{id}: {step} targetHash"
+            );
+
+            // (e) Proof must VERIFY (not byte-compare proofValue): apply the
+            // produced update back to the source initial document.
+            // apply_update runs full BIP340 proof verification + target-hash
+            // check.
+            let mut initial =
+                InitialDocument::from_json_string(&input["sourceDocument"].to_string())
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "{id}: {step} sourceDocument must parse as an initial \
+                             document: {e}"
+                        )
+                    });
+            initial
+                .apply_update(&update, &AnnouncingBlock::fixed())
+                .unwrap_or_else(|e| panic!("{id}: {step} produced proof must verify: {e}"));
+
+            // (g) Carry forward into the next step.
+            previous_target_hash = Some(stated_target_hash.to_string());
+            carried = Some(initial);
         }
-        reconcile_driven_with(AssertionKind::UpdateCrypto, vectors, &observed, overrides);
     }
 
     /// END-STATE driver: for every update-bearing vector, apply EVERY update
@@ -7193,6 +7668,7 @@ mod tests {
     /// pump never reads it — `read_chain_fixture` is what re-derives it.
     fn capture_fixture(addresses: Vec<(&str, Vec<Transaction>)>) -> ChainFixture {
         ChainFixture {
+            vector: "mutinynet/k1/synthetic".to_string(),
             endpoint: "http://localhost:3000".to_string(),
             network: "mutinynet".to_string(),
             tip_height: 900,

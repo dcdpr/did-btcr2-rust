@@ -71,14 +71,16 @@ walks `test-suite/` only, and the synthetic corpora under `fixtures/layout/`
 |---|---|---|
 | `derivation` | `create/input.json` → encoded DID equals `create/output.json.did` | `op_vectors_create_derives_expected_did` |
 | `genesis-key` | `other.json.genesisKeys.secret` derives `genesisKeys.public`, and every update step signs with the genesis secret or an `other.json.extraKeys` secret whose public key is the one the step's `sourceDocument` names | `op_vectors_create_genesis_key_corroborated` |
-| `resolve` | the resolver FSM resolves the vector's main pair (`resolve/input.json`) to `resolve/output.json` | `op_vectors_resolve_matches_output` |
-| `update-crypto` | each update step's content-bound triple and BIP340 proof re-derive from its own inputs and verify against its source document; a step over a deactivated source is refused, and the vendor's proof on it is verified instead | `op_vectors_update_signs_to_expected_hashes` |
+| `resolve` | the resolver FSM resolves the vector's main pair (`resolve/input.json`) to `resolve/output.json`; a negative set's rejection carries its scenario's cause | `op_vectors_resolve_matches_output` |
+| `update-crypto` | each step's own `signedUpdate` proof verifies under the key its source document names, first; then each step's content-bound triple and BIP340 proof re-derive from its own inputs and verify against its source document; a step over a deactivated source is refused, and the vendor's proof on it is verified instead. A negative set is held to its entry in the negative-set expectation table | `op_vectors_update_signs_to_expected_hashes` |
 | `end-state` | applying the update steps in order to the genesis document reproduces `resolve/output.json.didDocument`; the walk stops at the resolved version, so a step no resolver applies (after deactivation, from a removed beacon, below the current height) is not applied | `op_vectors_updates_apply_to_expected_end_state` |
 | `resolve-option` | one row per `resolve/NN/` case: the resolver, given that case's `resolutionOptions` (`versionId`, `versionTime`, both, `minConf`), produces its `output.json` | `op_vectors_resolve_cases_match_output` |
 
 `resolve` and `resolve-option` share one per-case driver. An output carrying
-`didResolutionMetadata.error` is asserted by **code only** (the `errorMessage`
-is the generating implementation's text). A positive output is asserted on
+`didResolutionMetadata.error` is asserted by its **code**, and, on the main pair
+of a negative set of the checked-out suite, by its **cause** from the
+negative-set expectation table; the `errorMessage` is never compared (it is the
+generating implementation's text). A positive output is asserted on
 `didDocument`, `versionId` (a string, no coercion), `deactivated`, and
 `confirmations` compared as **at least** the recorded value. The resolver's
 `confirmations` must also **equal** the derived count: `0` at genesis, where no
@@ -106,14 +108,14 @@ operation-vector coverage: 236 vectors, 1161 rows
   derivation         236        0
   genesis-key        236        0
   resolve            164       72
-  update-crypto      108       92
+  update-crypto      200        0
   end-state          108       92
   resolve-option      53        0
   skipped rows by reason (a row may carry several):
     CAS-aggregated delivery not implemented                                          40
     SMT-aggregated delivery not implemented                                          40
     resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)   56
-    the set's expected result is an error; its Resolve row asserts the code         184
+    the set's expected result is an error; there is no end state to reproduce        92
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
   minted/clean-rotating-beacons (minted on mutinynet)
@@ -131,8 +133,9 @@ minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counte
 1161 rows is 236 × 3 set-level kinds (`derivation`, `genesis-key`,
 `resolve`), plus 200 `update-crypto` and 200 `end-state` rows (the 50 sets per
 network that ship an `update/` directory; the other 9 are genesis-only), plus
-the 53 `resolve/NN` cases. The 92 skipped rows of each update kind are the 23
-negative sets per network that ship update steps.
+the 53 `resolve/NN` cases. The 92 skipped rows are all `end-state` rows: the 23
+negative sets per network that ship update steps. Their `update-crypto` rows are
+driven, against the negative-set expectation table below.
 
 ### The four skip reasons
 
@@ -151,11 +154,12 @@ match, which is why the counts above sum to more than the skipped rows.
   transaction is read. Distinct from the delivery reasons: different problem,
   different code. Both are recorded when both apply.
 - **`ExpectedError`** — the set's main `resolve/output.json` carries
-  `didResolutionMetadata.error`. **`update-crypto` and `end-state` only**: the
-  set is built to fail resolution, so its `resolve` row asserts the error code
-  and there is no end state to reproduce. `derivation` and `genesis-key` stay
-  driven, because `create/` still holds a valid DID. A negative `resolve/NN`
-  case does not make its set negative.
+  `didResolutionMetadata.error`. **`end-state` only**: the set is built to fail
+  resolution, so there is no end state to reproduce. Its `resolve` row asserts
+  the error code, and its update steps are still driven by `update-crypto`
+  against the negative-set expectation table. `derivation` and `genesis-key`
+  stay driven, because `create/` still holds a valid DID. A negative
+  `resolve/NN` case does not make its set negative.
 - **`Override(&str)`** — a hand-written one-off. `SKIP_OVERRIDES` is currently
   **empty by design**, so every skip on disk today comes from a derived rule.
   An entry names exactly one row: a `resolve-option` entry names its case, and
@@ -207,12 +211,71 @@ regenerated with the specification's code, the unused-entry guard fails and the
 entry is deleted. The `late-code` synthetic corpus below proves the mechanism
 on its own.
 
+### Negative-set expectation table
+
+`NEGATIVE_SET_EXPECTATIONS` (`src/test_vectors.rs`) holds, for every negative
+scenario of the checked-out suite (n01–n05, n10–n31), what the `update-crypto`
+driver observes on its sets on every network: `Passes`, `FailsAt` with the
+substrings the failure must carry (the check that failed and the reason it
+gives), or `NoUpdateSteps` for a set that ships no update steps (n01–n04), to
+which `update-crypto` does not apply; then the cause its Resolve rejection must carry, plus a note
+where the outcome is not obvious from the scenario. A set expected to pass must pass; a set expected to fail must fail
+with every substring. Either mismatch fails naming the set and its scenario, and
+`a_flipped_negative_set_expectation_fails_naming_the_set` keeps that comparison
+live. A negative set with no entry is refused by name.
+
+The table covers the checked-out suite only; synthetic corpora have no entry.
+`negative_set_table_matches_the_corpus` pins it to that corpus in both
+directions: a negative set without an entry, or an entry with no set, fails by
+name, and the 108 sets are counted. It also ties `NoUpdateSteps` to the set's
+layout: an entry is `NoUpdateSteps` exactly when its set ships no update steps.
+It refuses a `FailsAt` entry with an empty list or an empty substring, since
+either matches any failure, the harness's own included; the driver refuses
+such an entry again, and treats a panic whose payload is not text as a
+mismatch rather than as an empty message.
+
+On every set, positive and negative, `update-crypto` first checks each step's
+own `signedUpdate` proof under the key its `sourceDocument` names, before any
+other check, so a set that fails a later check still has each signature pinned.
+A step over a deactivated source is left to the deactivated-source check, which
+verifies the same proof.
+
+The `cause` column lists substrings the problem-details `detail` of the set's
+`resolve` rejection must contain, after its code matches. They are this crate's
+own wording, taken from the details the resolver emits. The vector's
+`errorMessage` is not used: it is another implementation's text, and matching it
+would test that implementation's phrasing, not our reason. A cause names the
+fault, never only the code; a fault-class substring may be shared between
+scenarios (n10/n11, n16/n17, n26/n27 are rejected for the same stated reason).
+The four invalid-DID scenarios are the exception: each cause names the fault
+the scenario is built to test (n01 the bech32 checksum, n02 the padding, which
+the bech32 decoder reports as a failed bit conversion, n03 the network
+identifier, n04 the genesis-hash comparison) and is not contained in the detail
+of the other three, so a set rejected on another parse path, or an n04 DID that
+fails to parse before its genesis document is compared, fails. n01 and n02 pair
+this crate's `Bech32 error:` wrapper with the decoder's own reason.
+The list is empty exactly when the set's `resolve` row is not driven (n29–n31,
+SMT-delivered); `negative_set_table_matches_the_corpus` enforces that in both
+directions, with no waiver. `a_wrong_expected_cause_fails_naming_the_set` keeps
+the comparison live: with n24's cause replaced (a set with update steps), and
+again with n04's (a set without), the regtest set fails
+naming the set, the scenario and the cause check, although its code still
+matches. Cause mismatches are collected and reported together, so a wrong entry
+names its set on every network.
+
+Every live negative set has an entry. Only synthetic corpora (the reshaped fork
+corpora) and keyed suites have none: their negative `resolve` rows keep the code
+check and get no cause check.
+
+An upstream change to a negative scenario is taken in by re-observing its sets
+and editing the entry, never by editing the vector.
+
 ### The coverage ratchet
 
 `DRIVEN_FLOOR` (`src/test_vectors.rs`) records the minimum driven rows per kind:
 
 ```
-Derivation 236, GenesisKey 236, Resolve 164, UpdateCrypto 108, EndState 108, ResolveOption 53
+Derivation 236, GenesisKey 236, Resolve 164, UpdateCrypto 200, EndState 108, ResolveOption 53
 ```
 
 It is compared with `>=`, so upstream adding vectors raises coverage without
@@ -285,7 +348,11 @@ transaction above that tip and `recordedTip` equal to it.
 
 No synthetic set carries a signing key. Their `genesis-key`, `update-crypto`
 and `end-state` rows are therefore asserted through classification only; those
-kinds stay driven on the real vectors.
+kinds stay driven on the real vectors. The two negative fork sets (`late-code`,
+`withheld`) have their `update-crypto` row classified as driven and their
+`end-state` row skipped as `ExpectedError`; the update-crypto driver is never
+called on them, and synthetic corpora have no entry in the negative-set
+expectation table.
 
 `fixtures/layout/vendor-19f8d424/` is not a corpus: it holds byte copies of a
 few files of the test suite at `19f8d424`, read by unit tests that need a known
@@ -308,9 +375,9 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 | 11a/b | v2 | `SMTBeacon`, CAS-delivered update | `CasDelivery`, `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 12a/b, 25a | v2 | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 25b, 25c | v1 | `SMTBeacon`, genesis-only | `SmtDelivery`, `UnsupportedBeaconType` | none |
-| n01–n04 | `INVALID_DID` | genesis-only, raised before any request | driven | none |
-| n05, n10–n28 | `MISSING_UPDATE_DATA`, `INVALID_DID_UPDATE`, `LATE_PUBLISHING_ERROR` | Singleton beacons, captured | driven off the capture | `ExpectedError` |
-| n29–n31 | `INVALID_SIGNAL_DATA`, `MISSING_UPDATE_DATA` | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | `ExpectedError` |
+| n01–n04 | `INVALID_DID` | genesis-only, raised before any request | driven, code and cause | none (`NoUpdateSteps` in the expectation table) |
+| n05, n10–n28 | `MISSING_UPDATE_DATA`, `INVALID_DID_UPDATE`, `LATE_PUBLISHING_ERROR` | Singleton beacons, captured | driven off the capture | update-crypto driven against the expectation table; end-state `ExpectedError` |
+| n29–n31 | `INVALID_SIGNAL_DATA`, `MISSING_UPDATE_DATA` | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | update-crypto driven against the expectation table; end-state `ExpectedError` |
 
 The scenarios with `resolve/NN` cases: 21 (one), 22 (ten on regtest, nine
 elsewhere; regtest's tenth is a `minConf` that holds only at `recordedTip`),
@@ -528,13 +595,21 @@ Tests worth grepping for:
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
 | `*_returns_unsupported` (`src/resolver.rs`, `src/document.rs`) | CAS and SMT beacons return `Unsupported` |
 
-`src/resolver.rs` holds 123 `#[test]` functions; `src/test_vectors.rs` holds 153.
+`src/resolver.rs` holds 131 `#[test]` functions; `src/test_vectors.rs` holds 175.
 
 ## 8. When `test-suite/` is absent
 
 The operation-vector drivers **skip** rather than fail, via
 `discovered_vectors_or_skip` (`src/resolver.rs`). The minted-scenario tests still
 run, because their fixtures are in-repo.
+
+A skip is right for a local non-recursive clone and wrong in CI, where an empty
+submodule would let every vector test pass vacuously. Set
+`BTCR2_REQUIRE_TEST_SUITE=1` to turn the absence into a failure: the guard test
+`test_suite_is_checked_out_when_required` (in `did-btcr2` and in `chain-capture`)
+then fails, naming the variable and `git submodule update --init --recursive`.
+CI sets it on both test jobs (`cargo-test` and `cargo-test:release`). Unset or
+empty, the drivers skip as before.
 
 To check the submodule out, see the one-time setup in
 [README.md](./README.md): `git submodule init && git submodule update`.
