@@ -1796,6 +1796,10 @@ fn build_minted_fixture(
     // — blaming the chain for what is an endpoint or a serde fault. The vendor
     // capture path runs the same gate for the same reason.
     validate::assert_bodies_parse(&vector, addresses)?;
+    // An announcement whose spend a missing prevout leaves undecided would be
+    // passed over below and blamed on the chain; the resolver refuses it, so
+    // it is refused here first.
+    validate::assert_announcements_decidable(&vector, addresses)?;
     let sidecar = minted_sidecar(state);
     let hashes = validate::update_hashes(&vector, &sidecar)?;
     let signals = validate::scan_signals(addresses, &hashes);
@@ -2040,6 +2044,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, input_from};
     use did_btcr2_client::TransportError;
     use serde_json::json;
     use std::cell::RefCell;
@@ -2433,11 +2438,33 @@ mod tests {
                 self.add_utxo(&address, txid, vout as u32, output.value);
             }
 
+            // Every input spends an output this chain handed out at `address`
+            // (the beacon's own UTXOs), so each prevout is the beacon's script.
+            let beacon_script = address
+                .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+                .expect("a funded beacon address parses")
+                .assume_checked()
+                .script_pubkey()
+                .to_hex_string();
+            let vin: Vec<Value> = tx
+                .input
+                .iter()
+                .map(|input| {
+                    json!({
+                        "txid": input.previous_output.txid.to_string(),
+                        "vout": input.previous_output.vout,
+                        "is_coinbase": false,
+                        "scriptsig": "",
+                        "sequence": input.sequence.0,
+                        "prevout": { "scriptpubkey": beacon_script, "value": 0 },
+                    })
+                })
+                .collect();
             let body = json!({
                 "txid": txid,
                 "version": tx.version,
                 "locktime": tx.lock_time.to_consensus_u32(),
-                "vin": [],
+                "vin": vin,
                 "vout": tx.output.iter().map(|output| json!({
                     "scriptpubkey": hex::encode(output.script_pubkey.as_bytes()),
                     "value": output.value,
@@ -4093,13 +4120,14 @@ mod tests {
         }
     }
 
-    /// An Esplora transaction whose LAST output announces `hash`.
-    fn announcement(hash: [u8; 32], txid_seed: u8, height: u32) -> Value {
-        json!({
+    /// An Esplora transaction whose LAST output announces `hash`, spending
+    /// from `from`.
+    fn announcement(hash: [u8; 32], txid_seed: u8, height: u32, from: &str) -> Value {
+        let body = json!({
             "txid": format!("{txid_seed:02x}").repeat(32),
             "version": 2,
             "locktime": 0,
-            "vin": [],
+            "vin": [input_from(from)],
             "vout": [
                 { "scriptpubkey": "0014abababababababababababababababababababab", "value": 0 },
                 { "scriptpubkey": format!("6a20{}", hex::encode(hash)), "value": 0 },
@@ -4113,7 +4141,18 @@ mod tests {
                 "block_hash": "00".repeat(32),
                 "block_time": 1_700_000_000i64,
             },
-        })
+        });
+        let parsed: esploda::esplora::Transaction =
+            serde_json::from_value(body.clone()).expect("the announcement body deserializes");
+        let beacon = from
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+            .expect("a test address parses")
+            .assume_checked();
+        assert!(
+            did_btcr2::beacon::spends_from(&parsed, &beacon),
+            "announcement builder does not spend from {from}"
+        );
+        body
     }
 
     /// Captured bodies announcing every update in `state`, all from one address.
@@ -4123,9 +4162,16 @@ mod tests {
         let txs = hashes
             .iter()
             .enumerate()
-            .map(|(index, hash)| announcement(*hash, 0xd0 + index as u8, 100 + index as u32))
+            .map(|(index, hash)| {
+                announcement(
+                    *hash,
+                    0xd0 + index as u8,
+                    100 + index as u32,
+                    BEACON_REGTEST,
+                )
+            })
             .collect();
-        BTreeMap::from([("bcrt1qbeacon".to_string(), txs)])
+        BTreeMap::from([(BEACON_REGTEST.to_string(), txs)])
     }
 
     #[test]
@@ -4264,8 +4310,8 @@ mod tests {
             .expect("the minted sidecar hashes");
         // Only the FIRST update is announced.
         let addresses = BTreeMap::from([(
-            "bcrt1qbeacon".to_string(),
-            vec![announcement(hashes[0], 0xd0, 100)],
+            BEACON_REGTEST.to_string(),
+            vec![announcement(hashes[0], 0xd0, 100, BEACON_REGTEST)],
         )]);
 
         let error = build_minted_fixture(
@@ -4302,7 +4348,7 @@ mod tests {
             vec![signed_update(2, "announced")],
         );
         let addresses = BTreeMap::from([(
-            "bcrt1qproxy".to_string(),
+            CHANGE_REGTEST.to_string(),
             vec![json!({ "not": "an esplora transaction" })],
         )]);
 
@@ -4319,7 +4365,7 @@ mod tests {
             matches!(
                 error,
                 MintError::Validate(validate::ValidateError::UnparseableBody { ref address, .. })
-                    if address == "bcrt1qproxy"
+                    if address == CHANGE_REGTEST
             ),
             "the refusal must name the endpoint fault and the address, not a \
              missing announcement: {error:?}"

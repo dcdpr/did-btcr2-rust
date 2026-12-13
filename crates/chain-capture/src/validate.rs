@@ -9,7 +9,10 @@
 use crate::fixture::CapturedSignal;
 use crate::targets::VectorTarget;
 use did_btcr2::Update;
-use esploda::bitcoin::{opcodes::all::OP_RETURN, script::Instruction};
+use did_btcr2::beacon::BeaconSpend;
+use esploda::bitcoin::{
+    Address, address::NetworkUnchecked, opcodes::all::OP_RETURN, script::Instruction,
+};
 use esploda::esplora::{Status, Transaction};
 use onlyerror::Error;
 use serde_json::Value;
@@ -64,6 +67,23 @@ pub enum ValidateError {
         recorded_tip: u32,
     },
 
+    /// A transaction at a captured address has an announcement's last output,
+    /// but whether it spends from that address cannot be decided: an input
+    /// other than a coinbase input came without its prevout, and no supplied
+    /// prevout is locked to the address. The resolver refuses such a history,
+    /// so a fixture built from it could not be replayed.
+    #[error(
+        "{vector}: transaction {txid} at address {address} announces a signal, but an input came without its prevout and no supplied prevout is locked to the address, so whether it spends from the address cannot be decided — check that the endpoint the capture ran against returns `prevout` on every input"
+    )]
+    UndecidableAnnouncement {
+        /// The vector being captured.
+        vector: String,
+        /// The address whose body carried the transaction.
+        address: String,
+        /// The transaction that cannot be judged.
+        txid: String,
+    },
+
     /// An announcement at a captured address is still in the mempool.
     #[error(
         "{vector}: transaction {txid} announces a signal but is unconfirmed, and the set's signals.json records only confirmed signals — the chain moved past recordedTip, so capture before further beacon activity or report upstream"
@@ -110,7 +130,8 @@ pub enum ValidateError {
         txid: String,
         /// The member that disagrees: `blockHeight`, `blockHash`, `signalBytes`
         /// or `address`. For `address`, the on-chain side lists every captured
-        /// address whose history carries the transaction.
+        /// address the transaction spends from; an address that only received an
+        /// output (a change address) is not one of them.
         field: &'static str,
         /// What signals.json records.
         recorded: String,
@@ -176,7 +197,12 @@ struct ScannedSignal {
 }
 
 /// Every CONFIRMED captured transaction whose LAST output announces one of
-/// `wanted`.
+/// `wanted` and that spends from the address whose history carries it.
+///
+/// A transaction that only pays a captured address (a payment from someone
+/// else, or the change of a spend from another beacon) is not an announcement
+/// at that address, because the resolver reads a signal only from a
+/// transaction that spends from the beacon.
 ///
 /// LAST output only, and parsed with the same script instruction reader the
 /// resolver uses: as a scriptpubkey the accepted shape is `6a20` followed by the
@@ -187,7 +213,8 @@ struct ScannedSignal {
 /// A body that does not parse as an Esplora transaction list contributes nothing
 /// rather than failing, because a caller runs [`assert_bodies_parse`] first,
 /// which reports the address; a caller using this function alone gets what
-/// could be read.
+/// could be read. Likewise a transaction whose spend a missing prevout leaves
+/// undecided is not counted; [`assert_announcements_decidable`] reports it.
 pub fn scan_signals(
     addresses: &BTreeMap<String, Vec<Value>>,
     wanted: &[[u8; 32]],
@@ -207,11 +234,18 @@ pub fn scan_signals(
         .collect()
 }
 
-/// Every captured transaction whose last output announces one of `wanted`,
-/// confirmed or not; [`scan_signals`] keeps the confirmed ones.
+/// Every captured transaction whose last output announces one of `wanted`
+/// and that spends from the address whose history carries it, confirmed or
+/// not; [`scan_signals`] keeps the confirmed ones.
+///
+/// An address key that does not parse carries no announcements: the resolver
+/// could not have matched a transaction to it either.
 fn scan_all(addresses: &BTreeMap<String, Vec<Value>>, wanted: &[[u8; 32]]) -> Vec<ScannedSignal> {
     let mut found = Vec::new();
     for (address, body) in addresses {
+        let Some(beacon) = parse_address(address) else {
+            continue;
+        };
         let Ok(txs) = parse_body(body) else {
             continue;
         };
@@ -219,6 +253,9 @@ fn scan_all(addresses: &BTreeMap<String, Vec<Value>>, wanted: &[[u8; 32]]) -> Ve
             let Some(update_hash) = announced_hash(&tx) else {
                 continue;
             };
+            if !did_btcr2::beacon::spends_from(&tx, &beacon) {
+                continue;
+            }
             if !wanted.contains(&update_hash) {
                 continue;
             }
@@ -259,6 +296,17 @@ fn announced_hash(tx: &Transaction) -> Option<[u8; 32]> {
     <[u8; 32]>::try_from(bytes.as_bytes()).ok()
 }
 
+/// Parse a captured address key, or `None` if it is not a Bitcoin address.
+///
+/// The network is not checked: a script does not depend on it, and the
+/// spend-from comparison is by script.
+fn parse_address(address: &str) -> Option<Address> {
+    address
+        .parse::<Address<NetworkUnchecked>>()
+        .ok()
+        .map(Address::assume_checked)
+}
+
 /// Deserialize one address's recorded body through the same serde path the
 /// resolver takes: `Vec<esploda::esplora::Transaction>`, with the same status
 /// and script types. A body this rejects is a body the resolver could not have
@@ -294,9 +342,47 @@ pub fn assert_bodies_parse(
     Ok(())
 }
 
+/// Require every transaction at a captured address whose last output is an
+/// announcement to be decidable: some supplied prevout is locked to the
+/// address, or every input other than a coinbase input carries one. Names the
+/// address and transaction of the first that is not.
+///
+/// The resolver refuses a history holding such a transaction
+/// ([`did_btcr2::resolver::Error::MissingPrevout`]), so it is refused here
+/// with the same classifier, [`did_btcr2::beacon::classify_spend`], before
+/// anything scans for announcements: [`scan_all`] and [`validate_signals`]
+/// count only a transaction that spends, and would otherwise pass over one
+/// that might. A body that does not parse, or an address key that does not
+/// parse, is skipped; [`assert_bodies_parse`] reports the first.
+pub fn assert_announcements_decidable(
+    vector: &str,
+    addresses: &BTreeMap<String, Vec<Value>>,
+) -> Result<(), ValidateError> {
+    for (address, body) in addresses {
+        let Some(beacon) = parse_address(address) else {
+            continue;
+        };
+        let Ok(txs) = parse_body(body) else {
+            continue;
+        };
+        for tx in txs {
+            if announced_hash(&tx).is_some()
+                && did_btcr2::beacon::classify_spend(&tx, &beacon) == BeaconSpend::Undecidable
+            {
+                return Err(ValidateError::UndecidableAnnouncement {
+                    vector: vector.to_string(),
+                    address: address.clone(),
+                    txid: tx.txid.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A confirmed announcement found in a captured body.
 struct OnChainSignal {
-    /// Every captured address whose body carries the transaction.
+    /// Every captured address the transaction spends from.
     addresses: Vec<String>,
     /// The confirming block's height.
     block_height: u32,
@@ -325,24 +411,35 @@ pub fn validate_signals(
     let vector = &target.id;
     let signals = &target.signals;
 
-    // 1. Every recorded body is an Esplora transaction list.
+    // 1. Every recorded body is an Esplora transaction list, and every
+    //    announcement-shaped transaction in it can be judged a spend or not.
     assert_bodies_parse(vector, addresses)?;
+    assert_announcements_decidable(vector, addresses)?;
 
-    // 2. Every announcement at a captured address — a transaction whose last
-    //    output is `OP_RETURN <32 bytes>`, the resolver's own signal rule — is
-    //    confirmed at or below recordedTip. Every other transaction is left in
-    //    the recorded bodies and not judged, at any height: anyone can pay a
-    //    beacon address on a public chain, refusing such a payment above the
-    //    tip would make the set uncapturable for good, and replay never treats
-    //    it as a signal. One transaction seen at two addresses is one
-    //    announcement.
+    // 2. Every announcement at a captured address is confirmed at or below
+    //    recordedTip. An announcement is the resolver's own signal rule
+    //    (resolve.md: a transaction that spends from the Beacon Address): its
+    //    last output is `OP_RETURN <32 bytes>` AND it spends from the captured
+    //    address. Every other transaction is left in the recorded bodies and
+    //    not judged, at any height: anyone can pay a beacon address on a
+    //    public chain, even with an `OP_RETURN <32 bytes>` last output, and
+    //    refusing such a payment would make the set uncapturable for good,
+    //    while replay never treats it as a signal. An address key that does not
+    //    parse carries no announcements. One transaction spending from two
+    //    captured addresses is one announcement.
     let mut on_chain: BTreeMap<String, OnChainSignal> = BTreeMap::new();
     for (address, body) in addresses {
         let txs = parse_body(body).expect("assert_bodies_parse accepted every body");
+        let Some(beacon) = parse_address(address) else {
+            continue;
+        };
         for tx in txs {
             let Some(bytes) = announced_hash(&tx) else {
                 continue;
             };
+            if !did_btcr2::beacon::spends_from(&tx, &beacon) {
+                continue;
+            }
             let txid = tx.txid.to_string();
             let Status::Confirmed {
                 block_height,
@@ -380,9 +477,10 @@ pub fn validate_signals(
     // 3. The confirmed announcements and the entries are the same multiset:
     //    each entry consumes the announcement with its txid, which must agree
     //    on height, block hash and bytes, and the entry must name an address
-    //    whose captured history carries the transaction (a transaction that
-    //    spends from that beacon and pays change to another is carried by
-    //    both); an announcement no entry consumed is unrecorded.
+    //    the transaction spends from (a transaction that spends from one
+    //    beacon and pays change to another is listed in both histories, but
+    //    only the first is its beacon); an announcement no entry consumed is
+    //    unrecorded.
     //
     // 4. There is no separate repeat check. Every announcement must match an
     //    entry, and the loader has already enforced the `update`-keyed
@@ -458,6 +556,7 @@ pub fn validate_signals(
 mod tests {
     use super::*;
     use crate::targets::{self, CaptureSignals, ExpectedOutcome, SignalRecord};
+    use crate::test_addresses::{BEACON, BEACON_REGTEST, CHANGE, OTHER, input_from};
     use did_btcr2::identifier::{Did, Network};
     use serde_json::json;
     use std::str::FromStr as _;
@@ -524,8 +623,8 @@ mod tests {
     }
 
     /// An Esplora transaction body in the shape the resolver deserializes, with
-    /// `scripts` as its outputs in order.
-    fn tx(scripts: &[String], txid_seed: u8, confirmed: Option<(u32, i64)>) -> Value {
+    /// `scripts` as its outputs in order, spending one output of `from`.
+    fn tx(scripts: &[String], txid_seed: u8, confirmed: Option<(u32, i64)>, from: &str) -> Value {
         let status = match confirmed {
             Some((height, time)) => json!({
                 "confirmed": true,
@@ -544,7 +643,7 @@ mod tests {
             "txid": format!("{txid_seed:02x}").repeat(32),
             "version": 2,
             "locktime": 0,
-            "vin": [],
+            "vin": [input_from(from)],
             "vout": scripts
                 .iter()
                 .map(|s| json!({ "scriptpubkey": s, "value": 0 }))
@@ -556,15 +655,22 @@ mod tests {
         })
     }
 
-    /// An Esplora transaction body with one output, confirmed in the named
-    /// block. Unlike [`tx`], the txid and block hash are chosen by the caller,
+    /// An Esplora transaction body with a change output and a last output
+    /// `script_hex`, confirmed in the named block, spending one output of
+    /// `from`. Unlike [`tx`], the txid and block hash are chosen by the caller,
     /// so a signals record can name them.
-    fn tx_in_block(txid: &str, height: u32, block_hash: &str, script_hex: &str) -> Value {
+    fn tx_in_block(
+        txid: &str,
+        height: u32,
+        block_hash: &str,
+        script_hex: &str,
+        from: &str,
+    ) -> Value {
         json!({
             "txid": txid,
             "version": 2,
             "locktime": 0,
-            "vin": [],
+            "vin": [input_from(from)],
             "vout": [
                 { "scriptpubkey": "0014abababababababababababababababababababab", "value": 1000 },
                 { "scriptpubkey": script_hex, "value": 0 },
@@ -647,7 +753,7 @@ mod tests {
         let one = update(2, "a");
         let hashes = update_hashes("v", &sidecar(vec![one])).expect("hashes");
         let addresses = bodies(&[(
-            "bcrt1qbeacon",
+            BEACON_REGTEST,
             vec![tx(
                 &[
                     // A change output ahead of the announcement, as a real
@@ -657,12 +763,13 @@ mod tests {
                 ],
                 0xa1,
                 Some((120, 1_700_000_000)),
+                BEACON_REGTEST,
             )],
         )]);
 
         let signals = scan_signals(&addresses, &hashes);
         assert_eq!(signals.len(), 1);
-        assert_eq!(signals[0].address, "bcrt1qbeacon");
+        assert_eq!(signals[0].address, BEACON_REGTEST);
         assert_eq!(signals[0].txid, "a1".repeat(32));
         assert_eq!(signals[0].block_height, 120);
         assert_eq!(signals[0].block_time, 1_700_000_000);
@@ -673,7 +780,7 @@ mod tests {
     fn scan_signals_ignores_an_announcement_that_is_not_the_last_output() {
         let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
         let addresses = bodies(&[(
-            "bcrt1qbeacon",
+            BEACON_REGTEST,
             vec![tx(
                 &[
                     op_return(hashes[0]),
@@ -681,6 +788,7 @@ mod tests {
                 ],
                 0xa2,
                 Some((120, 1_700_000_000)),
+                BEACON_REGTEST,
             )],
         )]);
 
@@ -697,20 +805,26 @@ mod tests {
         let trailing_garbage = format!("{}51", op_return(hashes[0]));
         let addresses = bodies(&[
             (
-                "bcrt1qshort",
-                vec![tx(&[short_push], 0xb1, Some((120, 1_700_000_000)))],
+                BEACON,
+                vec![tx(&[short_push], 0xb1, Some((120, 1_700_000_000)), BEACON)],
             ),
             (
-                "bcrt1qplain",
+                CHANGE,
                 vec![tx(
                     &["0014abababababababababababababababababababab".to_string()],
                     0xb2,
                     Some((120, 1_700_000_000)),
+                    CHANGE,
                 )],
             ),
             (
-                "bcrt1qtrailing",
-                vec![tx(&[trailing_garbage], 0xb3, Some((120, 1_700_000_000)))],
+                OTHER,
+                vec![tx(
+                    &[trailing_garbage],
+                    0xb3,
+                    Some((120, 1_700_000_000)),
+                    OTHER,
+                )],
             ),
         ]);
 
@@ -718,6 +832,116 @@ mod tests {
             scan_signals(&addresses, &hashes).is_empty(),
             "only an exact `6a20` + 32-byte push is an announcement"
         );
+    }
+
+    #[test]
+    fn scan_signals_ignores_an_announcement_that_does_not_spend_from_the_address() {
+        let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
+        let payment = tx(
+            &[
+                "0014abababababababababababababababababababab".to_string(),
+                // The payment's input does not spend from the beacon: someone
+                // else paid it.
+                op_return(hashes[0]),
+            ],
+            0xa3,
+            Some((120, 1_700_000_000)),
+            OTHER,
+        );
+        let addresses = bodies(&[(BEACON, vec![payment.clone()])]);
+        assert!(
+            scan_signals(&addresses, &hashes).is_empty(),
+            "a payment to the beacon is not its announcement"
+        );
+
+        // The same transaction is an announcement at the address it spends from.
+        let at_spender = bodies(&[(BEACON, vec![payment.clone()]), (OTHER, vec![payment])]);
+        let signals = scan_signals(&at_spender, &hashes);
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].address, OTHER);
+    }
+
+    #[test]
+    fn the_decidability_gate_refuses_an_announcement_whose_beacon_prevout_was_left_out() {
+        let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
+        let mut stripped = tx(
+            &[op_return(hashes[0])],
+            0xa4,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        stripped["vin"][0]["prevout"] = Value::Null;
+        let addresses = bodies(&[(BEACON, vec![stripped])]);
+
+        let error = assert_announcements_decidable("signet/k1/qyp5h7kz", &addresses)
+            .expect_err("a spend that cannot be judged is refused");
+        assert!(
+            matches!(
+                &error,
+                ValidateError::UndecidableAnnouncement { txid, address, .. }
+                    if *txid == "a4".repeat(32) && address == BEACON
+            ),
+            "got: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("signet/k1/qyp5h7kz") && message.contains("prevout"),
+            "names the set and the cause: {message}"
+        );
+        assert!(
+            scan_signals(&addresses, &hashes).is_empty(),
+            "the scan does not count a transaction it cannot judge"
+        );
+    }
+
+    #[test]
+    fn the_decidability_gate_passes_what_the_resolver_can_judge() {
+        let hashes = update_hashes("v", &sidecar(vec![update(2, "a")])).expect("hashes");
+        // A payment whose last output is no announcement, prevout left out.
+        let mut payment = tx(
+            &["0014abababababababababababababababababababab".to_string()],
+            0xa5,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        payment["vin"][0]["prevout"] = Value::Null;
+        // An announcement whose only input is a coinbase input.
+        let mut coinbase = tx(
+            &[op_return(hashes[0])],
+            0xa6,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        coinbase["vin"] = json!([{
+            "txid": "00".repeat(32),
+            "vout": 4_294_967_295u32,
+            "is_coinbase": true,
+            "scriptsig": "03a0bb0d",
+            "sequence": 4_294_967_295u32,
+            "prevout": null,
+        }]);
+        // An announcement spending from the beacon beside an input whose
+        // prevout was left out.
+        let mut spend = tx(
+            &[op_return(hashes[0])],
+            0xa7,
+            Some((120, 1_700_000_000)),
+            BEACON,
+        );
+        let mut extra = spend["vin"][0].clone();
+        extra["vout"] = json!(1);
+        extra["prevout"] = Value::Null;
+        spend["vin"]
+            .as_array_mut()
+            .expect("vin is a list")
+            .insert(0, extra);
+        let addresses = bodies(&[(BEACON, vec![payment, coinbase, spend])]);
+
+        assert_announcements_decidable("v", &addresses)
+            .expect("every transaction here can be judged");
+        let signals = scan_signals(&addresses, &hashes);
+        assert_eq!(signals.len(), 1, "only the spend is an announcement");
+        assert_eq!(signals[0].txid, "a7".repeat(32));
     }
 
     /// A 64-hex txid filled with `seed`.
@@ -730,9 +954,26 @@ mod tests {
         format!("{height:064x}")
     }
 
-    /// One confirmed announcement of `bytes` in its own transaction.
-    fn announce(seed: u8, height: u32, bytes: [u8; 32]) -> Value {
-        tx_in_block(&txid(seed), height, &block_hash(height), &op_return(bytes))
+    /// One confirmed announcement of `bytes` in its own transaction, spending
+    /// from `from`.
+    fn announce(seed: u8, height: u32, bytes: [u8; 32], from: &str) -> Value {
+        let body = tx_in_block(
+            &txid(seed),
+            height,
+            &block_hash(height),
+            &op_return(bytes),
+            from,
+        );
+        let parsed: Transaction =
+            serde_json::from_value(body.clone()).expect("the announcement body deserializes");
+        assert!(
+            did_btcr2::beacon::spends_from(
+                &parsed,
+                &parse_address(from).expect("a test address parses")
+            ),
+            "announcement builder does not spend from {from}"
+        );
+        body
     }
 
     /// The signals.json entry that records [`announce`]'s transaction.
@@ -740,7 +981,7 @@ mod tests {
         SignalRecord {
             update: Some(update),
             duplicate: false,
-            address: "tb1qbeacon".to_string(),
+            address: BEACON.to_string(),
             txid: txid(seed),
             block_height: height,
             block_hash: block_hash(height),
@@ -782,8 +1023,11 @@ mod tests {
         );
         // Listed newest first: the returned signals are in chain order anyway.
         let addresses = bodies(&[(
-            "tb1qbeacon",
-            vec![announce(0xa2, 305, U2), announce(0xa1, 300, U1)],
+            BEACON,
+            vec![
+                announce(0xa2, 305, U2, BEACON),
+                announce(0xa1, 300, U1, BEACON),
+            ],
         )]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
@@ -793,7 +1037,7 @@ mod tests {
         assert_eq!(proved[0].block_height, 300);
         assert_eq!(proved[0].block_time, 1_700_000_300);
         assert_eq!(proved[0].update_hash, hex::encode(U1));
-        assert_eq!(proved[0].address, "tb1qbeacon");
+        assert_eq!(proved[0].address, BEACON);
         assert_eq!(proved[1].txid, txid(0xa2));
         assert_eq!(proved[1].block_height, 305);
     }
@@ -811,11 +1055,11 @@ mod tests {
             ],
         );
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![
-                announce(0xa1, 300, U1),
-                announce(0xa2, 305, U2),
-                announce(0xa3, 326, U1),
+                announce(0xa1, 300, U1, BEACON),
+                announce(0xa2, 305, U2, BEACON),
+                announce(0xa3, 326, U1, BEACON),
             ],
         )]);
 
@@ -835,11 +1079,11 @@ mod tests {
             vec![record(1, 0xa1, 300, U1, 330), record(2, 0xa2, 305, U2, 330)],
         );
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![
-                announce(0xa1, 300, U1),
-                announce(0xa2, 305, U2),
-                announce(0xa3, 326, U1),
+                announce(0xa1, 300, U1, BEACON),
+                announce(0xa2, 305, U2, BEACON),
+                announce(0xa3, 326, U1, BEACON),
             ],
         )]);
 
@@ -867,8 +1111,11 @@ mod tests {
             vec![record(1, 0xa1, 300, U1, 310), record(2, 0xa2, 299, U2, 310)],
         );
         let addresses = bodies(&[(
-            "tb1qbeacon",
-            vec![announce(0xa1, 300, U1), announce(0xa2, 299, U2)],
+            BEACON,
+            vec![
+                announce(0xa1, 300, U1, BEACON),
+                announce(0xa2, 299, U2, BEACON),
+            ],
         )]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
@@ -882,7 +1129,7 @@ mod tests {
             310,
             vec![record(1, 0xa1, 300, U1, 310), record(2, 0xa2, 305, U2, 310)],
         );
-        let addresses = bodies(&[("tb1qbeacon", vec![announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(BEACON, vec![announce(0xa1, 300, U1, BEACON)])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("a recorded signal the chain lacks is refused");
@@ -897,12 +1144,13 @@ mod tests {
     fn signals_gate_refuses_a_different_block_hash() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![tx_in_block(
                 &txid(0xa1),
                 300,
                 &block_hash(9_999),
                 &op_return(U1),
+                BEACON,
             )],
         )]);
 
@@ -931,12 +1179,13 @@ mod tests {
     fn signals_gate_refuses_a_different_height_or_different_bytes() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let moved = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![tx_in_block(
                 &txid(0xa1),
                 301,
                 &block_hash(300),
                 &op_return(U1),
+                BEACON,
             )],
         )]);
         let error = validate_signals(&set_target_with(&record), &moved)
@@ -952,7 +1201,7 @@ mod tests {
             "got: {error}"
         );
 
-        let other_bytes = bodies(&[("tb1qbeacon", vec![announce(0xa1, 300, U2)])]);
+        let other_bytes = bodies(&[(BEACON, vec![announce(0xa1, 300, U2, BEACON)])]);
         let error = validate_signals(&set_target_with(&record), &other_bytes)
             .expect_err("different signal bytes are refused");
         assert!(
@@ -971,8 +1220,11 @@ mod tests {
     fn signals_gate_refuses_an_announcement_above_the_recorded_tip() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[(
-            "tb1qbeacon",
-            vec![announce(0xa1, 300, U1), announce(0xa2, 315, U2)],
+            BEACON,
+            vec![
+                announce(0xa1, 300, U1, BEACON),
+                announce(0xa2, 315, U2, BEACON),
+            ],
         )]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
@@ -999,6 +1251,60 @@ mod tests {
         }
     }
 
+    /// A transaction paying the beacon whose last output is `OP_RETURN <32
+    /// bytes>`, confirmed at `height`: someone else's payment, signal-shaped.
+    fn payment_to_the_beacon(seed: u8, height: u32, bytes: [u8; 32]) -> Value {
+        tx_in_block(
+            &txid(seed),
+            height,
+            &block_hash(height),
+            // The payment's input does not spend from the beacon: someone else paid it.
+            &op_return(bytes),
+            OTHER,
+        )
+    }
+
+    #[test]
+    fn signals_gate_ignores_a_payment_to_the_beacon_above_the_recorded_tip() {
+        // The same chain as the refusal above, except that the transaction at
+        // 315 pays the beacon instead of spending from it. The resolver never
+        // reads it as a signal, so the capture neither refuses nor records it.
+        let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
+        let payment = payment_to_the_beacon(0xa2, 315, U2);
+        let addresses = bodies(&[(
+            BEACON,
+            vec![announce(0xa1, 300, U1, BEACON), payment.clone()],
+        )]);
+
+        let proved = validate_signals(&set_target_with(&record), &addresses)
+            .expect("a payment to the beacon above the recorded tip does not block the capture");
+        assert_eq!(proved.len(), 1, "the payment is not a signal");
+        assert_eq!(proved[0].txid, txid(0xa1));
+        assert_eq!(
+            addresses[BEACON][1], payment,
+            "the payment stays in the recording untouched"
+        );
+    }
+
+    #[test]
+    fn signals_gate_ignores_an_unrecorded_payment_to_the_beacon() {
+        // A signal-shaped payment below the recorded tip that signals.json does
+        // not record: it is not an announcement, so it is not unrecorded.
+        let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
+        let addresses = bodies(&[(
+            BEACON,
+            vec![
+                announce(0xa1, 300, U1, BEACON),
+                payment_to_the_beacon(0xa2, 305, U2),
+            ],
+        )]);
+
+        let proved = validate_signals(&set_target_with(&record), &addresses)
+            .expect("an unrecorded payment to the beacon is not refused");
+        assert_eq!(proved.len(), 1);
+        assert_eq!(proved[0].txid, txid(0xa1));
+    }
+
     #[test]
     fn signals_gate_accepts_dust_above_the_recorded_tip() {
         // Anyone can pay a public beacon address. A plain payment above the tip
@@ -1021,14 +1327,14 @@ mod tests {
                 "block_time": 1_700_000_315i64,
             },
         });
-        let addresses = bodies(&[("tb1qbeacon", vec![dust.clone(), announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(BEACON, vec![dust.clone(), announce(0xa1, 300, U1, BEACON)])]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
             .expect("dust above the recorded tip does not block the capture");
         assert_eq!(proved.len(), 1, "the dust is not a signal");
         assert_eq!(proved[0].txid, txid(0xa1));
         assert_eq!(
-            addresses["tb1qbeacon"][0], dust,
+            addresses[BEACON][0], dust,
             "the dust body stays in the recording untouched"
         );
     }
@@ -1040,10 +1346,10 @@ mod tests {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let short_push = format!("6a1f{}", hex::encode([0x33; 31]));
         let addresses = bodies(&[(
-            "tb1qbeacon",
+            BEACON,
             vec![
-                announce(0xa1, 300, U1),
-                tx_in_block(&txid(0xe1), 320, &block_hash(320), &short_push),
+                announce(0xa1, 300, U1, BEACON),
+                tx_in_block(&txid(0xe1), 320, &block_hash(320), &short_push, BEACON),
             ],
         )]);
 
@@ -1056,8 +1362,11 @@ mod tests {
     fn signals_gate_refuses_an_unconfirmed_announcement() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[(
-            "tb1qbeacon",
-            vec![announce(0xa1, 300, U1), tx(&[op_return(U2)], 0xc9, None)],
+            BEACON,
+            vec![
+                announce(0xa1, 300, U1, BEACON),
+                tx(&[op_return(U2)], 0xc9, None, BEACON),
+            ],
         )]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
@@ -1072,12 +1381,12 @@ mod tests {
     #[test]
     fn signals_gate_refuses_an_unparseable_body_first() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[("tb1qbeacon", vec![json!({ "not": "a transaction" })])]);
+        let addresses = bodies(&[(BEACON, vec![json!({ "not": "a transaction" })])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("an unusable body is refused before anything is compared");
         assert!(
-            matches!(error, ValidateError::UnparseableBody { ref address, .. } if address == "tb1qbeacon"),
+            matches!(error, ValidateError::UnparseableBody { ref address, .. } if address == BEACON),
             "got: {error}"
         );
     }
@@ -1092,7 +1401,7 @@ mod tests {
             code: "MISSING_UPDATE_DATA".to_string(),
         };
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[("tb1qbeacon", vec![announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(BEACON, vec![announce(0xa1, 300, U1, BEACON)])]);
 
         target.signals = record;
         let proved =
@@ -1107,44 +1416,58 @@ mod tests {
     #[test]
     fn signals_gate_counts_one_transaction_seen_at_two_addresses_once() {
         // A transaction spending from one beacon and paying change to another
-        // appears in both address histories; it is still one announcement.
+        // appears in both address histories. It is an announcement only at the
+        // beacon it spends from, so it is one announcement.
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
         let addresses = bodies(&[
-            ("tb1qbeacon", vec![announce(0xa1, 300, U1)]),
-            ("tb1qchange", vec![announce(0xa1, 300, U1)]),
+            (BEACON, vec![announce(0xa1, 300, U1, BEACON)]),
+            (CHANGE, vec![announce(0xa1, 300, U1, BEACON)]),
         ]);
 
         let proved = validate_signals(&set_target_with(&record), &addresses)
             .expect("one transaction, one entry");
         assert_eq!(proved.len(), 1);
         assert_eq!(
-            proved[0].address, "tb1qbeacon",
+            proved[0].address, BEACON,
             "the address the record names is kept"
         );
     }
 
     #[test]
-    fn signals_gate_keeps_a_record_that_names_the_change_address() {
-        // The same spend-with-change transaction, recorded under the beacon
-        // that received the change: that history carries it too, so it matches.
+    fn signals_gate_refuses_a_record_that_names_the_change_address() {
+        // The same spend-with-change transaction, recorded under the address
+        // that received the change. That history lists it, but the transaction
+        // does not spend from it, so the resolver would not read it there.
         let mut entry = record(1, 0xa1, 300, U1, 310);
-        entry.address = "tb1qchange".to_string();
+        entry.address = CHANGE.to_string();
         let record = signals(310, vec![entry]);
         let addresses = bodies(&[
-            ("tb1qbeacon", vec![announce(0xa1, 300, U1)]),
-            ("tb1qchange", vec![announce(0xa1, 300, U1)]),
+            (BEACON, vec![announce(0xa1, 300, U1, BEACON)]),
+            (CHANGE, vec![announce(0xa1, 300, U1, BEACON)]),
         ]);
 
-        let proved = validate_signals(&set_target_with(&record), &addresses)
-            .expect("the named address carries the transaction");
-        assert_eq!(proved.len(), 1);
-        assert_eq!(proved[0].address, "tb1qchange");
+        let error = validate_signals(&set_target_with(&record), &addresses)
+            .expect_err("a record naming the change address is refused");
+        let ValidateError::SignalMismatch {
+            field: "address",
+            ref recorded,
+            ref on_chain,
+            ..
+        } = error
+        else {
+            panic!("got: {error}");
+        };
+        assert_eq!(recorded, CHANGE);
+        assert_eq!(
+            on_chain, BEACON,
+            "only the address it spends from is listed"
+        );
     }
 
     #[test]
     fn signals_gate_refuses_a_record_naming_an_address_that_does_not_carry_it() {
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[("tb1qother", vec![announce(0xa1, 300, U1)])]);
+        let addresses = bodies(&[(OTHER, vec![announce(0xa1, 300, U1, OTHER)])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("an address that does not carry the transaction is refused");
@@ -1159,7 +1482,7 @@ mod tests {
             "got: {error}"
         );
         let message = error.to_string();
-        for part in ["address", "tb1qbeacon", "tb1qother", txid(0xa1).as_str()] {
+        for part in ["address", BEACON, OTHER, txid(0xa1).as_str()] {
             assert!(
                 message.contains(part),
                 "message must carry {part}: {message}"
@@ -1169,11 +1492,14 @@ mod tests {
 
     #[test]
     fn signals_gate_address_refusal_lists_every_carrying_address() {
+        // One transaction spending from two addresses, neither the recorded one.
         let record = signals(310, vec![record(1, 0xa1, 300, U1, 310)]);
-        let addresses = bodies(&[
-            ("tb1qother", vec![announce(0xa1, 300, U1)]),
-            ("tb1qthird", vec![announce(0xa1, 300, U1)]),
-        ]);
+        let mut both = announce(0xa1, 300, U1, OTHER);
+        both["vin"]
+            .as_array_mut()
+            .expect("the builder writes a vin array")
+            .push(input_from(CHANGE));
+        let addresses = bodies(&[(OTHER, vec![both.clone()]), (CHANGE, vec![both])]);
 
         let error = validate_signals(&set_target_with(&record), &addresses)
             .expect_err("neither carrying address is the recorded one");
@@ -1186,7 +1512,7 @@ mod tests {
         else {
             panic!("got: {error}");
         };
-        assert_eq!(recorded, "tb1qbeacon");
-        assert_eq!(on_chain, "tb1qother, tb1qthird");
+        assert_eq!(recorded, BEACON);
+        assert_eq!(on_chain, &format!("{OTHER}, {CHANGE}"));
     }
 }

@@ -793,6 +793,7 @@ fn render_summary(
 mod tests {
     use super::*;
     use crate::targets::{CaptureSignals, SignalRecord, TargetError};
+    use crate::test_addresses::{BEACON_REGTEST, CHANGE_REGTEST, OTHER, input_from};
     use crate::validate::{ValidateError, update_hashes};
     use did_btcr2::identifier::{Did, Network, Sha256Hash};
     use serde_json::json;
@@ -886,14 +887,14 @@ mod tests {
     }
 
     /// The `signals.json` record of [`announcement`]'s transaction on
-    /// `bcrt1qbeacon`, against `recorded_tip`.
+    /// [`BEACON_REGTEST`], against `recorded_tip`.
     fn announcement_record(hash: [u8; 32], height: u32, recorded_tip: u32) -> CaptureSignals {
         CaptureSignals {
             recorded_tip,
             entries: vec![SignalRecord {
                 update: Some(1),
                 duplicate: false,
-                address: "bcrt1qbeacon".to_string(),
+                address: BEACON_REGTEST.to_string(),
                 txid: "a1".repeat(32),
                 block_height: height,
                 block_hash: "00".repeat(32),
@@ -904,13 +905,14 @@ mod tests {
         }
     }
 
-    /// An Esplora transaction body announcing `hash` in its last output.
-    fn announcement(hash: [u8; 32], height: u32) -> Value {
-        json!({
+    /// An Esplora transaction body announcing `hash` in its last output,
+    /// spending from `from`.
+    fn announcement(hash: [u8; 32], height: u32, from: &str) -> Value {
+        let body = json!({
             "txid": "a1".repeat(32),
             "version": 2,
             "locktime": 0,
-            "vin": [],
+            "vin": [input_from(from)],
             "vout": [
                 { "scriptpubkey": "0014abababababababababababababababababababab", "value": 0 },
                 { "scriptpubkey": format!("6a20{}", hex::encode(hash)), "value": 0 },
@@ -924,7 +926,18 @@ mod tests {
                 "block_hash": "00".repeat(32),
                 "block_time": 1_700_000_000i64,
             },
-        })
+        });
+        let parsed: esploda::esplora::Transaction =
+            serde_json::from_value(body.clone()).expect("the announcement body deserializes");
+        let beacon = from
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+            .expect("a test address parses")
+            .assume_checked();
+        assert!(
+            did_btcr2::beacon::spends_from(&parsed, &beacon),
+            "announcement builder does not spend from {from}"
+        );
+        body
     }
 
     fn bodies(entries: Vec<(&str, Vec<Value>)>) -> BTreeMap<String, Vec<Value>> {
@@ -1070,8 +1083,11 @@ mod tests {
         let mut target = synthetic_target(vector, sidecar, Some(93));
         target.signals = announcement_record(hashes[0], 120, 212);
         let addresses = bodies(vec![
-            ("bcrt1qbeacon", vec![announcement(hashes[0], 120)]),
-            ("bcrt1qquiet", Vec::new()),
+            (
+                BEACON_REGTEST,
+                vec![announcement(hashes[0], 120, BEACON_REGTEST)],
+            ),
+            (CHANGE_REGTEST, Vec::new()),
         ]);
 
         let outcome = emit_to(
@@ -1109,7 +1125,7 @@ mod tests {
             "a vendor vector reads its sidecar and expectations from the test-suite: {body}"
         );
         assert_eq!(
-            written["addresses"]["bcrt1qquiet"],
+            written["addresses"][CHANGE_REGTEST],
             json!([]),
             "an address that returned nothing is captured-and-empty, not dropped"
         );
@@ -1141,7 +1157,7 @@ mod tests {
         let mut target = synthetic_target(vector, sidecar, Some(93));
         target.signals = announcement_record(hashes[0], 120, 212);
         // Bodies that carry no announcement at all: the gate must refuse.
-        let addresses = bodies(vec![("bcrt1qbeacon", Vec::new())]);
+        let addresses = bodies(vec![(BEACON_REGTEST, Vec::new())]);
 
         let error = emit_to(
             &root,
@@ -1706,7 +1722,10 @@ mod tests {
         target: &VectorTarget,
         resolved: Result<ResolutionResult, did_btcr2_client::Error>,
     ) -> Result<Option<ResolutionResult>, CaptureError> {
-        let recorded = bodies(vec![("bcrt1qbeacon", vec![announcement([0x11; 32], 208)])]);
+        let recorded = bodies(vec![(
+            BEACON_REGTEST,
+            vec![announcement([0x11; 32], 208, BEACON_REGTEST)],
+        )]);
         check_outcome(target, resolved, &recorded)
     }
 
@@ -2146,13 +2165,28 @@ mod tests {
         }
 
         /// An Esplora body for a transaction confirmed at `height` whose last
-        /// output is `last_script`.
-        fn tx(txid: &str, last_script: String, height: u32) -> Value {
-            json!({
+        /// output is `last_script`, spending one output of the beacon at
+        /// `from` (the history it is served in).
+        fn tx(txid: &str, last_script: String, height: u32, from: &str) -> Value {
+            let beacon = from
+                .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+                .expect("a test beacon address parses")
+                .assume_checked();
+            let body = json!({
                 "txid": txid,
                 "version": 2,
                 "locktime": 0,
-                "vin": [],
+                "vin": [{
+                    "txid": "11".repeat(32),
+                    "vout": 0,
+                    "is_coinbase": false,
+                    "scriptsig": "",
+                    "sequence": 4_294_967_295u32,
+                    "prevout": {
+                        "scriptpubkey": beacon.script_pubkey().to_hex_string(),
+                        "value": 2_000,
+                    },
+                }],
                 "vout": [
                     { "scriptpubkey": "0014abababababababababababababababababababab", "value": 1_000 },
                     { "scriptpubkey": last_script, "value": 0 },
@@ -2166,7 +2200,14 @@ mod tests {
                     "block_hash": block_hash(height),
                     "block_time": 1_700_000_000i64 + i64::from(height),
                 },
-            })
+            });
+            let parsed: esploda::esplora::Transaction =
+                serde_json::from_value(body.clone()).expect("the scripted body deserializes");
+            assert!(
+                did_btcr2::beacon::spends_from(&parsed, &beacon),
+                "the scripted transaction does not spend from {from}"
+            );
+            body
         }
 
         fn op_return(bytes: [u8; 32]) -> String {
@@ -2253,7 +2294,7 @@ mod tests {
                 }
                 indexer.history(
                     &beacon,
-                    vec![tx(&txid(1), op_return(update_hash), ANNOUNCED_AT)],
+                    vec![tx(&txid(1), op_return(update_hash), ANNOUNCED_AT, &beacon)],
                 );
                 indexer.tip(LIVE_TIP);
 
@@ -2642,7 +2683,7 @@ mod tests {
         /// missing it.
         fn record_an_unfetched_announcement(set: &ScratchSet) {
             let mut later = set.entry(Some(2), false, &txid(9), 309);
-            later["address"] = json!("tb1qneverfetched");
+            later["address"] = json!(OTHER);
             later["signalBytes"] = json!(hex::encode([0x55; 32]));
             set.write_signals(vec![
                 set.entry(Some(1), false, &txid(1), ANNOUNCED_AT),
@@ -2678,6 +2719,83 @@ mod tests {
             );
             assert!(set.files_written().is_empty(), "nothing is written");
             set.cleanup();
+        }
+
+        /// The capture's announcement gate and the live resolve judge a
+        /// transaction whose prevouts were left out the same way, through the
+        /// same classifier: both refuse an announcement whose spend from the
+        /// beacon cannot be decided, and both accept one whose supplied
+        /// prevout decides it, whatever the other inputs carry.
+        #[test]
+        fn the_capture_gate_and_the_resolver_agree_on_a_missing_prevout() {
+            // `true`: the beacon input's own prevout is left out, so no
+            // supplied prevout decides the spend. `false`: a second input's
+            // prevout is left out and the beacon input's still decides it.
+            for strip_beacon_input in [true, false] {
+                let case = if strip_beacon_input {
+                    "the beacon input's prevout left out"
+                } else {
+                    "another input's prevout left out"
+                };
+                let decidable = !strip_beacon_input;
+                let set = ScratchSet::new(Network::Signet, "signet", "prevout-parity");
+                let mut body = tx(
+                    &txid(1),
+                    op_return(set.update_hash),
+                    ANNOUNCED_AT,
+                    &set.beacon,
+                );
+                if strip_beacon_input {
+                    body["vin"][0]["prevout"] = Value::Null;
+                } else {
+                    let mut extra = body["vin"][0].clone();
+                    extra["vout"] = json!(1);
+                    extra["prevout"] = Value::Null;
+                    body["vin"]
+                        .as_array_mut()
+                        .expect("vin is a list")
+                        .push(extra);
+                }
+                set.indexer.history(&set.beacon, vec![body.clone()]);
+                let bodies = BTreeMap::from([(set.beacon.clone(), vec![body])]);
+
+                let gate = validate::validate_signals(&set.target(), &bodies);
+                let capture = set.capture();
+                if decidable {
+                    assert_eq!(
+                        gate.unwrap_or_else(|e| panic!("{case}: the gate accepts: {e}"))
+                            .len(),
+                        1,
+                        "{case}"
+                    );
+                    capture.unwrap_or_else(|e| panic!("{case}: the resolve accepts: {e}"));
+                } else {
+                    let gate = gate.expect_err("the gate refuses");
+                    assert!(
+                        matches!(
+                            &gate,
+                            ValidateError::UndecidableAnnouncement { txid: t, address, .. }
+                                if *t == txid(1) && *address == set.beacon
+                        ),
+                        "{case}: got {gate:?}"
+                    );
+                    let capture = capture.expect_err("the resolve refuses");
+                    assert!(
+                        matches!(
+                            &capture,
+                            CaptureError::ResolveFailed {
+                                source: did_btcr2_client::Error::Resolver(
+                                    did_btcr2::resolver::Error::MissingPrevout { txid: t, .. }
+                                ),
+                                ..
+                            } if t.to_string() == txid(1)
+                        ),
+                        "{case}: got {capture:?}"
+                    );
+                    assert!(set.files_written().is_empty(), "{case}: nothing is written");
+                }
+                set.cleanup();
+            }
         }
 
         /// A resolve that returns a document other than the stated one, with a
@@ -2740,7 +2858,12 @@ mod tests {
         #[test]
         fn paced_capture_retries_a_rate_limited_answer_and_records_the_success() {
             let set = ScratchSet::new(Network::Signet, "signet", "retry");
-            let body = vec![tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT)];
+            let body = vec![tx(
+                &txid(1),
+                op_return(set.update_hash),
+                ANNOUNCED_AT,
+                &set.beacon,
+            )];
             set.indexer.script(
                 &format!("/address/{}/txs", set.beacon),
                 vec![
@@ -2829,8 +2952,13 @@ mod tests {
             set.indexer.history(
                 &set.beacon,
                 vec![
-                    tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT),
-                    tx(&txid(2), op_return(set.update_hash), 308),
+                    tx(
+                        &txid(1),
+                        op_return(set.update_hash),
+                        ANNOUNCED_AT,
+                        &set.beacon,
+                    ),
+                    tx(&txid(2), op_return(set.update_hash), 308, &set.beacon),
                 ],
             );
         }
@@ -2902,8 +3030,13 @@ mod tests {
             set.indexer.history(
                 &set.beacon,
                 vec![
-                    tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT),
-                    tx(&txid(3), op_return([0x77; 32]), 315),
+                    tx(
+                        &txid(1),
+                        op_return(set.update_hash),
+                        ANNOUNCED_AT,
+                        &set.beacon,
+                    ),
+                    tx(&txid(3), op_return([0x77; 32]), 315, &set.beacon),
                 ],
             );
 
@@ -2932,7 +3065,11 @@ mod tests {
                 &txid(4),
                 "0014cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_string(),
                 315,
+                &set.beacon,
             );
+            // A payment TO the beacon from elsewhere: it spends nothing of the
+            // beacon's, and carries no OP_RETURN.
+            dust["vin"] = json!([]);
             dust["vout"] = json!([{
                 "scriptpubkey": "0014cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
                 "value": 546,
@@ -2940,7 +3077,12 @@ mod tests {
             set.indexer.history(
                 &set.beacon,
                 vec![
-                    tx(&txid(1), op_return(set.update_hash), ANNOUNCED_AT),
+                    tx(
+                        &txid(1),
+                        op_return(set.update_hash),
+                        ANNOUNCED_AT,
+                        &set.beacon,
+                    ),
                     dust.clone(),
                 ],
             );

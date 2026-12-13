@@ -830,6 +830,26 @@ fn assert_signals_consistent(fixture: &ChainFixture, vector_id: &str) {
                 )
             });
 
+        // resolve.md:132: a Beacon Signal spends from its Beacon Address. A
+        // transaction that only pays the address (or is change from another
+        // one) is skipped by `find_next_signals`, so a signal recorded for it
+        // is one the resolver will never read.
+        let beacon = address
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{vector_id}: signal {txid} names address {address}, which does not parse \
+                     as a Bitcoin address ({e}) — re-run `{rerun}` rather than editing the \
+                     fixture"
+                )
+            })
+            .assume_checked();
+        assert!(
+            crate::beacon::spends_from(tx, &beacon),
+            "{vector_id}: signal txid {txid} does not spend from {address} — re-run `{rerun}` \
+             rather than editing the fixture"
+        );
+
         let Status::Confirmed {
             block_height,
             block_time,
@@ -1106,20 +1126,36 @@ fn announced_bytes(tx: &Transaction) -> Option<[u8; 32]> {
 }
 
 /// Every announcement the replayed chain serves: one per confirmed transaction
-/// whose last output is `OP_RETURN <32 bytes>`, counted once however many
-/// captured addresses list it, and carrying the set of those addresses. An
-/// unconfirmed announcement is left out, as the resolver leaves it out. The
-/// result is sorted by announcement.
+/// whose last output is `OP_RETURN <32 bytes>` and that spends from a captured
+/// address (resolve.md:132), counted once however many captured addresses list
+/// it. An unconfirmed announcement is left out, as the resolver leaves it out.
+/// The result is sorted by announcement.
 ///
-/// Keyed by txid, as the capture tool's signals gate keys it: a transaction
-/// that spends from one beacon and pays change to another sits in both address
-/// histories, and it is still one announcement with one `signals.json` entry.
-/// Counting it per address would make this cross-check reject a capture the
-/// gate accepted, and a re-capture would reproduce the same fixture.
+/// Each announcement carries every captured address whose history lists the
+/// transaction AND that the transaction spends from. A transaction that spends
+/// from one beacon and pays change to another sits in both address histories,
+/// but it is an announcement of the beacon it spends from only: the change
+/// listing is not attached, as the resolver does not read it as a signal. A
+/// transaction that spends from two captured addresses carries both.
+///
+/// Keyed by txid, as the capture tool's signals gate keys it, so a
+/// transaction listed by several addresses is still one announcement with one
+/// `signals.json` entry. Counting it per address would make this cross-check
+/// reject a capture the gate accepted, and a re-capture would reproduce the
+/// same fixture. An address key that does not parse carries no announcements.
 pub(crate) fn fixture_announcements(fixture: &ChainFixture) -> Vec<ChainAnnouncement> {
     let mut by_txid: BTreeMap<String, ChainAnnouncement> = BTreeMap::new();
     for (address, txs) in &fixture.addresses {
+        let Ok(beacon) = address
+            .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+        else {
+            continue;
+        };
+        let beacon = beacon.assume_checked();
         for tx in txs {
+            if !crate::beacon::spends_from(tx, &beacon) {
+                continue;
+            }
             let Some(bytes) = announced_bytes(tx) else {
                 continue;
             };
@@ -1154,8 +1190,9 @@ pub(crate) fn fixture_announcements(fixture: &ChainFixture) -> Vec<ChainAnnounce
 /// `signals.json` and the replayed chain agree exactly: the same announcements,
 /// counted with multiplicity, on `txid`, `blockHeight`, `blockHash` and
 /// `signalBytes`; and each entry's `address` is one whose captured history
-/// carries its transaction (a transaction that spends from one beacon and pays
-/// change to another is carried by both).
+/// carries its transaction and that the transaction spends from (a
+/// transaction that spends from one beacon and pays change to another is an
+/// announcement of the first only; one that spends from two carries both).
 ///
 /// Multiset equality is what makes a flagged duplicate — a second entry for an
 /// update already announced — a real claim: it must be matched by a second
@@ -1201,8 +1238,9 @@ pub(crate) fn signals_match(
             .expect("the balance above matched every entry's txid to an announcement");
         if !addresses.contains(&entry.address) {
             return Err(format!(
-                "signals.json names address {} for transaction {}, but the replayed chain \
-                 carries that transaction only at {}",
+                "signals.json names address {} for transaction {}, but on the replayed chain \
+                 that transaction is an announcement only at {} (an address both listing it and \
+                 spent from by it)",
                 entry.address,
                 entry.txid,
                 addresses
@@ -4846,23 +4884,63 @@ fn override_on_a_row_no_rule_covers_is_not_redundant() {
 
 // --- Captured chain fixtures -------------------------------------------------
 
+/// A regtest P2WPKH address (the BIP 173 test vector) the synthetic
+/// envelopes key a captured beacon history by.
+const CAPTURED_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+
+/// A second regtest address (the BIP 173 P2WSH test vector), for envelopes
+/// that hold two beacon histories.
+const SECOND_CAPTURED_ADDRESS: &str =
+    "bcrt1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qzf4jry";
+
+/// A third regtest address (P2PKH), keying a captured history that holds no
+/// transaction.
+const EMPTY_ADDRESS: &str = "n4AuZpr8eHxRv6yCvJLRQ8mGU9Zv2cpxy2";
+
+/// `address` parsed for a test: unchecked, then assumed checked, since only
+/// its script matters here.
+fn test_address(address: &str) -> esploda::bitcoin::Address {
+    address
+        .parse::<esploda::bitcoin::Address<esploda::bitcoin::address::NetworkUnchecked>>()
+        .expect("a test beacon address parses")
+        .assume_checked()
+}
+
+/// A `vin` entry spending a 1000-sat output locked to `address`'s script,
+/// in the shape an Esplora address history stores it in.
+fn chain_beacon_vin(address: &str) -> serde_json::Value {
+    serde_json::json!({
+        "txid": "11".repeat(32),
+        "vout": 0,
+        "is_coinbase": false,
+        "scriptsig": "",
+        "sequence": 4294967295u32,
+        "prevout": {
+            "scriptpubkey": test_address(address).script_pubkey().to_hex_string(),
+            "value": 1000,
+        },
+    })
+}
+
 /// A confirmed esplora transaction whose LAST output is `OP_RETURN <32-byte
-/// push>`, in the JSON shape a captured fixture stores it in.
+/// push>`, spending from the beacon at `address`, in the JSON shape a
+/// captured fixture stores it in.
 ///
 /// The synthetic-envelope tests build their bodies here rather than reading a
 /// fixture off disk: every consistency failure they assert is one no committed
 /// fixture may ever have, so provoking it must not mean editing one.
 fn chain_signal_tx_json(
+    address: &str,
     update_hash: &str,
     txid: &str,
     block_height: u32,
     block_time: i64,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let json = serde_json::json!({
         "txid": txid,
         "version": 2,
         "locktime": 0,
-        "vin": [],
+        "vin": [chain_beacon_vin(address)],
         "vout": [{ "scriptpubkey": format!("6a20{update_hash}"), "value": 0 }],
         "size": 0,
         "weight": 0,
@@ -4873,7 +4951,14 @@ fn chain_signal_tx_json(
             "block_hash": "00".repeat(32),
             "block_time": block_time,
         },
-    })
+    });
+    let tx: esploda::esplora::Transaction =
+        serde_json::from_value(json.clone()).expect("the synthetic signal deserializes");
+    assert!(
+        crate::beacon::spends_from(&tx, &test_address(address)),
+        "chain_signal_tx_json does not spend from {address}"
+    );
+    json
 }
 
 /// A `ChainFixture` in the captured envelope's shape, deserialized the same way
@@ -5292,7 +5377,7 @@ fn chain_fixture_signals_consistent_rejects_an_unknown_address() {
             "block_time": 1_774_015_945i64,
             "update_hash": hash,
         }]),
-        serde_json::json!({ "bcrt1qcaptured": [] }),
+        serde_json::json!({ CAPTURED_ADDRESS: [] }),
     );
     assert_signals_consistent(&fixture, "regtest/k1/synthetic");
 }
@@ -5305,16 +5390,48 @@ fn chain_fixture_signals_consistent_rejects_an_absent_txid() {
     let hash = "7a".repeat(32);
     let fixture = chain_fixture_envelope(
         serde_json::json!([{
-            "address": "bcrt1qcaptured",
+            "address": CAPTURED_ADDRESS,
             "txid": "b2".repeat(32),
             "block_height": 660,
             "block_time": 1_774_015_945i64,
             "update_hash": hash.clone(),
         }]),
         serde_json::json!({
-            "bcrt1qcaptured": [
-                chain_signal_tx_json(&hash, &"a1".repeat(32), 660, 1_774_015_945),
+            CAPTURED_ADDRESS: [
+                chain_signal_tx_json(CAPTURED_ADDRESS, &hash, &"a1".repeat(32), 660, 1_774_015_945),
             ],
+        }),
+    );
+    assert_signals_consistent(&fixture, "regtest/k1/synthetic");
+}
+
+/// A captured signal whose transaction is listed under its address but spends
+/// from another one (the address only received a payment or change) is not a
+/// Beacon Signal of that address: the resolver skips it, so the recorded
+/// signal is one it never reads.
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
+#[test]
+#[should_panic(expected = "does not spend from")]
+fn chain_fixture_signals_consistent_rejects_a_signal_that_does_not_spend_from_its_address() {
+    let hash = "7a".repeat(32);
+    let txid = "a1".repeat(32);
+    let fixture = chain_fixture_envelope(
+        serde_json::json!([{
+            "address": CAPTURED_ADDRESS,
+            "txid": txid,
+            "block_height": 660,
+            "block_time": 1_774_015_945i64,
+            "update_hash": hash.clone(),
+        }]),
+        serde_json::json!({
+            CAPTURED_ADDRESS: [chain_signal_tx_json(
+                SECOND_CAPTURED_ADDRESS,
+                &hash,
+                &txid,
+                660,
+                1_774_015_945,
+            )],
         }),
     );
     assert_signals_consistent(&fixture, "regtest/k1/synthetic");
@@ -5329,14 +5446,20 @@ fn chain_fixture_signals_consistent_rejects_a_block_height_mismatch() {
     let txid = "a1".repeat(32);
     let fixture = chain_fixture_envelope(
         serde_json::json!([{
-            "address": "bcrt1qcaptured",
+            "address": CAPTURED_ADDRESS,
             "txid": txid,
             "block_height": 661,
             "block_time": 1_774_015_945i64,
             "update_hash": hash.clone(),
         }]),
         serde_json::json!({
-            "bcrt1qcaptured": [chain_signal_tx_json(&hash, &txid, 660, 1_774_015_945)],
+            CAPTURED_ADDRESS: [chain_signal_tx_json(
+                CAPTURED_ADDRESS,
+                &hash,
+                &txid,
+                660,
+                1_774_015_945,
+            )],
         }),
     );
     assert_signals_consistent(&fixture, "regtest/k1/synthetic");
@@ -5351,14 +5474,20 @@ fn chain_fixture_signals_consistent_rejects_a_wrong_update_hash() {
     let txid = "a1".repeat(32);
     let fixture = chain_fixture_envelope(
         serde_json::json!([{
-            "address": "bcrt1qcaptured",
+            "address": CAPTURED_ADDRESS,
             "txid": txid,
             "block_height": 660,
             "block_time": 1_774_015_945i64,
             "update_hash": "cc".repeat(32),
         }]),
         serde_json::json!({
-            "bcrt1qcaptured": [chain_signal_tx_json(&hash, &txid, 660, 1_774_015_945)],
+            CAPTURED_ADDRESS: [chain_signal_tx_json(
+                CAPTURED_ADDRESS,
+                &hash,
+                &txid,
+                660,
+                1_774_015_945,
+            )],
         }),
     );
     assert_signals_consistent(&fixture, "regtest/k1/synthetic");
@@ -5373,15 +5502,21 @@ fn chain_fixture_signals_consistent_accepts_a_matching_envelope() {
     let txid = "a1".repeat(32);
     let fixture = chain_fixture_envelope(
         serde_json::json!([{
-            "address": "bcrt1qcaptured",
+            "address": CAPTURED_ADDRESS,
             "txid": txid,
             "block_height": 660,
             "block_time": 1_774_015_945i64,
             "update_hash": hash.clone(),
         }]),
         serde_json::json!({
-            "bcrt1qcaptured": [chain_signal_tx_json(&hash, &txid, 660, 1_774_015_945)],
-            "bcrt1qempty": [],
+            CAPTURED_ADDRESS: [chain_signal_tx_json(
+                CAPTURED_ADDRESS,
+                &hash,
+                &txid,
+                660,
+                1_774_015_945,
+            )],
+            EMPTY_ADDRESS: [],
         }),
     );
     assert_signals_consistent(&fixture, "regtest/k1/synthetic");
@@ -5553,17 +5688,29 @@ fn synthetic_signals_record_the_capture_tip() {
 fn chain_fixture_signal_blocks_and_earliest_mediantime() {
     let hash_a = "aa".repeat(32);
     let hash_b = "bb".repeat(32);
-    let mut tx1 = chain_signal_tx_json(&"11".repeat(32), &"01".repeat(32), 100, 1_700_000_000);
+    let mut tx1 = chain_signal_tx_json(
+        CAPTURED_ADDRESS,
+        &"11".repeat(32),
+        &"01".repeat(32),
+        100,
+        1_700_000_000,
+    );
     tx1["status"]["block_hash"] = serde_json::json!(hash_a);
-    let mut tx2 = chain_signal_tx_json(&"22".repeat(32), &"02".repeat(32), 101, 1_700_000_100);
+    let mut tx2 = chain_signal_tx_json(
+        CAPTURED_ADDRESS,
+        &"22".repeat(32),
+        &"02".repeat(32),
+        101,
+        1_700_000_100,
+    );
     tx2["status"]["block_hash"] = serde_json::json!(hash_b);
     let signals = serde_json::json!([
-        { "address": "bcrt1qa", "txid": "01".repeat(32), "block_height": 100,
+        { "address": CAPTURED_ADDRESS, "txid": "01".repeat(32), "block_height": 100,
           "block_time": 1_700_000_000, "update_hash": "11".repeat(32) },
-        { "address": "bcrt1qa", "txid": "02".repeat(32), "block_height": 101,
+        { "address": CAPTURED_ADDRESS, "txid": "02".repeat(32), "block_height": 101,
           "block_time": 1_700_000_100, "update_hash": "22".repeat(32) },
     ]);
-    let addresses = serde_json::json!({ "bcrt1qa": [tx1, tx2] });
+    let addresses = serde_json::json!({ CAPTURED_ADDRESS: [tx1, tx2] });
 
     let mut fixture = chain_fixture_envelope(signals, addresses);
     assert_eq!(
@@ -8139,9 +8286,21 @@ fn signals_match_compares_the_block_hash_too() {
 fn fixture_announcements_reads_every_address_and_only_signals() {
     let hash_a = "7a".repeat(32);
     let hash_b = "7b".repeat(32);
-    let mut unconfirmed = chain_signal_tx_json(&"7c".repeat(32), &"c3".repeat(32), 0, 0);
+    let mut unconfirmed = chain_signal_tx_json(
+        SECOND_CAPTURED_ADDRESS,
+        &"7c".repeat(32),
+        &"c3".repeat(32),
+        0,
+        0,
+    );
     unconfirmed["status"] = serde_json::json!({ "confirmed": false });
-    let mut not_a_signal = chain_signal_tx_json(&hash_a, &"c4".repeat(32), 661, 1_774_015_990);
+    let mut not_a_signal = chain_signal_tx_json(
+        SECOND_CAPTURED_ADDRESS,
+        &hash_a,
+        &"c4".repeat(32),
+        661,
+        1_774_015_990,
+    );
     not_a_signal["vout"] = serde_json::json!([
         { "scriptpubkey": format!("6a20{hash_a}"), "value": 0 },
         { "scriptpubkey": "0014441b9e2ed446093690fb5cb19cb58932c5b1a3ea", "value": 1000 },
@@ -8149,13 +8308,25 @@ fn fixture_announcements_reads_every_address_and_only_signals() {
     let fixture = chain_fixture_envelope(
         serde_json::json!([]),
         serde_json::json!({
-            "bcrt1qfirst": [chain_signal_tx_json(&hash_a, &"a1".repeat(32), 660, 1_774_015_945)],
-            "bcrt1qsecond": [
-                chain_signal_tx_json(&hash_b, &"b1".repeat(32), 662, 1_774_016_000),
+            CAPTURED_ADDRESS: [chain_signal_tx_json(
+                CAPTURED_ADDRESS,
+                &hash_a,
+                &"a1".repeat(32),
+                660,
+                1_774_015_945,
+            )],
+            SECOND_CAPTURED_ADDRESS: [
+                chain_signal_tx_json(
+                    SECOND_CAPTURED_ADDRESS,
+                    &hash_b,
+                    &"b1".repeat(32),
+                    662,
+                    1_774_016_000,
+                ),
                 unconfirmed,
                 not_a_signal,
             ],
-            "bcrt1qempty": [],
+            EMPTY_ADDRESS: [],
         }),
     );
     let got = fixture_announcements(&fixture);
@@ -8169,7 +8340,7 @@ fn fixture_announcements_reads_every_address_and_only_signals() {
                     block_hash: "00".repeat(32),
                     signal_bytes: hash_a,
                 },
-                addresses: BTreeSet::from(["bcrt1qfirst".to_string()]),
+                addresses: BTreeSet::from([CAPTURED_ADDRESS.to_string()]),
             },
             ChainAnnouncement {
                 announcement: Announcement {
@@ -8178,7 +8349,7 @@ fn fixture_announcements_reads_every_address_and_only_signals() {
                     block_hash: "00".repeat(32),
                     signal_bytes: hash_b,
                 },
-                addresses: BTreeSet::from(["bcrt1qsecond".to_string()]),
+                addresses: BTreeSet::from([SECOND_CAPTURED_ADDRESS.to_string()]),
             },
         ],
         "one announcement per confirmed OP_RETURN-last transaction, across addresses"
@@ -8194,20 +8365,20 @@ fn fixture_announcements_reads_every_address_and_only_signals() {
 fn fixture_with_one_tx_at_two_addresses(extra: Option<serde_json::Value>) -> ChainFixture {
     let hash = "7d".repeat(32);
     let txid = "d1".repeat(32);
-    let tx = chain_signal_tx_json(&hash, &txid, 660, 1_774_015_945);
+    let tx = chain_signal_tx_json(CAPTURED_ADDRESS, &hash, &txid, 660, 1_774_015_945);
     let mut change_history = vec![tx.clone()];
     change_history.extend(extra);
     chain_fixture_envelope(
         serde_json::json!([{
-            "address": "bcrt1qbeacon",
+            "address": CAPTURED_ADDRESS,
             "txid": txid,
             "block_height": 660,
             "block_time": 1_774_015_945,
             "update_hash": hash,
         }]),
         serde_json::json!({
-            "bcrt1qbeacon": [tx],
-            "bcrt1qchange": change_history,
+            CAPTURED_ADDRESS: [tx],
+            SECOND_CAPTURED_ADDRESS: change_history,
         }),
     )
 }
@@ -8216,13 +8387,21 @@ fn fixture_with_one_tx_at_two_addresses(extra: Option<serde_json::Value>) -> Cha
 /// [`fixture_with_one_tx_at_two_addresses`].
 fn entry_for_one_tx_at_two_addresses() -> SignalEntry {
     let mut json = signal_entry(Some(1), 660, None);
-    json["address"] = serde_json::json!("bcrt1qbeacon");
+    json["address"] = serde_json::json!(CAPTURED_ADDRESS);
     json["txid"] = serde_json::json!("d1".repeat(32));
     json["blockHash"] = serde_json::json!("00".repeat(32));
     json["signalBytes"] = serde_json::json!("7d".repeat(32));
     serde_json::from_value(json).expect("the synthetic entry deserializes")
 }
 
+/// A transaction listed by two captured histories is one announcement. An
+/// address is attached for every history that lists the transaction AND that
+/// the transaction spends from, so the change-output listing is not attached:
+/// the resolver does not read it as a signal of that address. (One spending
+/// from both addresses carries both; see
+/// `fixture_announcements_attach_every_address_a_transaction_spends_from`.)
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
 #[test]
 fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
     let fixture = fixture_with_one_tx_at_two_addresses(None);
@@ -8235,24 +8414,75 @@ fn fixture_announcements_count_one_transaction_seen_at_two_addresses_once() {
          {announcements:?}"
     );
     assert_eq!(
+        announcements[0].addresses,
+        BTreeSet::from([CAPTURED_ADDRESS.to_string()]),
+        "the change-output listing at the second address is not attached"
+    );
+    assert_eq!(
         signals_match(&[entry_for_one_tx_at_two_addresses()], &announcements),
         Ok(()),
         "the one signals.json entry the capture gate accepted must match the replay too"
     );
 }
 
+/// A `signals.json` entry naming the address that only received change from
+/// the transaction records a signal the resolver never reads there: the
+/// transaction does not spend from that address.
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
 #[test]
-fn signals_match_accepts_an_entry_naming_the_change_address() {
+fn signals_match_rejects_an_entry_naming_the_change_address() {
     let fixture = fixture_with_one_tx_at_two_addresses(None);
     let announcements = fixture_announcements(&fixture);
-    assert_eq!(
-        announcements[0].addresses,
-        BTreeSet::from(["bcrt1qbeacon".to_string(), "bcrt1qchange".to_string()]),
-        "both histories that list the transaction are carried"
-    );
     let mut entry = entry_for_one_tx_at_two_addresses();
-    entry.address = "bcrt1qchange".to_string();
-    assert_eq!(signals_match(&[entry], &announcements), Ok(()));
+    entry.address = SECOND_CAPTURED_ADDRESS.to_string();
+    let err = signals_match(&[entry], &announcements)
+        .expect_err("the change address does not announce the transaction");
+    for part in [
+        SECOND_CAPTURED_ADDRESS,
+        CAPTURED_ADDRESS,
+        "d1".repeat(32).as_str(),
+    ] {
+        assert!(err.contains(part), "the message must carry {part}: {err}");
+    }
+}
+
+/// One transaction that spends from two captured addresses, listed in both
+/// histories, is one announcement carrying both addresses: it is a Beacon
+/// Signal of each.
+///
+/// Spec: did-btcr2/src/operations/resolve.md:132.
+#[test]
+fn fixture_announcements_attach_every_address_a_transaction_spends_from() {
+    let hash = "7f".repeat(32);
+    let txid = "d3".repeat(32);
+    let mut tx = chain_signal_tx_json(CAPTURED_ADDRESS, &hash, &txid, 660, 1_774_015_945);
+    let mut second = chain_beacon_vin(SECOND_CAPTURED_ADDRESS);
+    second["vout"] = serde_json::json!(1);
+    tx["vin"]
+        .as_array_mut()
+        .expect("chain_signal_tx_json emits a vin array")
+        .push(second);
+    let fixture = chain_fixture_envelope(
+        serde_json::json!([]),
+        serde_json::json!({
+            CAPTURED_ADDRESS: [tx.clone()],
+            SECOND_CAPTURED_ADDRESS: [tx],
+        }),
+    );
+    let announcements = fixture_announcements(&fixture);
+    assert_eq!(announcements.len(), 1, "{announcements:?}");
+    let mut addresses: Vec<String> = announcements[0].addresses.iter().cloned().collect();
+    addresses.sort();
+    let mut expected = vec![
+        CAPTURED_ADDRESS.to_string(),
+        SECOND_CAPTURED_ADDRESS.to_string(),
+    ];
+    expected.sort();
+    assert_eq!(
+        addresses, expected,
+        "both spent-from addresses are attached"
+    );
 }
 
 #[test]
@@ -8265,8 +8495,7 @@ fn signals_match_rejects_an_entry_naming_an_address_that_does_not_carry_it() {
         .expect_err("the named address does not carry the transaction");
     for part in [
         "bcrt1qelsewhere",
-        "bcrt1qbeacon",
-        "bcrt1qchange",
+        CAPTURED_ADDRESS,
         "d1".repeat(32).as_str(),
     ] {
         assert!(err.contains(part), "the message must carry {part}: {err}");
@@ -8275,7 +8504,13 @@ fn signals_match_rejects_an_entry_naming_an_address_that_does_not_carry_it() {
 
 #[test]
 fn fixture_announcements_still_count_a_second_transaction_at_a_shared_address() {
-    let second = chain_signal_tx_json(&"7e".repeat(32), &"d2".repeat(32), 661, 1_774_016_000);
+    let second = chain_signal_tx_json(
+        SECOND_CAPTURED_ADDRESS,
+        &"7e".repeat(32),
+        &"d2".repeat(32),
+        661,
+        1_774_016_000,
+    );
     let fixture = fixture_with_one_tx_at_two_addresses(Some(second));
     let announcements = fixture_announcements(&fixture);
     assert_eq!(announcements.len(), 2, "{announcements:?}");
