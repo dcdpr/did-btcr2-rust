@@ -13,9 +13,11 @@ readme = "README.md"
 documentation = "https://docs.rs/did-btcr2"
 
 # An allowlist, so a new file at the root does not ship by default. Everything
-# here is either compiled, read by a test, or linked from README.md. The
-# development record — docs/, the vendored test-suite submodule, and the CI and
-# lint configuration — stays in the repository and out of the package.
+# here is either compiled, read by a test, linked from README.md, or the licence
+# and provenance note of a vendored or generated fixture (Apache-2.0 §4 requires
+# the licence to travel with the RFC 8785 vectors). The development record —
+# docs/, the vendored test-suite submodule, and the CI and lint configuration —
+# stays in the repository and out of the package.
 #
 # Patterns match gitignore-style, so a bare name matches at every depth: keep
 # the leading slash on the single files or `README.md` also drags in
@@ -24,6 +26,10 @@ include = [
     "src/**/*.rs",
     "tests/**/*.rs",
     "fixtures/**/*.json",
+    "fixtures/**/*.txt",
+    "fixtures/**/*.md",
+    "fixtures/**/LICENSE",
+    "fixtures/js-crosscheck/generate.mjs",
     "specs-snapshot/**/*.md",
     "/Cargo.toml",
     "/README.md",
@@ -47,9 +53,10 @@ rand = "0.8"
 # JSON processing
 json-patch = "4"
 serde = { version = "1", features = ["derive"] }
-serde_jcs = "0.1"
+# RFC 8785 canonicalization; the only caller is src/jcs.rs.
+serde_jcs = "0.2"
 serde_json = "1"
-# Stack formatting of floats for the document size bound; the same crate serde_jcs writes floats with.
+# Stack formatting of numbers for the document size bound; the same crate serde_jcs writes every number with.
 ryu-js = { version = "0.2", default-features = false }
 base64 = "0.22"
 

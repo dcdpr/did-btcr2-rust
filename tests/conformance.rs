@@ -724,7 +724,10 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "sha-256 hashes (`targethash` and `sourcehash`) must be produced using the [json",
-        status: Status::Covered(&["document::tests::golden_signed_update_bytes"]),
+        status: Status::Covered(&[
+            "document::tests::golden_signed_update_bytes",
+            "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly",
+        ]),
     },
     ConformanceRow {
         id: "data-structures.md:update-context-pinned-array",
@@ -988,7 +991,7 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "* the resolver must hash the update with the [json document hashing] algorithm.",
         // Sidecar arm, by construction: every `update_lookup_table` insertion
-        // keys by `Update::hash()`, the JSON Document Hash of the wire JSON
+        // keys by `Update::json_document_hash`, the JSON Document Hash of the wire JSON
         // (`SidecarData::new`, `rebuild_lookup_table`, `push_update`), so an
         // update that does not hash to the signal bytes is absent from the
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.
@@ -1277,8 +1280,8 @@ fn render_matrix() -> String {
     out.push_str("| Limit | Value | Checked | Failure |\n");
     out.push_str("|-------|-------|---------|---------|\n");
     out.push_str(&format!(
-        "| Document size, in UTF-8 bytes of the JCS serialization the document hash is computed \
-         over | `{bytes}` | The genesis document, when resolving and when creating an x1 DID: an x1 \
+        "| Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is \
+         computed over | `{bytes}` | The genesis document, when resolving and when creating an x1 DID: an x1 \
          genesis before placeholder substitution and again after it (creation refuses it, so no \
          DID is minted that resolution rejects). After each JSON Patch operation, when resolving \
          and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at \
@@ -1318,6 +1321,29 @@ fn render_matrix() -> String {
          with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to\n\
          the implementation). Every other method-specific `https://btcr2.dev/` error type answers\n\
          500.\n\n",
+    );
+
+    // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
+    // input rule is enforced at the parse boundaries, so the reader of the matrix
+    // learns which inputs are refused and why.
+    out.push_str("## Numbers RFC 8785 cannot canonicalize faithfully\n\n");
+    out.push_str(
+        "Hashes and proofs are computed over the RFC 8785 canonical form, which writes every number\n\
+         as an IEEE 754 double. RFC 8785 §3.1 requires its input to be I-JSON (RFC 7493), whose\n\
+         numbers are all expressible as doubles, and §5 requires an application that signs or\n\
+         verifies to check that before acting on received data. This crate refuses an integer that\n\
+         no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed\n\
+         update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does\n\
+         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`, a\n\
+         sidecar genesis document included, before its hash is compared), and when constructing an\n\
+         update (refused before signing). Without the check `9007199254740993` and\n\
+         `9007199254740992` share a canonical form, a hash and a signature, yet resolve to\n\
+         different documents.\n\n",
+    );
+    out.push_str(
+        "A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as\n\
+         in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1\n\
+         names, are not refused yet: the parser keeps the last one.\n\n",
     );
 
     // What the matrix checks about itself.
@@ -1972,10 +1998,14 @@ fn parent_probe_fails_on_a_drifted_snapshot() {
 
     if std::env::var("BLESS").as_deref() == Ok("1") {
         assert_eq!(result.ok(), Some(ProbeOutcome::Blessed));
+        // The section is cut up to the next `## ` heading, so it keeps the
+        // blank separator line that precedes `## After`.
         assert_eq!(
-            snapshot_after, parent_section,
-            "BLESS rewrites the snapshot"
+            snapshot_after,
+            format!("{parent_section}\n"),
+            "BLESS rewrites the snapshot with the section exactly as cut"
         );
+        assert_eq!(snapshot_drift(&snapshot_after, parent_section), None);
         return;
     }
     let payload = result.expect_err("a drifted snapshot must fail the probe");

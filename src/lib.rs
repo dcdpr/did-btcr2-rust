@@ -30,6 +30,7 @@ pub mod verification;
 
 mod canonical_hash;
 mod cryptosuite;
+mod jcs;
 mod json_tools;
 mod update;
 mod zcap;

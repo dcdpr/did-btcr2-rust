@@ -13,6 +13,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `Update::json_document_hash`, the JSON Document Hash of a
+  signed update (the 32 bytes a Singleton Beacon Signal carries).
+  `Update::build_unsigned` writes it, and chain-capture now uses it instead of
+  computing its own.
 - `ResolutionOptions::min_conf` (`resolutionOptions.minConf`, default 6): a
   beacon signal is processed only once its transaction has that many
   confirmations against `chain_tip_height`; the CLI takes `--min-conf <n>`.
@@ -80,6 +84,21 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: hashes are computed over the RFC 8785 canonical form
+  (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
+  not by escaped UTF-8 bytes, and every number, integers included, is written
+  in its ECMAScript form. The document size limit measures the same bytes.
+- `did-btcr2`: a signed update or DID document holding an integer that no
+  IEEE 754 double holds exactly (such as 2^53 + 1), at any depth, is refused
+  as not I-JSON (RFC 8785 §3.1, §5): `update::Error::NotIJson`
+  (`INVALID_DID_UPDATE`) from the update parser, which makes sidecar data
+  carrying such an update fail to parse; `INVALID_DID_DOCUMENT` for a
+  document, a sidecar genesis document included; and `INVALID_DID_UPDATE`
+  from `Document::construct_signed_update`, before signing. The canonical form
+  writes such an integer as the nearest double, so without the refusal two
+  texts that differ only in it share a hash and a proof yet resolve to
+  different documents. Decimal and exponent literals are still accepted and
+  hashed as the double they round to.
 - **Breaking:** `resolver::Error` and `AnnounceError` are `#[non_exhaustive]`;
   a match outside the crate needs a wildcard arm. Both already change shape in
   this release.
@@ -235,6 +254,17 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: when a dependent enables serde_json's `arbitrary_precision`
+  feature, a number with no finite double value (such as `1e400`) in a signed
+  update, sidecar data or a DID document is refused as not I-JSON
+  (`update::Error::NotIJson`, `INVALID_DID_UPDATE` or `INVALID_DID_DOCUMENT`)
+  instead of panicking when it is hashed.
+- `did-btcr2` package: ships every fixture its tests read (the bip340-jcs-2025
+  text vectors and a discovery-layout fixture were missing, so the packaged
+  tests did not compile) and the licence and provenance notes of the vendored
+  RFC 8785 and bip340-jcs-2025 vectors. The test that keeps the canonicalizer
+  crate out of other workspace sources prints a `SKIP:` line for the workspace
+  members the package does not carry, instead of failing.
 - `SecretKey`: the `Vec<u8>` a key is parsed from and the signing keypair are
   scrubbed after use; the type documents a best-effort scrub rather than a
   guarantee.

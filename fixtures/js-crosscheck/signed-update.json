@@ -1,0 +1,46 @@
+{
+  "@context": [
+    "https://w3id.org/json-ld-patch/v1",
+    "https://w3id.org/zcap/v1",
+    "https://w3id.org/security/data-integrity/v2",
+    "https://btcr2.dev/context/v1"
+  ],
+  "patch": [
+    {
+      "op": "add",
+      "path": "/assertionMethod/-",
+      "value": "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey"
+    },
+    {
+      "op": "add",
+      "path": "/crossCheck",
+      "value": {
+        "a": 2,
+        "a b": 1,
+        "a\"": 3,
+        "n": 9007199254740993,
+        "é": "x",
+        "": "z",
+        "😀": "y"
+      }
+    }
+  ],
+  "proof": {
+    "@context": [
+      "https://w3id.org/json-ld-patch/v1",
+      "https://w3id.org/zcap/v1",
+      "https://w3id.org/security/data-integrity/v2",
+      "https://btcr2.dev/context/v1"
+    ],
+    "capability": "urn:zcap:root:did%3Abtcr2%3Ak1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku",
+    "capabilityAction": "Write",
+    "cryptosuite": "bip340-jcs-2025",
+    "proofPurpose": "capabilityInvocation",
+    "proofValue": "z5gU4XujNMPyPL5V2ZWyaccKqKqQgA2AKWnpm3hiMTmp4dEwHkDrbHbrj5XdQcErhhLx4s6PQMxRw1eLok2kXVjM2",
+    "type": "DataIntegrityProof",
+    "verificationMethod": "did:btcr2:k1q5pf38qtwm94vwt3lhymauc7cpkr2c8nyjwka609mq79wcj4jms97mc0qw8ku#initialKey"
+  },
+  "sourceHash": "AVNd7oNqPcesM1o_lbgiAaIIga4fS-jzcx8dJtO_BHo",
+  "targetHash": "DZJZBg3lJ1Lvonpz4jQynbaGuFxcwKCfH9XFWdATdcw",
+  "targetVersionId": 2
+}

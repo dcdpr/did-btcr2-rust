@@ -16,7 +16,6 @@ use esploda::bitcoin::{
 use esploda::esplora::{Status, Transaction};
 use onlyerror::Error;
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
 /// Validation failures. Every message opens with the vector id and ends with the
@@ -140,17 +139,17 @@ pub enum ValidateError {
     },
 }
 
-/// SHA-256 over the JCS canonical form of each signed update in the sidecar.
+/// The JSON Document Hash of each signed update in the sidecar.
 ///
-/// Re-implemented rather than called: the core crate's canonical-hash trait is
-/// crate-private and `Update`'s fields are crate-private, so `Update::hash()` is
-/// not reachable from here. The recipe is JCS, then SHA-256, over the FULL signed
-/// update JSON with its proof included — exactly what the announcement
-/// transaction pushes and what the resolver's update-lookup table keys on.
+/// The hash is the core's own
+/// [`Update::json_document_hash`](did_btcr2::Update::json_document_hash): the
+/// JSON Document Hash of the FULL signed update JSON, proof included — exactly
+/// what the announcement transaction pushes and what the resolver's
+/// update-lookup table keys on.
 ///
 /// Each update is first parsed through the core crate's own `Update`, so a
-/// sidecar entry the resolver would reject is rejected here too, and the bytes
-/// hashed are exactly the JSON value the core would have stored. The minted
+/// sidecar entry that does not parse as a signed update is refused (no proof is
+/// checked here), and the hash is computed by the core itself. The minted
 /// fixture emission calls this to find the announcements a minted session's own
 /// updates must be matched by.
 pub fn update_hashes(vector: &str, sidecar: &Value) -> Result<Vec<[u8; 32]>, ValidateError> {
@@ -172,13 +171,10 @@ pub fn update_hashes(vector: &str, sidecar: &Value) -> Result<Vec<[u8; 32]>, Val
         .map(|(index, raw)| {
             let update = Update::from_json_value(raw.clone()).map_err(|e| {
                 unusable(format!(
-                    "updates[{index}] is not a signed update the resolver would accept ({e})"
+                    "updates[{index}] does not parse as a signed update ({e})"
                 ))
             })?;
-            let jcs = serde_jcs::to_string(update.as_ref()).map_err(|e| {
-                unusable(format!("updates[{index}] has no JCS canonical form ({e})"))
-            })?;
-            Ok(Sha256::digest(jcs.as_bytes()).into())
+            Ok(*update.json_document_hash().as_bytes())
         })
         .collect()
 }
@@ -556,7 +552,9 @@ pub fn validate_signals(
 mod tests {
     use super::*;
     use crate::targets::{self, CaptureSignals, ExpectedOutcome, SignalRecord};
-    use crate::test_addresses::{BEACON, BEACON_REGTEST, CHANGE, OTHER, input_from};
+    use crate::test_addresses::{
+        BEACON, BEACON_REGTEST, CHANGE, CHANGE_REGTEST, OTHER, input_from,
+    };
     use did_btcr2::identifier::{Did, Network};
     use serde_json::json;
     use std::str::FromStr as _;
@@ -568,8 +566,8 @@ mod tests {
 
     /// A minimal signed update the core crate accepts, targeting `version`.
     ///
-    /// Field order is deliberately NOT alphabetical: JCS has to reorder it, so a
-    /// hash computed without canonicalization would differ.
+    /// The fields are written in no particular order; `json!` builds a sorted
+    /// map, so the order here has no effect at all.
     fn update(version: u64, salt: &str) -> Value {
         json!({
             "@context": did_btcr2::UPDATE_CONTEXT,
@@ -694,36 +692,114 @@ mod tests {
             .collect()
     }
 
+    /// The sidecar hash, the core's JSON Document Hash and the OP_RETURN push of
+    /// the core's announcement builder are one value for the same update.
     #[test]
-    fn update_hashes_are_sha256_over_the_jcs_canonical_form() {
+    fn update_hashes_are_the_cores_json_document_hash() {
         let one = update(2, "bitcoin:mmBCLTLMZqUFhiG4vhhaM7EbLRN6h7sCfG");
         let hashes = update_hashes("regtest/k1/qgph7nre", &sidecar(vec![one.clone()]))
             .expect("a well-formed sidecar hashes");
         assert_eq!(hashes.len(), 1);
 
-        // Independently: canonicalize, then digest. `serde_jcs` reorders the
-        // object's keys, so this also pins that the hash is over the CANONICAL
-        // form and not over the sidecar's own byte order: `@context` sorts
-        // first, and `patch` follows it directly, ahead of the `targetVersionId`
-        // and `sourceHash` the helper wrote before it.
-        let jcs = serde_jcs::to_string(&one).expect("a JSON value has a JCS form");
-        let context = serde_json::to_string(&did_btcr2::UPDATE_CONTEXT)
-            .expect("the pinned context array serializes");
-        let sorted_prefix = format!(r#"{{"@context":{context},"patch":"#);
-        assert!(
-            jcs.starts_with(&sorted_prefix),
-            "JCS sorts keys, so `@context` then `patch` come first: {jcs}"
-        );
-        let expected: [u8; 32] = Sha256::digest(jcs.as_bytes()).into();
-        assert_eq!(hashes[0], expected);
+        let parsed = Update::from_json_value(one.clone())
+            .expect("the helper builds an update the core parses");
+        let core: [u8; 32] = *parsed.json_document_hash().as_bytes();
+        assert_eq!(hashes[0], core);
 
-        // The same update with its keys written in a different order hashes the
-        // same — the property that makes the announced value reproducible.
-        let reordered: Value =
-            serde_json::from_str(&jcs).expect("the canonical form is itself JSON");
-        let reordered_hashes = update_hashes("regtest/k1/qgph7nre", &sidecar(vec![reordered]))
-            .expect("the reordered sidecar hashes");
-        assert_eq!(reordered_hashes, hashes);
+        // The OP_RETURN bytes the core's announcement builder writes.
+        let beacon = BEACON_REGTEST
+            .parse::<Address<NetworkUnchecked>>()
+            .expect("the beacon address parses")
+            .assume_checked();
+        let change = CHANGE_REGTEST
+            .parse::<Address<NetworkUnchecked>>()
+            .expect("the change address parses")
+            .assume_checked();
+        let prevouts = [did_btcr2::Prevout {
+            outpoint: esploda::bitcoin::OutPoint::null(),
+            value: 100_000,
+            script_pubkey: beacon.script_pubkey(),
+        }];
+        let unsigned = parsed
+            .build_unsigned(&beacon, &prevouts, 1_000, &change)
+            .expect("the announcement builds");
+        let last = unsigned.as_tx().output.last().expect("has outputs");
+        let instructions = last
+            .script_pubkey
+            .instructions()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("the signal script decodes");
+        let push = match instructions.as_slice() {
+            [Instruction::Op(op), Instruction::PushBytes(bytes)] if *op == OP_RETURN => {
+                bytes.as_bytes()
+            }
+            other => panic!("expected OP_RETURN <32 bytes>, got {other:?}"),
+        };
+        assert_eq!(push, core.as_slice());
+    }
+
+    /// The sidecar hash is SHA-256 over the RFC 8785 form, written out here by
+    /// hand, so the announced value is what any conformant implementation
+    /// computes. The patch value carries U+E000 and U+1F600, which UTF-8 (and
+    /// so serde_json's map) orders one way and RFC 8785's UTF-16 order the
+    /// other: a hash over the map's own order, or over UTF-8 order, fails.
+    #[test]
+    fn update_hashes_follow_rfc8785_member_order() {
+        use sha2::{Digest as _, Sha256};
+
+        let mut keyed = update(2, "unused");
+        keyed["patch"][0]["value"] = json!({ "\u{e000}": 1, "\u{1f600}": 2 });
+        let context = concat!(
+            r#"["https://w3id.org/json-ld-patch/v1","https://w3id.org/zcap/v1","#,
+            r#""https://w3id.org/security/data-integrity/v2","https://btcr2.dev/context/v1"]"#
+        );
+        let canonical = format!(
+            concat!(
+                r#"{{"@context":{context},"#,
+                r#""patch":[{{"op":"replace","path":"/service/0/serviceEndpoint","#,
+                r#""value":{{"{grin}":2,"{private}":1}}}}],"#,
+                r#""proof":{{"@context":{context},"#,
+                r#""capability":"urn:zcap:root:did%3Abtcr2%3A{did}","#,
+                r#""capabilityAction":"Write","cryptosuite":"bip340-jcs-2025","#,
+                r#""proofPurpose":"capabilityInvocation","#,
+                r#""proofValue":"z4uLUfMjfUufPGgeXa9ZgJ1DR7bnH7FAkHVf83ebT1C4iwFtiJPPNgStUrT9cpV2h8PKdN6RH4TFJgrRd7APPBqWA","#,
+                r#""type":"DataIntegrityProof","verificationMethod":"{did}#initialKey"}},"#,
+                r#""sourceHash":"AHcGbJ3OGSIrjVTIHFbIc2OEA25EDtMOM1uXBlw2qDQ","#,
+                r#""targetHash":"hduKs2Pj2VpUueLkvWLSR5MeSjTYgKPO02H9zrqjUKw","#,
+                r#""targetVersionId":2}}"#
+            ),
+            context = context,
+            did = REGTEST_DID,
+            grin = '\u{1f600}',
+            private = '\u{e000}',
+        );
+
+        // serde_json's map holds the two keys in UTF-8 order, so writing the
+        // map out as it stands does not give the canonical form.
+        assert_eq!(
+            serde_json::to_string(&keyed["patch"][0]["value"]).expect("a value serializes"),
+            "{\"\u{e000}\":1,\"\u{1f600}\":2}"
+        );
+        let hashes = update_hashes("regtest/k1/qgph7nre", &sidecar(vec![keyed]))
+            .expect("a well-formed sidecar hashes");
+        let expected: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+        assert_eq!(hashes, [expected]);
+    }
+
+    #[test]
+    fn an_update_that_does_not_parse_is_refused() {
+        let error = update_hashes(
+            "regtest/k1/qgph7nre",
+            &sidecar(vec![json!({ "patch": [] })]),
+        )
+        .expect_err("an entry that is not a signed update must not hash");
+        assert!(matches!(error, ValidateError::UnusableSidecar { .. }));
+        let message = error.to_string();
+        assert!(
+            message.contains("updates[0] does not parse as a signed update"),
+            "got: {message}"
+        );
+        assert!(message.contains("regtest/k1/qgph7nre"), "got: {message}");
     }
 
     #[test]

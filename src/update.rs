@@ -29,12 +29,17 @@ pub enum Error {
         /// The limit, [`crate::limits::MAX_PATCH_OPERATIONS`].
         limit: usize,
     },
+
+    /// The update is not I-JSON, so RFC 8785 cannot canonicalize it
+    /// faithfully (RFC 8785 §3.1 and §5).
+    #[error("the update is not I-JSON: {0}")]
+    NotIJson(crate::jcs::Error),
 }
 
 /// Direct callers of the update parser (library users, chain-capture) get the
-/// spec error code for an update this crate refuses to parse on a limit.
-/// Inside a sidecar the sidecar deserializer reports any malformed update, an
-/// oversized one included, as a sidecar that does not parse.
+/// spec error code for an update this crate refuses to parse on a limit or
+/// because it is not I-JSON. Inside a sidecar the sidecar deserializer reports
+/// any malformed update, these included, as a sidecar that does not parse.
 impl crate::error::ProblemDetails for Error {
     fn details(&self) -> Option<Value> {
         match self {
@@ -42,6 +47,7 @@ impl crate::error::ProblemDetails for Error {
                 format!("the update's JSON Patch has {count} operations; the limit is {limit}"),
             )
             .details(),
+            Error::NotIJson(_) => Btcr2Error::InvalidDidUpdate(self.to_string()).details(),
             Error::Io(_) | Error::Json(_) | Error::JsonValue(_) | Error::InvalidTargetVersionId => {
                 None
             }
@@ -76,6 +82,11 @@ pub struct Update {
     pub(crate) patch: Patch,
 
     pub(crate) json: Value,
+
+    /// The JSON Document Hash of `json`, computed once when the update is
+    /// parsed so that hashing cannot fail afterwards; `json` is never changed
+    /// after that.
+    json_document_hash: Sha256Hash,
 }
 
 impl Update {
@@ -122,10 +133,19 @@ impl Update {
                 limit: crate::limits::MAX_PATCH_OPERATIONS,
             });
         }
+        // RFC 8785 §5: verify the update is I-JSON before acting on it. Its
+        // hash, its proof and the targetHash comparison all run on the
+        // canonical form, which writes an integer no double holds as the
+        // nearest double; the patch would still carry the exact integer into
+        // the resolved document, where no signature covers it. The walk covers
+        // every member: patch values, targetVersionId and the proof alike.
+        crate::jcs::check_numbers(&json).map_err(Error::NotIJson)?;
         // TODO: Check whether "proof" and "path" exists as a key.
         // TODO: Remove these clones
         let proof = serde_json::from_value(json["proof"].clone())?;
         let patch = serde_json::from_value(json["patch"].clone())?;
+        // Cannot fail once check_numbers has passed; reported, not assumed.
+        let json_document_hash = crate::jcs::hash(&json).map_err(Error::NotIJson)?;
 
         Ok(Self {
             source_hash,
@@ -134,7 +154,17 @@ impl Update {
             proof,
             patch,
             json,
+            json_document_hash,
         })
+    }
+
+    /// The JSON Document Hash of this signed update, proof included
+    /// (did-btcr2/src/algorithms.md:136-139: RFC 8785 canonical form, then
+    /// SHA-256). A Singleton Beacon Signal carries these 32 bytes, and the
+    /// resolver matches sidecar updates on them. Computed when the update was
+    /// parsed; the crate keys its sidecar lookup on this same value.
+    pub fn json_document_hash(&self) -> Sha256Hash {
+        self.json_document_hash
     }
 
     /// The update's `@context`, and its proof's, must be the pinned BTCR2
@@ -163,7 +193,9 @@ impl Update {
 
     // Spec section 7.2.2.4
     pub(crate) fn confirm_duplicate(&self, hash_history: &[Sha256Hash]) -> Result<(), Btcr2Error> {
-        let update_hash = UnsecuredUpdate::from(self).hash();
+        let update_hash = UnsecuredUpdate::from(self).hash().map_err(|e| {
+            Btcr2Error::InvalidDidUpdate(format!("the unsigned update is not I-JSON: {e}"))
+        })?;
         // target_version_id is u64; on 32-bit hosts a sufficiently long update
         // history would overflow usize. Legitimately fallible -> Result.
         // Btcr2Error::InvalidDidUpdate is the closest existing variant; we do
@@ -208,8 +240,9 @@ impl Update {
     /// singleton beacon's funding inputs, produce an
     /// [`UnsignedBeaconTx`](crate::UnsignedBeaconTx) whose transaction's **last**
     /// output is `OP_RETURN <32-byte JSON Document Hash>` (the resolver reads
-    /// only `outputs.last()`). The 32 signal bytes are `self.hash().0` — the same
-    /// value the resolver's sidecar `update_lookup_table` keys on. No beacon
+    /// only `outputs.last()`). The 32 signal bytes are
+    /// [`Update::json_document_hash`] — the same value the resolver's sidecar
+    /// `update_lookup_table` keys on. No beacon
     /// secret key crosses into the core: the caller signs the returned sighashes
     /// (where the beacon key lives) and finalizes into a
     /// [`SignedBeaconTx`](crate::SignedBeaconTx).
@@ -283,9 +316,9 @@ impl Update {
             return Err(AnnounceError::NoBeaconInput);
         }
 
-        // 1. The 32 signal bytes = JCS-SHA256 of the full signed update (the
-        //    sidecar key the resolver matches on).
-        let signal: [u8; 32] = *self.hash().as_bytes();
+        // 1. The 32 signal bytes: the JSON Document Hash of the full signed
+        //    update (the sidecar key the resolver matches on).
+        let signal: [u8; 32] = *self.json_document_hash().as_bytes();
 
         // 2. Build the OP_RETURN signal output (value 0).
         let pb = PushBytesBuf::from(signal);
@@ -403,8 +436,6 @@ impl AsRef<Value> for Update {
         &self.json
     }
 }
-
-impl CanonicalHash for Update {}
 
 #[derive(Clone, Debug)]
 pub(crate) struct UnsecuredUpdate {
@@ -874,11 +905,305 @@ mod tests {
     }
 
     /// A signed Update to announce. The golden fixture is a real signed update;
-    /// `build_unsigned` only consumes `self.hash()`, so any valid Update
-    /// works as the signal source.
+    /// `build_unsigned` only consumes `self.json_document_hash()`, so any valid
+    /// Update works as the signal source.
     fn sample_signed_update() -> Update {
         let raw = include_str!("../fixtures/spec-form/golden-signed-update.json");
         Update::from_json_string(raw).expect("golden signed update parses")
+    }
+
+    /// The public hash is the canonicalizer's hash of the full signed update,
+    /// not the hash of the unsigned update (the proof is part of the signal),
+    /// and it is the key the sidecar lookup table files the update under, so
+    /// the signal bytes and the lookup key are one value.
+    #[test]
+    fn json_document_hash_is_the_canonical_hash_of_the_signed_update() {
+        let update = sample_signed_update();
+        let hash = update.json_document_hash();
+        assert_eq!(hash, crate::jcs::hash(update.as_ref()).unwrap());
+        assert_ne!(hash, UnsecuredUpdate::from(&update).hash().unwrap());
+
+        let sidecar = crate::document::SidecarData::new(None, vec![update], None, None);
+        let keys: Vec<_> = sidecar.update_lookup_table.keys().copied().collect();
+        assert_eq!(keys, [hash]);
+    }
+
+    /// RFC 8785 member order, not the order of the JSON text or of the parsed
+    /// map, decides the hash. The update below is written with every member
+    /// in reverse order, and its patch value carries U+E000 and U+1F600,
+    /// which UTF-8 (and so serde_json's map) orders one way and UTF-16 the
+    /// other. Its JSON Document Hash must be the SHA-256 of the canonical form
+    /// written out by hand, so a canonicalizer that kept the map's order, or
+    /// sorted by UTF-8, fails here.
+    #[test]
+    fn json_document_hash_follows_rfc8785_member_order() {
+        use sha2::Digest as _;
+
+        let text = concat!(
+            r#"{"targetVersionId":2,"#,
+            r#""targetHash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","#,
+            r#""sourceHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","#,
+            r#""proof":{"verificationMethod":"did:btcr2:x#k","type":"DataIntegrityProof","#,
+            r#""proofValue":"z1","proofPurpose":"capabilityInvocation","#,
+            r#""cryptosuite":"bip340-jcs-2025","capabilityAction":"Write","#,
+            r#""capability":"urn:zcap:root:x","@context":["https://btcr2.dev/context/v1"]},"#,
+            r#""patch":[{"value":{""#,
+            "\u{e000}",
+            r#"":1,""#,
+            "\u{1f600}",
+            r#"":2},"path":"/x","op":"add"}],"#,
+            r#""@context":["https://btcr2.dev/context/v1"]}"#
+        );
+        let canonical = concat!(
+            r#"{"@context":["https://btcr2.dev/context/v1"],"#,
+            r#""patch":[{"op":"add","path":"/x","value":{""#,
+            "\u{1f600}",
+            r#"":2,""#,
+            "\u{e000}",
+            r#"":1}}],"#,
+            r#""proof":{"@context":["https://btcr2.dev/context/v1"],"#,
+            r#""capability":"urn:zcap:root:x","capabilityAction":"Write","#,
+            r#""cryptosuite":"bip340-jcs-2025","proofPurpose":"capabilityInvocation","#,
+            r#""proofValue":"z1","type":"DataIntegrityProof","#,
+            r#""verificationMethod":"did:btcr2:x#k"},"#,
+            r#""sourceHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","#,
+            r#""targetHash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","#,
+            r#""targetVersionId":2}"#
+        );
+        let update = Update::from_json_string(text).expect("the update parses");
+
+        // The parsed map holds the two keys in UTF-8 order, so writing the
+        // map out as it stands does not give the canonical form.
+        assert_eq!(
+            serde_json::to_string(&update.as_ref()["patch"][0]["value"])
+                .expect("a value serializes"),
+            concat!(r#"{""#, "\u{e000}", r#"":1,""#, "\u{1f600}", r#"":2}"#)
+        );
+        let expected: [u8; 32] = sha2::Sha256::digest(canonical.as_bytes()).into();
+        assert_eq!(update.json_document_hash(), Sha256Hash::from(expected));
+    }
+
+    /// The proof is inside the hashed bytes: one changed character of the
+    /// proof value changes the hash.
+    #[test]
+    fn json_document_hash_covers_the_proof() {
+        let update = sample_signed_update();
+        let mut json = update.as_ref().clone();
+        let proof_value = json["proof"]["proofValue"]
+            .as_str()
+            .expect("the golden proof has a proofValue")
+            .to_owned();
+        let last = proof_value.chars().last().expect("proofValue is not empty");
+        let replacement = if last == 'a' { 'b' } else { 'a' };
+        let mut changed = proof_value[..proof_value.len() - last.len_utf8()].to_owned();
+        changed.push(replacement);
+        json["proof"]["proofValue"] = Value::String(changed);
+        let tampered = Update::from_json_value(json).expect("tampered update still parses");
+        assert_ne!(tampered.json_document_hash(), update.json_document_hash());
+    }
+
+    /// The cross-implementation inputs in `fixtures/js-crosscheck/inputs.json`.
+    fn js_crosscheck_inputs() -> Value {
+        serde_json::from_str(include_str!("../fixtures/js-crosscheck/inputs.json"))
+            .expect("inputs.json is valid JSON")
+    }
+
+    /// The JSON value of one cross-check case: inline `json`, or the file named
+    /// by `file`, relative to `fixtures/js-crosscheck/`. A missing file panics;
+    /// a case is never skipped.
+    fn js_crosscheck_case_value(case: &Value) -> Value {
+        let name = case["name"].as_str().expect("every case has a name");
+        if let Some(file) = case.get("file") {
+            let file = file.as_str().expect("`file` is a string");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/js-crosscheck")
+                .join(file);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("case {name}: read {}: {e}", path.display()));
+            serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("case {name}: {} is not JSON: {e}", path.display()))
+        } else {
+            case.get("json")
+                .unwrap_or_else(|| panic!("case {name} has neither `json` nor `file`"))
+                .clone()
+        }
+    }
+
+    /// The cross-implementation case whose signed update holds 2^53 + 1, an
+    /// integer no IEEE 754 double holds.
+    const NOT_I_JSON_CASE: &str = "signed-update-with-non-ascii-and-prefix-keys";
+
+    /// The `update` cases of the cross-implementation inputs are the two
+    /// deterministic goldens the document tests mint and verify. The spec-form
+    /// golden parses. The other holds 2^53 + 1 and is refused at the parse
+    /// boundary as not I-JSON (RFC 8785 §3.1, §5); with 2^53 in its place it
+    /// parses.
+    #[test]
+    fn js_crosscheck_inputs_parse_as_updates() {
+        let inputs = js_crosscheck_inputs();
+        let cases = inputs["cases"].as_array().expect("`cases` is an array");
+        assert_eq!(cases.len(), 6, "six cross-check cases");
+        let mut update_files = Vec::new();
+        for case in cases {
+            if case["kind"] != "update" {
+                continue;
+            }
+            let name = case["name"].as_str().expect("every case has a name");
+            update_files.push(case["file"].as_str().expect("an update case names a file"));
+            let value = js_crosscheck_case_value(case);
+            if name == NOT_I_JSON_CASE {
+                assert!(
+                    matches!(
+                        Update::from_json_value(value.clone()),
+                        Err(Error::NotIJson(_))
+                    ),
+                    "case {name} is refused as not I-JSON"
+                );
+                assert!(
+                    Update::from_json_value(with_nearest_double(value)).is_ok(),
+                    "case {name} parses with 2^53 in place of 2^53 + 1"
+                );
+            } else {
+                assert!(
+                    Update::from_json_value(value).is_ok(),
+                    "case {name} parses as a signed update"
+                );
+            }
+        }
+        assert_eq!(
+            update_files,
+            [
+                "signed-update.json",
+                "../spec-form/golden-signed-update.json"
+            ]
+        );
+    }
+
+    /// The [`NOT_I_JSON_CASE`] update with its `n: 9007199254740993` replaced
+    /// by `9007199254740992`, the double RFC 8785 writes for it: the same
+    /// canonical bytes, so the same hash and the same valid proof.
+    fn with_nearest_double(mut update: Value) -> Value {
+        let n = &mut update["patch"][1]["value"]["n"];
+        assert_eq!(
+            *n,
+            serde_json::json!(9_007_199_254_740_993u64),
+            "the case holds 2^53 + 1"
+        );
+        *n = serde_json::json!(9_007_199_254_740_992u64);
+        update
+    }
+
+    /// The JS implementation pinned by the cross-check outputs.
+    const JS_CROSSCHECK_COMMIT: &str = "c123573af6029f747004b0a3af2bb5a45e65232c";
+    /// The `json-canonicalize` version that JS implementation locks.
+    const JS_CROSSCHECK_JSON_CANONICALIZE: &str = "1.2.0";
+
+    /// Canonical strings and SHA-256 hashes match the JS implementation's own
+    /// `canonicalize()` and `hash()` from `@did-btcr2/common` (did-btcr2-js at
+    /// [`JS_CROSSCHECK_COMMIT`], `json-canonicalize`
+    /// [`JS_CROSSCHECK_JSON_CANONICALIZE`]) for every input in
+    /// `fixtures/js-crosscheck/inputs.json`: keys that share a prefix, non-ASCII
+    /// keys whose UTF-16 order differs from their UTF-8 order, keys from each
+    /// escape class, numbers around and beyond 2^53, and two whole signed
+    /// updates, for which the JS hash also equals [`Update::json_document_hash`].
+    ///
+    /// The JS values were generated once by `fixtures/js-crosscheck/generate.mjs`
+    /// and are committed as `outputs.json`; no Node runs at test time. Both
+    /// sides start from the same JSON text. Rust rounds an integer above 2^53
+    /// in the canonicalizer; JS rounds it when it parses the text. The
+    /// canonical bytes agree, the parsed values do not, which is why the
+    /// update parser refuses such an integer: for the signed update holding
+    /// 2^53 + 1 ([`NOT_I_JSON_CASE`]) the raw value is compared through
+    /// `jcs::hash` with every other case, and [`Update::json_document_hash`]
+    /// is compared on the same update holding 2^53, the value JS parsed.
+    #[test]
+    fn json_document_hashes_match_the_js_implementation() {
+        let inputs = js_crosscheck_inputs();
+        let outputs: Value =
+            serde_json::from_str(include_str!("../fixtures/js-crosscheck/outputs.json"))
+                .expect("outputs.json is valid JSON");
+        assert_eq!(
+            outputs["js_commit"], JS_CROSSCHECK_COMMIT,
+            "pinned JS commit"
+        );
+        assert_eq!(
+            outputs["json_canonicalize_version"], JS_CROSSCHECK_JSON_CANONICALIZE,
+            "pinned json-canonicalize version"
+        );
+        assert_eq!(outputs["js_package"], "@did-btcr2/common", "JS package");
+
+        let input_cases = inputs["cases"]
+            .as_array()
+            .expect("inputs: `cases` is an array");
+        let output_cases = outputs["cases"]
+            .as_array()
+            .expect("outputs: `cases` is an array");
+        let input_names: Vec<&str> = input_cases
+            .iter()
+            .map(|c| c["name"].as_str().expect("every input case has a name"))
+            .collect();
+        let output_names: Vec<&str> = output_cases
+            .iter()
+            .map(|c| c["name"].as_str().expect("every output case has a name"))
+            .collect();
+        assert_eq!(
+            output_names, input_names,
+            "one output per input, same names, same order"
+        );
+
+        let mut updates_checked = 0;
+        let mut refused_checked = 0;
+        for (input, output) in input_cases.iter().zip(output_cases) {
+            let name = input["name"].as_str().expect("every input case has a name");
+            let js_canonical = output["canonical"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name}: JS `canonical` is a string"));
+            let js_hash = output["sha256_hex"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name}: JS `sha256_hex` is a string"));
+            let value = js_crosscheck_case_value(input);
+            let canonical = crate::jcs::canonicalize(&value).unwrap();
+
+            assert_eq!(canonical, js_canonical, "case {name}: canonical string");
+            assert_eq!(
+                hex::encode(crate::jcs::hash(&value).unwrap().as_bytes()),
+                js_hash,
+                "case {name}: SHA-256 of the canonical string"
+            );
+            if name == "numbers" {
+                for written in [js_canonical, canonical.as_str()] {
+                    assert!(
+                        written.contains("9007199254740992")
+                            && written.contains("10000000000000000000")
+                            && !written.contains("9007199254740993"),
+                        "case {name}: integers above 2^53 are written as doubles: {written}"
+                    );
+                }
+            }
+            if input["kind"] == "update" {
+                let update = match Update::from_json_value(value.clone()) {
+                    Ok(update) => update,
+                    Err(Error::NotIJson(_)) if name == NOT_I_JSON_CASE => {
+                        refused_checked += 1;
+                        Update::from_json_value(with_nearest_double(value)).unwrap_or_else(|e| {
+                            panic!("case {name}: parses with 2^53 in place of 2^53 + 1: {e}")
+                        })
+                    }
+                    Err(e) => panic!("case {name}: parses as a signed update: {e}"),
+                };
+                assert_eq!(
+                    hex::encode(update.json_document_hash().as_bytes()),
+                    js_hash,
+                    "case {name}: JSON Document Hash of the signed update"
+                );
+                updates_checked += 1;
+            }
+        }
+        assert_eq!(updates_checked, 2, "both signed updates were compared");
+        assert_eq!(
+            refused_checked, 1,
+            "the update holding 2^53 + 1 was refused and compared as 2^53"
+        );
     }
 
     fn p2pkh_address(sk: &BtcSecretKey) -> Address {
@@ -914,7 +1239,8 @@ mod tests {
     }
 
     /// announce against a single P2PKH prevout → last output is the
-    /// 32-byte OP_RETURN signal == update.hash().0, and the input verifies.
+    /// 32-byte OP_RETURN signal == update.json_document_hash(), and the input
+    /// verifies.
     #[test]
     fn announce_signed_tx_p2pkh() {
         let update = sample_signed_update();
@@ -940,7 +1266,7 @@ mod tests {
             esploda::bitcoin::blockdata::script::Instruction::PushBytes(b) => b.as_bytes(),
             other => panic!("expected push, got {other:?}"),
         };
-        assert_eq!(push, update.hash().as_bytes());
+        assert_eq!(push, update.json_document_hash().as_bytes());
     }
 
     #[test]
@@ -965,7 +1291,7 @@ mod tests {
             esploda::bitcoin::blockdata::script::Instruction::PushBytes(b) => b.as_bytes(),
             other => panic!("expected push, got {other:?}"),
         };
-        assert_eq!(push, update.hash().as_bytes());
+        assert_eq!(push, update.json_document_hash().as_bytes());
     }
 
     #[test]
@@ -990,7 +1316,7 @@ mod tests {
             esploda::bitcoin::blockdata::script::Instruction::PushBytes(b) => b.as_bytes(),
             other => panic!("expected push, got {other:?}"),
         };
-        assert_eq!(push, update.hash().as_bytes());
+        assert_eq!(push, update.json_document_hash().as_bytes());
     }
 
     // -- positive oracle: each produced input passes Script::verify -------
@@ -1600,5 +1926,85 @@ mod tests {
         assert!(Error::Json(json_err).details().is_none());
         let io_err = std::io::Error::other("unreadable");
         assert!(Error::Io(io_err).details().is_none());
+    }
+
+    /// RFC 8785 §3.1 and §5: an update holding an integer no IEEE 754 double
+    /// holds is refused before anything acts on it, wherever the integer
+    /// sits: in a patch value at depth, as `targetVersionId`, or inside the
+    /// proof.
+    #[test]
+    fn from_json_value_refuses_an_integer_no_double_holds() {
+        let inexact = serde_json::json!(9_007_199_254_740_993u64);
+        let mut in_patch = valid_update_value();
+        in_patch["patch"][0]["value"] = serde_json::json!({ "a": [1, { "b": inexact.clone() }] });
+        let mut as_version = valid_update_value();
+        as_version["targetVersionId"] = inexact.clone();
+        let mut in_proof = valid_update_value();
+        in_proof["proof"]["count"] = inexact;
+
+        for (label, json) in [
+            ("patch value", in_patch),
+            ("targetVersionId", as_version),
+            ("proof", in_proof),
+        ] {
+            match Update::from_json_value(json) {
+                Err(Error::NotIJson(e)) => {
+                    assert!(e.to_string().contains("9007199254740993"), "{label}: {e}");
+                }
+                other => panic!("{label}: expected NotIJson, got {other:?}"),
+            }
+        }
+    }
+
+    /// 2^53 is a double, so an update holding it, in a patch value and as
+    /// `targetVersionId`, parses.
+    #[test]
+    fn from_json_value_accepts_an_integer_a_double_holds() {
+        let mut json = valid_update_value();
+        json["patch"][0]["value"] = serde_json::json!(9_007_199_254_740_992u64);
+        json["targetVersionId"] = serde_json::json!(9_007_199_254_740_992u64);
+        let update = Update::from_json_value(json).expect("2^53 is I-JSON");
+        assert_eq!(u64::from(update.target_version_id), 9_007_199_254_740_992);
+    }
+
+    /// `1e400` has no finite double. Under default features serde_json
+    /// refuses the text itself. With its `arbitrary_precision` feature, which
+    /// any crate in a dependency graph can enable, the text parses and the
+    /// update parser refuses the number before anything hashes it; hashing it
+    /// used to panic. Either way the result is an error, not a panic, also
+    /// when the update arrives in sidecar data.
+    #[test]
+    fn an_update_holding_a_number_with_no_finite_double_is_refused() {
+        let mut json = valid_update_value();
+        json["patch"][0]["value"] = Value::String("@@VALUE@@".into());
+        let text = serde_json::to_string(&json)
+            .expect("an update serializes")
+            .replace("\"@@VALUE@@\"", "1e400");
+        match Update::from_json_string(&text) {
+            Err(Error::Json(e)) => assert!(e.to_string().contains("number out of range"), "{e}"),
+            Err(Error::NotIJson(crate::jcs::Error::NotFinite(n))) => {
+                assert!(n.as_f64().is_none(), "{n}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let sidecar = format!(r#"{{"updates":[{text}]}}"#);
+        assert!(serde_json::from_str::<crate::document::SidecarData>(&sidecar).is_err());
+    }
+
+    /// A direct caller of the update parser gets `INVALID_DID_UPDATE` for an
+    /// update that is not I-JSON, with the integer in the detail.
+    #[test]
+    fn not_i_json_reports_invalid_did_update() {
+        use crate::error::ProblemDetails;
+        let mut json = valid_update_value();
+        json["patch"][0]["value"] = serde_json::json!(u64::MAX);
+        let err = Update::from_json_value(json).expect_err("u64::MAX is not I-JSON");
+        let details = err.details().expect("the I-JSON refusal has a spec code");
+        assert_eq!(
+            details["type"],
+            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
+        );
+        let detail = details["detail"].as_str().expect("detail is a string");
+        assert!(detail.contains("18446744073709551615"), "{detail}");
     }
 }

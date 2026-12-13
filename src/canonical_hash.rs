@@ -2,16 +2,13 @@
 
 use crate::identifier::Sha256Hash;
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
+/// The JSON Document Hash of a document or an unsigned update. Fails only
+/// when the value has no RFC 8785 canonical form, which a value that passed
+/// the parse boundaries' `jcs::check_numbers` cannot lack; each caller maps
+/// the error to the spec error of its context.
 pub(crate) trait CanonicalHash: AsRef<Value> {
-    fn hash(&self) -> Sha256Hash {
-        let jcs = serde_jcs::to_string(self.as_ref()).expect("JSON is always valid JCS");
-        let hash_bytes = Sha256::digest(jcs.as_bytes());
-
-        Sha256Hash::from(
-            <[u8; 32]>::try_from(&hash_bytes[..])
-                .expect("Sha256::digest is always 32 bytes by type system"),
-        )
+    fn hash(&self) -> Result<Sha256Hash, crate::jcs::Error> {
+        crate::jcs::hash(self.as_ref())
     }
 }
