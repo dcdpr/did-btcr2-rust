@@ -2452,10 +2452,10 @@ impl fmt::Display for RowKey {
 ///
 /// A skipped row carries EVERY applicable reason, not a first-match winner, so
 /// each downstream body of work has a mechanically derivable target set: rows
-/// carrying `UnsupportedBeaconType` are what the aggregation milestone unlocks
-/// — the resolver refuses to issue a request for a CAS or SMT beacon at all —
-/// and the `CasDelivery` / `SmtDelivery` rows are what an implemented
-/// aggregated delivery unlocks.
+/// carrying `UnsupportedBeaconType` are what SMT beacon requests unlock — the
+/// resolver refuses to issue a request for an SMT beacon at all — and the
+/// `CasDelivery` / `SmtDelivery` rows are what an implemented aggregated
+/// delivery unlocks.
 ///
 /// "Past genesis" is no longer among these. A vector whose expected resolution
 /// is version 2 or later is driven from a captured chain snapshot under
@@ -2477,8 +2477,8 @@ pub(crate) enum SkipReason {
     /// The vector's genesis document or delivery recipe uses SMT aggregation.
     SmtDelivery,
     /// The genesis document declares a beacon the resolver cannot query at all:
-    /// building the next round of requests returns `Unsupported` on the first
-    /// CAS or SMT beacon, before any transaction is read. Distinct from
+    /// building the next round of requests returns `UNSUPPORTED_BEACON` on the
+    /// first SMT beacon, before any transaction is read. Distinct from
     /// `CasDelivery`/`SmtDelivery`, which are about how the genesis document or
     /// an announcement is DELIVERED — a different problem fixed in different
     /// code. Both are recorded when both apply.
@@ -2501,7 +2501,7 @@ impl fmt::Display for SkipReason {
             Self::CasDelivery => f.write_str("CAS-aggregated delivery not implemented"),
             Self::SmtDelivery => f.write_str("SMT-aggregated delivery not implemented"),
             Self::UnsupportedBeaconType => f.write_str(
-                "resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)",
+                "resolver cannot query this beacon type (SMT beacon requests unimplemented)",
             ),
             Self::ExpectedError => f.write_str(
                 "the set's expected result is an error; there is no end state to reproduce",
@@ -2698,8 +2698,8 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// vector's own files.
 ///
 /// Two rules, both additive — a row keeps every reason that applies:
-/// 1. a `CASBeacon` / `SMTBeacon` service in the genesis document
-///    -> `CasDelivery` / `SmtDelivery`, AND `UnsupportedBeaconType`
+/// 1. a `CASBeacon` service in the genesis document -> `CasDelivery`; an
+///    `SMTBeacon` service -> `SmtDelivery` AND `UnsupportedBeaconType`
 /// 2. the derived genesis or announcement delivery is CAS -> `CasDelivery`
 ///
 /// Rule 2 reads the delivery [`derive_delivery`] reads off the files (an
@@ -2709,12 +2709,12 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// `service` array).
 ///
 /// Rule 1 applies to every set, negative sets included, and is what makes the
-/// aggregation milestone's target set mechanically derivable: a CAS or SMT
-/// beacon in the genesis document blocks resolve twice over — the delivery
-/// mechanism is unimplemented, and the resolver refuses to issue a request for
-/// that beacon type at all — and those are fixed in different code. Rows
-/// carrying `UnsupportedBeaconType` are the ones that stay skipped now that
-/// every anchored update can be replayed off a captured chain.
+/// aggregation target sets mechanically derivable. A CAS beacon's delivery is
+/// CAS, which the harness has no content fixtures for yet. An SMT beacon in the
+/// genesis document blocks resolve twice over — the delivery mechanism is
+/// unimplemented, and the resolver refuses to issue a request for that beacon
+/// type at all — and those are fixed in different code. Rows carrying
+/// `UnsupportedBeaconType` are the SMT-beacon rows.
 ///
 /// The expected `versionId` is deliberately NOT read. A past-genesis vector is
 /// driven from its captured chain snapshot, so "past genesis" is no longer a
@@ -2727,14 +2727,15 @@ pub(crate) fn derived_resolve_skip_reasons(
     let mut reasons = BTreeSet::new();
 
     // Rule 1: the genesis document's beacon services, by their wire strings.
-    // A CAS or SMT beacon blocks resolve TWICE over: the delivery mechanism is
-    // unimplemented, AND the resolver refuses to issue a request for that beacon
-    // type at all. Recording both keeps each downstream target set precise.
+    // A CAS beacon's delivery is CAS, which the harness has no content fixtures
+    // for yet; the resolver requests a CAS beacon like a Singleton one. An SMT
+    // beacon blocks resolve TWICE over: the delivery mechanism is unimplemented,
+    // AND the resolver refuses to issue a request for an SMT beacon at all.
+    // Recording both keeps each downstream target set precise.
     for service_type in genesis_service_types {
         match service_type.as_str() {
             "CASBeacon" => {
                 reasons.insert(SkipReason::CasDelivery);
-                reasons.insert(SkipReason::UnsupportedBeaconType);
             }
             "SMTBeacon" => {
                 reasons.insert(SkipReason::SmtDelivery);
@@ -4218,13 +4219,14 @@ fn derived_reasons_cover_the_two_rules() {
         derived_resolve_skip_reasons(&delivery_of(G::Deterministic, Some(A::Cas)), &[]),
         BTreeSet::from([SkipReason::CasDelivery])
     );
-    // Rules 1 and 2 together, with the duplicate CAS signal collapsing.
+    // Rules 1 and 2 together, with the duplicate CAS signal collapsing. The
+    // resolver requests a CAS beacon, so it is not an unqueryable beacon type.
     assert_eq!(
         derived_resolve_skip_reasons(
             &delivery_of(G::Cas, Some(A::Cas)),
             &["SingletonBeacon".into(), "CASBeacon".into()]
         ),
-        BTreeSet::from([SkipReason::CasDelivery, SkipReason::UnsupportedBeaconType])
+        BTreeSet::from([SkipReason::CasDelivery])
     );
     // Rule 1 on the beacon type, with `SingletonBeacon` contributing nothing.
     // An SMT beacon in the genesis document blocks resolve twice over: the
@@ -5735,10 +5737,11 @@ fn chain_fixture_signal_blocks_and_earliest_mediantime() {
     assert!(empty.earliest_signal_mediantime().is_err());
 }
 
-/// A CAS or SMT beacon in the genesis document is TWO distinct blockers: how
-/// the document or announcement is delivered, and whether the resolver will
-/// issue a request for that beacon type at all. Both are recorded, because each
-/// is fixed in different code.
+/// An SMT beacon in the genesis document is TWO distinct blockers: how the
+/// document or announcement is delivered, and whether the resolver will issue a
+/// request for that beacon type at all. Both are recorded, because each is fixed
+/// in different code. A CAS beacon is requested like a Singleton one, so it
+/// carries only its delivery reason.
 #[test]
 fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
     assert_eq!(
@@ -5753,7 +5756,7 @@ fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
             &delivery_of(GenesisDelivery::Sidecar, None),
             &["CASBeacon".into()]
         ),
-        BTreeSet::from([SkipReason::CasDelivery, SkipReason::UnsupportedBeaconType])
+        BTreeSet::from([SkipReason::CasDelivery])
     );
 }
 
@@ -6202,10 +6205,14 @@ pub(crate) fn update_crypto_column_problems(
     problems
 }
 
-/// The scenarios whose genesis document declares a CAS or SMT beacon.
-const CAS_OR_SMT_BEACON_SCENARIOS: [&str; 14] = [
-    "09a", "09b", "10a", "10b", "11a", "11b", "12a", "12b", "25a", "25b", "25c", "n29", "n30",
-    "n31",
+/// The scenarios whose genesis document declares a CAS beacon. The resolver
+/// requests them; they stay skipped for their CAS delivery.
+const CAS_BEACON_SCENARIOS: [&str; 4] = ["09a", "09b", "10a", "10b"];
+
+/// The scenarios whose genesis document declares an SMT beacon, which the
+/// resolver refuses to request.
+const SMT_BEACON_SCENARIOS: [&str; 10] = [
+    "11a", "11b", "12a", "12b", "25a", "25b", "25c", "n29", "n30", "n31",
 ];
 
 /// The scenarios whose genesis or updates are CAS-delivered while their genesis
@@ -6213,9 +6220,9 @@ const CAS_OR_SMT_BEACON_SCENARIOS: [&str; 14] = [
 const CAS_DELIVERY_ONLY_SCENARIOS: [&str; 4] = ["05", "06", "08", "20"];
 
 /// The reason fires on exactly the discovered vectors whose genesis document
-/// declares a CAS or SMT beacon, and on no others. Pinned as an exact scenario
-/// set on every network so an upstream vector gaining or losing such a beacon
-/// fails by name rather than quietly moving the aggregation milestone's target
+/// declares an SMT beacon, and on no others (a CAS beacon is requested). Pinned
+/// as an exact scenario set on every network so an upstream vector gaining or
+/// losing such a beacon fails by name rather than quietly moving the SMT target
 /// set.
 #[test]
 fn live_vectors_name_the_beacon_types_the_resolver_cannot_query() {
@@ -6240,10 +6247,10 @@ fn live_vectors_name_the_beacon_types_the_resolver_cannot_query() {
 
     assert_eq!(
         observed,
-        on_every_network(&CAS_OR_SMT_BEACON_SCENARIOS),
-        "the scenarios whose genesis document declares a CAS or SMT beacon"
+        on_every_network(&SMT_BEACON_SCENARIOS),
+        "the scenarios whose genesis document declares an SMT beacon"
     );
-    assert_eq!(observed.len(), 56, "14 scenarios on each of four networks");
+    assert_eq!(observed.len(), 40, "10 scenarios on each of four networks");
 
     // And the reason scopes to Resolve, like every other derived reason.
     for v in &vectors {
@@ -6289,7 +6296,8 @@ fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
         .iter()
         .filter(|v| {
             let scenario = scenario_number(v);
-            !CAS_OR_SMT_BEACON_SCENARIOS.contains(&scenario)
+            !CAS_BEACON_SCENARIOS.contains(&scenario)
+                && !SMT_BEACON_SCENARIOS.contains(&scenario)
                 && !CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario)
         })
         .map(|v| RowKey::set(v.id.clone()))
@@ -7731,11 +7739,13 @@ fn live_vectors_derive_exactly_the_cas_delivery_set() {
         "the sets whose files (or genesis beacons) show CAS delivery"
     );
 
-    // The four CAS-delivery-only scenarios carry that reason and no other.
-    for v in vectors
-        .iter()
-        .filter(|v| CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario_number(v)))
-    {
+    // The four CAS-delivery-only scenarios carry that reason and no other, and
+    // so do the CAS-beacon scenarios: the resolver requests a CAS beacon, so
+    // only its delivery keeps the row skipped.
+    for v in vectors.iter().filter(|v| {
+        let scenario = scenario_number(v);
+        CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario) || CAS_BEACON_SCENARIOS.contains(&scenario)
+    }) {
         assert_eq!(
             v.skip_reasons_with(AssertionKind::Resolve, &[]),
             BTreeSet::from([SkipReason::CasDelivery]),

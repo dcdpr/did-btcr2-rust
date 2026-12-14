@@ -911,8 +911,9 @@ const CURATED: &[ConformanceRow] = &[
         // transaction below the `current_block_height` in force when its beacon
         // is scanned is not found, so it is not processed. The same line's
         // "the Beacon Type defines how Beacon Signals MUST be processed" is
-        // exercised by the Singleton path only; the CAS and SMT arms are the
-        // missing clause of `beacons.md:resolvers-support-beacon-types`.
+        // exercised by the Singleton path only; the CAS arm, which no test
+        // vector drives yet, and the SMT arm are the missing clause of
+        // `beacons.md:resolvers-support-beacon-types`.
         //
         // What Find Beacon Signals finds is only a transaction that spends
         // from the Beacon Address (resolve.md:138): the four acceptance tests
@@ -968,17 +969,22 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/beacons.md",
         keyword: "MUST",
         prefix: "all **did:btcr2** did resolvers must support the [beacon types][beacon type] def",
-        // The Singleton clause: the cited tests resolve through Singleton
-        // Beacons end to end and fail when the Singleton arm stops processing.
+        // The Singleton and CAS clauses: the first three tests resolve through
+        // Singleton Beacons end to end and fail when the Singleton arm stops
+        // processing; the last two resolve through a CAS Beacon, its
+        // announcement naming the DID's update or naming none, and fail when
+        // the CAS arm stops processing.
         status: Status::Partial {
             tests: &[
                 "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
                 "resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations",
                 "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
+                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
             ],
-            missing: "CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document \
-                 with either service type; their resolution is deferred to the future CAS/SMT \
-                 milestone",
+            missing: "SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring \
+                 one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, \
+                 tested against in-process content stores, but no CAS test vector drives them yet",
             rejection: Rejection::NotARejection,
         },
     },
@@ -1332,7 +1338,28 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "a data structure that maps dids to [btcr2 signed update] hashes. all [btcr2 sign",
-        status: Status::DeferredAggregation,
+        // The CAS Announcement. The resolver reads each entry as the JSON
+        // Document Hash of the update it names: the sidecar's update table
+        // is keyed by that hash, and fetched update content is checked
+        // against it (`update_for`), so an entry that is another hash of the
+        // update is refused.
+        status: Status::Partial {
+            tests: &[
+                "resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content",
+                "resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds",
+                "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+            ],
+            missing: "a CAS test vector: the resolver is tested against announcements in the \
+                 sidecar and in content its caller supplies, but no CAS test vector drives one yet",
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidSignalData",
+                    &[
+                        "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:root-capability-map-only-properties",
@@ -1938,7 +1965,19 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/update-data-distribution.md",
         keyword: "MUST NOT",
         prefix: "for each retrieval from [cas], the resolver must compute the sha-256 hash of the",
-        status: Status::DeferredAggregation,
+        // The core checks the raw SHA-256 of every answer to a content
+        // request (`raw_content`), for an update, a CAS Announcement and a
+        // genesis document alike; content that does not match is not used,
+        // the same as not available.
+        status: Status::Partial {
+            tests: &[
+                "resolver::tests::content_whose_raw_hash_differs_is_not_used",
+                "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
+            ],
+            missing: "a CAS test vector: the resolver checks every retrieval its caller answers, \
+                 but no CAS test vector drives one yet",
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "update-data-distribution.md:ipfs-chunking",
@@ -2121,8 +2160,9 @@ fn render_matrix() -> String {
          none, so for them it is `NOT_FOUND` (resolve.md:84, :86).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
-         (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit\n  \
-         MUST is DeferredAggregation below and the other lines carry no RFC 2119 keyword.\n\n",
+         (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented and CAS resolution has\n  \
+         no test vector yet; the pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
+         RFC 2119 keyword.\n\n",
     );
 
     // Matrix table
@@ -2245,16 +2285,29 @@ fn render_matrix() -> String {
          produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |\n\
          | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, \
          configurable (`Client::with_request_budget`, `--request-budget`) | Before each \
-         transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |\n\n",
+         transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |\n\
+         | CAS Announcement size, in bytes of the content fetched by its hash | `{announcement}` | \
+         Each announcement the caller supplies for a CAS Beacon Signal, after its SHA-256 matches \
+         and before it is parsed. An announcement grows with the CAS Beacon's cohort (about 120 \
+         bytes per `x1` DID), so this admits a cohort of about 35 000 DIDs; a DID in a larger \
+         cohort does not resolve through fetched content. Sidecar `casUpdates` entries are not \
+         bounded | `RESOURCE_LIMIT_EXCEEDED` |\n\n",
         bytes = did_btcr2::limits::MAX_DOCUMENT_BYTES,
         depth = did_btcr2::limits::MAX_DOCUMENT_DEPTH,
         ops = did_btcr2::limits::MAX_PATCH_OPERATIONS,
         beacons = did_btcr2::resolver::MAX_BEACONS,
+        announcement = did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES,
     ));
     out.push_str(
         "The size check runs after each operation, so before rejection a document can exceed the\n\
          size limit by one operation's effect: a `copy` at most doubles it, and an `add` or\n\
          `replace` adds the value the update carries.\n\n",
+    );
+    out.push_str(
+        "Content fetched by its hash is read only within a bound: an update within the document\n\
+         size, a CAS Announcement within the announcement size; past either the resolution fails\n\
+         with `RESOURCE_LIMIT_EXCEEDED`. Sidecar entries, updates and announcements alike, carry\n\
+         no byte bound: the caller supplies them already parsed.\n\n",
     );
     out.push_str(
         "From each address-history page the client keeps only transactions that carry a signal\n\
@@ -2264,13 +2317,13 @@ fn render_matrix() -> String {
     );
     out.push_str(
         "The first three limits decide validity and are fixed, so two resolvers built from this\n\
-         crate never disagree about a DID. The beacon cap and the request budget are resolver\n\
-         policy: past them the DID is not invalid, and the resolution fails with\n\
-         `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers\n\
-         with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to\n\
-         the implementation). `MISSING_UPDATE_DATA` answers 404 and `INVALID_SIGNAL_DATA` 400,\n\
-         the statuses of the DID Resolution errors they refine (did-btcr2#381). Every other\n\
-         method-specific `https://btcr2.dev/` error type answers 500.\n\n",
+         crate never disagree about a DID. The beacon cap, the request budget and the bounds on\n\
+         fetched content are resolver policy: past them the DID is not invalid, and the\n\
+         resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the\n\
+         HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent\n\
+         from its table to the implementation). `MISSING_UPDATE_DATA` answers 404 and\n\
+         `INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they refine\n\
+         (did-btcr2#381). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON

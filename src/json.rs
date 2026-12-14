@@ -117,7 +117,7 @@ pub fn check_member_names(text: &[u8]) -> Result<(), MemberNameError> {
 pub(crate) fn first_repeat(text: &[u8]) -> Result<Option<String>, serde_json::Error> {
     // Every repeat is inside the subtree at the root, so `inside` is the
     // first repeat in the text.
-    Ok(first_repeats(text, &[])?.inside)
+    Ok(walk(text, &[])?.inside)
 }
 
 /// The first repeated member name inside one subtree of a JSON text and the
@@ -133,6 +133,27 @@ pub struct FirstRepeats {
     pub inside: Option<String>,
     /// The same for the first repeat outside the subtree.
     pub outside: Option<String>,
+}
+
+/// Why [`first_repeats`] could not walk a text: it is not JSON, or it nests
+/// deeper than serde_json parses. serde_json's error is the
+/// [`source`](std::error::Error::source).
+///
+/// Opaque on purpose: the parser's error type stays out of this crate's
+/// API, so the parser can change without changing this type.
+#[derive(Debug)]
+pub struct JsonSyntaxError(serde_json::Error);
+
+impl fmt::Display for JsonSyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the JSON parser refused the text")
+    }
+}
+
+impl std::error::Error for JsonSyntaxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 /// Find the first repeated member name inside the subtree at `subtree` and
@@ -151,9 +172,14 @@ pub struct FirstRepeats {
 /// outside repeat whether it comes before or after an inside one. Names are
 /// compared as in [`check_member_names`].
 ///
-/// Text that is not JSON, or nests deeper than serde_json parses, is the
-/// parse error, also when it repeats a name before the fault.
-pub fn first_repeats(text: &[u8], subtree: &[&str]) -> Result<FirstRepeats, serde_json::Error> {
+/// Text that is not JSON, or nests deeper than serde_json parses, is a
+/// [`JsonSyntaxError`], also when it repeats a name before the fault.
+pub fn first_repeats(text: &[u8], subtree: &[&str]) -> Result<FirstRepeats, JsonSyntaxError> {
+    walk(text, subtree).map_err(JsonSyntaxError)
+}
+
+/// The walk behind [`first_repeats`], with serde_json's error.
+fn walk(text: &[u8], subtree: &[&str]) -> Result<FirstRepeats, serde_json::Error> {
     let mut path = Vec::new();
     let mut found = FirstRepeats::default();
     let mut de = serde_json::Deserializer::from_slice(text);
@@ -496,5 +522,40 @@ mod tests {
             assert!(message.starts_with(|c: char| c.is_lowercase()), "{message}");
             assert!(!message.ends_with('.'), "{message}");
         }
+    }
+
+    /// A text `first_repeats` cannot walk is refused with its own message
+    /// and serde_json's error as the source, also when a name repeats before
+    /// the fault; a text that is JSON still reports its repeat. The message
+    /// is lowercase with no trailing period and does not repeat the source.
+    #[test]
+    fn first_repeats_refusal_keeps_the_parser_error_as_source() {
+        use std::error::Error as _;
+        let err = first_repeats(b"{", &[]).expect_err("not JSON");
+        assert_eq!(err.to_string(), "the JSON parser refused the text");
+        let source = err.source().expect("serde_json's error is the source");
+        assert!(
+            source.downcast_ref::<serde_json::Error>().is_some(),
+            "{source:?}"
+        );
+        assert!(
+            !err.to_string().contains(&source.to_string()),
+            "{err} repeats {source}"
+        );
+        let message = err.to_string();
+        assert!(message.starts_with(|c: char| c.is_lowercase()), "{message}");
+        assert!(!message.ends_with('.'), "{message}");
+
+        // The repeat comes before the fault: the text is still refused.
+        let repeat_then_fault = first_repeats(br#"{"a":1,"a":"#, &[]);
+        assert!(repeat_then_fault.is_err(), "{repeat_then_fault:?}");
+
+        assert_eq!(
+            first_repeats(br#"{"a":1,"a":2}"#, &[]).expect("JSON"),
+            FirstRepeats {
+                inside: Some("/a".to_owned()),
+                outside: None,
+            }
+        );
     }
 }

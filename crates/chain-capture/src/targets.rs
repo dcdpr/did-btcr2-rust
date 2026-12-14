@@ -22,9 +22,9 @@ use std::str::FromStr as _;
 /// signal in a cohort, its genesis document declares no CAS or SMT beacon, and
 /// its update is not delivered through CAS: a positive x1 set whose sidecar
 /// carries no genesis document, or a positive set with an `update/` directory
-/// and no sidecar `updates`, has its data served from CAS, which the resolver
-/// does not query. A set that expects an error is never CAS-delivered — its
-/// missing data is the point of the set.
+/// and no sidecar `updates`, has its data served from CAS, which this tool has
+/// no content source to fetch from. A set that expects an error is never
+/// CAS-delivered — its missing data is the point of the set.
 ///
 /// Sets that expect an error are captured too. Their capture gate proves that
 /// the recorded chain makes the resolve fail with the specification error the
@@ -184,8 +184,9 @@ pub const DRIVABLE_VECTORS: &[&str] = &[
 ];
 
 /// The fourteen cohort, CAS and SMT sets per network: they ship `signals.json`
-/// but aggregate a signal in a cohort or declare a CAS or SMT genesis beacon,
-/// which the resolver cannot query yet. Named so asking for one says why
+/// but aggregate a signal in a cohort or declare a CAS or SMT genesis beacon.
+/// This tool has no content source to fetch a CAS Announcement from, and the
+/// resolver cannot query an SMT beacon yet. Named so asking for one says why
 /// instead of reporting it as unknown. Same order as [`DRIVABLE_VECTORS`].
 pub const UNSUPPORTED_BEACON_VECTORS: &[&str] = &[
     "regtest/x1/q2tyuy6t",
@@ -246,8 +247,9 @@ pub const UNSUPPORTED_BEACON_VECTORS: &[&str] = &[
     "testnet4/x1/qsvhmpzp",
 ];
 
-/// Genesis beacon service types the resolver cannot query, so a set declaring
-/// one of them is out of scope for capture.
+/// Genesis beacon service types a set is not captured for: a CAS beacon,
+/// whose announcements this tool has no content source to fetch, and an SMT
+/// beacon, which the resolver cannot query yet.
 ///
 /// Read at runtime by [`load_in`], so a set reached through an explicit suite
 /// root is refused the same way the allow-list refuses one by name; the test
@@ -260,9 +262,10 @@ const UNSUPPORTED_BEACON_TYPES: &[&str] = &["CASBeacon", "SMTBeacon"];
 /// failed without cross-referencing.
 #[derive(Debug, Error)]
 pub enum TargetError {
-    /// The vector declares a CAS or SMT beacon in its genesis document.
+    /// The vector declares a CAS or SMT beacon in its genesis document, or
+    /// its `signals.json` aggregates an entry in a cohort.
     #[error(
-        "{0}: declares a CAS or SMT beacon, which the resolver cannot query yet — capturing its transactions would put bytes in the tree no test reads"
+        "{0}: declares a CAS or SMT beacon, or aggregates a signal in a cohort — chain-capture has no content source to fetch a CAS Announcement from, and the resolver cannot query an SMT beacon yet, so capturing its transactions would put bytes in the tree no test reads"
     )]
     UnsupportedBeacon(String),
 
@@ -3124,8 +3127,10 @@ mod tests {
         let samples: Vec<(TargetError, &str)> = vec![
             (
                 TargetError::UnsupportedBeacon(vector()),
-                "regtest/k1/x: declares a CAS or SMT beacon, which the resolver cannot query yet \
-                 — capturing its transactions would put bytes in the tree no test reads",
+                "regtest/k1/x: declares a CAS or SMT beacon, or aggregates a signal in a cohort \
+                 — chain-capture has no content source to fetch a CAS Announcement from, and the \
+                 resolver cannot query an SMT beacon yet, so capturing its transactions would put \
+                 bytes in the tree no test reads",
             ),
             (
                 TargetError::NotDrivable {

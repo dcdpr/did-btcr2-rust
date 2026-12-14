@@ -36,7 +36,7 @@ reports; the binding's media-type headers are tested there
 (`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
-**Totals:** 93 requirements — 54 Covered, 5 Partial, 18 DeferredAggregation, 14 NotApplicable, 2 Gap.
+**Totals:** 93 requirements — 54 Covered, 7 Partial, 16 DeferredAggregation, 14 NotApplicable, 2 Gap.
 
 ## Spec pin and known gaps
 
@@ -73,8 +73,9 @@ them:
   none, so for them it is `NOT_FOUND` (resolve.md:84, :86).
 - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has
   non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values
-  (resolve.md:80-82, :170, :175, :177). CAS and SMT resolution are not implemented; the pad-bit
-  MUST is DeferredAggregation below and the other lines carry no RFC 2119 keyword.
+  (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented and CAS resolution has
+  no test vector yet; the pad-bit MUST is DeferredAggregation below and the other lines carry no
+  RFC 2119 keyword.
 
 ## Requirement Matrix
 
@@ -112,7 +113,7 @@ them:
 | `aggregate-beacons.md:smt-participant-validates-index` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `beacons.md:process-each-found-signal` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::a_conflicting_announcement_below_the_current_height_is_not_found`, `resolver::tests::find_next_signals_skips_transactions_below_the_current_block_height`, `resolver::tests::a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal`, `resolver::tests::a_third_party_copy_of_a_known_announcement_does_not_set_confirmations`, `resolver::tests::a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one`, `resolver::tests::a_coinbase_input_does_not_make_a_beacon_signal`, `resolver::tests::a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error`, `resolver::tests::a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal`, `resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::a_parked_update_below_the_introducing_height_still_applies` | — |
 | `beacons.md:active-beacons-in-service` | MUST | Covered | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::a_signal_from_a_removed_beacon_is_ignored`, `resolver::tests::a_parked_update_below_the_introducing_height_still_applies`, `resolver::tests::a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order` | — |
-| `beacons.md:resolvers-support-beacon-types` | MUST | Partial | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`; missing: CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document with either service type; their resolution is deferred to the future CAS/SMT milestone | — |
+| `beacons.md:resolvers-support-beacon-types` | MUST | Partial | `resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied`, `resolver::tests::one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations`, `resolver::tests::pending_announcement_resolves_to_the_confirmed_version`, `resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update`; missing: SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, tested against in-process content stores, but no CAS test vector drives them yet | — |
 | `conformance.md:bcp14-keyword-interpretation` | MUST NOT | NotApplicable | BCP 14 boilerplate: names the RFC 2119 keywords and how to read them; imposes no requirement on an implementation | — |
 | `conformance.md:conformant-to-did-core` | MUST | NotApplicable | umbrella conformance statement over DID-Core/Resolution; covered transitively by the specific rows below, not a single testable behavior | — |
 | `data-structures.md:json-ld-conformance` | MUST | NotApplicable | JSON-LD 1.1 layer is out of scope (see PROJECT.md Out of Scope); JCS hashing needs are met without a general JSON-LD conformance layer | — |
@@ -136,7 +137,7 @@ them:
 | `data-structures.md:smt-proof-collapsed-bitmap` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `data-structures.md:smt-proof-hashes-sibling-nodes` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 | `data-structures.md:resolver-media-types` | MUST | Covered | `resolver::tests::content_type_is_application_did_whatever_accept_holds` | — |
-| `data-structures.md:sidecar-maps-dids-to-update-hashes` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
+| `data-structures.md:sidecar-maps-dids-to-update-hashes` | MUST | Partial | `resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds`, `resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash`; missing: a CAS test vector: the resolver is tested against announcements in the sidecar and in content its caller supplies, but no CAS test vector drives one yet | rejects `ErrorCode::InvalidSignalData`, asserted by `resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash` |
 | `data-structures.md:root-capability-map-only-properties` | MUST | NotApplicable | the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`) | — |
 | `data-structures.md:root-capability-context` | MUST | NotApplicable | the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`) | — |
 | `data-structures.md:root-capability-id-urn` | MUST | Covered | `zcap::tests::derive_root_capability_of_a_known_did_is_the_known_urn`, `document::tests::golden_signed_update_bytes` | — |
@@ -171,7 +172,7 @@ them:
 | `terminology.md:must-not-complete-resolution-if-data-missing` | MUST NOT | Covered | `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` |
 | `terminology.md:history-changes-detected` | MUST | Covered | `update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing`, `resolver::tests::minted_fork_raises_late_publishing`, `resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing` | rejects `https://btcr2.dev/context/v1#LATE_PUBLISHING`, asserted by `update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing`, `resolver::tests::minted_fork_raises_late_publishing`, `resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing` |
 | `terminology.md:carry-did-document-history` | MUST | NotApplicable | an obligation on the DID controller (bring along the DID document history); the resolver side is `resolve.md:input-through-decode-and-sidecar` | — |
-| `update-data-distribution.md:cas-retrieval-hash-verified` | MUST NOT | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
+| `update-data-distribution.md:cas-retrieval-hash-verified` | MUST NOT | Partial | `resolver::tests::content_whose_raw_hash_differs_is_not_used`, `resolver::tests::cas_content_under_another_hash_is_missing_update_data`; missing: a CAS test vector: the resolver checks every retrieval its caller answers, but no CAS test vector drives one yet | — |
 | `update-data-distribution.md:ipfs-chunking` | MUST | DeferredAggregation | CAS/SMT/aggregation — future milestone | — |
 
 ## Gap List
@@ -182,13 +183,15 @@ this matrix does not overstate conformance:
 - `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:253). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
 - `update.md:invalid-did-update-signing-method-checks` (MUST) — Gap: did-btcr2#389 requires the method that signs an update, embedded or referenced, to have `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:261-265) both reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level method that carries `publicKeyMultibase` under another type, so a referenced method is a `Multikey`; neither checks the `controller`, nor the `type` of an embedded method
 
-5 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
+7 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
 
-- `beacons.md:resolvers-support-beacon-types` (MUST) — Partial: missing CAS Beacons and SMT Beacons: the resolver returns `Unsupported` for a document with either service type; their resolution is deferred to the future CAS/SMT milestone
+- `beacons.md:resolvers-support-beacon-types` (MUST) — Partial: missing SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring one; their resolution is deferred to the future SMT milestone. CAS Beacons resolve, tested against in-process content stores, but no CAS test vector drives them yet
 - `data-structures.md:did-doc-required-properties` (MUST) — Partial: missing `@context` membership: the parse requires `@context` but does not check that it holds `https://www.w3.org/ns/did/v1.1` and `https://btcr2.dev/context/v1`; not yet implemented, tracked for a later release
 - `data-structures.md:data-integrity-config-properties` (MUST) — Partial: missing `invocationTarget`, the DID: `construct_signed_update` writes the other seven members and not this one (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
+- `data-structures.md:sidecar-maps-dids-to-update-hashes` (MUST) — Partial: missing a CAS test vector: the resolver is tested against announcements in the sidecar and in content its caller supplies, but no CAS test vector drives one yet
 - `resolve.md:update-hash-compared-to-signal` (MUST) — Partial: missing INVALID_SIGNAL_DATA for an update retrieved from CAS: the resolver raises it for content its caller supplies and the client reaches it through an in-process content store, but no CAS test vector drives it yet
 - `update.md:data-integrity-config-conformant` (MUST) — Partial: missing `invocationTarget`, the DID (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
+- `update-data-distribution.md:cas-retrieval-hash-verified` (MUST NOT) — Partial: missing a CAS test vector: the resolver checks every retrieval its caller answers, but no CAS test vector drives one yet
 
 The justified non-gaps are:
 
@@ -211,7 +214,6 @@ The justified non-gaps are:
 - `data-structures.md:smt-proof-nonce-base64url` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-collapsed-bitmap` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:smt-proof-hashes-sibling-nodes` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
-- `data-structures.md:sidecar-maps-dids-to-update-hashes` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `data-structures.md:root-capability-map-only-properties` (MUST) — NotApplicable: the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`)
 - `data-structures.md:root-capability-context` (MUST) — NotApplicable: the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`)
 - `data-structures.md:root-capability-invocation-target` (MUST) — NotApplicable: the crate builds no Root Capability object: deriving one is a MAY (resolve.md:255); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`); the proof-level `invocationTarget` is the Gap row `data-structures.md:invocation-target-is-the-did`
@@ -222,7 +224,6 @@ The justified non-gaps are:
 - `update.md:source-did-document-from-fresh-resolution` (MUST) — NotApplicable: a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution
 - `update.md:no-announcement-while-an-earlier-one-is-unresolved` (MUST NOT) — NotApplicable: a DID-controller operating rule: the library cannot see what a controller announced earlier; the CLI refuses to announce while its `--sidecar` holds an update for a later version than a fresh resolution returns, naming that update's targetVersionId and hash (did-btcr2-cli)
 - `terminology.md:carry-did-document-history` (MUST) — NotApplicable: an obligation on the DID controller (bring along the DID document history); the resolver side is `resolve.md:input-through-decode-and-sidecar`
-- `update-data-distribution.md:cas-retrieval-hash-verified` (MUST NOT) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 - `update-data-distribution.md:ipfs-chunking` (MUST) — DeferredAggregation: CAS/SMT/aggregation, out of the Singleton scope.
 
 ## Implementation limits
@@ -238,10 +239,16 @@ implementation's choices and have been raised with the spec editors.
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
+| CAS Announcement size, in bytes of the content fetched by its hash | `4194304` | Each announcement the caller supplies for a CAS Beacon Signal, after its SHA-256 matches and before it is parsed. An announcement grows with the CAS Beacon's cohort (about 120 bytes per `x1` DID), so this admits a cohort of about 35 000 DIDs; a DID in a larger cohort does not resolve through fetched content. Sidecar `casUpdates` entries are not bounded | `RESOURCE_LIMIT_EXCEEDED` |
 
 The size check runs after each operation, so before rejection a document can exceed the
 size limit by one operation's effect: a `copy` at most doubles it, and an `add` or
 `replace` adds the value the update carries.
+
+Content fetched by its hash is read only within a bound: an update within the document
+size, a CAS Announcement within the announcement size; past either the resolution fails
+with `RESOURCE_LIMIT_EXCEEDED`. Sidecar entries, updates and announcements alike, carry
+no byte bound: the caller supplies them already parsed.
 
 From each address-history page the client keeps only transactions that carry a signal
 (`OP_RETURN` with 32 bytes in the last output) and spend from the beacon, or whose spend
@@ -249,13 +256,13 @@ it cannot judge. The resolver ignores every other transaction, so the filter cha
 result.
 
 The first three limits decide validity and are fixed, so two resolvers built from this
-crate never disagree about a DID. The beacon cap and the request budget are resolver
-policy: past them the DID is not invalid, and the resolution fails with
-`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the HTTP binding answers
-with 503 (w3c/did-resolution#358 leaves the status of a type absent from its table to
-the implementation). `MISSING_UPDATE_DATA` answers 404 and `INVALID_SIGNAL_DATA` 400,
-the statuses of the DID Resolution errors they refine (did-btcr2#381). Every other
-method-specific `https://btcr2.dev/` error type answers 500.
+crate never disagree about a DID. The beacon cap, the request budget and the bounds on
+fetched content are resolver policy: past them the DID is not invalid, and the
+resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the
+HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent
+from its table to the implementation). `MISSING_UPDATE_DATA` answers 404 and
+`INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they refine
+(did-btcr2#381). Every other method-specific `https://btcr2.dev/` error type answers 500.
 
 ## Numbers RFC 8785 cannot canonicalize faithfully
 

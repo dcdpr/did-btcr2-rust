@@ -61,19 +61,20 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 796 lib + 35 conformance + 32 doctests |
-| `did-btcr2-client` | 130 + 1 e2e |
-| `did-btcr2-cli` | 97 + 2 broken-pipe + 2 version-and-help |
-| `chain-capture` | 324 |
+| `did-btcr2` | 840 lib + 35 conformance + 34 doctests |
+| `did-btcr2-client` | 144 + 1 e2e |
+| `did-btcr2-cli` | 98 + 2 broken-pipe + 2 version-and-help |
+| `chain-capture` | 325 |
 | `did-btcr2-resolver-http` | 76 lib + 14 bin + 51 conformance + 10 fixtures + 13 guard + 19 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
 No live-network test ships. There is no HTTP client anywhere in `src/` —
 `grep -rn 'ureq\|reqwest\|TcpStream\|std::net' src/` returns nothing. Everything
-on-chain replays from a captured fixture. Content retrieval is tested in
-`did-btcr2-client` against an in-process content store keyed by CID; no test
-contacts a CAS gateway.
+on-chain replays from a captured fixture. Content retrieval (genesis
+documents, CAS Announcements and updates) is tested in `did-btcr2-client`
+against an in-process content store keyed by CID; no test contacts a CAS
+gateway.
 
 ## 3. The operation-vector ledger
 
@@ -135,10 +136,10 @@ operation-vector coverage: 236 vectors, 1161 rows
   end-state          108       92
   resolve-option      53        0
   skipped rows by reason (a row may carry several):
-    CAS-aggregated delivery not implemented                                          40
-    SMT-aggregated delivery not implemented                                          40
-    resolver cannot query this beacon type (CAS/SMT beacon requests unimplemented)   56
-    the set's expected result is an error; there is no end state to reproduce        92
+    CAS-aggregated delivery not implemented                                      40
+    SMT-aggregated delivery not implemented                                      40
+    resolver cannot query this beacon type (SMT beacon requests unimplemented)   40
+    the set's expected result is an error; there is no end state to reproduce    92
 
 minted-scenario coverage: 2 scenario(s) driven from in-repo fixtures (NOT counted in the upstream ledger above)
   minted/clean-rotating-beacons (minted on mutinynet)
@@ -172,10 +173,11 @@ match, which is why the counts above sum to more than the skipped rows.
   / `SMTBeacon` service, or the delivery derived from the set's files is CAS
   (see "Delivery is derived from the files" below). That aggregation is
   unimplemented.
-- **`UnsupportedBeaconType`** — the genesis document declares a CAS or SMT
-  beacon, so building the next round of requests returns `Unsupported` before any
-  transaction is read. Distinct from the delivery reasons: different problem,
-  different code. Both are recorded when both apply.
+- **`UnsupportedBeaconType`** — the genesis document declares an SMT beacon, so
+  building the next round of requests returns `UNSUPPORTED_BEACON` before any
+  transaction is read. A CAS beacon is requested like a Singleton one, so it
+  carries only `CasDelivery`. Distinct from the delivery reasons: different
+  problem, different code. Both are recorded when both apply.
 - **`ExpectedError`** — the set's main `resolve/output.json` carries
   `didResolutionMetadata.error`. **`end-state` only**: the set is built to fail
   resolution, so there is no end state to reproduce. Its `resolve` row asserts
@@ -310,9 +312,9 @@ corpus grows.
 row moved when the Resolve count does: it pins the driven Resolve set, 41 per
 network, as every set except the 14 CAS/SMT-beacon scenarios and the four
 CAS-delivered ones (05, 06, 08, 20).
-`live_vectors_name_the_beacon_types_the_resolver_cannot_query` and
-`live_vectors_derive_exactly_the_cas_delivery_set` pin those two groups by
-scenario on every network.
+`live_vectors_name_the_beacon_types_the_resolver_cannot_query` pins the 10
+SMT-beacon scenarios and `live_vectors_derive_exactly_the_cas_delivery_set` the
+CAS-delivered ones, by scenario on every network.
 
 ### `versionId` is read strictly
 
@@ -394,7 +396,7 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 | 02, 04, 07, 13–19, 21–24, 26 | v2–v4 | Singleton beacons, captured | driven off the capture | driven |
 | 05 | v1 | external, no sidecar genesis, no beacon | `CasDelivery` | none |
 | 06, 08, 20 | v2–v4 | CAS-delivered updates | `CasDelivery` | driven |
-| 09a/b, 10a/b | v2 | `CASBeacon` | `CasDelivery`, `UnsupportedBeaconType` | driven |
+| 09a/b, 10a/b | v2 | `CASBeacon` | `CasDelivery` | driven |
 | 11a/b | v2 | `SMTBeacon`, CAS-delivered update | `CasDelivery`, `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 12a/b, 25a | v2 | `SMTBeacon` | `SmtDelivery`, `UnsupportedBeaconType` | driven |
 | 25b, 25c | v1 | `SMTBeacon`, genesis-only | `SmtDelivery`, `UnsupportedBeaconType` | none |
@@ -559,7 +561,7 @@ doc comment in `tests/conformance.rs`.
 | `sidecar-two-updates.json` | 2 updates | The ordinary chained case, used for lookup-table build, apply order, and version walking. Its `@context` arrays were hand-edited to the pinned array; its proofs are not verified by any test (parse / lookup / ordering only) and were not re-signed. |
 | `sidecar-empty.json` | 0 updates | A sidecar carrying no updates at all. |
 | `sidecar-missing-update.json` | 0 updates | A beacon signal whose hash is absent from the lookup table, raising `MISSING_UPDATE_DATA`. |
-| `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | Not-yet-implemented sidecar members must parse and be ignored, not rejected. |
+| `sidecar-forward-compat.json` | 0 updates, plus `casUpdates`, `smtProofs`, `genesisDocument` | `casUpdates` is typed (one CAS Announcement, keyed in `cas_lookup_table`); `smtProofs`, not yet implemented, must parse and be ignored. |
 | `sidecar-empty-service-genesis.json` | `genesisDocument` only | A hostile external genesis whose `service` array is empty must return a typed error, not panic. |
 
 ### Unit fixtures
@@ -621,9 +623,9 @@ Tests worth grepping for:
 | `ledger_summary_never_mentions_a_minted_scenario` | minted scenarios stay out of the upstream ledger |
 | `capture_pump_*` (`src/resolver.rs`) | replay routing and its fail-loud behaviour |
 | `interleaved_history_across_a_rotated_in_beacon_resolves` (`src/resolver.rs`) | a beacon an applied update introduces is scanned before the next tuple is processed |
-| `*_returns_unsupported` (`src/resolver.rs`, `src/document.rs`) | CAS and SMT beacons return `Unsupported` |
+| `*_returns_unsupported` (`src/resolver.rs`) | SMT beacons return `UNSUPPORTED_BEACON` |
 
-`src/resolver.rs` holds 189 `#[test]` functions; `src/test_vectors.rs` holds 179.
+`src/resolver.rs` holds 213 `#[test]` functions; `src/test_vectors.rs` holds 178.
 
 ## 8. When `test-suite/` is absent
 

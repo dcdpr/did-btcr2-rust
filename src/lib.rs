@@ -8,9 +8,12 @@
 //! network or disk I/O itself. I/O-bearing composition lives in the separate
 //! `did-btcr2-client` facade.
 //!
-//! The current scope is the **Singleton beacon** path (a single Bitcoin
-//! address announcing updates for one DID); CAS and Sparse Merkle Tree beacons
-//! are planned for future milestones. Canonicalization is JCS (JSON
+//! The resolver follows **Singleton** and **CAS** beacons (a CAS Announcement
+//! found in the sidecar or asked of the caller by its hash); Sparse Merkle
+//! Tree beacons are refused as `UNSUPPORTED_BEACON` and are planned for a
+//! future milestone. A document declaring one Beacon Address under two beacon
+//! types is refused the same way, because the specification does not say
+//! which type reads that address's signals. Canonicalization is JCS (JSON
 //! Canonicalization Scheme) with SHA-256, and update proofs use the BIP340
 //! Schnorr Data Integrity cryptosuite.
 //!
@@ -20,6 +23,7 @@
 #![deny(missing_docs)]
 #![deny(unnameable_types)]
 
+pub mod aggregate;
 pub mod beacon;
 pub mod cid;
 pub mod document;
@@ -45,6 +49,7 @@ mod test_signing;
 mod test_vectors;
 
 // Re-exports of key components
+pub use aggregate::{CasAnnouncement, CasAnnouncementError};
 pub use beacon::{
     AnnounceError, BeaconInput, BeaconInputScheme, Prevout, Sig, Sighash, SignedBeaconTx,
     UnsignedBeaconTx,

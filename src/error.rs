@@ -465,6 +465,20 @@ impl Btcr2Error {
         )
     }
 
+    /// A `MISSING_UPDATE_DATA` error for the CAS Announcement whose JSON
+    /// Document Hash is `map_update_hash`: in neither the sidecar nor the
+    /// content the caller supplied (did-btcr2/src/operations/resolve.md:168).
+    /// The detail is `map_update_hash=` followed by the lowercase hex of the hash.
+    pub(crate) fn missing_cas_announcement(map_update_hash: Sha256Hash) -> Self {
+        Self::new(
+            ErrorCode::MissingUpdateData,
+            format!(
+                "map_update_hash={}",
+                hex::encode(map_update_hash.as_bytes())
+            ),
+        )
+    }
+
     /// An `INVALID_UPDATE_PROOF` error with the given detail.
     pub fn invalid_update_proof(detail: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidUpdateProof, detail)
@@ -803,6 +817,16 @@ mod tests {
         );
     }
 
+    /// A CAS Announcement in neither the sidecar nor the caller's content is
+    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:168), its
+    /// detail naming the announcement's hash.
+    #[test]
+    fn missing_cas_announcement_names_the_map_update_hash() {
+        let err = Btcr2Error::missing_cas_announcement(Sha256Hash::from([0xab; 32]));
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(err.detail(), format!("map_update_hash={}", "ab".repeat(32)));
+    }
+
     /// `Display` is the error's own detail, for every code: never the title,
     /// and never its source's text, so a printer that walks the source chain
     /// shows each cause once. The cause is `source()`, and the wire `detail`
@@ -870,7 +894,7 @@ mod tests {
     /// message.
     #[test]
     fn unsupported_problem_details_carries_provisional_code_and_detail() {
-        let message = "CAS Map beacon resolution is not yet implemented";
+        let message = "sparse Merkle tree beacon resolution is not yet implemented";
         let details = Btcr2Error::unsupported_beacon(message).problem_details();
         assert_eq!(
             details["type"],
@@ -1361,6 +1385,7 @@ mod tests {
     /// also catches a variant that lost its explicit message.
     #[test]
     fn error_messages_follow_the_rust_convention() {
+        use crate::aggregate::CasAnnouncementError;
         use crate::beacon::AnnounceError;
         use crate::cid::CidError;
         use crate::json::MemberNameError;
@@ -1504,6 +1529,16 @@ mod tests {
             },
             MemberNameError::Syntax(Box::new(json_error())),
         ];
+        let json_syntax = crate::json::first_repeats(b"{", &[]).expect_err("truncated JSON");
+        let cas_announcement = [
+            CasAnnouncementError::NotAnObject,
+            CasAnnouncementError::NotAString { name: "k".into() },
+            CasAnnouncementError::NotBase64url { name: "k".into() },
+            CasAnnouncementError::WrongLength {
+                name: "k".into(),
+                len: 31,
+            },
+        ];
         let limits = [
             LimitBreach::Size { limit: 1 },
             LimitBreach::Depth { limit: 1 },
@@ -1547,8 +1582,10 @@ mod tests {
             ))
             .chain(driver.iter().map(ToString::to_string))
             .chain(member_name.iter().map(ToString::to_string))
+            .chain(std::iter::once(json_syntax.to_string()))
             .chain(limits.iter().map(ToString::to_string))
             .chain(cid.iter().map(ToString::to_string))
+            .chain(cas_announcement.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
             .chain(std::iter::once(uri_error.to_string()))
             .collect();
