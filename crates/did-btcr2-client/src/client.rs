@@ -193,11 +193,11 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// ([`DidVersion::One`]) per the spec.
     ///
     /// Returns a typed error (not a panic) when the externally-authored
-    /// intermediate document is nonconforming as an initial document — e.g. an
-    /// empty `service` or `capabilityInvocation` array, which is permitted for an
-    /// intermediate document but violates the initial document's non-empty
-    /// invariants — or past the size or nesting bound in `did_btcr2::limits`,
-    /// which resolution would reject as `INVALID_DID_DOCUMENT`.
+    /// intermediate document is not conformant as an initial document, or is
+    /// past the size or nesting bound in `did_btcr2::limits`, which resolution
+    /// would reject as `INVALID_DID_DOCUMENT`. An empty or absent `service` or
+    /// `capabilityInvocation` is conformant: the DID is created and resolves,
+    /// but it cannot be updated.
     ///
     /// Also refuses, as `RESOURCE_LIMIT_EXCEEDED`, a genesis declaring more
     /// than `did_btcr2::resolver::MAX_BEACONS` beacons: the method allows any
@@ -1292,6 +1292,105 @@ mod tests {
             0,
             "create_external performs no I/O"
         );
+    }
+
+    /// [`x1_intermediate_json`] with no beacon service (`"service": []`),
+    /// which the spec allows (did-btcr2/src/data-structures.md:61-68).
+    fn x1_no_beacon_json() -> serde_json::Value {
+        let mut json = x1_intermediate_json();
+        json["service"] = serde_json::json!([]);
+        json
+    }
+
+    /// A genesis with no beacon service creates its DID, with no I/O; the
+    /// document declares no beacon.
+    #[test]
+    fn create_external_accepts_a_genesis_with_no_beacon() {
+        let client = Client::new("http://unused".to_string(), FakeTransport::new("[]"));
+        let intermediate =
+            IntermediateDocument::from_json_value(x1_no_beacon_json(), Network::Regtest)
+                .expect("the no-beacon document parses as an intermediate document");
+
+        let (did, doc) = client
+            .create_external(intermediate, Network::Regtest)
+            .expect("a genesis with no beacon creates a DID");
+        assert!(matches!(did.components().id_type(), IdType::External(_)));
+        assert_eq!(doc.beacons().count(), 0);
+        assert_eq!(client.transport.call_count(), 0);
+    }
+
+    /// No announcement is built for a document with no beacon: any beacon id
+    /// is `NoBeacon`, before any request.
+    #[test]
+    fn build_update_tx_on_a_document_with_no_beacon_is_no_beacon() {
+        let client = Client::new("http://fake".to_string(), Untouchable);
+        let intermediate =
+            IntermediateDocument::from_json_value(x1_no_beacon_json(), Network::Regtest)
+                .expect("the no-beacon document parses as an intermediate document");
+        let (_did, no_beacon) = client
+            .create_external(intermediate, Network::Regtest)
+            .expect("a genesis with no beacon creates a DID");
+
+        // A beacon id and a signed update from another document: the refusal
+        // is about the beacon, so the update is never read.
+        let (genesis, _other_did, vm_id) = created_doc(&client);
+        let foreign = beacon_id(&genesis, 0);
+        let signed = genesis
+            .construct_signed_update(
+                benign_patch(&vm_id),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                test_update_sk(),
+            )
+            .expect("a signed update constructs against the genesis document");
+        let err = client
+            .build_update_tx(
+                &no_beacon,
+                signed,
+                &foreign,
+                Fee::Absolute(1_000),
+                None,
+                test_secret_key(),
+            )
+            .expect_err("a document with no beacon has no beacon to announce from");
+        assert!(
+            matches!(err, Error::NoBeacon { ref id } if id == &foreign.to_string()),
+            "got {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!("the document declares no beacon service `{foreign}`")
+        );
+    }
+
+    /// A DID with no beacon resolves at version 1 from its sidecar genesis
+    /// with a supplied chain tip and no request: there is no beacon to scan.
+    #[test]
+    fn resolve_of_a_did_with_no_beacon_makes_no_request() {
+        use did_btcr2::document::SidecarData;
+
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let genesis = x1_no_beacon_json();
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the no-beacon document parses as an intermediate document");
+        let (did, _doc) = client
+            .create_external(intermediate, Network::Regtest)
+            .expect("a genesis with no beacon creates a DID");
+
+        let mut opts = ResolutionOptions::default();
+        opts.sidecar_data = Some(
+            SidecarData::from_json_value(serde_json::json!({ "genesisDocument": genesis }))
+                .expect("sidecar with genesisDocument deserializes"),
+        );
+        opts.chain_tip_height = Some(1_000);
+        let result = client
+            .resolve(&did, opts)
+            .expect("a DID with no beacon resolves");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        assert_eq!(result.document_metadata.confirmations, 0);
+        assert!(!result.document_metadata.deactivated);
+        assert_eq!(result.document.beacons().count(), 0);
+        assert_eq!(client.transport.call_count(), 0, "no request is made");
     }
 
     #[test]

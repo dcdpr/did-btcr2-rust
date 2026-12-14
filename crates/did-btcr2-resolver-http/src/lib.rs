@@ -28,10 +28,11 @@ mod problem;
 mod resolve;
 
 use std::any::Any;
-use std::io::Read;
+use std::cell::Cell;
+use std::io::{Read, Write as _};
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -378,7 +379,10 @@ fn prepare(req: &Request) -> Result<(Did, ResolutionOptions, Mode, Option<usize>
 /// request that raised it: the worker answers that request with a 500
 /// `INTERNAL_ERROR` resolution result and goes on serving. Otherwise each
 /// panic would retire one worker, and after `threads` of them the listener
-/// would still queue requests that nothing takes.
+/// would still queue requests that nothing takes. With
+/// [`abort_on_unhandled_panic`] installed, a panic anywhere else in the
+/// process (the shell library's connection threads included) aborts it
+/// instead of leaving a process that answers nothing.
 ///
 /// Each worker prints one JSON object per request on stderr — `method`,
 /// `path`, `did`, `accept`, `status`, `latency_ms`, `cache`
@@ -410,6 +414,85 @@ where
             })
         })
         .collect()
+}
+
+/// What the panic hook writes to stderr before it aborts the process.
+const ABORT_LINE: &str =
+    "panic outside a request handler; aborting so the supervisor restarts the process";
+
+thread_local! {
+    /// Whether this thread is running the request handler, inside the
+    /// worker's `catch_unwind`.
+    static IN_HANDLER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the current thread as running the request handler for as long as
+/// it lives. `Drop` restores the previous value, so the mark is cleared on
+/// return and on unwind alike, and a nested scope restores its outer one.
+struct HandlerScope {
+    /// The mark before this scope was entered.
+    previous: bool,
+}
+
+impl HandlerScope {
+    /// Mark the current thread until the returned scope is dropped.
+    fn enter() -> Self {
+        Self {
+            previous: IN_HANDLER.replace(true),
+        }
+    }
+}
+
+impl Drop for HandlerScope {
+    fn drop(&mut self) {
+        IN_HANDLER.set(self.previous);
+    }
+}
+
+/// Whether the current thread is inside a [`HandlerScope`]. A thread whose
+/// mark can no longer be read is treated as outside one.
+fn in_handler() -> bool {
+    IN_HANDLER.try_with(Cell::get).unwrap_or(false)
+}
+
+/// Abort the process on any panic outside the request handler.
+///
+/// The shell library starts a thread for every connection, and panics when
+/// the operating system refuses one (a task limit reached under a burst of
+/// connections). That panic poisons the library's connection pool and stops
+/// all accepting, while the process and its request workers stay alive: a
+/// supervisor sees a running service that answers nothing, for as long as
+/// nobody looks. Aborting turns that state into a process exit the
+/// supervisor restarts.
+///
+/// A panic inside the request handler, on the worker thread that runs it, is
+/// exempt: the worker still catches it and answers the request with a 500
+/// `INTERNAL_ERROR` resolution result (see [`serve`]). The exemption is per
+/// thread; a thread the handler spawns is not covered.
+///
+/// This replaces the panic hook of the whole process. The previous hook runs
+/// first, so the panic's message and location still reach stderr, and only
+/// the first call installs anything. It is meant for a binary's `main`, not
+/// for library users or tests that share a process.
+///
+/// The process ends by `abort`, not by an exit: `SIGABRT` is a failure to a
+/// supervisor such as systemd's `Restart=on-failure`, and no destructor runs
+/// over the poisoned state, while an exit would run them and an exit code of
+/// 0 would not be restarted.
+pub fn abort_on_unhandled_panic() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            if !in_handler() {
+                // Not `eprintln!`: a failed write to stderr would panic again
+                // inside the hook.
+                let _ = writeln!(std::io::stderr(), "{ABORT_LINE}");
+                std::process::abort();
+            }
+        }));
+    });
 }
 
 /// Adapt one `tiny_http` request: convert, handle, log one line, respond.
@@ -506,7 +589,12 @@ fn serve_one(mut request: tiny_http::Request, resolver: &impl Resolve) {
             cache: None,
             sidecar_updates: None,
         },
-        Ok(()) => match catch_unwind(AssertUnwindSafe(|| handle_traced(&req, resolver))) {
+        Ok(()) => match catch_unwind(AssertUnwindSafe(|| {
+            // The panic hook runs before unwinding drops the scope, so it sees
+            // a handler panic as exempt; the drop then clears the mark.
+            let _scope = HandlerScope::enter();
+            handle_traced(&req, resolver)
+        })) {
             Ok(served) => served,
             Err(payload) => {
                 eprintln!("handler panicked on {shown_target}; the worker continues");
@@ -880,6 +968,50 @@ mod tests {
         assert_eq!(panic_message(from_string.as_ref()), "formatted");
         let other = catch_unwind(|| std::panic::panic_any(7u8)).unwrap_err();
         assert_eq!(panic_message(other.as_ref()), "non-string panic payload");
+    }
+
+    /// The handler mark is set for the scope's life and cleared when the
+    /// scope unwinds, so a later panic on the same thread outside the handler
+    /// is not exempt from the abort.
+    #[test]
+    fn handler_scope_marks_the_thread_and_clears_on_unwind() {
+        assert!(!in_handler(), "no mark outside any scope");
+        {
+            let _scope = HandlerScope::enter();
+            assert!(in_handler(), "marked inside the scope");
+        }
+        assert!(!in_handler(), "cleared when the scope returns");
+        let unwound = catch_unwind(|| {
+            let _scope = HandlerScope::enter();
+            panic!("scripted panic inside the scope");
+        });
+        assert!(unwound.is_err());
+        assert!(!in_handler(), "cleared when the scope unwinds");
+    }
+
+    /// A nested scope restores the outer one's mark rather than clearing it.
+    #[test]
+    fn nested_handler_scope_restores_the_outer_mark() {
+        let outer = HandlerScope::enter();
+        {
+            let _inner = HandlerScope::enter();
+            assert!(in_handler());
+        }
+        assert!(in_handler(), "the outer scope is still marked");
+        drop(outer);
+        assert!(!in_handler());
+    }
+
+    /// The mark belongs to the thread that entered the scope: a thread
+    /// spawned from inside it is not marked.
+    #[test]
+    fn handler_scope_does_not_cover_a_spawned_thread() {
+        let _scope = HandlerScope::enter();
+        let marked = std::thread::spawn(in_handler)
+            .join()
+            .expect("the thread returns");
+        assert!(!marked);
+        assert!(in_handler());
     }
 
     /// A key-based DID anchored to `network`, re-parsed from its string form

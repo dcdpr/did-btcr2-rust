@@ -122,9 +122,9 @@ and the `NOT_FOUND` type URI present verbatim.
 ## 5. How the suite sees them
 
 `w3c/localConfig.cjs` lists `valid` and `notFound` alike, each as the README's array of
-`{did, resolutionOptions}` objects. That is the shape the suite reads at pin `c3fb2a88`:
-upstream PR #18 is merged there, and `tests/10-bindings.js:38` now defaults the entry to `[]`
-and iterates it, destructuring `{did, resolutionOptions}` and routing each through
+`{did, resolutionOptions}` objects. That is the shape the suite reads at pin `41da570f`:
+`tests/10-bindings.js:39` defaults `notFound` to `[]` and `:193` iterates it, destructuring
+`{did, resolutionOptions}` and routing each through
 `addQueryParametersToUrl`. A bare DID string is truthy but has no `.forEach`, so leaving one
 in place would throw and take out the whole binding column rather than one row — which is why
 the pin bump and this entry's shape have to move together, with a `CONFORMANCE.md` re-curation.

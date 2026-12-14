@@ -23,7 +23,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The vendored `w3c/did-resolution-test-suite` commit.
-const PIN: &str = "c3fb2a88585da1dd6167dccd59a84700fa2383ed";
+const PIN: &str = "41da570fefeb2c278adad378ce62ab51ea7e6f51";
 const SUITE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../w3c-resolution-suite");
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/CONFORMANCE.md");
 
@@ -32,8 +32,8 @@ const BINDINGS_JS: &str = "10-bindings.js";
 const ASSERTIONS_JS: &str = "assertions.js";
 
 /// `it()` blocks per file at the pin; a second tripwire beside the pin check.
-const RESOLUTION_IT_COUNT: usize = 13;
-const BINDINGS_IT_COUNT: usize = 21;
+const RESOLUTION_IT_COUNT: usize = 14;
+const BINDINGS_IT_COUNT: usize = 12;
 const ASSERTIONS_HELPER_COUNT: usize = 3;
 
 #[derive(Clone, Copy)]
@@ -43,6 +43,10 @@ enum Status {
     /// A named `#[test]` as for `Covered`, plus what the upstream block proves
     /// against this binding where that is less than its title says.
     CoveredWithNote(&'static str, &'static str),
+    /// A named `#[test]` as for `Covered` that pins this binding's deliberate
+    /// departure from the upstream block; the reason cites the text that
+    /// governs the binding's answer.
+    Deviates(&'static str, &'static str),
     /// The assertion is outside what the binding implements; the reason says why.
     NotApplicable(&'static str),
     /// The upstream block asserts nothing about resolver behaviour.
@@ -56,15 +60,11 @@ struct Row {
     status: Status,
 }
 
-const DEREFERENCING: &str = "DID URL dereferencing is not implemented; a DID URL on the resolver \
-                             path answers 501 FEATURE_NOT_SUPPORTED (test \
-                             did_url_segment_is_501_feature_not_supported)";
-
 const CURATED: &[Row] = &[
     // --- 4-did-resolution.js ---
     Row {
         file: RESOLUTION_JS,
-        line: 24,
+        line: 27,
         title: "Implementation has at least one valid DID to test",
         status: Status::NoAssertion(
             "manifest-level check (validDids.length > 0); no resolver behaviour",
@@ -72,31 +72,25 @@ const CURATED: &[Row] = &[
     },
     Row {
         file: RESOLUTION_JS,
-        line: 32,
+        line: 35,
         title: "All conformant DID resolvers MUST implement the DID resolution function for at least one DID method",
         status: Status::Covered("get_with_accept_did_resolution_returns_200_and_the_result_triple"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 44,
-        title: "The resolutionOptions input is REQUIRED, but the structure MAY be empty.",
-        status: Status::NoAssertion("empty test body (`// TODO` at 4-did-resolution.js:48)"),
-    },
-    Row {
-        file: RESOLUTION_JS,
-        line: 52,
+        line: 51,
         title: "The didResolutionMetadata structure is REQUIRED.",
         status: Status::Covered("result_has_did_resolution_metadata"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 62,
+        line: 60,
         title: "If resolution is successful, the didDocument MUST be a conformant DID document",
         status: Status::Covered("successful_result_carries_a_did_document"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 72,
+        line: 70,
         title: "The value of id in the resolved DID document MUST match the DID that was resolved",
         status: Status::Covered(
             "did_document_id_equals_the_requested_did_for_raw_and_encoded_forms",
@@ -104,76 +98,99 @@ const CURATED: &[Row] = &[
     },
     Row {
         file: RESOLUTION_JS,
-        line: 83,
+        line: 80,
         title: "If the resolution is successful, the `didDocumentMetadata` MUST be a metadata structure",
         status: Status::Covered("successful_result_has_did_document_metadata_object"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 95,
-        title: "The did input to the resolve function is REQUIRED",
-        status: Status::Covered("empty_did_segment_is_400_invalid_did"),
-    },
-    Row {
-        file: RESOLUTION_JS,
-        line: 108,
-        title: "The did input value MUST be a conformant DID as defined in Decentralized Identifiers (DIDs) v1.0.",
-        status: Status::Covered("not_a_did_and_did_example_are_rejected"),
-    },
-    Row {
-        file: RESOLUTION_JS,
-        line: 116,
-        title: "Produces a INVALID_DID error and conformant resolution result",
+        line: 94,
+        title: "The did input MUST be a conformant DID; otherwise produces an INVALID_DID error and conformant resolution result",
         status: Status::Covered("bad_dids_produce_invalid_did_error_resolution_result"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 126,
-        title: "The error property in DID Document Metadata is REQUIRED when there is an error in the resolution process.",
+        line: 105,
+        title: "The error property in DID Resolution Metadata is REQUIRED when there is an error in the resolution process.",
         status: Status::Covered("error_result_carries_the_error_property"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 139,
+        line: 118,
         title: "If the resolution is unsuccessful, the `didDocumentMetadata` output MUST be an empty metadata structure",
         status: Status::Covered("error_result_did_document_metadata_is_an_empty_object"),
     },
     Row {
         file: RESOLUTION_JS,
-        line: 154,
+        line: 133,
         title: "If the DID method is not supported, produces a METHOD_NOT_SUPPORTED error and conformant resolution result",
         status: Status::Covered("unsupported_method_produces_method_not_supported_501"),
+    },
+    Row {
+        file: RESOLUTION_JS,
+        line: 150,
+        title: "If the resolution options are invalid, produces an INVALID_OPTIONS (or FEATURE_NOT_SUPPORTED) error and conformant resolution result",
+        status: Status::Covered("invalid_options_rows_are_400"),
+    },
+    Row {
+        file: RESOLUTION_JS,
+        line: 173,
+        title: "If the DID does not exist, produces a NOT_FOUND error and conformant resolution result",
+        status: Status::Covered("not_found_maps_to_404"),
+    },
+    Row {
+        file: RESOLUTION_JS,
+        line: 187,
+        title: "If a DID has been deactivated, DID document metadata MUST include the deactivated property with the boolean value true",
+        status: Status::Covered("deactivated_document_maps_to_410"),
+    },
+    Row {
+        file: RESOLUTION_JS,
+        line: 197,
+        title: "If the DID has been deactivated, the didDocument is null",
+        status: Status::Deviates(
+            "deactivated_body_carries_the_document_not_null",
+            "did:btcr2 resolves a deactivated DID to its last document (did-btcr2 \
+             `src/operations/resolve.md:186`, Process Next Update step 2) and this binding answers \
+             410 with that document, where DID Resolution §4.4 returns a null `didDocument`; the \
+             upstream block runs only for a DID listed under the config's `deactivated` entry, \
+             which `w3c/localConfig.cjs` leaves out.",
+        ),
     },
     // --- 10-bindings.js ---
     Row {
         file: BINDINGS_JS,
-        line: 50,
+        line: 45,
         title: "All HTTPS bindings MUST use TLS",
         status: Status::NotApplicable(
-            "TLS is a property of the deployed host, not of the handler; DEPLOY.md §6 terminates TLS at the reverse proxy in front of the loopback-bound binary",
+            "the block checks only that the configured endpoint's scheme is `https` \
+             (`10-bindings.js:48`); TLS is a property of the deployed host, not of the handler. \
+             DEPLOY.md §6 terminates TLS at the reverse proxy in front of the loopback-bound \
+             binary, and the endpoint in `w3c/localConfig.cjs` is `https` (pinned by \
+             `tests/fixtures.rs` `endpoint_is_the_resolver_path_without_a_trailing_slash`).",
         ),
     },
     Row {
         file: BINDINGS_JS,
-        line: 66,
+        line: 57,
         title: "All conforming DID resolvers MUST implement the GET version of the HTTPS binding",
         status: Status::Covered("explicit_get_returns_200"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 80,
+        line: 68,
         title: "If Accept is application/did-resolution, HTTP body MUST contain a DID resolution result",
         status: Status::Covered("accept_did_resolution_body_is_a_resolution_result"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 94,
+        line: 80,
         title: "If function is successful and returns a didDocument, HTTP response status code MUST be 200",
         status: Status::Covered("successful_resolution_status_is_200"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 107,
+        line: 91,
         title: "HTTP response MUST contain a Content-Type header whose value MUST equal contentType in didResolutionMetadata",
         status: Status::Covered(
             "content_type_header_contains_did_resolution_metadata_content_type",
@@ -181,104 +198,50 @@ const CURATED: &[Row] = &[
     },
     Row {
         file: BINDINGS_JS,
-        line: 130,
+        line: 112,
         title: "HTTP response body MUST contain the didDocument result of the DID resolution function",
         status: Status::Covered("full_result_body_contains_the_did_document"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 146,
+        line: 126,
         title: "If Accept is set to a DID representation media type, response body MUST contain only the didDocument (not the full resolution result)",
         status: Status::CoveredWithNote(
             BARE_DOCUMENT_TEST,
-            "The suite's probe (`10-bindings.js:152-153`) asks only for `application/did+json` and \
-             `application/did+ld+json`, which DID Core 1.1 replaced with `application/did`; this \
-             resolver answers both 406, so the probe passes without asserting anything.",
+            "The suite's probe (`10-bindings.js:131-135`) asks only for `application/did+json`, \
+             which DID Core 1.1 replaced with `application/did`; this resolver answers 406, so the \
+             block skips itself and mocha reports it pending.",
         ),
     },
     Row {
         file: BINDINGS_JS,
-        line: 178,
+        line: 149,
         title: "GET binding: resolver MUST accept URL-encoded DIDs (required because clients MUST URL-encode when resolution options other than accept are provided)",
         status: Status::Covered("percent_encoded_did_resolves_like_the_raw_form"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 200,
+        line: 169,
         title: "INVALID_DID error MUST map to HTTP status 400 (input: \"${badDid}\")",
         status: Status::Covered("invalid_did_maps_to_400"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 213,
+        line: 180,
         title: "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501",
         status: Status::Covered("method_not_supported_maps_to_501"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 232,
+        line: 197,
         title: "NOT_FOUND error MUST map to HTTP status 404",
         status: Status::Covered("not_found_maps_to_404"),
     },
     Row {
         file: BINDINGS_JS,
-        line: 246,
-        title: "REPRESENTATION_NOT_SUPPORTED error MUST map to HTTP status 406",
-        status: Status::Covered("unsupported_representation_maps_to_406"),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 276,
+        line: 217,
         title: "If deactivated metadata property is true, HTTP response status MUST be 410",
         status: Status::Covered("deactivated_document_maps_to_410"),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 306,
-        title: "If Accept is application/did-url-dereferencing, HTTP body MUST contain a DID URL dereferencing result (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 326,
-        title: "If DID URL dereferencing returns a non-uri-list contentStream, HTTP status MUST be 200 (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 343,
-        title: "If DID URL dereferencing succeeds, Content-Type MUST equal contentType in dereferencingMetadata (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 368,
-        title: "HTTP response body MUST contain the contentStream from DID URL dereferencing (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 385,
-        title: "If Accept is set to a content media type, response body MUST contain only the contentStream (not the full dereferencing result) (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 419,
-        title: "If contentType is text/uri-list, HTTP response status MUST be 303 (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 433,
-        title: "If 303 response, HTTP response MUST contain a Location header with the selected DID service endpoint URL (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
-    },
-    Row {
-        file: BINDINGS_JS,
-        line: 449,
-        title: "If 303 response, HTTP response body MUST be empty (${didUrl})",
-        status: Status::NotApplicable(DEREFERENCING),
     },
     // --- assertions.js ---
     Row {
@@ -289,13 +252,13 @@ const CURATED: &[Row] = &[
     },
     Row {
         file: ASSERTIONS_JS,
-        line: 20,
+        line: 19,
         title: "checkErrorResolutionResult",
         status: Status::Covered("error_result_shape_matches_check_error_resolution_result"),
     },
     Row {
         file: ASSERTIONS_JS,
-        line: 39,
+        line: 42,
         title: "checkConformantDidDocument",
         status: Status::Covered("resolved_document_validates_against_did_schema"),
     },
@@ -425,6 +388,26 @@ fn test_exists(name: &str) -> bool {
     )
 }
 
+/// The `#[test]` a row names: `Covered`, `CoveredWithNote` and `Deviates` do.
+fn named_test(status: Status) -> Option<&'static str> {
+    match status {
+        Status::Covered(test) | Status::CoveredWithNote(test, _) | Status::Deviates(test, _) => {
+            Some(test)
+        }
+        Status::NotApplicable(_) | Status::NoAssertion(_) => None,
+    }
+}
+
+/// `file:line -> test` for every row that names a test `exists` rejects.
+fn rows_naming_missing_tests(rows: &[Row], exists: impl Fn(&str) -> bool) -> Vec<String> {
+    rows.iter()
+        .filter_map(|r| {
+            let test = named_test(r.status)?;
+            (!exists(test)).then(|| format!("{}:{} -> {test}", r.file, r.line))
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // CONFORMANCE.md
 // ---------------------------------------------------------------------------
@@ -433,6 +416,7 @@ fn status_cells(status: Status) -> (&'static str, String) {
     match status {
         Status::Covered(test) => ("Covered", format!("`{test}`")),
         Status::CoveredWithNote(test, note) => ("Covered", format!("`{test}`. {note}")),
+        Status::Deviates(test, reason) => ("Deviates", format!("`{test}`. {reason}")),
         Status::NotApplicable(reason) => ("Not applicable", reason.to_string()),
         Status::NoAssertion(reason) => ("No assertion", reason.to_string()),
     }
@@ -507,13 +491,15 @@ fn render() -> String {
     ));
     out.push_str(
         "Every `it()` in `tests/4-did-resolution.js` and `tests/10-bindings.js`, and each exported \
-         helper of `tests/assertions.js`, is a row. The guard fails when a Covered row names a test \
-         that does not exist, when an upstream `it()` has no row, when the per-file counts drift, \
+         helper of `tests/assertions.js`, is a row. The guard fails when a Covered or Deviates row \
+         names a test that does not exist, when an upstream `it()` has no row, when the per-file counts drift, \
          when the submodule is not at the pin, or when the submodule is not checked out.\n\n",
     );
     out.push_str(
         "- **Covered** — a named `#[test]` in `tests/conformance.rs` or `tests/schema.rs` \
          asserts the behaviour in-process.\n\
+         - **Deviates** — the binding answers otherwise on purpose; a named `#[test]` pins its \
+         answer and the reason cites the text that governs it.\n\
          - **Not applicable** — outside what the binding implements, with the reason.\n\
          - **No assertion** — the upstream block asserts nothing about resolver behaviour.\n\n",
     );
@@ -540,25 +526,39 @@ fn render() -> String {
          Test `{RESOURCE_LIMIT_TEST}`.\n"
     ));
     out.push_str(&format!(
-        "- The suite's bare-document probe (`10-bindings.js:152-153`) asks only for \
-         `application/did+json` and `application/did+ld+json`, the DID Core 1.0 types. DID Core \
-         1.1 replaced both with `application/did`, so this resolver answers 406 and the probe \
-         passes without asserting anything; `application/did` is covered by \
-         `{BARE_DOCUMENT_TEST}`, the 1.0 types by `{DID_CORE_1_0_TYPES_TEST}`.\n"
+        "- The suite's bare-document probe (`10-bindings.js:131-135`) asks only for \
+         `application/did+json`, a DID Core 1.0 type. DID Core 1.1 replaced it with \
+         `application/did`, so this resolver answers 406, the block skips itself and mocha \
+         reports it pending; `application/did` is covered by `{BARE_DOCUMENT_TEST}`, the 1.0 \
+         types by `{DID_CORE_1_0_TYPES_TEST}`.\n"
     ));
+    out.push_str(
+        "- `4-did-resolution.js:49` \"The resolutionOptions input is REQUIRED, but the structure \
+         MAY be empty.\" is an `it.skip` upstream (the HTTPS binding always supplies \
+         resolutionOptions); the extractor ignores `it.skip`, so it has no row and becomes an \
+         unrowed `it()` if upstream re-enables it.\n",
+    );
+    out.push_str(
+        "- The deactivation rows (`4-did-resolution.js:187`, `:197`; `10-bindings.js:217`) run \
+         only for DIDs listed under the config's `deactivated` entry; `w3c/localConfig.cjs` lists \
+         none (a mainnet deactivation needs an on-chain update), so the real run does not \
+         generate them.\n",
+    );
     out.push_str(&post_binding_note());
     out.push_str("\n\n");
 
-    let (mut covered, mut na, mut none) = (0usize, 0usize, 0usize);
+    let (mut covered, mut deviates, mut na, mut none) = (0usize, 0usize, 0usize, 0usize);
     for row in CURATED {
         match row.status {
             Status::Covered(_) | Status::CoveredWithNote(..) => covered += 1,
+            Status::Deviates(..) => deviates += 1,
             Status::NotApplicable(_) => na += 1,
             Status::NoAssertion(_) => none += 1,
         }
     }
     out.push_str(&format!(
-        "**Totals:** {} rows — Covered {covered} · Not applicable {na} · No assertion {none}\n\n",
+        "**Totals:** {} rows — Covered {covered} · Deviates {deviates} · Not applicable {na} · \
+         No assertion {none}\n\n",
         CURATED.len()
     ));
 
@@ -658,20 +658,12 @@ fn curated_row_counts_match_the_suite() {
 }
 
 #[test]
-fn every_covered_row_names_a_real_test() {
-    let bogus: Vec<String> = CURATED
-        .iter()
-        .filter_map(|r| match r.status {
-            Status::Covered(test) | Status::CoveredWithNote(test, _) if !test_exists(test) => {
-                Some(format!("{}:{} -> {test}", r.file, r.line))
-            }
-            _ => None,
-        })
-        .collect();
+fn every_row_naming_a_test_names_a_real_one() {
+    let bogus = rows_naming_missing_tests(CURATED, test_exists);
     assert!(
         bogus.is_empty(),
-        "Covered rows naming a test that is not a `#[test] fn` in tests/conformance.rs or \
-         tests/schema.rs: {bogus:#?}"
+        "Covered or Deviates rows naming a test that is not a `#[test] fn` in \
+         tests/conformance.rs or tests/schema.rs: {bogus:#?}"
     );
 }
 
@@ -835,6 +827,47 @@ fn test_exists_rejects_a_bogus_name_and_accepts_a_real_one() {
     let src = "fn helper() {}\n#[test]\nfn real() {}\n";
     assert!(test_exists_in(&[src], "real"));
     assert!(!test_exists_in(&[src], "helper"), "no #[test] above helper");
+}
+
+#[test]
+fn rows_naming_missing_tests_reports_covered_and_deviates_rows() {
+    let rows = [
+        Row {
+            file: RESOLUTION_JS,
+            line: 1,
+            title: "covered bogus",
+            status: Status::Covered("nonexistent_test_xyz"),
+        },
+        Row {
+            file: RESOLUTION_JS,
+            line: 2,
+            title: "deviates bogus",
+            status: Status::Deviates("nonexistent_test_xyz", "r"),
+        },
+        Row {
+            file: RESOLUTION_JS,
+            line: 3,
+            title: "deviates real",
+            status: Status::Deviates("deactivated_body_carries_the_document_not_null", "r"),
+        },
+        Row {
+            file: BINDINGS_JS,
+            line: 4,
+            title: "not applicable",
+            status: Status::NotApplicable("r"),
+        },
+    ];
+    assert_eq!(
+        rows_naming_missing_tests(&rows, test_exists),
+        [
+            format!("{RESOLUTION_JS}:1 -> nonexistent_test_xyz"),
+            format!("{RESOLUTION_JS}:2 -> nonexistent_test_xyz"),
+        ]
+    );
+    assert_eq!(
+        status_cells(Status::Deviates("t", "r")),
+        ("Deviates", "`t`. r".to_string())
+    );
 }
 
 #[test]

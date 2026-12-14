@@ -46,6 +46,32 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   and the write gated on an exact match between the announcements on chain
   and the recorded signals. A negative set is captured when its resolve fails
   with a specification error code.
+- `chain-capture`: `cas-import` and `cas-fetch` capture the CAS objects the
+  test-suite sets need into `fixtures/cas/<network>/<cid>`, from a directory of
+  raw blocks or from a gateway the operator names, each object checked against
+  its CID and its JCS form before it is written.
+- `fixtures/cas/`: the 14 CAS objects of each network's test-suite sets
+  (regtest from the Polar export's blockstore, mutinynet, signet and testnet4
+  from the test suite's gateway), shipped in the package and marked `-text` so
+  no checkout rewrites the hashed bytes. A chain-capture test keeps the store
+  equal to the objects the sets need, and a core test equal to the objects the
+  driven vectors request.
+- The test suite's CAS-delivered and CAS-beacon vectors (scenarios 05, 06, 08,
+  09a/b, 10a/b and 20 on regtest, mutinynet, signet and testnet4) are driven:
+  the vector harness answers the resolver's content rounds from
+  `fixtures/cas/`, checking each object against its CID when it loads the
+  store. Only the sets with an SMT beacon are skipped.
+- `chain-capture capture` captures the CAS-delivered and CAS-beacon sets: the
+  capture gate resolves them with content read from `fixtures/cas/<network>/`
+  through the client's content source, opened only when a set of the session
+  needs it, and never records that content in a chain fixture. Only sets with
+  an SMT beacon stay refused.
+- `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
+  of regtest, mutinynet, signet and testnet4, captured one set at a time.
+- `tools/conformance-mutations/`: a mutation kit that re-runs the evidence
+  behind `CONFORMANCE.md`. For each Covered or Partial row it breaks the
+  requirement in a copy of the crate and records which cited tests go red. It
+  is not part of CI.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script
@@ -155,8 +181,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   is asked for once. Genesis bytes that are not JSON
   are `INVALID_DID`, and parsed ones are judged exactly as a sidecar
   `genesisDocument`. A client without a content source answers every content
-  round not available; the CLI, the HTTP binding and chain-capture give it
-  none, so they return the results they did.
+  round not available; the CLI and the HTTP binding give it none, so they
+  return the results they did.
 - `did-btcr2`: `resolver::DriverError::UnrequestedContent`: an answer to a
   content round that holds a hash the round did not request.
 - `did-btcr2`: `identifier::is_did_url`, whether a string is a DID URL (a DID
@@ -225,21 +251,41 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-client`: a request round's beacon requests are made in a fixed
   order, Singleton beacons first, then CAS (document order within each), so
   the requests made and where the request budget runs out are reproducible.
+- `did-btcr2`: `Cid` parses from its canonical text (`FromStr`): `b` and
+  lowercase base32 without padding, the `Display` form only, so one CID has
+  one text; `CidParseError` names what is wrong. A text that is not canonical
+  is `Base32` whatever it decodes to; `Binary` is canonical text of bytes that
+  are not a binary CIDv1.
+- `did-btcr2-client`: `DirectoryContentSource`, a `ContentSource` over a
+  directory of files named by CID, each checked against its name when opened
+  (`DirectoryStoreError`). Symbolic links are not followed, and a file over
+  `MAX_ANNOUNCEMENT_BYTES` is refused unread (`DirectoryStoreError::TooLarge`).
 
 ### Changed
 
+- `did-btcr2`: a DID document with no beacon service or no
+  `capabilityInvocation` entry resolves; it was refused as
+  `INVALID_DID_DOCUMENT`. The spec lists both among the properties a DID
+  document can optionally include (`did-btcr2/src/data-structures.md:61-68`).
+  An update to a document with no `capabilityInvocation` entry is
+  `INVALID_DID_UPDATE` (`did-btcr2/src/operations/resolve.md:257`), and a
+  patch may now empty either list. A document with no beacon resolves without
+  a beacon request round, so a `ResolverState::Requests` round always names a
+  request. `did-btcr2-client`'s `create_external` accepts such a genesis. The
+  `nonempty` dependency is removed.
 - `CONFORMANCE.md`: a Partial status for a MUST the crate implements only in
   part, naming the missing clause; a Rejection column stating whether each
   Covered or Partial MUST prescribes a refusal and which cited tests assert
   its error; a statement that the matrix covers the `did-btcr2` crate; every
   Covered row re-cited to tests that fail when its requirement is broken; and
   the rows that describe a controller obligation or a Root Capability
-  structure the crate never builds marked NotApplicable. The CAS
-  Announcement row `data-structures.md:sidecar-maps-dids-to-update-hashes`
-  moves from Covered to Partial, and
-  `update-data-distribution.md:cas-retrieval-hash-verified` from
-  DeferredAggregation to Partial: CAS Beacons resolve, but no CAS test vector
-  drives them yet.
+  structure the crate never builds marked NotApplicable. The CAS rows
+  `update-data-distribution.md:cas-retrieval-hash-verified` (from
+  DeferredAggregation), `resolve.md:update-hash-compared-to-signal` and
+  `data-structures.md:sidecar-maps-dids-to-update-hashes` are Covered, each
+  citing unit tests and the driven CAS vectors;
+  `beacons.md:resolvers-support-beacon-types` is Partial until SMT Beacons
+  resolve.
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written
@@ -414,7 +460,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The conformance suite runs against the regenerated test suite: 236 sets on
   regtest, mutinynet, signet and testnet4, including negative sets and
   `resolve/NN` resolution-option cases, replayed off fresh chain captures
-  (140 vendor captures, each pinned to its set's `recordedTip`). The suite's
+  (168 vendor captures, each pinned to its set's `recordedTip`). The suite's
   `LATE_PUBLISHING_ERROR` is recorded as a divergence from the
   specification's `LATE_PUBLISHING` (dcdpr/did-btcr2-js#204), and the
   resolver is asserted to emit the specification's code.

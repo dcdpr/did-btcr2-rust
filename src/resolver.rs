@@ -380,7 +380,7 @@ impl Resolver {
                     return Err(Btcr2Error::invalid_options(VERSION_CONFLICT));
                 }
                 self.contemporary_doc = Some(initial);
-                self.next_signals_requests()
+                self.first_signals_round()
             }
 
             ResolverFsm::Init => {
@@ -398,7 +398,7 @@ impl Resolver {
                 // state and resolves it once the history is processed. This
                 // resolver still stops at step 1, so a `versionId` request
                 // does not process the later history.
-                self.next_signals_requests()
+                self.first_signals_round()
             }
 
             ResolverFsm::FindNextSignals(responses) => {
@@ -1036,6 +1036,22 @@ impl Resolver {
             }
         }
         Ok(signals)
+    }
+
+    /// The first Find Beacon Signals round over the initial document. A
+    /// document with no beacon has nothing to scan (Find Beacon Signals,
+    /// did-btcr2/src/operations/resolve.md:135), so its empty round is
+    /// answered here with no histories instead of being handed to the
+    /// caller, as the other two callers of `next_signals_requests` treat an
+    /// empty round: nothing to scan. A [`ResolverState::Requests`] round
+    /// therefore always names at least one request.
+    fn first_signals_round(self) -> Result<ResolverState, Btcr2Error> {
+        match self.next_signals_requests()? {
+            ResolverState::Requests(fsm, requests) if requests.is_empty() => {
+                fsm.process_responses(HashMap::new()).resolve()
+            }
+            state => Ok(state),
+        }
     }
 
     /// Build the round's requests: one per beacon not yet scanned, in
@@ -1747,7 +1763,9 @@ pub enum ResolverState {
     /// address not yet scanned, grouped by beacon type. A round can arrive in the middle of
     /// a batch: when an applied update adds a beacon, that beacon is scanned
     /// before the next tuple is processed, and the remaining tuples wait for
-    /// the answer. The driver's contract is the same for every round.
+    /// the answer. The driver's contract is the same for every round. A round
+    /// always names at least one request: a document with no beacon resolves
+    /// without one.
     ///
     /// The contract for the answer fed back through
     /// [`Resolver::<WaitingForResponses>::process_responses`]: a map keyed
@@ -2210,17 +2228,17 @@ mod tests {
     use crate::document::Document;
     use crate::error::ErrorCode;
     use crate::test_vectors::{
-        AnnouncementDelivery, AssertionKind, ChainFixture, CodeDivergence, Corpus, DRIVEN_FLOOR,
-        ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS, NegativeSetExpectation,
-        Outcome, RowKey, SKIP_OVERRIDES, SkipOverride, SkipReason, UpdateCryptoExpectation, Vector,
-        VectorIdType, confirmations_exact, discover_in, expected_driven_with,
-        expected_emitted_code, field_hex, field_nonzero_version_id, field_str, field_u64,
-        field_version_id, fixture_announcements, negative_set_expectation,
-        network_dirs_with_vectors, parse_outcome, read_chain_fixture, read_chain_fixture_in,
-        read_vendor_copy, reconcile_driven_with, redundant_overrides, render_minted_summary,
-        render_summary_with, replayed_confirmations, signals_match, stale_overrides,
-        test_suite_checked_out, unclassified_rows_with, unused_divergences, vacuous_substring,
-        version_id_matches,
+        AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
+        DRIVEN_FLOOR, ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS,
+        NegativeSetExpectation, Outcome, RowKey, SKIP_OVERRIDES, SkipOverride, SkipReason,
+        UpdateCryptoExpectation, Vector, VectorIdType, confirmations_exact, discover_in,
+        expected_driven_with, expected_emitted_code, field_hex, field_nonzero_version_id,
+        field_str, field_u64, field_version_id, fixture_announcements, negative_set_expectation,
+        network_dirs_with_vectors, parse_outcome, read_cas_store, read_chain_fixture,
+        read_chain_fixture_in, read_vendor_copy, reconcile_driven_with, redundant_overrides,
+        render_minted_summary, render_summary_with, replayed_confirmations, signals_match,
+        stale_overrides, test_suite_checked_out, unclassified_rows_with, unused_divergences,
+        vacuous_substring, version_id_matches,
     };
     use std::collections::BTreeMap;
 
@@ -2601,6 +2619,7 @@ mod tests {
             Corpus {
                 sets: self.root.join("sets"),
                 chain: self.root.join("chain"),
+                cas: self.root.join("cas"),
             }
         }
 
@@ -3270,22 +3289,31 @@ mod tests {
 
     /// The version cutoff trusts the vendor's resolved version, so it is
     /// allowed only where the resolve driver confirms it: the same set with
-    /// its updates withheld from the sidecar (CAS-delivered, so its Resolve
-    /// row is skipped) fails the end-state driver, naming the set.
+    /// its Resolve row skipped by a stated reason fails the end-state driver,
+    /// naming the set. (CAS-delivered updates no longer skip the row: the
+    /// drivers answer them from the CAS store.)
     #[test]
     fn end_state_cutoff_requires_a_driven_resolve_row() {
         let suite = keyed_suite("end-state-cutoff-unconfirmed");
         let set = keyed_k1_deactivated_then_updated_set();
         suite.write(&set);
-        suite.edit(&set, "resolve/input.json", |input| {
-            input["resolutionOptions"] = serde_json::json!({});
-        });
         let vectors = suite.vectors();
+        assert!(vectors[0].should_drive_with(AssertionKind::Resolve, &[]));
+        // `SkipOverride::vector` is `&'static str`, and the keyed set's id is
+        // built at run time; leaking one short string in a test is the price.
+        let id: &'static str = Box::leak(set.id().into_boxed_str());
+        let overrides = [SkipOverride {
+            vector: id,
+            kind: AssertionKind::Resolve,
+            case: None,
+            reason: "stands in for a hand-written skip of the Resolve row",
+        }];
         assert!(
-            !vectors[0].should_drive_with(AssertionKind::Resolve, &[]),
-            "without sidecar updates the set's Resolve row is not driven"
+            !vectors[0].should_drive_with(AssertionKind::Resolve, &overrides),
+            "with the stated skip the set's Resolve row is not driven"
         );
-        let message = panic_text(|| drive_end_state(&vectors, &[]));
+        assert!(vectors[0].should_drive_with(AssertionKind::EndState, &overrides));
+        let message = panic_text(|| drive_end_state(&vectors, &overrides));
         assert!(
             message.contains(&set.id())
                 && message.contains("update/02")
@@ -3717,19 +3745,29 @@ mod tests {
         }
     }
 
-    /// [`resolve_with_no_signals`] surfacing a walk error instead of panicking,
-    /// for a case that expects one.
-    fn try_resolve_with_no_signals(resolver: Resolver) -> Result<ResolutionResult, Btcr2Error> {
-        // An x1 DID whose sidecar has no genesis document asks for it first;
-        // this driver has no content source, so it is not available.
+    /// [`resolve_with_no_signals_from`] surfacing a walk error instead of
+    /// panicking, for a case that expects one. The content round is answered
+    /// from `store`: a replayed vector's genesis document may be fetched by
+    /// hash, and an empty store answers it not available.
+    fn try_resolve_with_no_signals_from(
+        resolver: Resolver,
+        store: &CasStore,
+    ) -> Result<ResolutionResult, Btcr2Error> {
+        // An x1 DID whose sidecar has no genesis document asks for it first.
+        // Only the requested hashes are answered: an unrequested one is a
+        // driver error.
         let first = match resolver.resolve()? {
-            ResolverState::ContentRequests(waiting, _hashes) => {
-                waiting.process_content(HashMap::new()).resolve()?
+            ResolverState::ContentRequests(waiting, hashes) => {
+                waiting.process_content(store.answer(&hashes)).resolve()?
             }
             other => other,
         };
-        let ResolverState::Requests(next_state, _beacons) = first else {
-            panic!("expected Requests from Init step");
+        let next_state = match first {
+            ResolverState::Requests(next_state, _beacons) => next_state,
+            // A genesis document with no beacon service has no signal to ask
+            // for: the resolve ends at version 1 without a request.
+            ResolverState::Resolved(result) => return Ok(result),
+            _ => panic!("expected Requests from Init step"),
         };
         match next_state.process_responses(HashMap::new()).resolve()? {
             ResolverState::Resolved(result) => Ok(result),
@@ -3747,6 +3785,11 @@ mod tests {
     /// case — and assert its expected outcome. Returns the resolved
     /// `confirmations` (`None` for an expected error), so a caller can assert
     /// more strictly than the corpus rule does.
+    ///
+    /// Content the resolver asks for by hash (a genesis document, an update, a
+    /// CAS Announcement) is answered from `store`, the set's network's fixture
+    /// store ([`read_cas_store`]), one requested hash at a time; a hash the
+    /// store lacks is not available.
     ///
     /// AN EXPECTED ERROR asserts the CODE: the error code's wire name must
     /// equal the recorded code mapped through `divergences`
@@ -3778,6 +3821,7 @@ mod tests {
         case_dir: &str,
         outcome: &Outcome,
         fixture: Option<&ChainFixture>,
+        store: &CasStore,
         divergences: &[CodeDivergence],
         causes: &mut CauseCheck,
     ) -> Option<u32> {
@@ -3794,8 +3838,10 @@ mod tests {
                 Ok(did) => match Document::resolve(&did, case_options(&input, fixture, &ctx)) {
                     Err(e) => Err(emitted_code_and_detail(&e, &ctx)),
                     Ok(resolver) => match fixture {
-                        Some(f) => drive_to_resolved_from_capture(resolver, f, id),
-                        None => try_resolve_with_no_signals(resolver),
+                        Some(f) => {
+                            drive_capture_with_store(resolver, f, store, id, CAPTURE_ROUND_BOUND).0
+                        }
+                        None => try_resolve_with_no_signals_from(resolver, store),
                     }
                     .map_err(|e| emitted_code_and_detail(&e, &ctx)),
                 },
@@ -3828,10 +3874,9 @@ mod tests {
                 ..
             } => {
                 // The expected didDocument must parse as a conformant Document.
-                // `mutinynet/x1/qh66uy2s` makes the point: its expected document
-                // carries `service: []` and does not parse, corroborating the
-                // ledger's classification of that row as CAS-delivered and
-                // skipped.
+                // A document with no beacon service and no capabilityInvocation
+                // key parses (scenario 05's sets carry `service: []`), so this
+                // refuses only a malformed expectation, not a minimal one.
                 Document::from_json_string(&output["didDocument"].to_string()).unwrap_or_else(
                     |e| panic!("{ctx}/output.json didDocument must parse as a Document: {e}"),
                 );
@@ -3899,6 +3944,10 @@ mod tests {
     ///    the capture's `/block/{hash}` bodies, and a capture missing one fails
     ///    naming the block.
     ///
+    /// Both probes answer content from the same fixture store as the main
+    /// pair, so a set whose genesis document is fetched by hash is probed on
+    /// the same bytes.
+    ///
     /// THERE IS DELIBERATELY NO `versionId = 1` PROBE here. `VersionId(1)`
     /// scans the genesis beacons and then stops before taking any tuple
     /// (Process Next Update step 1), so it shows the beacons were read but
@@ -3925,6 +3974,21 @@ mod tests {
         overrides: &[SkipOverride],
         divergences: &[CodeDivergence],
         table: &[NegativeSetExpectation],
+    ) {
+        drive_resolve_rows_from(vectors, overrides, divergences, table, None);
+    }
+
+    /// [`drive_resolve_with_expectations`] over the CAS stores in `stores`,
+    /// keyed by network directory, instead of each vector's store read afresh,
+    /// so one store per network accumulates every hash the driven rows
+    /// request (the main pass and both walk probes). `None` reads each
+    /// vector's network store on its own.
+    fn drive_resolve_rows_from(
+        vectors: &[Vector],
+        overrides: &[SkipOverride],
+        divergences: &[CodeDivergence],
+        table: &[NegativeSetExpectation],
+        stores: Option<&BTreeMap<String, CasStore>>,
     ) {
         use crate::identifier::Did;
 
@@ -3980,11 +4044,22 @@ mod tests {
             }
 
             let fixture = replay_fixture(vector);
+            let read;
+            let store: &CasStore = match stores {
+                Some(stores) => stores.get(&vector.network_dir).unwrap_or_else(|| {
+                    panic!("{id}: no CAS store was loaded for {}", vector.network_dir)
+                }),
+                None => {
+                    read = read_cas_store(&vector.corpus, &vector.network_dir);
+                    &read
+                }
+            };
             drive_case(
                 vector,
                 "resolve",
                 &vector.outcome,
                 fixture.as_ref(),
+                store,
                 divergences,
                 &mut causes,
             );
@@ -3998,10 +4073,11 @@ mod tests {
                 // The walk changed the document. The genesis reference is an
                 // independent producer of the pre-walk state: same DID, same
                 // options, no signals fed, so the resolver applies nothing.
-                let genesis = resolve_with_no_signals(
+                let genesis = resolve_with_no_signals_from(
                     Document::resolve(&did, case_options(&input, Some(f), id)).unwrap_or_else(
                         |e| panic!("{id}: the resolver must accept the vector: {e}"),
                     ),
+                    store,
                 );
                 let genesis_json = resolved_document_json(&genesis.document, id);
                 assert_eq!(
@@ -4026,7 +4102,8 @@ mod tests {
                 };
                 let probe_resolver = Document::resolve(&did, options)
                     .unwrap_or_else(|e| panic!("{id}: the resolver must accept the vector: {e}"));
-                let (probe, rounds) = drive_capture_rounds(probe_resolver, f, id);
+                let (probe, rounds) =
+                    drive_capture_with_store(probe_resolver, f, store, id, CAPTURE_ROUND_BOUND);
                 let probe = probe.unwrap_or_else(|e| {
                     panic!("{id}: the versionTime probe must resolve off the capture: {e}")
                 });
@@ -4102,12 +4179,14 @@ mod tests {
                 continue;
             }
             let fixture = replay_fixture(vector);
+            let store = read_cas_store(&vector.corpus, &vector.network_dir);
             for case in cases {
                 drive_case(
                     vector,
                     &format!("resolve/{}", case.name),
                     &case.outcome,
                     fixture.as_ref(),
+                    &store,
                     divergences,
                     &mut causes,
                 );
@@ -4208,6 +4287,7 @@ mod tests {
         let mut checked = Vec::new();
         for vector in vectors {
             let fixture = replay_fixture(vector);
+            let store = read_cas_store(&vector.corpus, &vector.network_dir);
             let pairs = std::iter::once(("resolve".to_string(), &vector.outcome)).chain(
                 vector
                     .resolve_cases
@@ -4223,6 +4303,7 @@ mod tests {
                     &case_dir,
                     outcome,
                     fixture.as_ref(),
+                    &store,
                     ERROR_CODE_DIVERGENCES,
                     &mut causes,
                 )
@@ -4731,18 +4812,30 @@ mod tests {
         );
     }
 
-    /// A positive external set with no sidecar `genesisDocument` still needs
-    /// one to be driven: its genesis is CAS-delivered.
+    /// A positive external set with no sidecar `genesisDocument` is driven: its
+    /// genesis is CAS-delivered, and the driver answers the resolver's request
+    /// for it from the network's CAS store. The shapes corpus ships no store,
+    /// so driving it fails naming the missing object rather than skipping.
     #[test]
-    fn a_positive_external_set_without_a_sidecar_genesis_is_not_drivable() {
+    fn a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store() {
         let shapes = discover_in(&Corpus::synthetic("shapes"));
         let cas_genesis = shapes
             .iter()
             .find(|v| v.id == WITHHELD_GENESIS_SET)
             .expect("the shapes corpus holds the CAS-genesis set");
         assert!(!cas_genesis.is_negative() && !cas_genesis.has_sidecar_genesis_document);
-        assert!(!cas_genesis.is_drivable(AssertionKind::Resolve));
-        assert!(!cas_genesis.is_drivable(AssertionKind::ResolveOption));
+        assert_eq!(cas_genesis.delivery.genesis, GenesisDelivery::Cas);
+        assert!(cas_genesis.is_drivable(AssertionKind::Resolve));
+        assert!(cas_genesis.is_drivable(AssertionKind::ResolveOption));
+        assert!(cas_genesis.should_drive_with(AssertionKind::Resolve, &[]));
+
+        // A missing object is a named failure, never a skip.
+        let only = std::slice::from_ref(cas_genesis);
+        let message = panic_text(|| drive_resolve_with(only, &[], ERROR_CODE_DIVERGENCES));
+        assert!(
+            message.contains(WITHHELD_GENESIS_SET) && message.contains("NOT_FOUND"),
+            "the failure names the set and the resolver's error: {message}"
+        );
     }
 
     /// A divergence entry that no driven negative case records is reported by
@@ -6116,7 +6209,12 @@ mod tests {
     /// Drive a resolver to its terminal state with empty beacon-signal
     /// responses (no on-chain signals → resolves to the contemporary document).
     fn resolve_with_no_signals(resolver: Resolver) -> ResolutionResult {
-        try_resolve_with_no_signals(resolver).expect("an empty-signal resolve succeeds")
+        resolve_with_no_signals_from(resolver, &CasStore::empty())
+    }
+
+    /// [`resolve_with_no_signals`] answering the content round from `store`.
+    fn resolve_with_no_signals_from(resolver: Resolver, store: &CasStore) -> ResolutionResult {
+        try_resolve_with_no_signals_from(resolver, store).expect("an empty-signal resolve succeeds")
     }
 
     /// Build a minimal Singleton-beacon resolver over the regtest k1 qgpakaw4
@@ -7474,10 +7572,25 @@ mod tests {
 
     /// [`drive_capture_rounds`] with the round bound spelled out, so the
     /// non-termination guard can be exercised without minting eight chained
-    /// beacon rotations to reach the real bound.
+    /// beacon rotations to reach the real bound. It has no content: every
+    /// content round is answered not available.
     fn drive_capture_within(
         resolver: Resolver,
         fixture: &ChainFixture,
+        id: &str,
+        max_rounds: usize,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<String>>) {
+        drive_capture_with_store(resolver, fixture, &CasStore::empty(), id, max_rounds)
+    }
+
+    /// [`drive_capture_within`] answering the resolver's content rounds from
+    /// `store`, the way the client answers them from its content source: a
+    /// replayed vector fetches its genesis document, updates and CAS
+    /// Announcements by hash from its network's fixture store.
+    fn drive_capture_with_store(
+        resolver: Resolver,
+        fixture: &ChainFixture,
+        store: &CasStore,
         id: &str,
         max_rounds: usize,
     ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<String>>) {
@@ -7519,11 +7632,12 @@ mod tests {
                     };
                     continue;
                 }
-                ResolverState::ContentRequests(next_state, _hashes) => {
-                    // A capture holds no content store: every requested hash
-                    // is answered not available, and the round is not a
-                    // beacon round, so it is not logged.
-                    state = match next_state.process_content(HashMap::new()).resolve() {
+                ResolverState::ContentRequests(next_state, hashes) => {
+                    // Only the requested hashes the store holds are answered:
+                    // an unrequested one is a driver error, and a requested
+                    // one the store lacks is not available. The round is not
+                    // a beacon round, so it is not logged.
+                    state = match next_state.process_content(store.answer(&hashes)).resolve() {
                         Ok(state) => state,
                         Err(e) => return (Err(e), rounds),
                     };
@@ -7584,6 +7698,303 @@ mod tests {
         id: &str,
     ) -> Result<ResolutionResult, Btcr2Error> {
         drive_capture_rounds(resolver, fixture, id).0
+    }
+
+    /// A regtest set whose genesis document is fetched by hash and that
+    /// records no signals: it resolves at version 1 with nothing but its
+    /// genesis document fetched.
+    const CAS_GENESIS_SET: &str = "regtest/x1/qghp0w22";
+
+    /// A regtest set announced through a CAS beacon: its genesis document,
+    /// the cohort's CAS Announcement and its update are all fetched by hash.
+    const CAS_BEACON_SET: &str = "regtest/x1/qg5kgjm0";
+
+    /// The discovered test-suite set `id`, or `None` when the submodule is
+    /// absent.
+    fn suite_vector_or_skip(id: &str) -> Option<Vector> {
+        let vectors = discovered_vectors_or_skip()?;
+        Some(
+            vectors
+                .into_iter()
+                .find(|v| v.id == id)
+                .unwrap_or_else(|| panic!("{id}: the set is not discovered in the test-suite")),
+        )
+    }
+
+    /// The JSON Document Hash of a vector document, the hash the resolver
+    /// asks for it by.
+    fn vector_document_hash(value: &serde_json::Value, ctx: &str) -> Sha256Hash {
+        assert!(!value.is_null(), "{ctx}: the vector carries the document");
+        crate::jcs::hash(value).unwrap_or_else(|e| panic!("{ctx}: the document hashes: {e}"))
+    }
+
+    /// The hash of a set's genesis document, from its `other.json`.
+    fn vector_genesis_hash(vector: &Vector) -> Sha256Hash {
+        vector_document_hash(
+            &vector.fixture("other.json")["genesisDocument"],
+            &format!("{} other.json genesisDocument", vector.id),
+        )
+    }
+
+    /// A set whose genesis document is fetched by hash resolves to its
+    /// `resolve/output.json` through the fixture store, which was asked for
+    /// that document and nothing else.
+    #[test]
+    fn a_cas_genesis_set_resolves_from_the_store() {
+        let Some(vector) = suite_vector_or_skip(CAS_GENESIS_SET) else {
+            return;
+        };
+        assert!(
+            vector.signals.is_none(),
+            "{CAS_GENESIS_SET}: the set records no signals and replays no chain"
+        );
+        let store = read_cas_store(&vector.corpus, &vector.network_dir);
+        let mut causes = CauseCheck::new(NEGATIVE_SET_EXPECTATIONS);
+        drive_case(
+            &vector,
+            "resolve",
+            &vector.outcome,
+            None,
+            &store,
+            ERROR_CODE_DIVERGENCES,
+            &mut causes,
+        );
+        causes.finish();
+        assert_eq!(
+            store.requested(),
+            HashSet::from([vector_genesis_hash(&vector)])
+        );
+        assert!(store.missing().is_empty(), "{:?}", store.missing());
+    }
+
+    /// A CAS-beacon set replayed off its chain snapshot resolves to its
+    /// `resolve/output.json` through the fixture store, which was asked for
+    /// exactly its genesis document, the CAS Announcement its signal carries
+    /// the hash of (`test-suite/regtest/x1/qg5kgjm0/signals.json`), and the
+    /// update that announcement names for the DID.
+    #[test]
+    fn a_cas_beacon_set_resolves_from_the_store() {
+        let Some(vector) = suite_vector_or_skip(CAS_BEACON_SET) else {
+            return;
+        };
+        let fixture = replay_fixture(&vector).expect("the set replays its chain snapshot");
+        let store = read_cas_store(&vector.corpus, &vector.network_dir);
+        let mut causes = CauseCheck::new(NEGATIVE_SET_EXPECTATIONS);
+        drive_case(
+            &vector,
+            "resolve",
+            &vector.outcome,
+            Some(&fixture),
+            &store,
+            ERROR_CODE_DIVERGENCES,
+            &mut causes,
+        );
+        causes.finish();
+
+        let signals = vector.fixture("signals.json");
+        let entries = signals.as_array().expect("signals.json is an array");
+        assert_eq!(entries.len(), 1, "{CAS_BEACON_SET}: one signal");
+        let signal_bytes = field_str(&entries[0], "signalBytes", CAS_BEACON_SET);
+        let announcement =
+            Sha256Hash::try_from(hex::decode(signal_bytes).expect("signalBytes is hex"))
+                .expect("signalBytes is a SHA-256");
+        let update = vector_document_hash(
+            &vector.fixture("update/output.json")["signedUpdate"],
+            &format!("{CAS_BEACON_SET} update/output.json signedUpdate"),
+        );
+        assert_eq!(
+            store.requested(),
+            HashSet::from([vector_genesis_hash(&vector), announcement, update])
+        );
+        assert!(store.missing().is_empty(), "{:?}", store.missing());
+    }
+
+    /// The same CAS-beacon set replayed with an empty store stops at its
+    /// genesis document, not available (did-btcr2/src/operations/resolve.md:84):
+    /// the store is what answers the content rounds.
+    #[test]
+    fn without_the_store_a_cas_genesis_set_is_not_found() {
+        use crate::identifier::Did;
+
+        let Some(vector) = suite_vector_or_skip(CAS_BEACON_SET) else {
+            return;
+        };
+        let fixture = replay_fixture(&vector).expect("the set replays its chain snapshot");
+        let input = vector.fixture("resolve/input.json");
+        let did: Did = field_str(&input, "did", CAS_BEACON_SET)
+            .parse()
+            .expect("the vector's DID parses");
+        let resolver = Document::resolve(&did, case_options(&input, Some(&fixture), &vector.id))
+            .expect("the resolver accepts the vector");
+        let empty = CasStore::empty();
+        let err = drive_capture_with_store(
+            resolver,
+            &fixture,
+            &empty,
+            CAS_BEACON_SET,
+            CAPTURE_ROUND_BOUND,
+        )
+        .0
+        .expect_err("without its genesis document the set does not resolve");
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err}");
+        let genesis = vector_genesis_hash(&vector);
+        assert_eq!(empty.requested(), HashSet::from([genesis]));
+        assert_eq!(empty.missing(), HashSet::from([genesis]));
+    }
+
+    /// Where `store` and the hashes requested of it differ, one line per
+    /// object, named by its CID (the file name under `fixtures/cas/`): a
+    /// requested hash the store lacks, then a held one nothing requested.
+    /// Empty when the two sets are equal.
+    fn cas_store_request_mismatches(network_dir: &str, store: &CasStore) -> Vec<String> {
+        let cids = |hashes: HashSet<Sha256Hash>| {
+            let mut cids: Vec<String> = hashes
+                .into_iter()
+                .map(|hash| crate::cid::Cid::from(hash).to_string())
+                .collect();
+            cids.sort();
+            cids
+        };
+        let requested = store.requested();
+        let unrequested: HashSet<Sha256Hash> = store
+            .hashes()
+            .into_iter()
+            .filter(|hash| !requested.contains(hash))
+            .collect();
+        let mut problems: Vec<String> = cids(store.missing())
+            .into_iter()
+            .map(|cid| format!("  {cid}: requested but not in fixtures/cas/{network_dir}"))
+            .collect();
+        problems.extend(cids(unrequested).into_iter().map(|cid| {
+            format!("  {cid}: in fixtures/cas/{network_dir} but no driven row requests it")
+        }));
+        problems
+    }
+
+    /// Per network, the hashes the driven positive Resolve rows request —
+    /// the main pass and both walk probes, through the same driver the ledger
+    /// uses — are exactly the objects of that network's CAS store: nothing
+    /// missing, nothing extra. The store is read off disk and the expectation
+    /// derived from the resolver's own requests, so no CID is written here; a
+    /// stale or missing object fails by name.
+    ///
+    /// Negative rows are left out: a set that withholds content on purpose
+    /// requests a hash the store must not hold.
+    #[test]
+    fn the_cas_store_holds_exactly_what_the_driven_rows_request() {
+        let Some(vectors) = discovered_vectors_or_skip() else {
+            return;
+        };
+        let driven: Vec<Vector> = vectors
+            .iter()
+            .filter(|v| {
+                !v.is_negative() && v.should_drive_with(AssertionKind::Resolve, SKIP_OVERRIDES)
+            })
+            .cloned()
+            .collect();
+        let networks: BTreeSet<&str> = vectors.iter().map(|v| v.network_dir.as_str()).collect();
+        let stores: BTreeMap<String, CasStore> = networks
+            .into_iter()
+            .map(|network| {
+                (
+                    network.to_string(),
+                    read_cas_store(&Corpus::test_suite(), network),
+                )
+            })
+            .collect();
+
+        // Each row is driven on its own: a row that fails on a missing object
+        // panics inside the driver, and catching it per row lets every other
+        // row still record its requests, so the comparison below names only
+        // the objects that really differ.
+        let mut failed_rows = Vec::new();
+        for vector in &driven {
+            let drive = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drive_resolve_rows_from(
+                    std::slice::from_ref(vector),
+                    SKIP_OVERRIDES,
+                    ERROR_CODE_DIVERGENCES,
+                    NEGATIVE_SET_EXPECTATIONS,
+                    Some(&stores),
+                );
+            }));
+            if let Err(payload) = drive {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                    .unwrap_or_default();
+                failed_rows.push(format!("  {}: {message}", vector.id));
+            }
+        }
+        let problems: Vec<String> = stores
+            .iter()
+            .flat_map(|(network, store)| cas_store_request_mismatches(network, store))
+            .collect();
+        assert!(
+            problems.is_empty(),
+            "the CAS fixtures differ from what the driven vectors request:\n{}\nRe-create a \
+             network's store with the chain-capture command in crates/chain-capture/RUNBOOK.md, \
+             Part 0. Rows that failed:\n{}",
+            problems.join("\n"),
+            failed_rows.join("\n")
+        );
+        assert!(
+            failed_rows.is_empty(),
+            "driven rows failed although the store holds what they request:\n{}",
+            failed_rows.join("\n")
+        );
+
+        // Vacuity guard: every network's store is non-empty and requested.
+        for (network, store) in &stores {
+            assert_ne!(store.len(), 0, "{network}: the CAS store holds objects");
+            assert_eq!(store.requested().len(), store.len(), "{network}");
+        }
+    }
+
+    /// The comparison names each differing object by CID in its direction: a
+    /// requested hash the store lacks, and every held object nothing
+    /// requested. Read off the in-repository regtest store, so it never skips.
+    #[test]
+    fn cas_store_request_mismatches_name_both_directions() {
+        let store = read_cas_store(&Corpus::test_suite(), "regtest");
+        let mut held: Vec<Sha256Hash> = store.hashes().into_iter().collect();
+        held.sort_by_key(|hash| *hash.as_bytes());
+        assert!(held.len() > 1, "the regtest store holds several objects");
+        let absent = Sha256Hash::from([0u8; 32]);
+        assert!(!held.contains(&absent));
+
+        let _ = store.answer(&[held[0], absent]);
+        let problems = cas_store_request_mismatches("regtest", &store);
+        let absent_cid = crate::cid::Cid::from(absent).to_string();
+        assert_eq!(
+            problems[0],
+            format!("  {absent_cid}: requested but not in fixtures/cas/regtest")
+        );
+        assert_eq!(
+            problems.len(),
+            held.len(),
+            "one absent plus every unrequested object"
+        );
+        for hash in &held[1..] {
+            let cid = crate::cid::Cid::from(*hash).to_string();
+            assert!(
+                problems.contains(&format!(
+                    "  {cid}: in fixtures/cas/regtest but no driven row requests it"
+                )),
+                "{cid}: {problems:?}"
+            );
+        }
+        let first = crate::cid::Cid::from(held[0]).to_string();
+        assert!(
+            !problems.iter().any(|p| p.contains(&first)),
+            "a requested, held object is not reported"
+        );
+
+        // Every held object requested and nothing else: no difference.
+        let exact = read_cas_store(&Corpus::test_suite(), "regtest");
+        let _ = exact.answer(&held);
+        assert!(cas_store_request_mismatches("regtest", &exact).is_empty());
     }
 
     /// Drive a resolver FSM to its terminal state over a single batch of
@@ -9331,7 +9742,7 @@ mod tests {
                 version_id,
                 ..test_options()
             });
-            resolver.doc_mut().fields.service.head.ty = BeaconType::SparseMerkleTree;
+            resolver.doc_mut().fields.service[0].ty = BeaconType::SparseMerkleTree;
 
             let err = resolver
                 .resolve()
@@ -9359,7 +9770,7 @@ mod tests {
             };
             let mut resolver =
                 Resolver::new(initial.clone(), options).expect("the options are valid");
-            resolver.doc_mut().fields.service.head.ty = BeaconType::Cas;
+            resolver.doc_mut().fields.service[0].ty = BeaconType::Cas;
 
             let Ok(ResolverState::Requests(_, map)) = resolver.resolve() else {
                 panic!("versionId {version_id:?}: expected a request round");
@@ -9396,9 +9807,9 @@ mod tests {
     ) -> Resolver {
         let mut resolver = Resolver::new(initial, options).expect("the options are valid");
         let service = &mut resolver.doc_mut().fields.service;
-        service.tail[0].descriptor = service.head.descriptor.clone();
-        service.head.ty = first;
-        service.tail[0].ty = second;
+        service[1].descriptor = service[0].descriptor.clone();
+        service[0].ty = first;
+        service[1].ty = second;
         resolver
     }
 
@@ -9961,9 +10372,9 @@ mod tests {
     #[test]
     fn a_document_with_more_beacons_than_the_cap_fails_before_any_request() {
         let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        let head = resolver.doc().fields.service.head.clone();
+        let first = resolver.doc().fields.service[0].clone();
         while resolver.doc().fields.service.len() < MAX_BEACONS + 1 {
-            resolver.doc_mut().fields.service.tail.push(head.clone());
+            resolver.doc_mut().fields.service.push(first.clone());
         }
 
         let result = resolver.resolve().map(|_| ());
@@ -9974,9 +10385,9 @@ mod tests {
     #[test]
     fn a_document_at_the_beacon_cap_is_scanned() {
         let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
-        let head = resolver.doc().fields.service.head.clone();
+        let first = resolver.doc().fields.service[0].clone();
         while resolver.doc().fields.service.len() < MAX_BEACONS {
-            resolver.doc_mut().fields.service.tail.push(head.clone());
+            resolver.doc_mut().fields.service.push(first.clone());
         }
 
         match resolver.resolve() {
@@ -12977,7 +13388,7 @@ mod tests {
         );
         let resolver = || {
             let mut resolver = resolver_without_updates(initial.clone());
-            resolver.doc_mut().fields.service.tail[0].ty = BeaconType::SparseMerkleTree;
+            resolver.doc_mut().fields.service[1].ty = BeaconType::SparseMerkleTree;
             resolver
         };
         let assert_smt_refusal = |err: &Btcr2Error| {
@@ -13220,6 +13631,257 @@ mod tests {
         assert_eq!(
             err.problem_details()["detail"],
             format!("the driver did not follow the resolver's request protocol: {driver}"),
+        );
+    }
+
+    /// The regtest x1 DID that commits to `genesis`, with its initial
+    /// document, the JCS bytes of `genesis` and their hash (`genesis_bytes`).
+    fn x1_over(genesis: &serde_json::Value) -> (crate::identifier::Did, InitialDocument, Vec<u8>) {
+        use crate::document::IntermediateDocument;
+        use crate::identifier::Network;
+
+        let (did, initial) = InitialDocument::from_external_intermediate(
+            IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+                .expect("the genesis document is an intermediate document"),
+            None,
+            Some(Network::Regtest),
+        )
+        .expect("the genesis document becomes an initial document");
+        let genesis_jcs = crate::jcs::canonicalize(genesis)
+            .expect("the genesis document canonicalizes")
+            .into_bytes();
+        (did, initial, genesis_jcs)
+    }
+
+    /// The `genesis_bytes` an x1 DID commits to.
+    fn x1_genesis_bytes(did: &crate::identifier::Did) -> Sha256Hash {
+        match did.components().id_type() {
+            crate::identifier::IdType::External(hash) => hash,
+            crate::identifier::IdType::Key(_) => panic!("{did:?} is not an x1 DID"),
+        }
+    }
+
+    /// Resolve `did` with `options`, answering a genesis content round from
+    /// `content`. Any beacon or block round is a test failure: the document
+    /// resolved has no beacon, so there is nothing to scan. Returns the
+    /// content rounds seen.
+    fn resolve_with_no_beacon_round(
+        did: &crate::identifier::Did,
+        options: ResolutionOptions,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (ResolutionResult, Vec<Vec<Sha256Hash>>) {
+        let mut rounds = Vec::new();
+        let mut state = Document::resolve(did, options)
+            .expect("the options are valid")
+            .resolve()
+            .expect("the first step succeeds");
+        loop {
+            state = match state {
+                ResolverState::Resolved(result) => return (result, rounds),
+                ResolverState::ContentRequests(next, hashes) => {
+                    let answer = hashes
+                        .iter()
+                        .filter_map(|hash| content.get(hash).map(|bytes| (*hash, bytes.clone())))
+                        .collect();
+                    rounds.push(hashes);
+                    next.process_content(answer)
+                        .resolve()
+                        .expect("the content round resolves")
+                }
+                ResolverState::Requests(_, requests) => {
+                    panic!("a document with no beacon asked for a beacon round: {requests:?}")
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("a document with no beacon asked for block times")
+                }
+            };
+        }
+    }
+
+    /// A genesis document with no beacon service resolves at version 1,
+    /// through the sidecar and through content, without a beacon request
+    /// round: there is nothing to scan (Find Beacon Signals,
+    /// did-btcr2/src/operations/resolve.md:135), and the spec makes `service`
+    /// optional (did-btcr2/src/data-structures.md:61-68).
+    #[test]
+    fn a_genesis_with_no_beacon_resolves_without_a_beacon_round() {
+        let mut genesis = x1_genesis_signed_by_the_chain_key();
+        genesis["service"] = serde_json::json!([]);
+        let (did, _initial, genesis_jcs) = x1_over(&genesis);
+        let genesis_bytes = x1_genesis_bytes(&did);
+        assert_eq!(sha256_of(&genesis_jcs), genesis_bytes);
+
+        let sidecar_options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(Some(genesis.clone()), vec![], None, None)),
+            ..test_options()
+        };
+        let (from_sidecar, rounds) =
+            resolve_with_no_beacon_round(&did, sidecar_options, &HashMap::new());
+        assert!(
+            rounds.is_empty(),
+            "the sidecar holds the genesis: {rounds:?}"
+        );
+
+        let content = HashMap::from([(genesis_bytes, genesis_jcs)]);
+        let (from_content, rounds) = resolve_with_no_beacon_round(&did, test_options(), &content);
+        assert_eq!(rounds, vec![vec![genesis_bytes]], "only the genesis round");
+
+        for (path, result) in [("sidecar", from_sidecar), ("content", from_content)] {
+            assert_eq!(result.document_metadata.version_id.get(), 1, "{path}");
+            assert_eq!(result.document_metadata.confirmations, 0, "{path}");
+            assert!(!result.document_metadata.deactivated, "{path}");
+            assert_eq!(result.document.as_ref()["id"], did.encode(), "{path}");
+            assert_eq!(result.document.beacons().count(), 0, "{path}");
+            assert_eq!(
+                result.document.as_ref()["service"],
+                serde_json::json!([]),
+                "{path}"
+            );
+        }
+    }
+
+    /// Test-suite set `05-x1-no-beacon`: an x1 DID whose genesis document
+    /// declares no beacon (`"service": []`) resolves at versionId 1 to the
+    /// vector's `didDocument` on every network, from the sidecar
+    /// `genesisDocument` and from content, with no beacon round between.
+    #[test]
+    fn the_no_beacon_vectors_resolve_at_version_one_from_the_sidecar_and_from_content() {
+        for vector in [
+            "regtest/x1/qghp0w22",
+            "mutinynet/x1/q5rlsadq",
+            "signet/x1/q83d7crh",
+            "testnet4/x1/qnh3j3xa",
+        ] {
+            let Some(other) =
+                crate::test_vectors::read_fixture_json(&format!("{vector}/other.json"))
+            else {
+                return;
+            };
+            let input =
+                crate::test_vectors::read_fixture_json(&format!("{vector}/resolve/input.json"))
+                    .expect("the test-suite is checked out");
+            let output =
+                crate::test_vectors::read_fixture_json(&format!("{vector}/resolve/output.json"))
+                    .expect("the test-suite is checked out");
+            assert_eq!(other["scenarioId"], "05-x1-no-beacon", "{vector}");
+            let did: crate::identifier::Did = input["did"]
+                .as_str()
+                .expect("resolve/input.json names the DID")
+                .parse()
+                .expect("the vector's DID parses");
+            let genesis = other["genesisDocument"].clone();
+            let genesis_jcs = crate::jcs::canonicalize(&genesis)
+                .expect("the genesis document canonicalizes")
+                .into_bytes();
+            let genesis_bytes = x1_genesis_bytes(&did);
+            assert_eq!(sha256_of(&genesis_jcs), genesis_bytes, "{vector}");
+
+            let sidecar_options = ResolutionOptions {
+                sidecar_data: Some(SidecarData::new(Some(genesis), vec![], None, None)),
+                ..test_options()
+            };
+            let (from_sidecar, rounds) =
+                resolve_with_no_beacon_round(&did, sidecar_options, &HashMap::new());
+            assert!(rounds.is_empty(), "{vector}: {rounds:?}");
+
+            let content = HashMap::from([(genesis_bytes, genesis_jcs)]);
+            let (from_content, rounds) =
+                resolve_with_no_beacon_round(&did, test_options(), &content);
+            assert_eq!(rounds, vec![vec![genesis_bytes]], "{vector}");
+
+            for (path, result) in [("sidecar", from_sidecar), ("content", from_content)] {
+                assert_eq!(
+                    result.document.as_ref(),
+                    &output["didDocument"],
+                    "{vector} from the {path}"
+                );
+                let metadata = &result.document_metadata;
+                assert_eq!(
+                    metadata.version_id.to_string(),
+                    output["didDocumentMetadata"]["versionId"],
+                    "{vector} from the {path}"
+                );
+                assert_eq!(
+                    metadata.confirmations, output["didDocumentMetadata"]["confirmations"],
+                    "{vector} from the {path}"
+                );
+                assert_eq!(
+                    metadata.deactivated, output["didDocumentMetadata"]["deactivated"],
+                    "{vector} from the {path}"
+                );
+                assert_eq!(metadata.version_id.get(), 1, "{vector} from the {path}");
+            }
+        }
+    }
+
+    /// A genesis document with no `capabilityInvocation` entry resolves at
+    /// version 1, since the spec makes the property optional
+    /// (did-btcr2/src/data-structures.md:61-68). An update announced from
+    /// its beacon, signed by the key the document still lists as a
+    /// verification method, is INVALID_DID_UPDATE: no capabilityInvocation
+    /// entry identifies the proof's verificationMethod
+    /// (did-btcr2/src/operations/resolve.md:257).
+    #[test]
+    fn a_document_with_no_capability_invocation_resolves_and_refuses_an_announced_update() {
+        let mut genesis = x1_genesis_signed_by_the_chain_key();
+        genesis
+            .as_object_mut()
+            .expect("an object")
+            .remove("capabilityInvocation")
+            .expect("the genesis declares capabilityInvocation");
+        let (did, initial, _genesis_jcs) = x1_over(&genesis);
+        let vm_id = format!("{}#key-0", did.encode());
+
+        let options_with = |updates: Vec<Update>| ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(Some(genesis.clone()), updates, None, None)),
+            ..test_options()
+        };
+
+        // No history: the beacon is scanned and the DID resolves at version 1.
+        let resolver =
+            Document::resolve(&did, options_with(vec![])).expect("the options are valid");
+        let (result, rounds) = drive_answering_content(resolver, vec![], &HashMap::new());
+        let result = result.expect("a document with no capabilityInvocation entry resolves");
+        assert!(rounds.is_empty());
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        assert!(
+            result
+                .document
+                .as_ref()
+                .get("capabilityInvocation")
+                .is_none()
+        );
+
+        // An announced update, signed by hand because construction refuses
+        // it, against the initial document so that sourceHash matches.
+        let patch = chain_benign_patch(&vm_id);
+        let mut target = initial.as_ref().clone();
+        json_patch::patch(&mut target, &patch).expect("the benign patch applies");
+        let target_hash = crate::jcs::hash(&target).expect("the patched document hashes");
+        let update = crate::document::tests::hand_signed_update_with(
+            &initial,
+            &vm_id,
+            &patch,
+            target_hash,
+            NonZeroU64::new(2).expect("2 is non-zero"),
+            &chain_secret_key(),
+        );
+        let tx = confirmed_signal_tx(
+            update.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xd5,
+            X1_GENESIS_BEACON_ADDRESS,
+        );
+        let resolver =
+            Document::resolve(&did, options_with(vec![update])).expect("the options are valid");
+        let (result, _rounds) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        let err = result.expect_err("no update applies without a capabilityInvocation entry");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert!(
+            err.rendered_detail()
+                .contains("not present in the capabilityInvocation set"),
+            "{err:?}"
         );
     }
 
@@ -13642,10 +14304,7 @@ mod tests {
     /// in the first pass.
     fn retype_as_cas(resolver: &mut Resolver, index: usize) {
         let service = &mut resolver.doc_mut().fields.service;
-        match index {
-            0 => service.head.ty = BeaconType::Cas,
-            n => service.tail[n - 1].ty = BeaconType::Cas,
-        }
+        service[index].ty = BeaconType::Cas;
     }
 
     /// A CAS Announcement naming `update_hash` for `did` alone.

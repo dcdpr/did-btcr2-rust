@@ -8,12 +8,17 @@
 //! bookkeeping, and the driver tests in `resolver.rs` reconcile against it.
 #![cfg(test)]
 
-use crate::identifier::Network;
+use crate::cid::{Cid, CidParseError};
+use crate::identifier::{Network, Sha256Hash};
+use crate::limits::MAX_ANNOUNCEMENT_BYTES;
 use esploda::esplora::{Status, Transaction};
-use std::collections::{BTreeMap, BTreeSet};
+use sha2::{Digest as _, Sha256};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 /// Absolute path of the nested `test-suite/` submodule. `CARGO_MANIFEST_DIR`
 /// resolves to the `did-btcr2` crate root, so this is stable regardless of the
@@ -28,6 +33,16 @@ pub(crate) fn test_suite_root() -> PathBuf {
 /// fixtures are ours, so they are always present and an absence is a bug.
 pub(crate) fn chain_fixture_root() -> PathBuf {
     PathBuf::from(format!("{}/fixtures/chain", env!("CARGO_MANIFEST_DIR")))
+}
+
+/// Absolute path of the in-crate content-addressed-storage fixture tree, as
+/// `{network}/{cid}`: the genesis documents, updates and CAS Announcements the
+/// vector sets fetch by hash.
+///
+/// Sibling of [`chain_fixture_root`] and, like it, ours: always present, so an
+/// absence is a bug.
+pub(crate) fn cas_fixture_root() -> PathBuf {
+    PathBuf::from(format!("{}/fixtures/cas", env!("CARGO_MANIFEST_DIR")))
 }
 
 /// `regtest/k1/qgph7nre` -> `<crate>/fixtures/chain/regtest/k1/qgph7nre.json`.
@@ -91,21 +106,28 @@ pub(crate) struct Corpus {
     pub(crate) sets: PathBuf,
     /// The captured chain snapshots, as `{network}/{k1|x1}/{id}.json`.
     pub(crate) chain: PathBuf,
+    /// The content-addressed objects the sets fetch by hash, as
+    /// `{network}/{cid}`: each file holds exactly the bytes whose SHA-256 its
+    /// CID name carries ([`read_cas_store`]).
+    pub(crate) cas: PathBuf,
 }
 
 impl Corpus {
     /// The vendor suite in the `test-suite/` submodule and this repository's
-    /// captures of it under `fixtures/chain/`.
+    /// captures of it under `fixtures/chain/` and `fixtures/cas/`.
     pub(crate) fn test_suite() -> Self {
         Self {
             sets: test_suite_root(),
             chain: chain_fixture_root(),
+            cas: cas_fixture_root(),
         }
     }
 
     /// A hand-built corpus under `fixtures/layout/{name}/`: its sets in
-    /// `sets/` and its captures, if it has any, in `chain/`. These fixtures
-    /// live in this repository, so an absent one is a bug.
+    /// `sets/`, its captures, if it has any, in `chain/`, and its
+    /// content-addressed objects, if it has any, in `cas/`. These fixtures
+    /// live in this repository, so an absent set is a bug; an absent `cas/`
+    /// is a corpus that fetches nothing.
     pub(crate) fn synthetic(name: &str) -> Self {
         let root = PathBuf::from(format!(
             "{}/fixtures/layout/{name}",
@@ -114,6 +136,7 @@ impl Corpus {
         Self {
             sets: root.join("sets"),
             chain: root.join("chain"),
+            cas: root.join("cas"),
         }
     }
 }
@@ -138,6 +161,7 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "regtest/k1/qgpf5yjw",
     "regtest/k1/qgpgm6kn",
     "regtest/k1/qgph7nre",
+    "regtest/k1/qgphrh53",
     "regtest/k1/qgpl0zen",
     "regtest/k1/qgpmreat",
     "regtest/k1/qgpnkuln",
@@ -153,12 +177,18 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "regtest/k1/qgpz0cp4",
     "regtest/x1/q2z78yxz",
     "regtest/x1/qfaqdrxu",
+    "regtest/x1/qfgeftze",
+    "regtest/x1/qfmlfxut",
     "regtest/x1/qfuuz6h4",
     "regtest/x1/qg4zny9h",
+    "regtest/x1/qg5kgjm0",
     "regtest/x1/qg935lwg",
+    "regtest/x1/qgxluz9h",
     "regtest/x1/qt04c7dn",
+    "regtest/x1/qtg5vcwk",
     "regtest/x1/qtk24dpv",
     "regtest/x1/qtrhj3w0",
+    "regtest/x1/qtxu0aj9",
     "regtest/x1/qty0lp74",
     "mutinynet/k1/q5p08ynf",
     "mutinynet/k1/q5p0w6a9",
@@ -173,6 +203,7 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "mutinynet/k1/q5petkk0",
     "mutinynet/k1/q5pfvsce",
     "mutinynet/k1/q5pggxe7",
+    "mutinynet/k1/q5pj0t23",
     "mutinynet/k1/q5pkk6xt",
     "mutinynet/k1/q5pmrprx",
     "mutinynet/k1/q5ppjlgm",
@@ -189,8 +220,14 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "mutinynet/x1/q4d3qyze",
     "mutinynet/x1/q4nw2tdl",
     "mutinynet/x1/q4typvtp",
+    "mutinynet/x1/q4u560pr",
+    "mutinynet/x1/q52dx36q",
+    "mutinynet/x1/q5k5xn0z",
+    "mutinynet/x1/q5kssq8u",
+    "mutinynet/x1/q5mp6cxq",
     "mutinynet/x1/q5pzvvxz",
     "mutinynet/x1/q5rp7phe",
+    "mutinynet/x1/qhem7zpy",
     "mutinynet/x1/qhfjzym7",
     "mutinynet/x1/qhwufjvy",
     "mutinynet/x1/qk58te4e",
@@ -203,6 +240,7 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "signet/k1/qyp7s8n5",
     "signet/k1/qypc0v9c",
     "signet/k1/qypcaw4m",
+    "signet/k1/qypda5tj",
     "signet/k1/qypdef8c",
     "signet/k1/qypdscmf",
     "signet/k1/qype9x7f",
@@ -221,14 +259,20 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "signet/k1/qypxn45q",
     "signet/k1/qypxr0l9",
     "signet/k1/qypyl83s",
+    "signet/x1/q82utypv",
     "signet/x1/q84gyrkg",
     "signet/x1/q8y5x5f3",
+    "signet/x1/q93l6dxt",
     "signet/x1/q98uadmd",
     "signet/x1/q99qwj9u",
     "signet/x1/q9j6lwt5",
+    "signet/x1/q9nhcz2z",
     "signet/x1/q9rxnv97",
     "signet/x1/qx6ld2rx",
     "signet/x1/qxkut6n0",
+    "signet/x1/qxs3zu4m",
+    "signet/x1/qxtpqesc",
+    "signet/x1/qxunyl82",
     "signet/x1/qyzmtprn",
     "testnet4/k1/qsp2x348",
     "testnet4/k1/qsp3k0pq",
@@ -249,6 +293,7 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "testnet4/k1/qspqm6j2",
     "testnet4/k1/qspqn994",
     "testnet4/k1/qspqqxgv",
+    "testnet4/k1/qsprptnr",
     "testnet4/k1/qsps5avm",
     "testnet4/k1/qsptz2u9",
     "testnet4/k1/qspurjp5",
@@ -257,11 +302,17 @@ pub(crate) const ALL_CHAIN_FIXTURES: &[&str] = &[
     "testnet4/k1/qspz5wep",
     "testnet4/k1/qspzu0kw",
     "testnet4/x1/q359fq2n",
+    "testnet4/x1/q37ws22m",
+    "testnet4/x1/q3zsv63l",
+    "testnet4/x1/qjdupajy",
+    "testnet4/x1/qjg3rvgl",
     "testnet4/x1/qjmhfkyx",
     "testnet4/x1/qjszxrzd",
     "testnet4/x1/qjw0t0e4",
     "testnet4/x1/qnenf7q8",
     "testnet4/x1/qnwp673e",
+    "testnet4/x1/qny5xjfv",
+    "testnet4/x1/qs7clm0n",
     "testnet4/x1/qsryv830",
     "testnet4/x1/qsukh94m",
     "testnet4/x1/qsvpyve8",
@@ -1019,6 +1070,295 @@ pub(crate) fn read_chain_fixture_in(chain_root: &Path, vector_id: &str) -> Chain
     });
     assert_signals_consistent(&fixture, vector_id);
     fixture
+}
+
+/// Every content-addressed object committed to this repository, as
+/// `{network}/{cid}`, sorted.
+///
+/// Written down for the same reason as [`ALL_CHAIN_FIXTURES`]: the store is
+/// read by listing a directory, so an object that vanished from disk would
+/// simply stop being served, and its rows would fail as content not found
+/// rather than as a lost fixture. Listing them makes a deletion, or an object
+/// nobody listed, fail by name ([`cas_fixture_tree_matches_the_list`]). This
+/// is the one hand-written list of these CIDs; the capture tool derives the
+/// set it writes from the vector files.
+pub(crate) const ALL_CAS_OBJECTS: &[&str] = &[
+    "mutinynet/bafkreiah7b22bm32shbwcdv4jjyyc4v54i3fflbzfeoqvkolx42ddh4i7a",
+    "mutinynet/bafkreibnbaapzc65jtz36klbbulrng26iubta3sixp7iwr3rmqip5hz6ea",
+    "mutinynet/bafkreibning6ewsubcy5ibb5rfleykrig355khei5ooljjy75lsd3t32w4",
+    "mutinynet/bafkreibwdvqmbl2yxvx2dhywmjt6tyyiquqmxlvomdmsavdvmnbmclbb5q",
+    "mutinynet/bafkreicvlw2tf4kdppdky2472jfkqxwokykals2rdufjkhmisdu42i4ije",
+    "mutinynet/bafkreidechutq3wqmpjtoqzism6hbnio52hmibga6zfdpol6hs6i7i7o2q",
+    "mutinynet/bafkreidgwnnbp5eqhsx4zr2v7nvnr56fsrk47qgt547spddndkos3trfuu",
+    "mutinynet/bafkreidzju6chtog7k2decyihhggbnpoyxpy6ybptntdqvjn6symjhhxym",
+    "mutinynet/bafkreie6qse7mpydwzxuerllq5pghhcuzzji7tzbsoopeiosy6vthsi4qm",
+    "mutinynet/bafkreiekhsvraugvidhkc2io2wk4qlgwdqqo3wu5utvtgx3bkdcncxdnx4",
+    "mutinynet/bafkreifmecrs7wq422g5kdcvhvh57hhuphbhydumhrawrm2ljozuvb7zd4",
+    "mutinynet/bafkreigdb26bhsvvstnxrp3ya27h6cpqpjdtj62pjw6hdgde2pvejvr4ca",
+    "mutinynet/bafkreiguzdrscnotmog3xujskoe7tfnn6q7ttrlpg3wvdwedletkpipfca",
+    "mutinynet/bafkreih6a4iemse3nvixnb6kur4ynzqrt7j7zwu4z3kaednq4gockrrg34",
+    "regtest/bafkreiazeiihzksiesslhj5pxsecjf6rldryfu73gc4jkidyuw6twr52xq",
+    "regtest/bafkreib5h6hnqv3i652akuijilrtiho7sbiib4c7mxbula7h7md7emspsu",
+    "regtest/bafkreibef4o76p54mzqr5aeqsjnls5ft6bfbyzx57sybi4drintnlikuoq",
+    "regtest/bafkreibjmrfw7xavspyalkl6ixxeqdt5757tybxebvaeaklmr7ijfi56mm",
+    "regtest/bafkreiboc64uu4sitnztmb5i23piigrzktwu6nrk7gck3eecwd2tbnn6cq",
+    "regtest/bafkreicrcgkvnzdbd73yhejqsaikhf4chxhefh7r3svxibcbukzq7hil5m",
+    "regtest/bafkreicrsswftejwpyk4idsl47btgdl6ouxmx2qur37i3cypmydgsvm6pe",
+    "regtest/bafkreidtsnegyrhs25mr63f36qkxx545hs7og3h33c5yzgt27cxpwryqdq",
+    "regtest/bafkreidx6snyxmvziad2or7invcguesp3krpk4jszzkryhrnarnarrskti",
+    "regtest/bafkreiegatpm6psk2aixzenevd7jytby7tslqildxjhbgm53dtiot5y7ku",
+    "regtest/bafkreieicuw3w6nybx5pfh4saylonvmsztblz2s7ox56pxzau4hxldmg64",
+    "regtest/bafkreig2x7dosk7xzfmowb2pc5cmutbk3y5qybka6i5poc7xg2g4apoj3m",
+    "regtest/bafkreigmx5cobn5bm2cbqgmrq5kucqu77ula6rrnayv74br4yshxznvux4",
+    "regtest/bafkreigrizq5mnpzb7vijovpi57bv5brbj5qeggyk2eqdyufo7ivid6jpe",
+    "signet/bafkreiaezskwerpuu3pue46sbhx5nfsyf77mk2fjfi32xtoabuuz5q3wf4",
+    "signet/bafkreibcbzj4d446vpts7xbs7hiydyszvh2ogq2inygfmw3j32boxlkjmm",
+    "signet/bafkreicl3bza4yerqawxhnzqm3kre6efky6eqe5ui44cx5bf672gvzbfym",
+    "signet/bafkreidgcgxqzzlguls6mahucl3lsgqbbv6dbiio7napqfsncl7kqdoofu",
+    "signet/bafkreidl6gyt6ca3hi2yh5jskj745ulwviwvv7vgvz3sltbuzpgnbcgj5y",
+    "signet/bafkreieajstodlkuqenwhsnot3rulkj5ez7ulr2rq5afqikqkdlpkm4a4u",
+    "signet/bafkreieuxy5b3l6mtuyktrqqdy2zbog473wyn225lhmv6vbrh5b3y2ygk4",
+    "signet/bafkreiewcbtbqxinpup3i33dtgsljuowxvjfz5mg6yu57ipyd6gd7dz7r4",
+    "signet/bafkreifbcfzlxxexeqxewgnd26ptktrfdx4j7s4j4iz4nu77zh6wxi6ywq",
+    "signet/bafkreifkfglpgri2roza5jwndoszxhm337wci35exiyqkgslco6fgyyrxq",
+    "signet/bafkreifzgj6ovd4zbpylwe6z3nbavgzbm2mzoixngfzv5joalbuhfuhz7e",
+    "signet/bafkreigobfl7fmdcyjpq2azm3ya6qiyzph5g7ozgn4zlf3y73kqzlpqluq",
+    "signet/bafkreigvywiczusyc6tdwkk235nlqyxujfk6iuntlpjektp6kgctwnu2se",
+    "signet/bafkreihc35qhp3vkka5h74udqjigaseuwcjzvxsn6hnw7kohkonjstdjd4",
+    "testnet4/bafkreia2jsvfmycu2mpd3udfaxvk75wrvxt65g33c4k27st42qqfkeo5aa",
+    "testnet4/bafkreibmcptklaybodrhkjiws22prl6nxf77vay5budv7lonbjct2h6iku",
+    "testnet4/bafkreibu7p74sipspetzynou3rfg7vawazp74outmrbndnv256xqnwmyqe",
+    "testnet4/bafkreicoi5i6trwfb4tuzk45zarkvvbotoaom5jqkhe5po2zq5u52idd3y",
+    "testnet4/bafkreicw54n55v5zthhc2kjkftz7mcqd6btgugcoywa7sifeea2vncckte",
+    "testnet4/bafkreid45auvxlq7kgftc2kzhkhmwuwe3vpjmkf5l2uukre3lwckfuqawu",
+    "testnet4/bafkreidnpsq3hbjjlkxdfmfydho6v3mk7v2ntibbobuzx3gjlfvn5rzebq",
+    "testnet4/bafkreie3yd3eiwelragwfcxfh2b67uwr5eao6izlizfdvnf46dwt4jqe6e",
+    "testnet4/bafkreiercgyr7s3ehyqyy7bhn4mqo7roii4scitbav4c4klpjnyq7dzlua",
+    "testnet4/bafkreifdlr5sim6wladoiiepbvrpqhbgoexv4hmm2qpmtbdqxrbxccwdjy",
+    "testnet4/bafkreigjineszjr7kztt7mcyg2yubeg4npvwe2a24z3mk722jwfp4kdw3a",
+    "testnet4/bafkreigopzqwpcd7olw2dnr25mqj2nivyb7njkpw2w64p4aoab2yy6bzue",
+    "testnet4/bafkreihpdfcn3j4rgtv7nboyewdkxgrsbpajdh4botqlgkli44kkbvhsua",
+    "testnet4/bafkreihpesobtv3eedncrgcxqhtavh5zf4z2gqb7mypcq32fnu7tqnoqfu",
+];
+
+/// The content-addressed objects of one network, read from a directory of
+/// files named by CID ([`read_cas_store_in`]), answering a resolver's content
+/// rounds the way a content source does: the bytes of each requested hash it
+/// holds, nothing for one it lacks, so the resolver judges that content not
+/// available.
+///
+/// It records every hash a round requested and every one it could not
+/// answer, so a test can say exactly which content a resolve read.
+#[derive(Debug, Default)]
+pub(crate) struct CasStore {
+    objects: HashMap<Sha256Hash, Vec<u8>>,
+    requested: RefCell<HashSet<Sha256Hash>>,
+    missing: RefCell<HashSet<Sha256Hash>>,
+}
+
+impl CasStore {
+    /// A store that holds nothing: every content round is answered not
+    /// available. The unit-test drivers, which replay no vector, use it.
+    pub(crate) fn empty() -> Self {
+        Self::default()
+    }
+
+    /// How many objects the store holds.
+    pub(crate) fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// The SHA-256 of every object held.
+    pub(crate) fn hashes(&self) -> HashSet<Sha256Hash> {
+        self.objects.keys().copied().collect()
+    }
+
+    /// The answer to one content round: the bytes of each hash in `hashes`
+    /// the store holds, and nothing else. A hash the round did not request is
+    /// never answered, since the resolver refuses an answer it did not ask
+    /// for. Every requested hash is recorded, and so is every one the store
+    /// lacks.
+    pub(crate) fn answer(&self, hashes: &[Sha256Hash]) -> HashMap<Sha256Hash, Vec<u8>> {
+        let mut answered = HashMap::new();
+        for hash in hashes {
+            self.requested.borrow_mut().insert(*hash);
+            match self.objects.get(hash) {
+                Some(bytes) => {
+                    answered.insert(*hash, bytes.clone());
+                }
+                None => {
+                    self.missing.borrow_mut().insert(*hash);
+                }
+            }
+        }
+        answered
+    }
+
+    /// Every hash a content round has requested of this store.
+    pub(crate) fn requested(&self) -> HashSet<Sha256Hash> {
+        self.requested.borrow().clone()
+    }
+
+    /// Every requested hash this store did not hold.
+    pub(crate) fn missing(&self) -> HashSet<Sha256Hash> {
+        self.missing.borrow().clone()
+    }
+}
+
+/// Why a directory of content-addressed objects does not load, naming the
+/// path at fault.
+#[derive(Debug, onlyerror::Error)]
+pub(crate) enum CasStoreError {
+    /// A file name that is not a CID in its canonical text, `b` and lowercase
+    /// base32 without padding.
+    #[error("{path}: the file name is not a CID in its base32 text")]
+    FileName {
+        /// The file.
+        path: String,
+        /// Why the name is not a CID.
+        #[source]
+        source: CidParseError,
+    },
+
+    /// A file whose bytes do not hash to the SHA-256 its CID name carries.
+    #[error("{path}: the file's SHA-256 is not the digest its name carries")]
+    HashMismatch {
+        /// The file.
+        path: String,
+    },
+
+    /// An entry that is not a regular file, such as a subdirectory or a
+    /// symbolic link.
+    #[error("{path}: a content store holds only files named by CID")]
+    NotAFile {
+        /// The entry.
+        path: String,
+    },
+
+    /// A file larger than any content the resolver reads, refused unread.
+    #[error("{path}: the file is {size} bytes, over the {limit}-byte bound on stored content")]
+    TooLarge {
+        /// The file.
+        path: String,
+        /// Its size in bytes.
+        size: u64,
+        /// The bound, [`MAX_ANNOUNCEMENT_BYTES`].
+        limit: usize,
+    },
+
+    /// The directory, one of its entries, or a file in it could not be read.
+    #[error("cannot read the content store at {path}")]
+    Unreadable {
+        /// The path that could not be read.
+        path: String,
+        /// The I/O error reading it.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Read every object in `dir` and check it against its name.
+///
+/// Each file's name is parsed as a CID and the SHA-256 of its bytes, read
+/// exactly and never as text, must be the digest that CID carries. Entries are
+/// read in file-name order, so the first refusal is reproducible; a dot entry
+/// is skipped. Symbolic links are not followed: a link, like a subdirectory, is
+/// not a file. A file over [`MAX_ANNOUNCEMENT_BYTES`], the largest content the
+/// resolver reads, is refused before it is read. A `dir` that does not exist
+/// is an empty store: a synthetic corpus fetches nothing and ships no `cas/`
+/// directory.
+///
+/// A twin of the client's `DirectoryContentSource::open`
+/// (`crates/did-btcr2-client/src/content.rs`), which chain-capture reads the
+/// same tree with; the core cannot depend on the client. The two share these
+/// rules and their refusal messages ([`CasStoreError`] mirrors the client's
+/// `DirectoryStoreError`), except a missing directory, which the client
+/// refuses: its caller decides whether to open one at all. A rule changed in
+/// one belongs in the other. A client test checks that the client loads, for
+/// each network, exactly the objects [`ALL_CAS_OBJECTS`] lists.
+pub(crate) fn read_cas_store_in(dir: &Path) -> Result<CasStore, CasStoreError> {
+    let unreadable = |path: &Path| {
+        let path = path.display().to_string();
+        move |source| CasStoreError::Unreadable { path, source }
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CasStore::empty()),
+        Err(e) => return Err(unreadable(dir)(e)),
+    };
+    let mut entries = entries
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unreadable(dir))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+
+    let mut objects = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        // A name that is not UTF-8 is read lossily: the replacement character
+        // is not base32, so the parse refuses it.
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_dot_entry(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let named = || path.display().to_string();
+        let metadata = std::fs::symlink_metadata(&path).map_err(unreadable(&path))?;
+        if !metadata.is_file() {
+            return Err(CasStoreError::NotAFile { path: named() });
+        }
+        if metadata.len() > MAX_ANNOUNCEMENT_BYTES as u64 {
+            return Err(CasStoreError::TooLarge {
+                path: named(),
+                size: metadata.len(),
+                limit: MAX_ANNOUNCEMENT_BYTES,
+            });
+        }
+        let cid = Cid::from_str(&name).map_err(|source| CasStoreError::FileName {
+            path: named(),
+            source,
+        })?;
+        let bytes = std::fs::read(&path).map_err(unreadable(&path))?;
+        if Sha256::digest(&bytes).as_slice() != cid.sha256().as_bytes() {
+            return Err(CasStoreError::HashMismatch { path: named() });
+        }
+        objects.insert(cid.sha256(), bytes);
+    }
+    Ok(CasStore {
+        objects,
+        ..CasStore::default()
+    })
+}
+
+/// The command that re-creates the content-addressed objects of
+/// `network_dir`, for the panic messages: regtest's come out of the Polar
+/// export, the other networks' from a gateway.
+fn cas_capture_command(network_dir: &str) -> String {
+    if network_dir == "regtest" {
+        "cargo run -p chain-capture -- cas-import --network regtest --blocks <dir>".to_string()
+    } else {
+        format!("cargo run -p chain-capture -- cas-fetch --network {network_dir} --gateway <url>")
+    }
+}
+
+/// The content-addressed objects of `network_dir` in `corpus`, checked on
+/// read ([`read_cas_store_in`]).
+///
+/// **Panics** naming the path, the cause and the command that re-creates the
+/// store. These fixtures live in this repository, not a submodule, so a store
+/// that does not load is a bug, never a row to skip.
+pub(crate) fn read_cas_store(corpus: &Corpus, network_dir: &str) -> CasStore {
+    let dir = corpus.cas.join(network_dir);
+    read_cas_store_in(&dir).unwrap_or_else(|e| {
+        let cause = std::error::Error::source(&e)
+            .map(|source| format!(" ({source})"))
+            .unwrap_or_default();
+        panic!(
+            "{}: the content-addressed fixtures do not load: {e}{cause}. These fixtures live \
+             in this repository, not a submodule, so a failure is a bug — re-create them with \
+             `{}` (see crates/chain-capture/RUNBOOK.md, Part 0) rather than editing a file.",
+            dir.display(),
+            cas_capture_command(network_dir)
+        )
+    })
 }
 
 /// Root of the in-repository copies of the vendor documents the unit tests
@@ -2454,8 +2794,10 @@ impl fmt::Display for RowKey {
 /// each downstream body of work has a mechanically derivable target set: rows
 /// carrying `UnsupportedBeaconType` are what SMT beacon requests unlock — the
 /// resolver refuses to issue a request for an SMT beacon at all — and the
-/// `CasDelivery` / `SmtDelivery` rows are what an implemented aggregated
-/// delivery unlocks.
+/// `SmtDelivery` rows are what an implemented SMT delivery unlocks. CAS
+/// delivery on its own is no reason: the harness answers the resolver's
+/// content rounds from the committed CAS fixtures (`fixtures/cas/<network>/`),
+/// so a CAS-delivered or CAS-beacon set is driven like any other.
 ///
 /// "Past genesis" is no longer among these. A vector whose expected resolution
 /// is version 2 or later is driven from a captured chain snapshot under
@@ -2472,7 +2814,11 @@ impl fmt::Display for RowKey {
 /// future v2 vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum SkipReason {
-    /// The vector's genesis document or delivery recipe uses CAS aggregation.
+    /// The vector's genesis document or updates are CAS-delivered AND its
+    /// genesis document declares an SMT beacon. The CAS content would be
+    /// answered from the fixture store, but the SMT beacon cannot be queried,
+    /// so the row stays skipped; recorded so the set of SMT-blocked rows that
+    /// also depend on the CAS store stays visible. Never recorded alone.
     CasDelivery,
     /// The vector's genesis document or delivery recipe uses SMT aggregation.
     SmtDelivery,
@@ -2498,7 +2844,9 @@ pub(crate) enum SkipReason {
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CasDelivery => f.write_str("CAS-aggregated delivery not implemented"),
+            Self::CasDelivery => {
+                f.write_str("CAS delivery of a set whose SMT beacon cannot be queried")
+            }
             Self::SmtDelivery => f.write_str("SMT-aggregated delivery not implemented"),
             Self::UnsupportedBeaconType => f.write_str(
                 "resolver cannot query this beacon type (SMT beacon requests unimplemented)",
@@ -2665,18 +3013,21 @@ pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<Strin
 /// when both the expected and the observed set are empty, so upstream churn
 /// that made every row of a kind skipped-with-a-reason would zero that kind's
 /// coverage without failing anything — only the stderr summary would change.
-/// Resolve is the live exposure: its rows depend on fixture properties outside
-/// this repository (for an external vector, the presence of
-/// `resolve/input.json.resolutionOptions.sidecar.genesisDocument`) AND, for
-/// past-genesis rows, on captured chain fixtures inside it. Either kind of
-/// loss — an upstream vector losing its sidecar genesis document, or a deleted
-/// capture — must fail here rather than shrink coverage quietly.
+/// Resolve is the live exposure: its rows depend on the delivery each vector's
+/// files show (a sidecar genesis document and sidecar updates, or neither, in
+/// which case the content comes from the CAS store under `fixtures/cas/`) and
+/// on the beacons its genesis document declares, all outside this repository.
+/// A derived rule that skipped CAS-delivered or CAS-beacon sets again, or
+/// upstream churn that classified them away, must fail here rather than
+/// shrink coverage quietly. A lost input of a row that stays driven — a
+/// deleted chain capture or CAS object — fails that row's driver by name.
 ///
 /// The counts are the rows the regenerated corpus drives on its four networks
 /// (regtest, mutinynet, signet and testnet4). Resolve counts both genesis-era
 /// sets, which resolve without a chain, and past-genesis sets, which replay
-/// their captured snapshot from `fixtures/chain/`; ResolveOption counts the
-/// `resolve/NN` cases.
+/// their captured snapshot from `fixtures/chain/`, including the CAS-delivered
+/// and CAS-beacon sets, whose content rounds the CAS store answers; only the
+/// SMT-beacon sets stay skipped. ResolveOption counts the `resolve/NN` cases.
 ///
 /// Compared with `>=`, so upstream ADDING vectors raises coverage without
 /// failing; only silent coverage LOSS fails.
@@ -2688,7 +3039,7 @@ pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<Strin
 pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
     (AssertionKind::Derivation, 236),
     (AssertionKind::GenesisKey, 236),
-    (AssertionKind::Resolve, 164),
+    (AssertionKind::Resolve, 196),
     (AssertionKind::UpdateCrypto, 200),
     (AssertionKind::EndState, 108),
     (AssertionKind::ResolveOption, 53),
@@ -2698,23 +3049,29 @@ pub(crate) const DRIVEN_FLOOR: &[(AssertionKind, usize)] = &[
 /// vector's own files.
 ///
 /// Two rules, both additive — a row keeps every reason that applies:
-/// 1. a `CASBeacon` service in the genesis document -> `CasDelivery`; an
-///    `SMTBeacon` service -> `SmtDelivery` AND `UnsupportedBeaconType`
-/// 2. the derived genesis or announcement delivery is CAS -> `CasDelivery`
+/// 1. an `SMTBeacon` service in the genesis document -> `SmtDelivery` AND
+///    `UnsupportedBeaconType`
+/// 2. the derived genesis or announcement delivery is CAS, in a set Rule 1
+///    fired on -> `CasDelivery`
+///
+/// Rule 1 applies to every set, negative sets included, and is what makes the
+/// SMT target set mechanically derivable. An SMT beacon in the genesis document
+/// blocks resolve twice over — the delivery mechanism is unimplemented, and the
+/// resolver refuses to issue a request for that beacon type at all — and those
+/// are fixed in different code. Rows carrying `UnsupportedBeaconType` are the
+/// SMT-beacon rows. A `CASBeacon` contributes nothing: the resolver requests it
+/// like a Singleton beacon, and the CAS Announcement its signal commits to is
+/// answered from the fixture store.
 ///
 /// Rule 2 reads the delivery [`derive_delivery`] reads off the files (an
 /// external set with no sidecar genesis document; update steps with no sidecar
-/// updates). It is what accounts for a set whose genesis document is
-/// CAS-delivered while it carries no beacon-type signal at all (an empty
-/// `service` array).
-///
-/// Rule 1 applies to every set, negative sets included, and is what makes the
-/// aggregation target sets mechanically derivable. A CAS beacon's delivery is
-/// CAS, which the harness has no content fixtures for yet. An SMT beacon in the
-/// genesis document blocks resolve twice over — the delivery mechanism is
-/// unimplemented, and the resolver refuses to issue a request for that beacon
-/// type at all — and those are fixed in different code. Rows carrying
-/// `UnsupportedBeaconType` are the SMT-beacon rows.
+/// updates). CAS delivery alone skips nothing: the drivers answer every content
+/// round from the vector's network store ([`read_cas_store`]), so a CAS genesis
+/// document, a CAS-announced update or a CAS Announcement is fetched by hash
+/// like a resolver would, and an object missing from the store fails its row by
+/// name. The reason is recorded only beside the SMT reasons, so the SMT-blocked
+/// rows that will also read the CAS store once their beacon is queryable stay a
+/// derivable set.
 ///
 /// The expected `versionId` is deliberately NOT read. A past-genesis vector is
 /// driven from its captured chain snapshot, so "past genesis" is no longer a
@@ -2727,31 +3084,23 @@ pub(crate) fn derived_resolve_skip_reasons(
     let mut reasons = BTreeSet::new();
 
     // Rule 1: the genesis document's beacon services, by their wire strings.
-    // A CAS beacon's delivery is CAS, which the harness has no content fixtures
-    // for yet; the resolver requests a CAS beacon like a Singleton one. An SMT
-    // beacon blocks resolve TWICE over: the delivery mechanism is unimplemented,
-    // AND the resolver refuses to issue a request for an SMT beacon at all.
-    // Recording both keeps each downstream target set precise.
-    for service_type in genesis_service_types {
-        match service_type.as_str() {
-            "CASBeacon" => {
-                reasons.insert(SkipReason::CasDelivery);
-            }
-            "SMTBeacon" => {
-                reasons.insert(SkipReason::SmtDelivery);
-                reasons.insert(SkipReason::UnsupportedBeaconType);
-            }
-            // `SingletonBeacon` is drivable, and a non-beacon service
-            // (DIDComm, a web node) says nothing about delivery OR about
-            // whether the resolver can query a beacon.
-            _ => {}
-        }
+    // An SMT beacon blocks resolve TWICE over: the delivery mechanism is
+    // unimplemented, AND the resolver refuses to issue a request for an SMT
+    // beacon at all. Recording both keeps each downstream target set precise.
+    // `SingletonBeacon` and `CASBeacon` are requested and their content
+    // answered, and a non-beacon service (DIDComm, a web node) says nothing
+    // about delivery OR about whether the resolver can query a beacon.
+    let smt_beacon = genesis_service_types.iter().any(|t| t == "SMTBeacon");
+    if smt_beacon {
+        reasons.insert(SkipReason::SmtDelivery);
+        reasons.insert(SkipReason::UnsupportedBeaconType);
     }
 
-    // Rule 2: a CAS delivery the files show.
-    if delivery.genesis == GenesisDelivery::Cas
-        || delivery.announcement == Some(AnnouncementDelivery::Cas)
-    {
+    // Rule 2: a CAS delivery the files show, in a set that is skipped for its
+    // SMT beacon anyway. Alone it is driven from the CAS fixture store.
+    let cas_delivery = delivery.genesis == GenesisDelivery::Cas
+        || delivery.announcement == Some(AnnouncementDelivery::Cas);
+    if cas_delivery && smt_beacon {
         reasons.insert(SkipReason::CasDelivery);
     }
 
@@ -2809,30 +3158,41 @@ impl Vector {
             // resolve case resolves the same set with other options, so it
             // needs exactly the same inputs.
             //
-            // For an external vector the genesis source is
-            // `resolve/input.json.resolutionOptions.sidecar.genesisDocument`;
-            // reading `other.json.genesisDocument` instead would hand the
-            // resolver a document the vector intends to be fetched from CAS,
-            // asserting resolve logic while bypassing the delivery mechanism
-            // and leaving no row marking the gap.
+            // The genesis source follows the set's genesis delivery. A
+            // key-based set derives it from the identifier. A sidecar-delivered
+            // one reads `resolve/input.json.resolutionOptions.sidecar.genesisDocument`,
+            // so it needs that document. A CAS-delivered one (an external
+            // positive set without it) is handed to the resolver as is: the
+            // resolver asks for the genesis document by hash and the driver
+            // answers from the vector's network CAS store. Reading
+            // `other.json.genesisDocument` instead would bypass the delivery
+            // mechanism the row exists to exercise.
             //
             // A NEGATIVE set needs no genesis source: it asserts an error,
             // and a withheld genesis document is itself one (the resolver
             // answers `NOT_FOUND` without it). This is the precedence
             // `derive_delivery` applies — an expected error is read before
-            // any file-shape CAS inference — so such a set carries no CAS
-            // reason and must be driven, not left unclassified.
+            // any file-shape CAS inference — so such a set's delivery is
+            // sidecar with no document, and it must be driven, not left
+            // unclassified.
             //
-            // The captured fixture is NOT a drivability condition. Every
-            // anchored past-genesis vector on disk has one, and an absent
-            // capture for a row this says is drivable is a bug that
-            // `read_chain_fixture` raises by name — not a reason to quietly
-            // drop the row.
-            AssertionKind::Resolve | AssertionKind::ResolveOption => {
-                self.is_negative()
-                    || self.id_type != VectorIdType::External
-                    || self.has_sidecar_genesis_document
-            }
+            // Discovery never yields a positive sidecar-delivered set without
+            // its document (`derive_delivery` calls that shape CAS), so on the
+            // corpus every resolve row is drivable. The condition stays so a
+            // delivery derivation that disagrees with the files surfaces as an
+            // unclassified row rather than as a confusing driver failure.
+            //
+            // Neither the captured chain fixture nor the CAS object is a
+            // drivability condition. Every anchored past-genesis vector on
+            // disk has a capture, and every CAS-delivered one its objects; an
+            // absent one for a row this says is drivable is a bug raised by
+            // name — `read_chain_fixture` for a capture, the store's `missing`
+            // record and the resolver's `NOT_FOUND` for an object — not a
+            // reason to quietly drop the row.
+            AssertionKind::Resolve | AssertionKind::ResolveOption => match self.delivery.genesis {
+                GenesisDelivery::Deterministic | GenesisDelivery::Cas => true,
+                GenesisDelivery::Sidecar => self.is_negative() || self.has_sidecar_genesis_document,
+            },
             AssertionKind::UpdateCrypto | AssertionKind::EndState => {
                 self.update_layout != UpdateLayout::None
             }
@@ -3027,8 +3387,10 @@ pub(crate) fn reconcile_driven_with(
 /// "the vector has an `update/` directory" for `UpdateCrypto` and `EndState` —
 /// which is also what makes those kinds applicable at all. So only a `Resolve`
 /// or `ResolveOption` row can currently reach this report, and only in the
-/// narrow shape "external id type, no sidecar genesis document, and no derived
-/// reason". Derived reasons now reach Resolve, ResolveOption, UpdateCrypto and
+/// narrow shape "positive set whose derived genesis delivery is the sidecar,
+/// no sidecar genesis document, and no derived reason" — a shape discovery
+/// does not produce today, so on the corpus the report guards the delivery
+/// derivation itself. Derived reasons now reach Resolve, ResolveOption, UpdateCrypto and
 /// EndState, but only the two resolve kinds have a conditional drivability
 /// rule. A new *operation* arriving upstream is caught by
 /// `classify_operation_dirs`, not here. Widen this report if a future kind
@@ -4198,7 +4560,9 @@ fn delivery_of(genesis: GenesisDelivery, announcement: Option<AnnouncementDelive
 }
 
 /// Each of the two derived rules fires on its own input, and they accumulate
-/// rather than electing a first-match winner.
+/// rather than electing a first-match winner. CAS delivery and a CAS beacon
+/// skip nothing on their own: the drivers answer CAS content from the fixture
+/// store.
 #[test]
 fn derived_reasons_cover_the_two_rules() {
     use AnnouncementDelivery as A;
@@ -4209,25 +4573,43 @@ fn derived_reasons_cover_the_two_rules() {
         derived_resolve_skip_reasons(&delivery_of(G::Sidecar, Some(A::Sidecar)), &[]),
         BTreeSet::new()
     );
-    // Rule 2 alone — the `qh66uy2s` shape: genesis-era, but CAS-delivered.
+    // A CAS genesis alone — the `qh66uy2s` shape: genesis-era, CAS-delivered,
+    // driven from the store.
     assert_eq!(
         derived_resolve_skip_reasons(&delivery_of(G::Cas, None), &[]),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
-    // Rule 2 on the announcements alone.
+    // CAS-announced updates alone, likewise.
     assert_eq!(
         derived_resolve_skip_reasons(&delivery_of(G::Deterministic, Some(A::Cas)), &[]),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
-    // Rules 1 and 2 together, with the duplicate CAS signal collapsing. The
-    // resolver requests a CAS beacon, so it is not an unqueryable beacon type.
+    // A CAS beacon with CAS deliveries: the resolver requests a CAS beacon and
+    // the store answers its content, so nothing applies.
     assert_eq!(
         derived_resolve_skip_reasons(
             &delivery_of(G::Cas, Some(A::Cas)),
             &["SingletonBeacon".into(), "CASBeacon".into()]
         ),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
+    // Rules 1 and 2 together: an SMT beacon with a CAS delivery, from either
+    // the genesis document or the updates, records all three reasons.
+    for delivery in [
+        delivery_of(G::Cas, None),
+        delivery_of(G::Sidecar, Some(A::Cas)),
+        delivery_of(G::Cas, Some(A::Cas)),
+    ] {
+        assert_eq!(
+            derived_resolve_skip_reasons(&delivery, &["SMTBeacon".into()]),
+            BTreeSet::from([
+                SkipReason::CasDelivery,
+                SkipReason::SmtDelivery,
+                SkipReason::UnsupportedBeaconType,
+            ]),
+            "{delivery:?}"
+        );
+    }
     // Rule 1 on the beacon type, with `SingletonBeacon` contributing nothing.
     // An SMT beacon in the genesis document blocks resolve twice over: the
     // delivery mechanism is unimplemented, AND the resolver will not issue a
@@ -4322,17 +4704,18 @@ fn applicable_kinds_track_the_update_layout() {
     assert_eq!(v.applicable_kinds(), AssertionKind::ALL.to_vec());
 }
 
-/// The resolve driver sources an external vector's genesis document from
-/// `resolve/input.json.resolutionOptions.sidecar.genesisDocument`, so a
-/// vector without one is not drivable no matter how simple its history. A
-/// key-based vector needs no sidecar at all.
+/// The resolve driver's genesis source follows the set's genesis delivery: a
+/// sidecar-delivered external vector needs
+/// `resolve/input.json.resolutionOptions.sidecar.genesisDocument`, a
+/// CAS-delivered one is answered from the CAS store, and a key-based vector
+/// needs no sidecar at all.
 #[test]
 fn resolve_drivability_requires_a_genesis_source_for_external_vectors() {
     let mut external = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
     external.has_sidecar_genesis_document = false;
     assert!(
         !external.is_drivable(AssertionKind::Resolve),
-        "an external vector with no sidecar genesis document has no genesis source"
+        "a sidecar-delivered vector with no sidecar genesis document has no genesis source"
     );
 
     external.has_sidecar_genesis_document = true;
@@ -4340,6 +4723,22 @@ fn resolve_drivability_requires_a_genesis_source_for_external_vectors() {
         external.is_drivable(AssertionKind::Resolve),
         "the same vector with a sidecar genesis document is drivable"
     );
+
+    // The shape discovery derives for a positive external set without the
+    // document: its genesis is CAS-delivered, and the store supplies it.
+    let mut cas_genesis = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
+    cas_genesis.has_sidecar_genesis_document = false;
+    cas_genesis.delivery.genesis = GenesisDelivery::Cas;
+    cas_genesis.resolve_cases = vec![ResolveCase {
+        name: "01".into(),
+        outcome: positive_outcome(1),
+    }];
+    assert!(
+        cas_genesis.is_drivable(AssertionKind::Resolve)
+            && cas_genesis.is_drivable(AssertionKind::ResolveOption),
+        "a CAS-delivered genesis document comes from the CAS store"
+    );
+    assert!(cas_genesis.should_drive_with(AssertionKind::Resolve, &[]));
 
     let mut key_based = synthetic_vector("mutinynet/k1/q5puld7y", "k1");
     key_based.has_sidecar_genesis_document = false;
@@ -4427,20 +4826,26 @@ fn live_vectors_classify_without_overrides() {
             .unwrap_or_else(|| panic!("{want} must be discovered"))
     };
 
-    // Genesis-era, anchored, no beacon-type signal: classified solely by the
-    // delivery rule, and therefore not an unclassified row.
+    // Genesis-era, CAS-delivered genesis, no beacon service: no reason applies,
+    // and it is driven from the CAS store.
     let qghp0w22 = by_id("regtest/x1/qghp0w22");
+    assert_eq!(qghp0w22.delivery.genesis, GenesisDelivery::Cas);
     assert_eq!(
         qghp0w22.skip_reasons_with(AssertionKind::Resolve, &[]),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
-    assert!(!qghp0w22.should_drive_with(AssertionKind::Resolve, &[]));
+    assert!(qghp0w22.should_drive_with(AssertionKind::Resolve, &[]));
 
-    // A CAS-delivered, multi-update vector still drives both update assertions.
+    // A CAS-announced, multi-update vector drives both update assertions and
+    // its resolve row.
     let qfgeftze = by_id("regtest/x1/qfgeftze");
+    assert_eq!(
+        qfgeftze.delivery.announcement,
+        Some(AnnouncementDelivery::Cas)
+    );
     assert!(qfgeftze.should_drive_with(AssertionKind::UpdateCrypto, &[]));
     assert!(qfgeftze.should_drive_with(AssertionKind::EndState, &[]));
-    assert!(!qfgeftze.should_drive_with(AssertionKind::Resolve, &[]));
+    assert!(qfgeftze.should_drive_with(AssertionKind::Resolve, &[]));
 }
 
 /// Every main and `resolve/NN` output under `root` (a sets root in the
@@ -4558,6 +4963,7 @@ fn an_empty_sidecar_updates_array_is_not_a_sidecar_delivery() {
     let corpus = Corpus {
         sets: root.0.join("sets"),
         chain: root.0.join("chain"),
+        cas: root.0.join("cas"),
     };
     let announcement = |corpus: &Corpus| {
         let vectors = discover_in(corpus);
@@ -4601,9 +5007,9 @@ fn number_encoded_version_ids_are_found_without_discovery() {
 }
 
 /// Three synthetic vectors spanning the shapes the ledger has to tell apart: a
-/// fully drivable genesis-era vector, a multi-update vector whose genesis
-/// document declares an SMT beacon, and a genesis-era vector classified solely
-/// by its delivery.
+/// fully drivable genesis-era vector, a multi-update CAS-delivered vector whose
+/// genesis document declares an SMT beacon (skipped), and a genesis-era vector
+/// whose genesis document is CAS-delivered (driven from the CAS store).
 fn synthetic_ledger() -> Vec<Vector> {
     let genesis_era = synthetic_vector("regtest/k1/qgpakaw4", "k1");
 
@@ -4652,10 +5058,14 @@ fn expected_driven_tracks_should_drive() {
             "{kind}: expected_driven must filter on the same predicate the drivers gate on"
         );
     }
-    // Vacuity guard: the fixture actually exercises both columns.
+    // Vacuity guard: the fixture actually exercises both columns. The
+    // CAS-genesis set is driven; the SMT-beacon set is not.
     assert_eq!(
         expected_driven_with(AssertionKind::Resolve, &vectors, &[]),
-        BTreeSet::from([RowKey::set("regtest/k1/qgpakaw4")])
+        BTreeSet::from([
+            RowKey::set("regtest/k1/qgpakaw4"),
+            RowKey::set("mutinynet/x1/qh66uy2s"),
+        ])
     );
     assert_eq!(
         expected_driven_with(AssertionKind::UpdateCrypto, &vectors, &[]),
@@ -4698,7 +5108,11 @@ fn reconcile_fails_when_a_drivable_row_was_skipped() {
 fn reconcile_fails_on_an_unexpected_driven_row() {
     let vectors = synthetic_ledger();
     let mut observed = expected_driven_with(AssertionKind::Resolve, &vectors, &[]);
-    let extra = RowKey::set("mutinynet/x1/qh66uy2s");
+    let extra = RowKey::set("mutinynet/x1/q5m2fh36");
+    assert!(
+        !observed.contains(&extra),
+        "the SMT-beacon set's resolve row must be skipped in the first place"
+    );
     observed.insert(extra.clone());
 
     let message = reconcile_panic_message(AssertionKind::Resolve, &vectors, &observed);
@@ -4709,12 +5123,16 @@ fn reconcile_fails_on_an_unexpected_driven_row() {
 }
 
 /// A row the harness cannot drive and that no rule explains is reported with an
-/// actionable message. Adding the delivery declaration classifies it — the rule
-/// that keeps the live suite green.
+/// actionable message: a positive set whose delivery says sidecar but whose
+/// sidecar carries no genesis document. Discovery derives a CAS delivery for
+/// that file shape, which makes the row drivable from the store — the
+/// derivation that keeps the live suite green — and a stated reason classifies
+/// it too.
 #[test]
 fn unclassified_row_is_reported_with_a_classify_message() {
     let mut orphan = synthetic_vector("mutinynet/x1/__unclassified__", "x1");
     orphan.has_sidecar_genesis_document = false;
+    assert_eq!(orphan.delivery.genesis, GenesisDelivery::Sidecar);
 
     let rows = unclassified_rows_with(std::slice::from_ref(&orphan), &[]);
     assert_eq!(rows.len(), 1, "exactly one unclassified row: {rows:?}");
@@ -4724,11 +5142,24 @@ fn unclassified_row_is_reported_with_a_classify_message() {
         rows[0]
     );
 
+    // A stated reason classifies the row without making it drivable.
+    const STATED: &[SkipOverride] = &[SkipOverride {
+        vector: "mutinynet/x1/__unclassified__",
+        kind: AssertionKind::Resolve,
+        case: None,
+        reason: "stands in for a hand-written skip",
+    }];
+    assert!(
+        unclassified_rows_with(std::slice::from_ref(&orphan), STATED).is_empty(),
+        "a stated reason classifies the row"
+    );
+
     orphan.delivery.genesis = GenesisDelivery::Cas;
     assert!(
         unclassified_rows_with(std::slice::from_ref(&orphan), &[]).is_empty(),
-        "a delivery declaration classifies the row"
+        "the delivery discovery derives for this file shape makes the row drivable"
     );
+    assert!(orphan.should_drive_with(AssertionKind::Resolve, &[]));
 }
 
 /// Drivable rows and reason-carrying rows are both classified and contribute
@@ -4817,19 +5248,19 @@ fn redundant_override_on_a_derived_skip_row_is_reported() {
         vector: "mutinynet/x1/qh66uy2s",
         kind: AssertionKind::Resolve,
         case: None,
-        reason: "genesis document is delivered out of band",
+        reason: "the beacon cannot be queried",
     }];
 
-    let mut cas_genesis = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
-    cas_genesis.delivery.genesis = GenesisDelivery::Cas;
+    let mut smt_beacon = synthetic_vector("mutinynet/x1/qh66uy2s", "x1");
+    smt_beacon.genesis_service_types = vec!["SMTBeacon".into()];
     // Precondition: a derived rule already skips this row.
     assert!(
-        !cas_genesis
+        !smt_beacon
             .skip_reasons_with(AssertionKind::Resolve, &[])
             .is_empty()
     );
 
-    let rows = redundant_overrides(std::slice::from_ref(&cas_genesis), OVERRIDES);
+    let rows = redundant_overrides(std::slice::from_ref(&smt_beacon), OVERRIDES);
     assert_eq!(rows.len(), 1, "exactly one redundant override: {rows:?}");
     assert!(
         rows[0].contains("mutinynet/x1/qh66uy2s") && rows[0].contains("redundant"),
@@ -5071,6 +5502,408 @@ fn chain_fixture_tree_matches_the_list() {
         "fixtures/chain/ does not match ALL_CHAIN_FIXTURES.\n \
          on disk but not declared: {only_on_disk:?}\n \
          declared but not on disk: {only_declared:?}"
+    );
+}
+
+/// Every `{network}/{name}` file under the content-addressed fixture root,
+/// dot entries excluded. Anything else (a subdirectory under a network, a
+/// file beside the networks) is kept under its own path, so it reads as an
+/// object nobody listed.
+fn cas_objects_on_disk(root: &Path) -> BTreeSet<String> {
+    let names = |dir: &Path| -> Vec<(String, PathBuf)> {
+        std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+            .map(|entry| {
+                let entry = entry
+                    .unwrap_or_else(|e| panic!("cannot read an entry of {}: {e}", dir.display()));
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .filter(|(name, _)| !is_dot_entry(name))
+            .collect()
+    };
+    let mut objects = BTreeSet::new();
+    for (network, network_path) in names(root) {
+        if !network_path.is_dir() {
+            objects.insert(network);
+            continue;
+        }
+        for (name, _) in names(&network_path) {
+            objects.insert(format!("{network}/{name}"));
+        }
+    }
+    objects
+}
+
+/// Whether `declared` lists each object of `on_disk` exactly once and
+/// nothing else; the error names both differences.
+fn cas_list_drift(declared: &[&str], on_disk: &BTreeSet<String>) -> Result<(), String> {
+    let listed: BTreeSet<String> = declared.iter().map(|s| s.to_string()).collect();
+    if listed.len() != declared.len() {
+        return Err("ALL_CAS_OBJECTS lists an object more than once".to_string());
+    }
+    let only_on_disk: Vec<&String> = on_disk.difference(&listed).collect();
+    let only_declared: Vec<&String> = listed.difference(on_disk).collect();
+    if only_on_disk.is_empty() && only_declared.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "fixtures/cas/ does not match ALL_CAS_OBJECTS.\n \
+             on disk but not declared: {only_on_disk:?}\n \
+             declared but not on disk: {only_declared:?}"
+        ))
+    }
+}
+
+/// Every content-addressed object on disk is listed, and every listed one is
+/// on disk, without the test-suite submodule. A deleted object would
+/// otherwise surface only as content not found in the rows that fetch it.
+#[test]
+fn cas_fixture_tree_matches_the_list() {
+    let on_disk = cas_objects_on_disk(&cas_fixture_root());
+    cas_list_drift(ALL_CAS_OBJECTS, &on_disk).unwrap_or_else(|e| panic!("{e}"));
+
+    // The check itself: a duplicate, a deletion and an addition each fail,
+    // naming the object.
+    let first = ALL_CAS_OBJECTS[0];
+    let mut duplicated = ALL_CAS_OBJECTS.to_vec();
+    duplicated.push(first);
+    let err = cas_list_drift(&duplicated, &on_disk).expect_err("a duplicate entry fails");
+    assert!(err.contains("more than once"), "{err}");
+
+    let mut deleted = on_disk.clone();
+    deleted.remove(first);
+    let err = cas_list_drift(ALL_CAS_OBJECTS, &deleted).expect_err("a deleted object fails");
+    assert!(
+        err.contains(&format!("declared but not on disk: [\"{first}\"]")),
+        "{err}"
+    );
+
+    let mut added = on_disk;
+    added.insert("regtest/notes".to_string());
+    let err = cas_list_drift(ALL_CAS_OBJECTS, &added).expect_err("an unlisted object fails");
+    assert!(
+        err.contains("on disk but not declared: [\"regtest/notes\"]"),
+        "{err}"
+    );
+}
+
+/// The networks the committed content-addressed objects are kept for.
+const CAS_NETWORKS: [&str; 4] = ["mutinynet", "regtest", "signet", "testnet4"];
+
+/// Each network's committed store loads, every object checked against its
+/// name, and holds exactly the objects [`ALL_CAS_OBJECTS`] lists for it.
+#[test]
+fn every_committed_cas_store_loads() {
+    let corpus = Corpus::test_suite();
+    for network in CAS_NETWORKS {
+        let store = read_cas_store(&corpus, network);
+        let listed: HashSet<Sha256Hash> = ALL_CAS_OBJECTS
+            .iter()
+            .filter_map(|object| object.strip_prefix(&format!("{network}/")))
+            .map(|cid| {
+                Cid::from_str(cid)
+                    .unwrap_or_else(|e| panic!("{network}/{cid} is not a CID: {e}"))
+                    .sha256()
+            })
+            .collect();
+        assert_eq!(store.len(), 14, "{network}: the store holds 14 objects");
+        assert_eq!(store.hashes(), listed, "{network}");
+    }
+}
+
+/// A directory that does not exist reads as an empty store, which answers
+/// nothing and records what it was asked for. A synthetic corpus ships no
+/// `cas/` directory, and its store lies under its own root.
+#[test]
+fn a_missing_cas_directory_reads_as_an_empty_store() {
+    let root = TempRoot::new("cas-missing");
+    let store = read_cas_store_in(&root.0.join("cas/regtest")).expect("a missing store is empty");
+    assert_eq!(store.len(), 0);
+
+    let hash = Sha256Hash::from([0x42; 32]);
+    assert!(store.answer(&[hash]).is_empty());
+    assert_eq!(store.requested(), HashSet::from([hash]));
+    assert_eq!(store.missing(), HashSet::from([hash]));
+
+    let synthetic = Corpus::synthetic("options");
+    assert_eq!(
+        synthetic.cas,
+        synthetic.sets.parent().expect("a corpus root").join("cas")
+    );
+    assert_eq!(read_cas_store(&synthetic, "mutinynet").len(), 0);
+
+    // An empty store built directly answers nothing either.
+    assert!(CasStore::empty().answer(&[hash]).is_empty());
+}
+
+/// A copy of the committed regtest store under `root/{tag}`, and its files
+/// in name order.
+fn regtest_cas_copy(root: &TempRoot, tag: &str) -> (PathBuf, Vec<PathBuf>) {
+    let dir = root.0.join(tag);
+    copy_tree(&cas_fixture_root().join("regtest"), &dir);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "the regtest store has objects");
+    (dir, files)
+}
+
+/// One flipped byte in one object fails the load, naming that file. The
+/// corruption is made in a temporary copy, never in the tree.
+#[test]
+fn a_corrupted_cas_object_fails_the_load() {
+    let root = TempRoot::new("cas-corrupt");
+    let (dir, files) = regtest_cas_copy(&root, "store");
+    assert_eq!(read_cas_store_in(&dir).expect("the copy loads").len(), 14);
+
+    let victim = &files[files.len() / 2];
+    let mut bytes = std::fs::read(victim).unwrap();
+    bytes[0] ^= 0x01;
+    std::fs::write(victim, &bytes).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::HashMismatch { path }) => {
+            assert_eq!(path, victim.display().to_string());
+        }
+        other => panic!("expected HashMismatch, got {other:?}"),
+    }
+}
+
+/// A file whose name is not a CID in its canonical text fails the load by
+/// name: an upper-cased CID, a stray `notes` file. A subdirectory is not an
+/// object, and a dot entry is skipped.
+#[test]
+fn a_misnamed_cas_object_fails_the_load() {
+    let root = TempRoot::new("cas-misnamed");
+
+    let (dir, files) = regtest_cas_copy(&root, "upper");
+    let victim = &files[0];
+    let name = victim.file_name().unwrap().to_str().unwrap();
+    let upper = dir.join(name.to_uppercase());
+    std::fs::rename(victim, &upper).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::FileName { path, source }) => {
+            assert_eq!(path, upper.display().to_string());
+            assert_eq!(source, CidParseError::Prefix { found: 'B' });
+        }
+        other => panic!("expected FileName, got {other:?}"),
+    }
+
+    let (dir, _) = regtest_cas_copy(&root, "notes");
+    let notes = dir.join("notes");
+    std::fs::write(&notes, "a stray file").unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::FileName { path, .. }) => {
+            assert_eq!(path, notes.display().to_string());
+        }
+        other => panic!("expected FileName, got {other:?}"),
+    }
+
+    let (dir, _) = regtest_cas_copy(&root, "subdir");
+    let subdir = dir.join("bafkreisubdirectory");
+    std::fs::create_dir(&subdir).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::NotAFile { path }) => {
+            assert_eq!(path, subdir.display().to_string());
+        }
+        other => panic!("expected NotAFile, got {other:?}"),
+    }
+
+    let (dir, _) = regtest_cas_copy(&root, "dot");
+    std::fs::write(dir.join(".DS_Store"), "local metadata").unwrap();
+    std::fs::create_dir(dir.join(".hidden")).unwrap();
+    assert_eq!(
+        read_cas_store_in(&dir)
+            .expect("dot entries are skipped")
+            .len(),
+        14
+    );
+}
+
+/// A symbolic link fails the load as not a file, even when it is named by the
+/// CID of the file it points to: links are not followed.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_a_cas_store_fails_the_load() {
+    let root = TempRoot::new("cas-symlink");
+    let (dir, files) = regtest_cas_copy(&root, "store");
+    let victim = &files[0];
+    let elsewhere = root.0.join("elsewhere");
+    std::fs::rename(victim, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, victim).unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::NotAFile { path }) => {
+            assert_eq!(path, victim.display().to_string());
+        }
+        other => panic!("expected NotAFile, got {other:?}"),
+    }
+}
+
+/// A file over the content bound fails the load unread, naming it and its
+/// size; a file exactly at the bound loads.
+#[test]
+fn a_cas_object_over_the_content_bound_fails_the_load() {
+    let root = TempRoot::new("cas-bound");
+    let (dir, _) = regtest_cas_copy(&root, "store");
+    let at_bound = vec![b' '; MAX_ANNOUNCEMENT_BYTES];
+    let held = Cid::from(Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(
+        &at_bound,
+    ))));
+    std::fs::write(dir.join(held.to_string()), &at_bound).unwrap();
+    let store = read_cas_store_in(&dir).expect("a file at the bound loads");
+    assert_eq!(store.len(), 15);
+    assert!(store.hashes().contains(&held.sha256()));
+
+    // A sparse file: refused on its size, so its bytes are never read and
+    // need not hash to its name.
+    let over = dir.join(Cid::from(Sha256Hash::from([0x42; 32])).to_string());
+    std::fs::File::create(&over)
+        .and_then(|file| file.set_len(MAX_ANNOUNCEMENT_BYTES as u64 + 1))
+        .unwrap();
+    match read_cas_store_in(&dir) {
+        Err(CasStoreError::TooLarge { path, size, limit }) => {
+            assert_eq!(path, over.display().to_string());
+            assert_eq!(size, MAX_ANNOUNCEMENT_BYTES as u64 + 1);
+            assert_eq!(limit, MAX_ANNOUNCEMENT_BYTES);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+}
+
+/// The panicking reader names the directory, says a failure is a bug, and
+/// gives the command that re-creates the store.
+#[test]
+fn a_cas_store_that_does_not_load_panics_naming_the_rerun() {
+    let root = TempRoot::new("cas-panic");
+    let corpus = Corpus {
+        sets: root.0.join("sets"),
+        chain: root.0.join("chain"),
+        cas: root.0.join("cas"),
+    };
+    for (network, command) in [
+        (
+            "regtest",
+            "cargo run -p chain-capture -- cas-import --network regtest --blocks <dir>",
+        ),
+        (
+            "signet",
+            "cargo run -p chain-capture -- cas-fetch --network signet --gateway <url>",
+        ),
+    ] {
+        let dir = corpus.cas.join(network);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes"), "a stray file").unwrap();
+        let payload = std::panic::catch_unwind(|| read_cas_store(&corpus, network))
+            .expect_err("a store that does not load panics");
+        let message = panic_message(payload);
+        assert!(
+            message.contains(&dir.display().to_string())
+                && message.contains("the file name is not a CID in its base32 text")
+                && message.contains("a failure is a bug")
+                && message.contains(command)
+                && message.contains("RUNBOOK.md, Part 0"),
+            "{message}"
+        );
+    }
+}
+
+/// A store answers only the requested hashes it holds, records every
+/// requested hash, and records the ones it lacks.
+#[test]
+fn a_cas_store_answers_only_requested_hashes_it_holds() {
+    let store = read_cas_store(&Corpus::test_suite(), "regtest");
+    let mut held: Vec<Sha256Hash> = store.hashes().into_iter().collect();
+    held.sort_by_key(|hash| *hash.as_bytes());
+    let (asked, unasked) = (held[0], held[1]);
+    let absent = Sha256Hash::from([0x42; 32]);
+
+    let answer = store.answer(&[asked, absent]);
+    assert_eq!(answer.len(), 1, "only the held requested hash is answered");
+    let bytes = answer.get(&asked).expect("the held hash is answered");
+    assert_eq!(Sha256::digest(bytes).as_slice(), asked.as_bytes());
+    assert!(
+        !answer.contains_key(&unasked),
+        "a hash nobody asked for is never answered"
+    );
+    assert_eq!(store.requested(), HashSet::from([asked, absent]));
+    assert_eq!(store.missing(), HashSet::from([absent]));
+
+    // A later round adds to both records.
+    assert_eq!(store.answer(&[unasked]).len(), 1);
+    assert_eq!(store.requested(), HashSet::from([asked, absent, unasked]));
+    assert_eq!(store.missing(), HashSet::from([absent]));
+}
+
+/// Each refusal keeps its message as its `Display`: one lowercase line with
+/// no trailing period, the cause left to `source()`.
+#[test]
+fn every_cas_store_error_keeps_its_message() {
+    let path = || "fixtures/cas/regtest/x".to_string();
+    let cases = [
+        (
+            CasStoreError::FileName {
+                path: path(),
+                source: CidParseError::Empty,
+            },
+            "fixtures/cas/regtest/x: the file name is not a CID in its base32 text",
+        ),
+        (
+            CasStoreError::HashMismatch { path: path() },
+            "fixtures/cas/regtest/x: the file's SHA-256 is not the digest its name carries",
+        ),
+        (
+            CasStoreError::NotAFile { path: path() },
+            "fixtures/cas/regtest/x: a content store holds only files named by CID",
+        ),
+        (
+            CasStoreError::TooLarge {
+                path: path(),
+                size: 4_194_305,
+                limit: 4_194_304,
+            },
+            "fixtures/cas/regtest/x: the file is 4194305 bytes, over the 4194304-byte bound on \
+             stored content",
+        ),
+        (
+            CasStoreError::Unreadable {
+                path: path(),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            },
+            "cannot read the content store at fixtures/cas/regtest/x",
+        ),
+    ];
+    let mut sampled = BTreeSet::new();
+    for (error, expected) in &cases {
+        // No wildcard arm: a new variant does not compile until it has a
+        // sample here.
+        let (variant, has_source) = match error {
+            CasStoreError::FileName { .. } => (0, true),
+            CasStoreError::HashMismatch { .. } => (1, false),
+            CasStoreError::NotAFile { .. } => (2, false),
+            CasStoreError::Unreadable { .. } => (3, true),
+            CasStoreError::TooLarge { .. } => (4, false),
+        };
+        sampled.insert(variant);
+        let rendered = error.to_string();
+        assert_eq!(rendered, *expected);
+        assert!(
+            !rendered.contains('\n') && !rendered.ends_with('.'),
+            "{rendered}"
+        );
+        assert_eq!(
+            std::error::Error::source(error).is_some(),
+            has_source,
+            "{rendered}"
+        );
+    }
+    assert_eq!(
+        sampled,
+        BTreeSet::from([0, 1, 2, 3, 4]),
+        "one sample per variant"
     );
 }
 
@@ -5740,8 +6573,8 @@ fn chain_fixture_signal_blocks_and_earliest_mediantime() {
 /// An SMT beacon in the genesis document is TWO distinct blockers: how the
 /// document or announcement is delivered, and whether the resolver will issue a
 /// request for that beacon type at all. Both are recorded, because each is fixed
-/// in different code. A CAS beacon is requested like a Singleton one, so it
-/// carries only its delivery reason.
+/// in different code. A CAS beacon is requested like a Singleton one and its
+/// content answered from the CAS store, so it carries no reason.
 #[test]
 fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
     assert_eq!(
@@ -5756,7 +6589,20 @@ fn unsupported_beacon_type_is_recorded_alongside_the_delivery_reason() {
             &delivery_of(GenesisDelivery::Sidecar, None),
             &["CASBeacon".into()]
         ),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
+    );
+    // With a CAS delivery as well, the SMT set records the CAS reason beside
+    // its two SMT reasons.
+    assert_eq!(
+        derived_resolve_skip_reasons(
+            &delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas)),
+            &["SMTBeacon".into()]
+        ),
+        BTreeSet::from([
+            SkipReason::CasDelivery,
+            SkipReason::SmtDelivery,
+            SkipReason::UnsupportedBeaconType,
+        ])
     );
 }
 
@@ -5779,8 +6625,9 @@ fn unsupported_beacon_type_ignores_singleton_and_non_beacon_services() {
 }
 
 /// The DELIVERY rule is about a mechanism, not about a beacon the document
-/// declares: a CAS-delivered genesis document with no CAS beacon service leaves
-/// the resolver perfectly able to query the beacons it does declare.
+/// declares: a CAS-delivered genesis document with no SMT beacon service leaves
+/// the resolver perfectly able to query the beacons it does declare, and the
+/// CAS content is answered from the store, so nothing applies.
 #[test]
 fn unsupported_beacon_type_does_not_follow_from_a_delivery_declaration() {
     assert_eq!(
@@ -5788,7 +6635,7 @@ fn unsupported_beacon_type_does_not_follow_from_a_delivery_declaration() {
             &delivery_of(GenesisDelivery::Cas, Some(AnnouncementDelivery::Cas)),
             &[]
         ),
-        BTreeSet::from([SkipReason::CasDelivery])
+        BTreeSet::new()
     );
 }
 
@@ -6205,19 +7052,16 @@ pub(crate) fn update_crypto_column_problems(
     problems
 }
 
-/// The scenarios whose genesis document declares a CAS beacon. The resolver
-/// requests them; they stay skipped for their CAS delivery.
-const CAS_BEACON_SCENARIOS: [&str; 4] = ["09a", "09b", "10a", "10b"];
-
 /// The scenarios whose genesis document declares an SMT beacon, which the
 /// resolver refuses to request.
 const SMT_BEACON_SCENARIOS: [&str; 10] = [
     "11a", "11b", "12a", "12b", "25a", "25b", "25c", "n29", "n30", "n31",
 ];
 
-/// The scenarios whose genesis or updates are CAS-delivered while their genesis
-/// document declares no CAS or SMT beacon.
-const CAS_DELIVERY_ONLY_SCENARIOS: [&str; 4] = ["05", "06", "08", "20"];
+/// The scenarios whose genesis document or updates are CAS-delivered, or whose
+/// genesis document declares a CAS beacon, and no SMT beacon: each is driven,
+/// its content answered from the network's CAS store.
+const CAS_DRIVEN_SCENARIOS: [&str; 8] = ["05", "06", "08", "09a", "09b", "10a", "10b", "20"];
 
 /// The reason fires on exactly the discovered vectors whose genesis document
 /// declares an SMT beacon, and on no others (a CAS beacon is requested). Pinned
@@ -6271,15 +7115,15 @@ fn live_vectors_name_the_beacon_types_the_resolver_cannot_query() {
 }
 
 /// The rows the resolve driver is expected to drive, pinned BY SCENARIO on
-/// every network: every set except the CAS/SMT-beacon ones and the
-/// CAS-delivered ones, 41 per network.
+/// every network: every set except the SMT-beacon ones, 49 per network. The
+/// CAS-delivered and CAS-beacon sets are among them, driven from the CAS store.
 ///
 /// [`DRIVEN_FLOOR`] alone would say only that the number moved. This says WHICH
-/// row moved. A vector losing its sidecar genesis document, or an upstream
-/// vector arriving with a shape the rules classify differently, fails here
-/// naming the difference, instead of being absorbed by a `>=` ratchet.
+/// row moved. An upstream vector arriving with a shape the rules classify
+/// differently fails here naming the difference, instead of being absorbed by
+/// a `>=` ratchet.
 #[test]
-fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
+fn resolve_driven_set_is_every_set_outside_the_smt_scenarios() {
     if !test_suite_checked_out() {
         eprintln!(
             "SKIP: test-suite submodule absent; \
@@ -6294,14 +7138,19 @@ fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
 
     let expected: BTreeSet<RowKey> = vectors
         .iter()
-        .filter(|v| {
-            let scenario = scenario_number(v);
-            !CAS_BEACON_SCENARIOS.contains(&scenario)
-                && !SMT_BEACON_SCENARIOS.contains(&scenario)
-                && !CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario)
-        })
+        .filter(|v| !SMT_BEACON_SCENARIOS.contains(&scenario_number(v)))
         .map(|v| RowKey::set(v.id.clone()))
         .collect();
+
+    // Vacuity guard: every CAS-driven scenario is in the driven set on every
+    // network.
+    let cas_driven: BTreeSet<(String, String)> = vectors
+        .iter()
+        .filter(|v| observed.contains(&RowKey::set(v.id.clone())))
+        .filter(|v| CAS_DRIVEN_SCENARIOS.contains(&scenario_number(v)))
+        .map(|v| (v.network_dir.clone(), scenario_number(v).to_string()))
+        .collect();
+    assert_eq!(cas_driven, on_every_network(&CAS_DRIVEN_SCENARIOS));
 
     let missing: Vec<&RowKey> = expected.difference(&observed).collect();
     let extra: Vec<&RowKey> = observed.difference(&expected).collect();
@@ -6320,11 +7169,11 @@ fn resolve_driven_set_is_every_set_outside_the_cas_and_smt_scenarios() {
                 .iter()
                 .filter(|row| row.vector.starts_with(&format!("{network}/")))
                 .count(),
-            41,
-            "{network} drives 41 resolve rows"
+            49,
+            "{network} drives 49 resolve rows"
         );
     }
-    assert_eq!(observed.len(), 164, "the floor and this set must agree");
+    assert_eq!(observed.len(), 196, "the floor and this set must agree");
 }
 
 /// The negative-set expectation table names exactly every negative scenario
@@ -6754,19 +7603,22 @@ fn resolve_option_has_one_row_per_case() {
 }
 
 /// A resolve case inherits exactly its set's derived Resolve reasons: a case of
-/// a set with a CAS beacon is as undeliverable as the main pair, and so is a
-/// case of a set whose genesis document is CAS-delivered.
+/// a set with an SMT beacon is as unqueryable as the main pair, and a case of a
+/// set with a CAS beacon or a CAS-delivered genesis document is driven like it.
 #[test]
 fn resolve_option_inherits_the_sets_resolve_reasons() {
     let mut v = synthetic_vector("mutinynet/x1/q4lqu6gr", "x1");
     v.resolve_cases = vec![positive_case("01"), positive_case("02")];
-    v.genesis_service_types = vec!["CASBeacon".into()];
+    v.genesis_service_types = vec!["SMTBeacon".into()];
 
     let set_reasons = v.skip_reasons_with(AssertionKind::Resolve, &[]);
-    assert!(set_reasons.contains(&SkipReason::CasDelivery));
+    assert!(set_reasons.contains(&SkipReason::UnsupportedBeaconType));
     for case in ["01", "02"] {
         let case_reasons = v.row_skip_reasons(AssertionKind::ResolveOption, Some(case), &[]);
-        assert!(case_reasons.contains(&SkipReason::CasDelivery), "{case}");
+        assert!(
+            case_reasons.contains(&SkipReason::UnsupportedBeaconType),
+            "{case}"
+        );
         assert_eq!(
             case_reasons, set_reasons,
             "case {case} inherits the set's reasons"
@@ -6774,7 +7626,20 @@ fn resolve_option_inherits_the_sets_resolve_reasons() {
         assert!(!v.should_drive_row_with(AssertionKind::ResolveOption, Some(case), &[]));
     }
 
-    v.genesis_service_types = vec!["SMTBeacon".into()];
+    // A CAS beacon over a CAS-delivered genesis document: no reason for the
+    // set, none for its cases, every row driven.
+    let mut cas = v.clone();
+    cas.genesis_service_types = vec!["CASBeacon".into()];
+    cas.delivery.genesis = GenesisDelivery::Cas;
+    cas.has_sidecar_genesis_document = false;
+    assert!(
+        cas.skip_reasons_with(AssertionKind::Resolve, &[])
+            .is_empty()
+    );
+    for case in ["01", "02"] {
+        assert!(cas.should_drive_row_with(AssertionKind::ResolveOption, Some(case), &[]));
+    }
+
     v.delivery.genesis = GenesisDelivery::Cas;
     assert_eq!(
         v.row_skip_reasons(AssertionKind::ResolveOption, Some("01"), &[]),
@@ -6796,9 +7661,10 @@ fn resolve_option_inherits_the_sets_resolve_reasons() {
     );
 }
 
-/// A resolve case needs the same inputs as the main pair: an external set with
-/// no sidecar genesis document cannot drive either, and with no derived reason
-/// both rows are reported unclassified, the case row by its case key.
+/// A resolve case needs the same inputs as the main pair: a sidecar-delivered
+/// set whose sidecar carries no genesis document cannot drive either, and with
+/// no derived reason both rows are reported unclassified, the case row by its
+/// case key.
 #[test]
 fn resolve_option_drivability_follows_resolve() {
     let mut v = synthetic_vector("mutinynet/x1/__orphan__", "x1");
@@ -7101,11 +7967,11 @@ fn divergence_used_by_a_driven_resolve_case_is_not_reported() {
 }
 
 /// A matching outcome on a skipped row asserts nothing, so it does not keep
-/// the entry alive: a CAS-delivered set's main pair, and the same set's case.
+/// the entry alive: an SMT-beacon set's main pair, and the same set's case.
 #[test]
 fn divergence_on_a_skipped_row_does_not_count_as_a_use() {
     let mut v = negative_main("mutinynet/x1/q4lqu6gr", "x1", "LATE_PUBLISHING_ERROR");
-    v.genesis_service_types = vec!["CASBeacon".into()];
+    v.genesis_service_types = vec!["SMTBeacon".into()];
     v.resolve_cases = vec![ResolveCase {
         name: "01".into(),
         outcome: Outcome::Error {
@@ -7114,7 +7980,7 @@ fn divergence_on_a_skipped_row_does_not_count_as_a_use() {
     }];
     assert!(
         v.skip_reasons_with(AssertionKind::Resolve, &[])
-            .contains(&SkipReason::CasDelivery)
+            .contains(&SkipReason::UnsupportedBeaconType)
     );
     let rows = unused_divergences(std::slice::from_ref(&v), &[], LATE);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -7707,10 +8573,11 @@ fn delivery_key_genesis_is_deterministic() {
     }
 }
 
-/// The derived CAS delivery set on the checked-out suite, pinned by scenario on
-/// every network: the four sets whose files alone show CAS delivery (05, 06, 08,
-/// 20), plus the six whose genesis document declares a `CASBeacon` or whose
-/// updates carry no sidecar (09a/b, 10a/b, 11a/b).
+/// The derived CAS delivery reason on the checked-out suite, pinned by scenario
+/// on every network: only the SMT-beacon sets whose content is CAS-delivered
+/// (11a, 11b), 8 rows. The sets whose files show CAS delivery or whose genesis
+/// document declares a `CASBeacon`, and no SMT beacon (05, 06, 08, 09a/b,
+/// 10a/b, 20), carry no reason at all: they are driven from the CAS store.
 #[test]
 fn live_vectors_derive_exactly_the_cas_delivery_set() {
     if !test_suite_checked_out() {
@@ -7733,25 +8600,55 @@ fn live_vectors_derive_exactly_the_cas_delivery_set() {
         .collect();
     assert_eq!(
         observed,
-        on_every_network(&[
-            "05", "06", "08", "20", "09a", "09b", "10a", "10b", "11a", "11b"
-        ]),
-        "the sets whose files (or genesis beacons) show CAS delivery"
+        on_every_network(&["11a", "11b"]),
+        "the SMT-beacon sets whose content is CAS-delivered"
     );
+    assert_eq!(observed.len(), 8, "two scenarios on each of four networks");
 
-    // The four CAS-delivery-only scenarios carry that reason and no other, and
-    // so do the CAS-beacon scenarios: the resolver requests a CAS beacon, so
-    // only its delivery keeps the row skipped.
+    // The CAS reason never stands alone: each set carrying it is skipped for
+    // its SMT beacon too.
     for v in vectors.iter().filter(|v| {
-        let scenario = scenario_number(v);
-        CAS_DELIVERY_ONLY_SCENARIOS.contains(&scenario) || CAS_BEACON_SCENARIOS.contains(&scenario)
+        v.skip_reasons_with(AssertionKind::Resolve, &[])
+            .contains(&SkipReason::CasDelivery)
     }) {
         assert_eq!(
             v.skip_reasons_with(AssertionKind::Resolve, &[]),
-            BTreeSet::from([SkipReason::CasDelivery]),
+            BTreeSet::from([
+                SkipReason::CasDelivery,
+                SkipReason::SmtDelivery,
+                SkipReason::UnsupportedBeaconType,
+            ]),
             "{}",
             v.id
         );
+    }
+
+    // The CAS-driven scenarios show CAS delivery or a CAS beacon in their
+    // files, carry no reason and are driven.
+    let cas_driven: Vec<&Vector> = vectors
+        .iter()
+        .filter(|v| CAS_DRIVEN_SCENARIOS.contains(&scenario_number(v)))
+        .collect();
+    assert_eq!(
+        cas_driven.len(),
+        32,
+        "eight scenarios on each of four networks"
+    );
+    for v in cas_driven {
+        let cas_shaped = v.delivery.genesis == GenesisDelivery::Cas
+            || v.delivery.announcement == Some(AnnouncementDelivery::Cas)
+            || v.genesis_service_types.iter().any(|t| t == "CASBeacon");
+        assert!(
+            cas_shaped,
+            "{}: its files show CAS delivery or a CAS beacon",
+            v.id
+        );
+        assert!(
+            v.skip_reasons_with(AssertionKind::Resolve, &[]).is_empty(),
+            "{}",
+            v.id
+        );
+        assert!(v.should_drive_with(AssertionKind::Resolve, &[]), "{}", v.id);
     }
 }
 
@@ -7875,16 +8772,12 @@ fn shapes_corpus_classifies_from_files() {
             .unwrap_or_else(|| panic!("{want} must be discovered"))
     };
 
-    // The exact reasons each set's files derive.
+    // The exact reasons each set's files derive. CAS delivery alone derives
+    // none: those sets are drivable from a CAS store.
     let reasons = |id: &str| by_id(id).skip_reasons_with(AssertionKind::Resolve, &[]);
-    assert_eq!(
-        reasons("mutinynet/x1/qh66uy2s"),
-        BTreeSet::from([SkipReason::CasDelivery])
-    );
-    assert_eq!(
-        reasons("regtest/k1/qgppexmy"),
-        BTreeSet::from([SkipReason::CasDelivery])
-    );
+    assert_eq!(reasons("mutinynet/x1/qh66uy2s"), BTreeSet::new());
+    assert_eq!(reasons("regtest/k1/qgppexmy"), BTreeSet::new());
+    assert!(by_id("mutinynet/x1/qh66uy2s").is_drivable(AssertionKind::Resolve));
     assert_eq!(
         reasons("mutinynet/x1/q5cfewep"),
         BTreeSet::from([SkipReason::SmtDelivery, SkipReason::UnsupportedBeaconType])
@@ -8002,6 +8895,7 @@ fn discovery_rejects_a_number_encoded_version_id_by_path() {
     let corpus = Corpus {
         sets: root.join("sets"),
         chain: root.join("chain"),
+        cas: root.join("cas"),
     };
     let payload = std::panic::catch_unwind(|| discover_in(&corpus))
         .expect_err("discovery over a number-encoded versionId must fail");

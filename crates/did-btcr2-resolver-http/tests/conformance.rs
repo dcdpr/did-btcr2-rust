@@ -1,7 +1,7 @@
 //! In-process conformance suite for the GET binding, plus the binding's own rules.
 //!
 //! Mirrors `w3c/did-resolution-test-suite` at
-//! `c3fb2a88585da1dd6167dccd59a84700fa2383ed`: one `#[test]` per `it()` in
+//! `41da570fefeb2c278adad378ce62ab51ea7e6f51`: one `#[test]` per `it()` in
 //! `tests/4-did-resolution.js` and `tests/10-bindings.js` that has in-process
 //! behaviour, the two result-shape helpers of `tests/assertions.js`, and one
 //! test per rule the binding itself adds (bodiless 404/405, the method set
@@ -179,8 +179,9 @@ fn error_detail(resp: &Response) -> String {
         .to_string()
 }
 
-/// assertions.js:20-37 `checkErrorResolutionResult` — the shape every
-/// 4xx/5xx body must satisfy, plus the binding's `Content-Type` rule.
+/// assertions.js:19-40 `checkErrorResolutionResult` — the shape every
+/// 4xx/5xx body must satisfy (`didDocument` present and null,
+/// `didDocumentMetadata` exactly `{}`), plus the binding's `Content-Type` rule.
 fn assert_error_result(resp: &Response, expected_type: &str) {
     let b = body(resp);
     assert!(b.is_object());
@@ -200,7 +201,7 @@ fn assert_error_result(resp: &Response, expected_type: &str) {
     assert_eq!(content_type(resp), FULL);
 }
 
-/// assertions.js:9-18 `checkSuccessfulResolutionResult` — the success shape
+/// assertions.js:9-17 `checkSuccessfulResolutionResult` — the success shape
 /// (the `did-schema.json` validation it also runs has its own test).
 fn assert_success_result(resp: &Response) {
     let b = body(resp);
@@ -214,7 +215,7 @@ fn assert_success_result(resp: &Response) {
 // 4-did-resolution.js — successful resolution
 // ---------------------------------------------------------------------------
 
-/// 4-did-resolution.js:32 "All conformant DID resolvers MUST implement the
+/// 4-did-resolution.js:35 "All conformant DID resolvers MUST implement the
 /// DID resolution function for at least one DID method".
 #[test]
 fn get_with_accept_did_resolution_returns_200_and_the_result_triple() {
@@ -233,7 +234,7 @@ fn get_with_accept_did_resolution_returns_200_and_the_result_triple() {
     assert!(resp.diagnostic.is_none());
 }
 
-/// 4-did-resolution.js:52 "The didResolutionMetadata structure is REQUIRED."
+/// 4-did-resolution.js:51 "The didResolutionMetadata structure is REQUIRED."
 #[test]
 fn result_has_did_resolution_metadata() {
     let resp = handle(&full(&resolve_path(VALID_DID)), &ok());
@@ -243,7 +244,7 @@ fn result_has_did_resolution_metadata() {
     assert!(b["didResolutionMetadata"].is_object());
 }
 
-/// 4-did-resolution.js:62 "If resolution is successful, the didDocument MUST
+/// 4-did-resolution.js:60 "If resolution is successful, the didDocument MUST
 /// be a conformant DID document".
 #[test]
 fn successful_result_carries_a_did_document() {
@@ -256,7 +257,7 @@ fn successful_result_carries_a_did_document() {
     assert!(b["didDocument"]["verificationMethod"].is_array());
 }
 
-/// 4-did-resolution.js:72 "The value of id in the resolved DID document MUST
+/// 4-did-resolution.js:70 "The value of id in the resolved DID document MUST
 /// match the DID that was resolved" — for the raw and the percent-encoded
 /// request forms alike; the `id` is the decoded input.
 #[test]
@@ -270,7 +271,7 @@ fn did_document_id_equals_the_requested_did_for_raw_and_encoded_forms() {
     }
 }
 
-/// 4-did-resolution.js:83 "If the resolution is successful, the
+/// 4-did-resolution.js:80 "If the resolution is successful, the
 /// `didDocumentMetadata` MUST be a metadata structure".
 #[test]
 fn successful_result_has_did_document_metadata_object() {
@@ -285,7 +286,7 @@ fn successful_result_has_did_document_metadata_object() {
 // 10-bindings.js — successful resolution over the GET binding
 // ---------------------------------------------------------------------------
 
-/// 10-bindings.js:66 "All conforming DID resolvers MUST implement the GET
+/// 10-bindings.js:57 "All conforming DID resolvers MUST implement the GET
 /// version of the HTTPS binding".
 #[test]
 fn explicit_get_returns_200() {
@@ -294,7 +295,7 @@ fn explicit_get_returns_200() {
     assert_eq!(resp.status, 200);
 }
 
-/// 10-bindings.js:80 "If Accept is application/did-resolution, HTTP body MUST
+/// 10-bindings.js:68 "If Accept is application/did-resolution, HTTP body MUST
 /// contain a DID resolution result".
 #[test]
 fn accept_did_resolution_body_is_a_resolution_result() {
@@ -303,7 +304,7 @@ fn accept_did_resolution_body_is_a_resolution_result() {
     assert_success_result(&resp);
 }
 
-/// 10-bindings.js:94 "If function is successful and returns a didDocument,
+/// 10-bindings.js:80 "If function is successful and returns a didDocument,
 /// HTTP response status code MUST be 200".
 #[test]
 fn successful_resolution_status_is_200() {
@@ -311,7 +312,7 @@ fn successful_resolution_status_is_200() {
     assert_eq!(resp.status, 200);
 }
 
-/// 10-bindings.js:107 "HTTP response MUST contain a Content-Type header whose
+/// 10-bindings.js:91 "HTTP response MUST contain a Content-Type header whose
 /// value MUST equal contentType in didResolutionMetadata". The suite asserts
 /// `include`, and the exact pair is `application/did-resolution` over
 /// `application/did` (the §12.2.1 example shape).
@@ -332,7 +333,7 @@ fn content_type_header_contains_did_resolution_metadata_content_type() {
     assert_eq!(content_type_property, "application/did");
 }
 
-/// 10-bindings.js:130 "HTTP response body MUST contain the didDocument result
+/// 10-bindings.js:112 "HTTP response body MUST contain the didDocument result
 /// of the DID resolution function".
 #[test]
 fn full_result_body_contains_the_did_document() {
@@ -343,10 +344,11 @@ fn full_result_body_contains_the_did_document() {
     assert!(b["didDocument"].is_object());
 }
 
-/// 10-bindings.js:146 "If Accept is set to a DID representation media type,
+/// 10-bindings.js:126 "If Accept is set to a DID representation media type,
 /// response body MUST contain only the didDocument (not the full resolution
-/// result)" — `application/did`, the one bare type. The DID Core 1.0 types
-/// the suite tries answer 406 (`did_core_1_0_media_types_are_406`).
+/// result)" — `application/did`, the one bare type. The DID Core 1.0 type the
+/// suite tries, `application/did+json`, answers 406
+/// (`did_core_1_0_media_types_are_406`).
 #[test]
 fn did_representation_accept_returns_only_the_document() {
     let resp = handle(
@@ -387,7 +389,7 @@ fn did_core_1_0_media_types_are_406() {
     }
 }
 
-/// 10-bindings.js:178 "GET binding: resolver MUST accept URL-encoded DIDs
+/// 10-bindings.js:149 "GET binding: resolver MUST accept URL-encoded DIDs
 /// (required because clients MUST URL-encode when resolution options other
 /// than accept are provided)" — the suite appends the configured options, so
 /// the encoded form carries `?versionId=1` here.
@@ -421,9 +423,9 @@ fn success_result_shape_matches_check_successful_resolution_result() {
     assert_success_result(&resp);
 }
 
-/// assertions.js:20 `checkErrorResolutionResult`: `didResolutionMetadata.error`
+/// assertions.js:19 `checkErrorResolutionResult`: `didResolutionMetadata.error`
 /// is an object with a `type`, `didDocument` is present and null,
-/// `didDocumentMetadata` is an object — checked through `did:example`.
+/// `didDocumentMetadata` is exactly `{}` — checked through `did:example`.
 #[test]
 fn error_result_shape_matches_check_error_resolution_result() {
     let resp = handle(&full(&resolve_path("did:example")), &Untouchable);
@@ -499,9 +501,9 @@ fn options_reach_the_resolver_typed() {
     assert_eq!(seen[0].1, NonZeroU32::new(1));
 }
 
-/// 10-bindings.js:246 "REPRESENTATION_NOT_SUPPORTED error MUST map to HTTP
-/// status 406" — the resolver is never consulted, and the detail lists the
-/// two media types on offer.
+/// The binding maps `REPRESENTATION_NOT_SUPPORTED` to 406: an `Accept` that
+/// selects no type on offer is answered before the resolver is consulted, and
+/// the detail lists the two media types on offer.
 #[test]
 fn unsupported_representation_maps_to_406() {
     let resp = handle(
@@ -533,40 +535,20 @@ fn unsupported_representation_maps_to_406() {
 // 4-did-resolution.js — error rows
 // ---------------------------------------------------------------------------
 
-/// 4-did-resolution.js:95 "The did input to the resolve function is
-/// REQUIRED" — `GET /1.0/identifiers/` is a 400 `INVALID_DID` problem body;
-/// the resolver is never consulted.
-#[test]
-fn empty_did_segment_is_400_invalid_did() {
-    let resp = handle(&full("/1.0/identifiers/"), &Untouchable);
-    assert_eq!(resp.status, 400);
-    assert_error_result(&resp, INVALID_DID);
-    assert!(error_detail(&resp).contains("empty"));
-}
-
-/// 4-did-resolution.js:108 "The did input value MUST be a conformant DID as
-/// defined in Decentralized Identifiers (DIDs) v1.0." — both suite inputs.
-#[test]
-fn not_a_did_and_did_example_are_rejected() {
-    for bad in ["not-a-did", "did:example"] {
-        let resp = handle(&full(&resolve_path(bad)), &Untouchable);
-        assert!(!(200..300).contains(&resp.status), "{bad}: {}", resp.status);
-        assert_eq!(resp.status, 400, "{bad}");
-    }
-}
-
-/// 4-did-resolution.js:116 "Produces a INVALID_DID error and conformant
-/// resolution result".
+/// 4-did-resolution.js:94 "The did input MUST be a conformant DID; otherwise
+/// produces an INVALID_DID error and conformant resolution result" — both
+/// suite inputs.
 #[test]
 fn bad_dids_produce_invalid_did_error_resolution_result() {
     for bad in ["not-a-did", "did:example"] {
         let resp = handle(&full(&resolve_path(bad)), &Untouchable);
+        assert!(!(200..300).contains(&resp.status), "{bad}: {}", resp.status);
         assert_eq!(resp.status, 400, "{bad}");
         assert_error_result(&resp, INVALID_DID);
     }
 }
 
-/// 4-did-resolution.js:126 "The error property in DID Document Metadata is
+/// 4-did-resolution.js:105 "The error property in DID Resolution Metadata is
 /// REQUIRED when there is an error in the resolution process."
 #[test]
 fn error_result_carries_the_error_property() {
@@ -583,7 +565,7 @@ fn error_result_carries_the_error_property() {
     }
 }
 
-/// 4-did-resolution.js:139 "If the resolution is unsuccessful, the
+/// 4-did-resolution.js:118 "If the resolution is unsuccessful, the
 /// `didDocumentMetadata` output MUST be an empty metadata structure".
 #[test]
 fn error_result_did_document_metadata_is_an_empty_object() {
@@ -595,7 +577,7 @@ fn error_result_did_document_metadata_is_an_empty_object() {
     }
 }
 
-/// 4-did-resolution.js:154 "If the DID method is not supported, produces a
+/// 4-did-resolution.js:133 "If the DID method is not supported, produces a
 /// METHOD_NOT_SUPPORTED error and conformant resolution result".
 #[test]
 fn unsupported_method_produces_method_not_supported_501() {
@@ -612,7 +594,7 @@ fn unsupported_method_produces_method_not_supported_501() {
 // 10-bindings.js — the error -> status table
 // ---------------------------------------------------------------------------
 
-/// 10-bindings.js:200 "INVALID_DID error MUST map to HTTP status 400
+/// 10-bindings.js:169 "INVALID_DID error MUST map to HTTP status 400
 /// (input: "not-a-did")" and "(input: "did:example")".
 #[test]
 fn invalid_did_maps_to_400() {
@@ -644,7 +626,7 @@ fn a_did_that_does_not_parse_answers_its_one_code() {
     assert_eq!(error_detail(&resp), "DID method `example` is not supported");
 }
 
-/// 10-bindings.js:213 "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501".
+/// 10-bindings.js:180 "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501".
 #[test]
 fn method_not_supported_maps_to_501() {
     let resp = handle(
@@ -656,7 +638,9 @@ fn method_not_supported_maps_to_501() {
     assert_error_result(&resp, METHOD_NOT_SUPPORTED);
 }
 
-/// 10-bindings.js:232 "NOT_FOUND error MUST map to HTTP status 404" —
+/// 4-did-resolution.js:173 "If the DID does not exist, produces a NOT_FOUND
+/// error and conformant resolution result" and 10-bindings.js:197 "NOT_FOUND
+/// error MUST map to HTTP status 404" —
 /// from each place the core raises a `NotFound`, both reaching the facade
 /// as `Error::Btcr2`:
 /// - genesis-document retrieval inside `InitialDocument::from_did`
@@ -696,8 +680,10 @@ fn not_found_maps_to_404() {
     }
 }
 
-/// 10-bindings.js:276 "If deactivated metadata property is true, HTTP
-/// response status MUST be 410".
+/// 4-did-resolution.js:187 "If a DID has been deactivated, DID document
+/// metadata MUST include the deactivated property with the boolean value
+/// true" and 10-bindings.js:217 "If deactivated metadata property is true,
+/// HTTP response status MUST be 410".
 #[test]
 fn deactivated_document_maps_to_410() {
     let resp = handle(&full(&resolve_path(VALID_DID)), &deactivated());
@@ -712,6 +698,11 @@ fn deactivated_document_maps_to_410() {
 /// since a deactivated result is a resolution result whatever was negotiated.
 /// `contentType` is the core's, `application/did` (the media type of the
 /// document inside), under every `Accept`.
+///
+/// This is the binding's deliberate departure from 4-did-resolution.js:197
+/// "If the DID has been deactivated, the didDocument is null": DID Resolution
+/// §4.4 returns a null `didDocument` for a deactivated DID, while
+/// `resolve.md:186-189` resolves it to its document.
 #[test]
 fn deactivated_body_carries_the_document_not_null() {
     for headers in [
@@ -776,6 +767,16 @@ fn other_methods_on_resolver_path_are_405_with_allow_get_post() {
         &Untouchable,
     );
     assert_eq!(resp.status, 405);
+}
+
+/// `GET /1.0/identifiers/`, an empty DID segment, is a 400 `INVALID_DID`
+/// problem body; the resolver is never consulted.
+#[test]
+fn empty_did_segment_is_400_invalid_did() {
+    let resp = handle(&full("/1.0/identifiers/"), &Untouchable);
+    assert_eq!(resp.status, 400);
+    assert_error_result(&resp, INVALID_DID);
+    assert!(error_detail(&resp).contains("empty"));
 }
 
 // ---------------------------------------------------------------------------
@@ -892,6 +893,12 @@ fn double_encoded_did_decodes_once_and_fails_as_invalid_did() {
 // Binding-originated rules: query options
 // ---------------------------------------------------------------------------
 
+/// 4-did-resolution.js:150 "If the resolution options are invalid, produces
+/// an INVALID_OPTIONS (or FEATURE_NOT_SUPPORTED) error and conformant
+/// resolution result" — the suite sends `versionTime=not-a-datetime` on the
+/// first valid DID and accepts either type; this binding answers
+/// `INVALID_OPTIONS`.
+///
 /// A malformed, zero, negative, unknown or header-only option is a 400
 /// `INVALID_OPTIONS` naming the parameter; the resolver is never consulted.
 /// resolve.md:29 makes a `versionId` that does not parse `INVALID_OPTIONS`;
@@ -907,6 +914,7 @@ fn invalid_options_rows_are_400() {
         ("minConf=six", "minConf"),
         ("minConf=-1", "minConf"),
         ("versionTime=yesterday", "versionTime"),
+        ("versionTime=not-a-datetime", "versionTime"),
         ("foo=1", "foo"),
         ("accept=application/did", "accept"),
         ("noCache=1", "noCache"),

@@ -1,0 +1,32 @@
+[
+ {
+  "row": "control",
+  "label": "noop",
+  "desc": "comment-only edit in encode_did_identifier",
+  "tests": [
+   "identifier::tests::test_id_type_hrps"
+  ],
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    // Encode with bech32m\n",
+    "new": "    // Encode with bech32m (control)\n"
+   }
+  ]
+ },
+ {
+  "row": "control",
+  "label": "uncited",
+  "desc": "Mutinynet maps to 6, citing only test_id_type_hrps",
+  "tests": [
+   "identifier::tests::test_id_type_hrps"
+  ],
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "            Network::Mutinynet => 5,\n            Network::Custom(n) => n,",
+    "new": "            Network::Mutinynet => 6,\n            Network::Custom(n) => n,"
+   }
+  ]
+ }
+]
