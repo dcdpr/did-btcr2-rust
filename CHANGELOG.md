@@ -355,7 +355,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: `SmtProof::verify(&Did)`, SMT Proof Verification as the
   specification defines it (hashed-zero cache computed once, the leaf index
   `hash(did)`, the walk from the leaf to the root with collapsed levels, the
-  four leaf values), and its error `SmtVerifyError` (re-exported,
+  four leaf values). A verified proof returns what it announces for the DID:
+  its decoded `updateId` as a `Sha256Hash`, or `None` without one. Its error
+  is `SmtVerifyError` (re-exported,
   non-exhaustive): an `updateId`, `collapsed` or `hashes` entry that is not 32
   bytes, entries plus collapsed levels not 256, an entry equal to that level's
   empty-subtree hash, or a computed root that is not the proof's `id`.
@@ -365,6 +367,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   turn it on only from `[dev-dependencies]`; a unit test fails when a normal or
   build dependency, a member feature or a feature of the crate (the default
   included) turns it on.
+- `did-btcr2`: the resolver resolves SMT beacons: it requests an SMT beacon's
+  address like a Singleton or CAS beacon's, finds each signal's SMT Proofs in
+  the sidecar by the root, verifies them for the DID and takes the decoded
+  `updateId` as the update hash (from the sidecar or a content round) or no
+  update; no proof is `MISSING_UPDATE_DATA`, and no verifying proof, or
+  verifying proofs that announce different updates, `INVALID_SIGNAL_DATA`. A
+  document declaring one address under two beacon types is still
+  `UNSUPPORTED_BEACON`.
 
 ### Changed
 
@@ -476,8 +486,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `versionId=1` now requests the genesis beacons' histories instead of
   returning the genesis document at once, so an unknown-hash signal on a
   genesis beacon raises `MISSING_UPDATE_DATA` at every `versionId`, and a
-  genesis document with an SMT beacon returns `UNSUPPORTED_BEACON` for
-  `versionId=1` as it already did for later versions. Beacons added by the
+  genesis document declaring one Beacon Address under two beacon types returns
+  `UNSUPPORTED_BEACON` for `versionId=1` as it already did for later versions. Beacons added by the
   deactivating or requested update are scanned before the document is
   returned.
 - On-wire DID prefix flipped from `did:btc1:` to `did:btcr2:` (no back-compat;
@@ -848,7 +858,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   accepts: `update --sidecar-out`, each of `deactivate`'s flags, and the
   `regtest` network were missing.
 - `did-btcr2`: a DID document declaring a CAS beacon resolves; it was
-  `UNSUPPORTED_BEACON`. An SMT beacon still is.
+  `UNSUPPORTED_BEACON`.
 - **Breaking:** `did-btcr2`: `ErrorCode::MissingUpdateData` refines
   `InvalidOptions`, not `NotFound`. An update supplied by hash that is not
   JSON, repeats a member name, is not I-JSON or has another JSON Document Hash
@@ -898,6 +908,23 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   this resolver reads" (was "the resolver failed internally").
 - docs.rs builds the crate with default features (no longer `all-features`),
   so test-only items never appear in its documentation.
+- **Breaking:** `did-btcr2`: `SidecarData::new` takes
+  `smt_proofs: Option<Vec<SmtProof>>` (was `Option<Vec<Value>>`), and
+  `sidecar.smtProofs` is parsed when the sidecar is read, through
+  `from_json_str` and `from_json_value` alike, into a lookup table keyed by
+  each proof's decoded `id`. A malformed proof refuses the whole sidecar as
+  `INVALID_OPTIONS`, as a malformed `casUpdates` entry does (it was carried
+  unparsed); a proof whose `id` has non-zero pad bits is ignored by the
+  resolver and kept, so `update`/`deactivate --sidecar-out` write it back.
+  `"smtProofs": null` still reads as absent. `did-btcr2-cli`'s `update` and
+  `deactivate` now refuse a `--sidecar` file holding a malformed SMT Proof,
+  since they parse it as sidecar data.
+- The fixed title of `UNSUPPORTED_BEACON` (problem-details `title`) is now
+  "The DID document declares a beacon this resolver does not resolve" (was
+  "Not yet implemented"). Its only producer is a document declaring one Beacon
+  Address under two beacon types, which the resolver refuses because the
+  specification does not say which type reads that address's signals, not
+  because support is pending.
 
 ### Deprecated
 

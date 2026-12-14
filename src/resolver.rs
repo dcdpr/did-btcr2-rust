@@ -13,6 +13,7 @@ use crate::limits::{
     LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
     UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
 };
+use crate::smt::{SmtProof, SmtVerifyError};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
@@ -205,6 +206,14 @@ pub struct Resolver<T = ()> {
     /// (did-btcr2/src/operations/resolve.md:79) and every announcement the
     /// caller supplied that passed its checks.
     cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
+    /// SMT Proofs by their decoded `id`, each list in sidecar order: the
+    /// sidecar's `smtProofs` (did-btcr2/src/operations/resolve.md:80). A key
+    /// of any length; only a 32-byte one can equal a root.
+    smt_lookup_table: HashMap<Vec<u8>, Vec<SmtProof>>,
+    /// How many sidecar SMT Proofs were ignored because their `id` has
+    /// non-zero pad bits (resolve.md:82), for the detail of a root with no
+    /// proof.
+    smt_ignored_proofs: usize,
     /// Caller-supplied chain tip height, required ([`Resolver::new`] refuses a
     /// resolution without one): the basis for every confirmation count, the
     /// `minConf` gate in `find_next_signals` and the terminal
@@ -319,14 +328,25 @@ impl Resolver {
                 "chain_tip_height is required: the resolver counts the confirmations of every beacon signal, and of the resolution, against it",
             ));
         };
-        let (update_lookup_table, cas_lookup_table) = match resolution_options.sidecar_data {
-            Some(SidecarData {
-                update_lookup_table,
-                cas_lookup_table,
-                ..
-            }) => (update_lookup_table, cas_lookup_table),
-            None => (HashMap::new(), HashMap::new()),
-        };
+        let (update_lookup_table, cas_lookup_table, smt_lookup_table, smt_ignored_proofs) =
+            match resolution_options.sidecar_data {
+                Some(sidecar) => {
+                    let smt_ignored_proofs = sidecar.ignored_smt_proof_count();
+                    let SidecarData {
+                        update_lookup_table,
+                        cas_lookup_table,
+                        smt_lookup_table,
+                        ..
+                    } = sidecar;
+                    (
+                        update_lookup_table,
+                        cas_lookup_table,
+                        smt_lookup_table,
+                        smt_ignored_proofs,
+                    )
+                }
+                None => (HashMap::new(), HashMap::new(), HashMap::new(), 0),
+            };
 
         Ok(Self {
             contemporary_doc: initial_doc,
@@ -335,6 +355,8 @@ impl Resolver {
             update_hash_history: vec![],
             update_lookup_table,
             cas_lookup_table,
+            smt_lookup_table,
+            smt_ignored_proofs,
             chain_tip_height,
             min_conf,
             current_block_height: None,
@@ -443,10 +465,13 @@ impl Resolver {
                 // the pass's signals name and the sidecar lacks is asked for
                 // in one round before any tuple is built, so
                 // MISSING_UPDATE_DATA is still raised while the tuples are
-                // built, before the versionTime bound. An update an
-                // announcement names is known only once the announcement is
-                // in hand, so it can need a second round. The parked tuples
-                // stay in `pending_signals` while the caller answers.
+                // built, before the versionTime bound. An update an SMT Proof
+                // names is known from the sidecar, so it is asked in this
+                // round too. An update an announcement names is known only
+                // once the announcement is in hand, so it can need a second
+                // round. The round stops at the first SMT signal the sidecar
+                // shows fails. The parked tuples stay in `pending_signals`
+                // while the caller answers.
                 let round = self.first_content_round(&next_signals);
                 let pass = Pass {
                     signals: next_signals,
@@ -555,32 +580,51 @@ impl Resolver {
     }
 
     /// The first of a pass's two content rounds: the update hashes the
-    /// Singleton signals of `signals` carry that the update table lacks, and
-    /// the CAS Announcement hashes the CAS signals carry that the
-    /// announcement table lacks (did-btcr2/src/operations/resolve.md:159-161,
-    /// :168). Distinct and sorted by their bytes, so the round does not
-    /// depend on the order the histories arrived in.
+    /// Singleton signals of `signals` carry that the update table lacks, the
+    /// CAS Announcement hashes the CAS signals carry that the announcement
+    /// table lacks (did-btcr2/src/operations/resolve.md:159-161, :168), and
+    /// the update hashes the SMT Proofs of the SMT signals name that the
+    /// update table lacks, decided from the sidecar alone (resolve.md:175-177).
+    /// `signals` are taken in the order the walk judges them (beacon by beacon
+    /// in document order, each beacon's transactions in history order), and
+    /// the round stops at the first SMT signal the sidecar shows fails: no
+    /// proof under its root, no proof that verifies for the DID, or verifying
+    /// proofs that announce different updates. The walk raises that signal's
+    /// error, so nothing behind it is asked for. Distinct and sorted by their
+    /// bytes, so the round does not depend on the order the histories arrived
+    /// in.
     ///
-    /// Only an SMT beacon is refused at request build now:
-    /// `next_signals_requests` refuses a document declaring one before any
-    /// history is fetched, and signals come only from the addresses that
-    /// round requested. A beacon an applied update adds is refused at the
-    /// next request build, after this pass's content rounds, which the spec
-    /// builds with every other tuple of the pass before any is processed
+    /// A beacon an applied update adds is requested at the next request
+    /// build, after this pass's content rounds, which the spec builds with
+    /// every other tuple of the pass before any is processed
     /// (did-btcr2/src/operations/resolve.md:156-163).
     fn first_content_round(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
-        let mut round: Vec<Sha256Hash> = signals
-            .iter()
-            .filter_map(|signal| {
-                let hash = signal.signal_bytes;
-                let held = match signal.beacon_type {
-                    BeaconType::Singleton => self.update_lookup_table.contains_key(&hash),
-                    BeaconType::Cas => self.cas_lookup_table.contains_key(&hash),
-                    BeaconType::SparseMerkleTree => return None,
-                };
-                (!held).then_some(hash)
-            })
-            .collect();
+        let did = &self.doc().fields.id;
+        let mut round: Vec<Sha256Hash> = Vec::new();
+        for signal in signals {
+            let hash = signal.signal_bytes;
+            let (wanted, held) = match signal.beacon_type {
+                BeaconType::Singleton => (hash, self.update_lookup_table.contains_key(&hash)),
+                BeaconType::Cas => (hash, self.cas_lookup_table.contains_key(&hash)),
+                // What an SMT signal announces is decided from the sidecar
+                // alone (did-btcr2/src/operations/resolve.md:175-177): the
+                // update its proof names is asked here, and a signal the
+                // sidecar shows fails ends the round, because the walk
+                // raises its error there (resolve.md:149-163) and no tuple
+                // behind it is processed. Its proof is never asked for.
+                BeaconType::SparseMerkleTree => match self.smt_signal_announced(hash, did) {
+                    Ok(Announced::Update(smt_update_hash)) => (
+                        smt_update_hash,
+                        self.update_lookup_table.contains_key(&smt_update_hash),
+                    ),
+                    Ok(Announced::Nothing) => continue,
+                    Err(_) => break,
+                },
+            };
+            if !held {
+                round.push(wanted);
+            }
+        }
         round.sort_by_key(|hash| *hash.as_bytes());
         round.dedup();
         round
@@ -1109,8 +1153,9 @@ impl Resolver {
         // bytes by the Beacon Type (:151-154), and says nothing of an address
         // two beacon types declare. Read as a Singleton signal, the bytes are
         // an update hash; read as a CAS signal, the same bytes must name a
-        // CAS Announcement, so one reading can resolve the DID and the other
-        // invalidate it. Until the specification decides, such a document is
+        // CAS Announcement; read as an SMT signal, they must be the root of a
+        // proof that verifies for the DID. So one reading can resolve the DID
+        // and another invalidate it. Until the specification decides, such a document is
         // refused rather than read under whichever type comes first. Two
         // beacons of one type at one address read every signal the same way
         // and are scanned once.
@@ -1129,12 +1174,12 @@ impl Resolver {
 
         for (ty, address) in beacons {
             match ty {
-                // A CAS Beacon's signals are found as a Singleton Beacon's
-                // are, as the transactions spending from its address
+                // CAS and SMT Beacons' signals are found as a Singleton
+                // Beacon's are, as the transactions spending from its address
                 // (did-btcr2/src/operations/resolve.md:138); only how their
                 // signal bytes are read differs (Process CAS Beacon,
-                // resolve.md:166-170).
-                BeaconType::Singleton | BeaconType::Cas => {
+                // resolve.md:166-170; Process SMT Beacon, resolve.md:175-177).
+                BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {
                     // TODO: Move this to Esploda
                     let req = self.request(&format!("/address/{address}/txs"))?;
 
@@ -1143,11 +1188,6 @@ impl Resolver {
                         map.entry(ty).or_default().push(req);
                         round_addresses.push(address);
                     }
-                }
-                BeaconType::SparseMerkleTree => {
-                    return Err(Btcr2Error::unsupported_beacon(
-                        "sparse Merkle tree beacon resolution is not yet implemented",
-                    ));
                 }
             }
         }
@@ -1164,18 +1204,22 @@ impl Resolver {
     /// Before the second content round (`final_round` false), the walk adds
     /// each update hash a CAS Announcement names that the update table lacks
     /// and no content round of this pass asked for to the second round, and
-    /// goes on. The first error ends the walk: if the second round is still
-    /// empty the error is the pass's result, otherwise the second round is
-    /// asked as collected. A walk that reaches the end with nothing collected
-    /// returns every tuple. The final walk (`final_round` true) collects
-    /// nothing and builds every tuple, or raises the first error.
+    /// goes on. An update an SMT Proof names was asked in the first round,
+    /// so the walk finds it in `pass.asked` and does not collect it again.
+    /// The first error ends the walk: if the second round is still empty the
+    /// error is the pass's result, otherwise the second round is asked as
+    /// collected. A walk that reaches the end with nothing collected returns
+    /// every tuple. The final walk (`final_round` true) collects nothing and
+    /// builds every tuple, or raises the first error.
     ///
     /// The result is the spec's per-transaction result: the first tuple that
     /// fails is reached in history order in both walks, because a hash
     /// answered or found missing in one round stays so (each round's answer
     /// is checked against that round's request on its own, and a hash is
     /// never asked twice). And no content round is fetched for a tuple
-    /// behind one already known to fail.
+    /// behind one already known to fail: the first round stops at the first
+    /// SMT signal the sidecar shows fails, and the walk stops at the first
+    /// failing tuple before it asks the second round.
     fn process_beacon_signals(
         &mut self,
         pass: &Pass,
@@ -1238,7 +1282,9 @@ impl Resolver {
     /// signal's bytes are the update hash (resolve.md:153). A CAS signal's
     /// bytes are the JSON Document Hash of a CAS Announcement, taken from the
     /// announcement table or from `answers`, and the announcement's entry for
-    /// `did` is the update hash (resolve.md:166-170).
+    /// `did` is the update hash (resolve.md:166-170). An SMT signal's bytes
+    /// are a root, and what it announces is decided from the sidecar alone by
+    /// `smt_signal_announced` (resolve.md:175-177).
     fn announced_update(
         &mut self,
         signal: &NextSignal,
@@ -1271,10 +1317,30 @@ impl Resolver {
                     };
                 Ok(update_hash.map_or(Announced::Nothing, Announced::Update))
             }
-            BeaconType::SparseMerkleTree => Err(Btcr2Error::unsupported_beacon(
-                "sparse Merkle tree beacon resolution is not yet implemented",
-            )),
+            BeaconType::SparseMerkleTree => self.smt_signal_announced(signal.signal_bytes, did),
         }
+    }
+
+    /// What an SMT Beacon Signal carrying `smt_root` announces for `did`:
+    /// Process SMT Beacon (did-btcr2/src/operations/resolve.md:175-177) over
+    /// the sidecar's SMT Proofs under that root. It reads only the sidecar's
+    /// SMT table, so every caller judges a signal the same way.
+    fn smt_signal_announced(
+        &self,
+        smt_root: Sha256Hash,
+        did: &Did,
+    ) -> Result<Announced, Btcr2Error> {
+        // `smt_lookup_table` is keyed by each proof's decoded `id`
+        // (did-btcr2/src/operations/resolve.md:80), so every proof found under
+        // the root has a decoded `id` equal to it: the raise for a decoded `id`
+        // that is not `smt_root` (resolve.md:175) cannot occur. A proof whose
+        // `id` does not decode to 32 bytes sits under its own key and never
+        // matches a root, so its signal has no proof.
+        let candidates = self
+            .smt_lookup_table
+            .get(smt_root.as_bytes().as_slice())
+            .map_or(&[][..], Vec::as_slice);
+        smt_announced(smt_root, did, candidates, self.smt_ignored_proofs)
     }
 
     /// The update whose JSON Document Hash is `update_hash`, from the update
@@ -1354,6 +1420,8 @@ impl<T> Resolver<T> {
             update_hash_history: self.update_hash_history,
             update_lookup_table: self.update_lookup_table,
             cas_lookup_table: self.cas_lookup_table,
+            smt_lookup_table: self.smt_lookup_table,
+            smt_ignored_proofs: self.smt_ignored_proofs,
             chain_tip_height: self.chain_tip_height,
             min_conf: self.min_conf,
             current_block_height: self.current_block_height,
@@ -1771,7 +1839,8 @@ enum Announced {
     /// The JSON Document Hash of the update the signal announces.
     Update(Sha256Hash),
     /// No update for the DID: a CAS Announcement with no entry for it
-    /// (resolve.md:170).
+    /// (resolve.md:170), or a verified SMT Proof without an `updateId`
+    /// (resolve.md:177).
     Nothing,
 }
 
@@ -1782,13 +1851,13 @@ enum Announced {
 #[derive(Debug)]
 pub enum ResolverState {
     /// Requests need to be sent to the blockchain: one
-    /// `GET {esplora_url}/address/{address}/txs` per Singleton or CAS beacon
-    /// address not yet scanned, grouped by beacon type. A round can arrive in the middle of
-    /// a batch: when an applied update adds a beacon, that beacon is scanned
-    /// before the next tuple is processed, and the remaining tuples wait for
-    /// the answer. The driver's contract is the same for every round. A round
-    /// always names at least one request: a document with no beacon resolves
-    /// without one.
+    /// `GET {esplora_url}/address/{address}/txs` per
+    /// Singleton, CAS or SMT beacon address not yet scanned, grouped by
+    /// beacon type. A round can arrive in the middle of a batch: when an
+    /// applied update adds a beacon, that beacon is scanned before the next
+    /// tuple is processed, and the remaining tuples wait for the answer. The
+    /// driver's contract is the same for every round. A round always names at
+    /// least one request: a document with no beacon resolves without one.
     ///
     /// The contract for the answer fed back through
     /// [`Resolver::<WaitingForResponses>::process_responses`]: a map keyed
@@ -2122,6 +2191,65 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
     Update::from_json_value(value).map(Some)
 }
 
+/// Process SMT Beacon (did-btcr2/src/operations/resolve.md:175-177) over the
+/// SMT Proofs the sidecar holds under `smt_root`, in sidecar order.
+///
+/// No candidate is `MISSING_UPDATE_DATA`, naming the root and the `ignored`
+/// count of proofs left out for non-zero pad bits. Every candidate is
+/// verified for `did`; none verifying is `INVALID_SIGNAL_DATA`, with the
+/// first failure as the cause. The verifying candidates must announce the
+/// same thing: the decoded `updateId` as the update hash or, without one, no
+/// update; verifying candidates that disagree are `INVALID_SIGNAL_DATA`.
+///
+/// A proof for another member of the root's cohort does not verify for `did`
+/// and has no effect (resolve.md:64). A second verifying proof can announce
+/// another update, because an `updateId`-only leaf takes the raw `updateId`
+/// as its value (did-btcr2/src/algorithms.md:187), and it is refused in
+/// either order, so the result does not depend on the order of `smtProofs`.
+/// Nothing is cached: a root signalled twice is verified twice, at most 256
+/// node hashes per candidate.
+fn smt_announced(
+    smt_root: Sha256Hash,
+    did: &Did,
+    candidates: &[SmtProof],
+    ignored: usize,
+) -> Result<Announced, Btcr2Error> {
+    // What the first verifying candidate announces: its update hash, or
+    // `None` for a proof without `updateId`.
+    let mut verified: Option<Option<Sha256Hash>> = None;
+    let mut first_failure: Option<SmtVerifyError> = None;
+    for proof in candidates {
+        match proof.verify(did) {
+            Ok(announced) => match verified {
+                None => verified = Some(announced),
+                Some(earlier) if earlier != announced => {
+                    return Err(Btcr2Error::disagreeing_smt_proofs(smt_root, did));
+                }
+                Some(_) => {}
+            },
+            Err(failure) => {
+                first_failure.get_or_insert(failure);
+            }
+        }
+    }
+    let update_hash = match (verified, first_failure) {
+        (Some(update_hash), _) => update_hash,
+        (None, Some(failure)) => {
+            return Err(Btcr2Error::unverified_smt_proof(
+                smt_root,
+                did,
+                candidates.len(),
+                failure,
+            ));
+        }
+        (None, None) => return Err(Btcr2Error::missing_smt_proof(smt_root, ignored)),
+    };
+    let Some(update_hash) = update_hash else {
+        return Ok(Announced::Nothing);
+    };
+    Ok(Announced::Update(update_hash))
+}
+
 /// A CAS Announcement the caller supplied for `map_update_hash`, judged in
 /// this order (did-btcr2/src/operations/resolve.md:168): bytes whose SHA-256
 /// is not `map_update_hash` are not the content, so `Ok(None)`, not available
@@ -2303,7 +2431,12 @@ pub(crate) fn history_under_first_request(
 mod tests {
     use super::*;
     use crate::document::Document;
-    use crate::error::ErrorCode;
+    use crate::error::{ErrorCode, assert_keeps_cause};
+    use crate::smt::{SmtProof, SmtVerifyError};
+    use crate::test_support::smt::{
+        COHORT_SEEDS, Injection, Tree, external_did, update_id_only_rewrite, with_id,
+        with_pad_bit_id,
+    };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
         DRIVEN_FLOOR, ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS,
@@ -9773,60 +9906,587 @@ mod tests {
         }
     }
 
-    /// an `SMTBeacon` signal reaching `process_beacon_signals` returns
-    /// the typed `ErrorCode::UnsupportedBeacon` instead of panicking.
-    #[test]
-    fn smt_signal_returns_unsupported() {
-        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+    /// The DID `resolver_with` resolves.
+    fn qgpakaw4_did() -> Did {
+        QGPAKAW4_DID
+            .parse()
+            .expect("the regtest k1 qgpakaw4 DID parses")
+    }
 
-        let signal = NextSignal {
-            beacon_type: BeaconType::SparseMerkleTree,
-            beacon_address: first_beacon_address(&resolver),
-            signal_bytes: Sha256Hash::from([2u8; 32]),
+    /// A resolver over the regtest k1 qgpakaw4 document whose sidecar's
+    /// `smtProofs` is `smt_proofs` (proof JSON, in sidecar order), read
+    /// through `SidecarData`: a proof whose `id` has non-zero pad bits is
+    /// counted as ignored.
+    fn resolver_with_smt_proofs(smt_proofs: Vec<serde_json::Value>) -> Resolver {
+        resolver_with(
+            SidecarData::from_json_value(serde_json::json!({ "smtProofs": smt_proofs }))
+                .expect("the SMT Proofs form sidecar data"),
+            TEST_CHAIN_TIP,
+        )
+    }
+
+    /// A Beacon Signal of `beacon_type` carrying `signal_bytes` at
+    /// `resolver`'s first beacon address (block height 1, the zero block hash
+    /// and txid), for unit tests that judge signals without a history.
+    fn beacon_signal(
+        resolver: &Resolver,
+        beacon_type: BeaconType,
+        signal_bytes: Sha256Hash,
+    ) -> NextSignal {
+        NextSignal {
+            beacon_type,
+            beacon_address: first_beacon_address(resolver),
+            signal_bytes,
             block_time: Utc::now(),
             block_height: 1,
             block_hash: zero_block_hash(),
             txid: Txid::all_zeros(),
-        };
+        }
+    }
 
-        let pass = Pass {
-            signals: vec![signal],
+    /// A pass over `signals` with no answers and nothing asked.
+    fn unanswered_pass(signals: Vec<NextSignal>) -> Pass {
+        Pass {
+            signals,
             answers: HashMap::new(),
             asked: HashSet::new(),
-        };
-        let err = resolver
-            .process_beacon_signals(&pass, true)
-            .expect_err("SMT beacon must error, not panic");
-        assert!(
-            err.code() == ErrorCode::UnsupportedBeacon,
-            "expected Unsupported, got {err:?}"
+        }
+    }
+
+    /// What the SMT signal carrying `root` announces for the DID of
+    /// `resolver`, its error reduced to code and detail so outcomes compare.
+    fn smt_outcome(
+        resolver: &mut Resolver,
+        root: Sha256Hash,
+    ) -> Result<Announced, (ErrorCode, String)> {
+        let signal = beacon_signal(resolver, BeaconType::SparseMerkleTree, root);
+        resolver
+            .announced_update(&signal, &qgpakaw4_did(), &HashMap::new())
+            .map_err(|e| (e.code(), e.detail().to_owned()))
+    }
+
+    /// The root an SMT Proof's JSON names in its `id`, as Signal Bytes.
+    fn proof_root(proof: &serde_json::Value) -> Sha256Hash {
+        let parsed = SmtProof::from_json_value(proof.clone()).expect("a test SMT Proof parses");
+        Sha256Hash::try_from(parsed.id().to_vec()).expect("a test SMT Proof's id is 32 bytes")
+    }
+
+    /// An SMT Beacon Signal whose root has no SMT Proof in the sidecar is
+    /// `MISSING_UPDATE_DATA` naming the root, in both walks
+    /// (did-btcr2/src/operations/resolve.md:175).
+    #[test]
+    fn an_smt_root_with_no_proof_is_missing_update_data() {
+        for final_round in [true, false] {
+            let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+            let signal = beacon_signal(
+                &resolver,
+                BeaconType::SparseMerkleTree,
+                Sha256Hash::from([2u8; 32]),
+            );
+            let err = resolver
+                .process_beacon_signals(&unanswered_pass(vec![signal]), final_round)
+                .expect_err("an SMT root with no proof fails");
+            assert_eq!(
+                err.code(),
+                ErrorCode::MissingUpdateData,
+                "final_round {final_round}: {err:?}"
+            );
+            assert_eq!(
+                err.detail(),
+                format!(
+                    "smt_root={}: no SMT Proof in the sidecar has this id",
+                    "02".repeat(32)
+                ),
+                "final_round {final_round}"
+            );
+        }
+    }
+
+    /// The proof of an SMT Beacon Signal is never asked of the caller: an SMT
+    /// Proof is not content-addressed by its own hash, and the spec raises
+    /// for a missing one (did-btcr2/src/operations/resolve.md:175).
+    #[test]
+    fn an_smt_signal_asks_no_content_for_its_proof() {
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        let signal = beacon_signal(
+            &resolver,
+            BeaconType::SparseMerkleTree,
+            Sha256Hash::from([2u8; 32]),
+        );
+        assert_eq!(resolver.first_content_round(&[signal]), Vec::new());
+    }
+
+    /// With only proofs ignored for non-zero pad bits in their `id`
+    /// (did-btcr2/src/operations/resolve.md:82), the root has no proof and
+    /// the detail counts the ignored ones, in the singular for one.
+    #[test]
+    fn an_smt_root_whose_proofs_were_ignored_counts_them() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let hex = hex::encode(root.as_bytes());
+
+        let mut one = resolver_with_smt_proofs(vec![with_pad_bit_id(tree.proof(&did))]);
+        assert_eq!(one.smt_ignored_proofs, 1);
+        assert_eq!(
+            smt_outcome(&mut one, root),
+            Err((
+                ErrorCode::MissingUpdateData,
+                format!(
+                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                )
+            ))
+        );
+
+        let mut two = resolver_with_smt_proofs(vec![
+            with_pad_bit_id(tree.proof(&did)),
+            with_pad_bit_id(tree.proof(&external_did(COHORT_SEEDS[0]))),
+        ]);
+        assert_eq!(two.smt_ignored_proofs, 2);
+        assert_eq!(
+            smt_outcome(&mut two, root),
+            Err((
+                ErrorCode::MissingUpdateData,
+                format!(
+                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id has non-zero pad bits"
+                )
+            ))
         );
     }
 
-    /// A contemporary document carrying an `SMTBeacon` service is
-    /// `Unsupported` at the request build (`next_signals_requests`), with or
-    /// without `versionId=1`, as a typed error rather than a panic: the
-    /// document names the beacon type, so it is subject-controlled.
-    /// `versionId=1` scans the genesis beacons too: a beacon this crate
-    /// cannot scan cannot be shown to be empty, so even the genesis version
-    /// cannot be returned.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:46.
+    /// A proof whose `id` decodes to 31 bytes sits under its own key and
+    /// never matches a 32-byte root: the signal for the tree's root has no
+    /// proof, `MISSING_UPDATE_DATA`, not a verification failure.
     #[test]
-    fn smt_service_request_returns_unsupported() {
+    fn a_proof_whose_id_is_not_32_bytes_never_matches_a_root() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let short = with_id(tree.proof(&did), &root.as_bytes()[..31]);
+        let mut resolver = resolver_with_smt_proofs(vec![short]);
+        assert_eq!(
+            resolver
+                .smt_lookup_table
+                .keys()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            [31],
+            "the proof is kept under its 31-byte id"
+        );
+        assert_eq!(
+            smt_outcome(&mut resolver, root),
+            Err((
+                ErrorCode::MissingUpdateData,
+                format!(
+                    "smt_root={}: no SMT Proof in the sidecar has this id",
+                    hex::encode(root.as_bytes())
+                )
+            ))
+        );
+    }
+
+    /// A verified SMT Proof with an `updateId` announces its decoded
+    /// `updateId` as the update hash (did-btcr2/src/operations/resolve.md:177);
+    /// an update the table lacks is collected by the walk.
+    #[test]
+    fn an_smt_proof_with_an_update_id_announces_the_decoded_update_id() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
+        let update_hash = Sha256Hash::from([0x0b; 32]);
+        assert_eq!(
+            smt_outcome(&mut resolver, root),
+            Ok(Announced::Update(update_hash))
+        );
+
+        let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, root);
+        let tuples = resolver
+            .process_beacon_signals(&unanswered_pass(vec![signal]), false)
+            .expect("the walk collects the announced update");
+        let Tuples::NeedUpdates(round) = &tuples else {
+            panic!("expected the announced update collected, got {tuples:?}");
+        };
+        assert_eq!(round, &vec![update_hash]);
+    }
+
+    /// A verified SMT Proof without an `updateId`, with a nonce or without
+    /// either, announces no update (did-btcr2/src/operations/resolve.md:177):
+    /// the walk builds no tuple.
+    #[test]
+    fn an_smt_proof_without_an_update_id_announces_no_update() {
+        let did = qgpakaw4_did();
+        let leaves: [(&str, Option<&[u8]>); 2] =
+            [("nonce only", Some(&[0x0a; 32])), ("empty leaf", None)];
+        for (leaf, nonce) in leaves {
+            let tree = Tree::cohort(&did, nonce, None);
+            let root = tree.root_hash();
+            let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
+            assert_eq!(
+                smt_outcome(&mut resolver, root),
+                Ok(Announced::Nothing),
+                "{leaf}"
+            );
+
+            let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, root);
+            let tuples = resolver
+                .process_beacon_signals(&unanswered_pass(vec![signal]), true)
+                .expect("a signal announcing nothing builds");
+            let Tuples::Built(built) = &tuples else {
+                panic!("{leaf}: expected built tuples, got {tuples:?}");
+            };
+            assert!(built.is_empty(), "{leaf}: no tuple");
+        }
+    }
+
+    /// The only SMT Proof under a root, failing verification for the DID, is
+    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:177) with
+    /// the verifier's failure as the cause: each injected fault under its own
+    /// root, and another cohort member's proof under the tree's root.
+    #[test]
+    fn an_smt_proof_that_does_not_verify_is_invalid_signal_data() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        /// Whether a verification failure is the one a case expects.
+        type ExpectedCause = fn(&SmtVerifyError) -> bool;
+        let cases: [(&str, serde_json::Value, ExpectedCause); 6] = [
+            (
+                "a long sibling",
+                tree.injected_proof(&did, Injection::LongSibling),
+                |e| matches!(e, SmtVerifyError::HashLength { .. }),
+            ),
+            (
+                "an extra hash",
+                tree.injected_proof(&did, Injection::ExtraHash),
+                |e| matches!(e, SmtVerifyError::Count { .. }),
+            ),
+            (
+                "an uncollapsed cached zero",
+                tree.injected_proof(&did, Injection::UncollapsedCachedZero),
+                |e| matches!(e, SmtVerifyError::UncollapsedCachedZero { .. }),
+            ),
+            (
+                "a long collapsed",
+                tree.injected_proof(&did, Injection::LongCollapsed),
+                |e| matches!(e, SmtVerifyError::CollapsedLength { len: 33 }),
+            ),
+            (
+                "a 31-byte updateId",
+                tree.injected_proof(&did, Injection::UpdateIdLength(31)),
+                |e| matches!(e, SmtVerifyError::UpdateIdLength { len: 31 }),
+            ),
+            (
+                "another member's proof",
+                tree.proof(&external_did(COHORT_SEEDS[0])),
+                |e| matches!(e, SmtVerifyError::RootMismatch),
+            ),
+        ];
+        for (case, proof, expected) in cases {
+            let root = proof_root(&proof);
+            let mut resolver = resolver_with_smt_proofs(vec![proof]);
+            let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, root);
+            let err = resolver
+                .announced_update(&signal, &did, &HashMap::new())
+                .expect_err("a proof that does not verify fails");
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{case}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                format!(
+                    "smt_root={}: the SMT Proof for this root does not verify for {}",
+                    hex::encode(root.as_bytes()),
+                    did.encode()
+                ),
+                "{case}"
+            );
+            let cause = assert_keeps_cause::<SmtVerifyError>(&err);
+            assert!(expected(cause), "{case}: unexpected cause {cause:?}");
+        }
+    }
+
+    /// Another cohort member's proof under the root does not verify for the
+    /// DID and has no effect (did-btcr2/src/operations/resolve.md:64): beside
+    /// the DID's proof, in either order, the DID's update is announced.
+    #[test]
+    fn proofs_for_other_cohort_members_under_the_root_do_not_change_the_result() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let honest = tree.proof(&did);
+        let other = tree.proof(&external_did(COHORT_SEEDS[0]));
+        for (order, proofs) in [
+            ("honest first", vec![honest.clone(), other.clone()]),
+            ("other first", vec![other, honest]),
+        ] {
+            let mut resolver = resolver_with_smt_proofs(proofs);
+            assert_eq!(
+                smt_outcome(&mut resolver, root),
+                Ok(Announced::Update(Sha256Hash::from([0x0b; 32]))),
+                "{order}"
+            );
+        }
+    }
+
+    /// The `updateId`-only rewrite of the DID's proof verifies under the same
+    /// root (did-btcr2/src/algorithms.md:187) and announces another update:
+    /// beside the honest proof it is `INVALID_SIGNAL_DATA` in either order,
+    /// for a leaf with a nonce and an `updateId` and for a nonce-only leaf.
+    #[test]
+    fn an_update_id_only_rewrite_beside_the_proof_is_invalid_signal_data_in_either_order() {
+        let did = qgpakaw4_did();
+        let leaves: [(&str, Option<&[u8]>); 2] = [
+            ("nonce and updateId", Some(&[0x0b; 32])),
+            ("nonce only", None),
+        ];
+        for (leaf, update_id) in leaves {
+            let tree = Tree::cohort(&did, Some(&[0x0a; 32]), update_id);
+            let root = tree.root_hash();
+            let honest = tree.proof(&did);
+            let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
+            let expected = Err((
+                ErrorCode::InvalidSignalData,
+                format!(
+                    "smt_root={}: the SMT Proofs for this root that verify for {} announce different updates",
+                    hex::encode(root.as_bytes()),
+                    did.encode()
+                ),
+            ));
+            let outcomes: Vec<_> = [vec![honest.clone(), rewrite.clone()], vec![rewrite, honest]]
+                .into_iter()
+                .map(|proofs| smt_outcome(&mut resolver_with_smt_proofs(proofs), root))
+                .collect();
+            assert_eq!(outcomes[0], expected, "{leaf}: honest first");
+            assert_eq!(outcomes[1], expected, "{leaf}: rewrite first");
+        }
+    }
+
+    /// The same SMT Proof twice under a root agrees with itself: its update
+    /// is announced.
+    #[test]
+    fn the_same_smt_proof_twice_announces_its_update() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did), tree.proof(&did)]);
+        assert_eq!(
+            smt_outcome(&mut resolver, tree.root_hash()),
+            Ok(Announced::Update(Sha256Hash::from([0x0b; 32])))
+        );
+    }
+
+    /// Several SMT Proofs under a root, none verifying for the DID, are
+    /// `INVALID_SIGNAL_DATA` counting them, with the first one's failure as
+    /// the cause, the same in either order.
+    #[test]
+    fn when_no_smt_proof_under_a_root_verifies_the_detail_counts_them_and_keeps_the_first_failure()
+    {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let first = tree.proof(&external_did(COHORT_SEEDS[0]));
+        let second = tree.proof(&external_did(COHORT_SEEDS[1]));
+        for (order, proofs) in [
+            ("in order", vec![first.clone(), second.clone()]),
+            ("reversed", vec![second, first]),
+        ] {
+            let mut resolver = resolver_with_smt_proofs(proofs);
+            let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, root);
+            let err = resolver
+                .announced_update(&signal, &did, &HashMap::new())
+                .expect_err("no proof verifies");
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{order}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                format!(
+                    "smt_root={}: none of the 2 SMT Proofs for this root verifies for {}; the first fails",
+                    hex::encode(root.as_bytes()),
+                    did.encode()
+                ),
+                "{order}"
+            );
+            assert!(
+                err.rendered_detail()
+                    .ends_with(": the SMT Proof's computed root is not its id"),
+                "{order}: {}",
+                err.rendered_detail()
+            );
+            assert_eq!(
+                assert_keeps_cause::<SmtVerifyError>(&err),
+                &SmtVerifyError::RootMismatch,
+                "{order}"
+            );
+        }
+    }
+
+    /// The first content round stops at an SMT signal the sidecar shows
+    /// fails: a Singleton signal behind it whose update the sidecar lacks is
+    /// not asked for, and the walk raises the SMT signal's error, not a
+    /// second round (did-btcr2/src/operations/resolve.md:149-163, :175-177).
+    /// For each failing sidecar: no proof under the root, only another
+    /// cohort member's proof, the proof beside its `updateId`-only rewrite.
+    #[test]
+    fn the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails() {
+        let did = qgpakaw4_did();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let root = tree.root_hash();
+        let honest = tree.proof(&did);
+        let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
+        let sidecars = [
+            (
+                "no proof under the root",
+                vec![],
+                ErrorCode::MissingUpdateData,
+            ),
+            (
+                "only another cohort member's proof",
+                vec![tree.proof(&external_did(COHORT_SEEDS[0]))],
+                ErrorCode::InvalidSignalData,
+            ),
+            (
+                "the proof and its updateId-only rewrite",
+                vec![honest, rewrite],
+                ErrorCode::InvalidSignalData,
+            ),
+        ];
+        for (sidecar, proofs, code) in sidecars {
+            let mut resolver = resolver_with_smt_proofs(proofs);
+            let signals = vec![
+                beacon_signal(&resolver, BeaconType::SparseMerkleTree, root),
+                beacon_signal(
+                    &resolver,
+                    BeaconType::Singleton,
+                    Sha256Hash::from([0x07; 32]),
+                ),
+            ];
+            assert_eq!(
+                resolver.first_content_round(&signals),
+                Vec::new(),
+                "{sidecar}: nothing is asked behind the failing SMT signal"
+            );
+            let err = resolver
+                .process_beacon_signals(&unanswered_pass(signals), false)
+                .expect_err("the walk raises the SMT signal's error");
+            assert_eq!(err.code(), code, "{sidecar}: {err:?}");
+            assert!(
+                err.detail()
+                    .starts_with(&format!("smt_root={}: ", hex::encode(root.as_bytes()))),
+                "{sidecar}: the error names the root: {err:?}"
+            );
+        }
+    }
+
+    /// A signal in front of a failing SMT signal still has its missing
+    /// update asked in the first content round.
+    #[test]
+    fn the_first_content_round_asks_for_updates_before_a_failing_smt_signal() {
+        let resolver = resolver_with_smt_proofs(vec![]);
+        let signals = [
+            beacon_signal(
+                &resolver,
+                BeaconType::Singleton,
+                Sha256Hash::from([0x07; 32]),
+            ),
+            beacon_signal(
+                &resolver,
+                BeaconType::SparseMerkleTree,
+                Sha256Hash::from([0x02; 32]),
+            ),
+        ];
+        assert_eq!(
+            resolver.first_content_round(&signals),
+            vec![Sha256Hash::from([0x07; 32])]
+        );
+    }
+
+    /// The update a verified SMT Proof names and the update table lacks is
+    /// asked in the first content round, once even when a Singleton signal
+    /// carries the same hash; a proof without an `updateId` asks nothing.
+    #[test]
+    fn the_first_content_round_asks_for_an_update_an_smt_proof_names() {
+        let did = qgpakaw4_did();
+        let update_hash = Sha256Hash::from([0x0b; 32]);
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(update_hash.as_bytes()));
+        let resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
+        let smt = beacon_signal(&resolver, BeaconType::SparseMerkleTree, tree.root_hash());
+        assert_eq!(
+            resolver.first_content_round(std::slice::from_ref(&smt)),
+            vec![update_hash]
+        );
+        let singleton = beacon_signal(&resolver, BeaconType::Singleton, update_hash);
+        assert_eq!(
+            resolver.first_content_round(&[smt, singleton]),
+            vec![update_hash],
+            "one entry for the hash both signals name"
+        );
+
+        let nonce_only = Tree::cohort(&did, Some(&[0x0a; 32]), None);
+        let resolver = resolver_with_smt_proofs(vec![nonce_only.proof(&did)]);
+        let smt = beacon_signal(
+            &resolver,
+            BeaconType::SparseMerkleTree,
+            nonce_only.root_hash(),
+        );
+        assert_eq!(resolver.first_content_round(&[smt]), Vec::new());
+    }
+
+    /// An SMT-named update the first content round asked and the caller left
+    /// out is not available: the walk finds it in `pass.asked` and raises
+    /// `MISSING_UPDATE_DATA` for it instead of asking a second round.
+    #[test]
+    fn the_walk_does_not_ask_again_for_an_smt_named_update_the_first_round_asked() {
+        let did = qgpakaw4_did();
+        let update_hash = Sha256Hash::from([0x0b; 32]);
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(update_hash.as_bytes()));
+        let mut resolver = resolver_with_smt_proofs(vec![tree.proof(&did)]);
+        let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, tree.root_hash());
+        let pass = Pass {
+            signals: vec![signal],
+            answers: HashMap::new(),
+            asked: HashSet::from([update_hash]),
+        };
+        let err = resolver
+            .process_beacon_signals(&pass, false)
+            .expect_err("an asked update left out is missing");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(err.detail(), format!("update_hash={}", "0b".repeat(32)));
+    }
+
+    /// An SMT Beacon's signals are found as a Singleton Beacon's are, from the
+    /// transactions spending from its address
+    /// (did-btcr2/src/operations/resolve.md:138): with or without
+    /// `versionId=1`, the request build gives it the same
+    /// `/address/{address}/txs` request, grouped under its own type.
+    #[test]
+    fn an_smt_beacon_is_requested_like_a_singleton_beacon() {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let addresses = chain_beacon_addresses(&initial);
         for version_id in [None, Some(NonZeroU64::MIN)] {
-            let mut resolver = resolver_from_options(ResolutionOptions {
+            let options = ResolutionOptions {
                 version_id,
                 ..test_options()
-            });
-            resolver.doc_mut().fields.service[0].ty = BeaconType::SparseMerkleTree;
+            };
+            let mut resolver =
+                Resolver::new(initial.clone(), options).expect("the options are valid");
+            retype_beacon(&mut resolver, 0, BeaconType::SparseMerkleTree);
 
-            let err = resolver
-                .resolve()
-                .expect_err("an unscannable beacon's request build must error, not panic");
-            assert!(
-                err.code() == ErrorCode::UnsupportedBeacon,
-                "SMT beacon, versionId {version_id:?}: expected Unsupported, got {err:?}"
+            let state = resolver.resolve();
+            let Ok(ResolverState::Requests(_, map)) = state else {
+                panic!("versionId {version_id:?}: expected a request round, got {state:?}");
+            };
+            let uris = |ty: BeaconType| -> Vec<String> {
+                map[&ty].iter().map(|req| req.uri().to_string()).collect()
+            };
+            assert_eq!(map.len(), 2, "versionId {version_id:?}: {map:?}");
+            assert_eq!(
+                uris(BeaconType::SparseMerkleTree),
+                vec![format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[0])],
+                "versionId {version_id:?}"
+            );
+            assert_eq!(
+                uris(BeaconType::Singleton),
+                vec![
+                    format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[1]),
+                    format!("{TEST_ESPLORA_URL}/address/{}/txs", addresses[2]),
+                ],
+                "versionId {version_id:?}"
             );
         }
     }
@@ -9874,7 +10534,7 @@ mod tests {
 
     /// A resolver over `initial` whose second beacon is moved onto the first
     /// beacon's address, the first typed `first` and the second `second`.
-    /// Like [`retype_as_cas`], this changes the typed `fields` only, so it
+    /// Like [`retype_beacon`], this changes the typed `fields` only, so it
     /// holds until the first update applies.
     fn resolver_sharing_the_first_address(
         initial: InitialDocument,
@@ -9891,8 +10551,9 @@ mod tests {
     }
 
     /// A Beacon Address declared under two beacon types is refused at the
-    /// request build as `UNSUPPORTED_BEACON`, in either declaration order and
-    /// with or without `versionId=1`: the specification scans each address
+    /// request build as `UNSUPPORTED_BEACON`, for every pair of Singleton,
+    /// CAS and SMT, in either declaration order and with or without
+    /// `versionId=1`: the specification scans each address
     /// once (did-btcr2/src/operations/resolve.md:135) but reads a signal's
     /// bytes by the Beacon Type (:151-154), and does not say which type an
     /// address two types declare takes.
@@ -9903,6 +10564,10 @@ mod tests {
         let pairs = [
             (BeaconType::Singleton, BeaconType::Cas),
             (BeaconType::Cas, BeaconType::Singleton),
+            (BeaconType::Singleton, BeaconType::SparseMerkleTree),
+            (BeaconType::SparseMerkleTree, BeaconType::Singleton),
+            (BeaconType::Cas, BeaconType::SparseMerkleTree),
+            (BeaconType::SparseMerkleTree, BeaconType::Cas),
         ];
         for (first, second) in pairs {
             for version_id in [None, Some(NonZeroU64::MIN)] {
@@ -9939,7 +10604,11 @@ mod tests {
         let addresses = chain_beacon_addresses(&initial);
         let did = chained_did(&initial);
         let h2 = v2.json_document_hash();
-        for ty in [BeaconType::Singleton, BeaconType::Cas] {
+        for ty in [
+            BeaconType::Singleton,
+            BeaconType::Cas,
+            BeaconType::SparseMerkleTree,
+        ] {
             let resolver =
                 resolver_sharing_the_first_address(initial.clone(), test_options(), ty, ty);
             let Ok(ResolverState::Requests(_, map)) = resolver.resolve() else {
@@ -9959,16 +10628,36 @@ mod tests {
             );
 
             // A Singleton signal carries v2's hash; a CAS signal carries the
-            // hash of a sidecar announcement naming v2 for the DID.
-            let (signal_bytes, cas_updates) = match ty {
+            // hash of a sidecar announcement naming v2 for the DID; an SMT
+            // signal carries the root of a tree whose sidecar proof names v2
+            // for the DID.
+            let (signal_bytes, cas_updates, smt_proofs) = match ty {
+                BeaconType::Singleton => (h2, None, None),
                 BeaconType::Cas => {
                     let announcement = announcement_naming(&did, h2);
-                    (announcement.json_document_hash(), Some(vec![announcement]))
+                    (
+                        announcement.json_document_hash(),
+                        Some(vec![announcement]),
+                        None,
+                    )
                 }
-                _ => (h2, None),
+                BeaconType::SparseMerkleTree => {
+                    let tree =
+                        Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+                    (
+                        tree.root_hash(),
+                        None,
+                        Some(vec![tree.smt_proof(&initial.fields.id)]),
+                    )
+                }
             };
             let options = ResolutionOptions {
-                sidecar_data: Some(SidecarData::new(None, vec![v2.clone()], cas_updates, None)),
+                sidecar_data: Some(SidecarData::new(
+                    None,
+                    vec![v2.clone()],
+                    cas_updates,
+                    smt_proofs,
+                )),
                 ..test_options()
             };
             let resolver = resolver_sharing_the_first_address(initial.clone(), options, ty, ty);
@@ -13448,54 +14137,11 @@ mod tests {
         );
     }
 
-    /// A document declaring a Singleton and an SMT beacon fails at the
-    /// request build, where Find Beacon Signals identifies the beacons
-    /// (did-btcr2/src/operations/resolve.md:133): the first step returns the
-    /// error, not a `Requests` round, so no history arrives and a missing
-    /// update the history would announce never becomes a content round.
-    #[test]
-    fn a_pass_never_asks_for_content_while_a_declared_beacon_is_unsupported() {
-        let (initial, v2, _v3) = chained_two_updates();
-        let tx = confirmed_signal_tx(
-            v2.json_document_hash(),
-            100,
-            1_700_000_000,
-            0xd1,
-            &chain_first_beacon(&initial),
-        );
-        let resolver = || {
-            let mut resolver = resolver_without_updates(initial.clone());
-            resolver.doc_mut().fields.service[1].ty = BeaconType::SparseMerkleTree;
-            resolver
-        };
-        let assert_smt_refusal = |err: &Btcr2Error| {
-            assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
-            assert!(
-                err.detail()
-                    .contains("sparse Merkle tree beacon resolution is not yet implemented"),
-                "{err:?}"
-            );
-        };
-
-        let Err(err) = resolver().resolve() else {
-            panic!("the first step refuses the SMT beacon instead of returning a round");
-        };
-        assert_smt_refusal(&err);
-
-        let (result, rounds) = drive_answering_content(resolver(), vec![tx], &HashMap::new());
-        assert!(rounds.is_empty(), "no content round: {rounds:?}");
-        assert_smt_refusal(&result.expect_err("a declared SMT beacon is refused"));
-    }
-
-    /// One pass holds U1, which the sidecar holds and which adds an SMT
-    /// beacon, and U2, which the sidecar lacks. Find Beacon Signals builds
-    /// every tuple of the pass, retrieving U2 included, before Process Next
-    /// Update applies any (did-btcr2/src/operations/resolve.md:43-49 and
-    /// :156-163). So the pass asks for U2 first; once U1 has added the SMT
-    /// beacon, the next request build refuses it. Left unanswered, U2 fails
-    /// the pass as `MISSING_UPDATE_DATA` before U1 applies.
-    #[test]
-    fn a_pass_asks_for_its_missing_update_before_an_smt_beacon_an_earlier_update_adds_is_refused() {
+    /// The chain DID's initial document, U1 adding an SMT beacon at
+    /// [`ROTATED_BEACON_ADDRESS`] by patch (so the beacon keeps its type once
+    /// U1 applies, unlike a [`retype_beacon`]), and U2 constructed against
+    /// the post-U1 document.
+    fn chained_smt_beacon_addition() -> (crate::identifier::Did, InitialDocument, Update, Update) {
         let (did, initial) = chain_initial_document();
         let vm_id = format!("{}#initialKey", did.encode());
         let u1 = Document::from(initial.clone())
@@ -13523,6 +14169,21 @@ mod tests {
                 chain_secret_key(),
             )
             .expect("the second update constructs against the post-U1 document");
+        (did, initial, u1, u2)
+    }
+
+    /// One pass holds U1, which the sidecar holds and which adds an SMT
+    /// beacon, and U2, which the sidecar lacks. Find Beacon Signals builds
+    /// every tuple of the pass, retrieving U2 included, before Process Next
+    /// Update applies any (did-btcr2/src/operations/resolve.md:43-49 and
+    /// :156-163). So the pass asks for U2 first; once U1 has added the SMT
+    /// beacon, the next request build requests its address under
+    /// `SMTBeacon`, and its empty history leaves U2 to apply. Left
+    /// unanswered, U2 fails the pass as `MISSING_UPDATE_DATA` before U1
+    /// applies.
+    #[test]
+    fn a_pass_asks_for_its_missing_update_before_scanning_an_smt_beacon_an_earlier_update_adds() {
+        let (_did, initial, u1, u2) = chained_smt_beacon_addition();
         let (h_u1, h_u2) = (u1.json_document_hash(), u2.json_document_hash());
         let beacon = chain_first_beacon(&initial);
         let history = vec![
@@ -13534,20 +14195,46 @@ mod tests {
             ..test_options()
         };
 
+        let content = HashMap::from([(h_u2, jcs_bytes(&u2))]);
+
+        let next = match Resolver::new(initial.clone(), options())
+            .expect("the options are valid")
+            .resolve()
+        {
+            Ok(ResolverState::Requests(next, requests)) => {
+                next.process_responses(history_under_first_request(&requests, history.clone()))
+            }
+            other => panic!("expected the genesis beacons' request round, got {other:?}"),
+        };
+        let next = match next.resolve() {
+            Ok(ResolverState::ContentRequests(next, hashes)) => {
+                assert_eq!(hashes, vec![h_u2], "the pass asks for U2 alone");
+                next.process_content(content.clone())
+            }
+            other => panic!("expected a content round for U2, got {other:?}"),
+        };
+        match next.resolve() {
+            Ok(ResolverState::Requests(_, map)) => {
+                let uris: Vec<String> = map[&BeaconType::SparseMerkleTree]
+                    .iter()
+                    .map(|req| req.uri().to_string())
+                    .collect();
+                assert_eq!(
+                    uris,
+                    vec![format!(
+                        "{TEST_ESPLORA_URL}/address/{ROTATED_BEACON_ADDRESS}/txs"
+                    )],
+                    "the SMT beacon U1 adds is requested: {map:?}"
+                );
+            }
+            other => panic!("expected a request round for the SMT beacon U1 adds, got {other:?}"),
+        }
+
         let resolver = Resolver::new(initial.clone(), options()).expect("the options are valid");
-        let (result, rounds) = drive_answering_content(
-            resolver,
-            history.clone(),
-            &HashMap::from([(h_u2, jcs_bytes(&u2))]),
-        );
+        let (result, rounds) = drive_answering_content(resolver, history.clone(), &content);
         assert_eq!(rounds, vec![vec![h_u2]], "the pass asks for U2 alone");
-        let err = result.expect_err("the SMT beacon U1 adds is refused at the next request build");
-        assert_eq!(err.code(), ErrorCode::UnsupportedBeacon, "{err:?}");
-        assert!(
-            err.detail()
-                .contains("sparse Merkle tree beacon resolution is not yet implemented"),
-            "{err:?}"
-        );
+        let result = result.expect("U1 and U2 apply; the SMT beacon U1 adds is scanned and empty");
+        assert_eq!(result.document_metadata.version_id.get(), 3);
 
         let resolver = Resolver::new(initial, options()).expect("the options are valid");
         let (result, rounds) = drive_answering_content(resolver, history, &HashMap::new());
@@ -14367,21 +15054,23 @@ mod tests {
     }
 
     /// Retype the beacon at `index` (0 is the first the document declares)
-    /// as a CAS Beacon.
+    /// as a beacon of type `ty`.
     ///
     /// This changes the typed `fields` only. The document's `json_data`
-    /// still declares a Singleton beacon, and applying an update re-parses
-    /// `fields` from `json_data`, so the retype holds only within the first
-    /// Find Beacon Signals pass, before any update applies; a test whose CAS
-    /// signal is found in a later pass would run it as a Singleton signal.
-    /// `json_data` is deliberately not retyped: the document is a k1 DID's,
-    /// whose genesis document the resolver rebuilds from the key, and
-    /// changing `json_data` breaks update 1's `sourceHash` (see
-    /// `chained_two_updates`). Every test using it finds all its CAS signals
-    /// in the first pass.
-    fn retype_as_cas(resolver: &mut Resolver, index: usize) {
+    /// still declares the beacon's original type, and applying an update
+    /// re-parses `fields` from `json_data`, so the retype holds only within
+    /// the first Find Beacon Signals pass, before any update applies; a test
+    /// whose retyped beacon's signal is found in a later pass would run it
+    /// under the original type. `json_data` is deliberately not retyped: the
+    /// document is a k1 DID's, whose genesis document the resolver rebuilds
+    /// from the key, and changing `json_data` breaks update 1's `sourceHash`
+    /// (see `chained_two_updates`). Every test using it finds all its retyped
+    /// beacons' signals in the first pass; a beacon that must keep its type
+    /// past an applied update is added by a patch instead
+    /// (`chain_typed_beacon_addition_patch`).
+    fn retype_beacon(resolver: &mut Resolver, index: usize, ty: BeaconType) {
         let service = &mut resolver.doc_mut().fields.service;
-        service[index].ty = BeaconType::Cas;
+        service[index].ty = ty;
     }
 
     /// A CAS Announcement naming `update_hash` for `did` alone.
@@ -14400,15 +15089,15 @@ mod tests {
         bytes
     }
 
-    /// Resolve `initial` with `sidecar`, the beacons at `cas_beacons` retyped
-    /// as CAS Beacons (see [`retype_as_cas`]), and one confirmed signal per
+    /// Resolve `initial` with `sidecar`, the beacons at `retyped` given those
+    /// types (see [`retype_beacon`]), and one confirmed signal per
     /// `(beacon index, signal bytes, block height)` in the history of that
     /// beacon, answering every content round from `content`. Returns the
     /// result and the content rounds seen.
     fn drive_beacon_signals(
         initial: InitialDocument,
         sidecar: Option<SidecarData>,
-        cas_beacons: &[usize],
+        retyped: &[(usize, BeaconType)],
         signals: &[(usize, Sha256Hash, u32)],
         content: &HashMap<Sha256Hash, Vec<u8>>,
     ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
@@ -14418,8 +15107,8 @@ mod tests {
             ..test_options()
         };
         let mut resolver = Resolver::new(initial, options).expect("the options are valid");
-        for &index in cas_beacons {
-            retype_as_cas(&mut resolver, index);
+        for &(index, ty) in retyped {
+            retype_beacon(&mut resolver, index, ty);
         }
         let mut histories: HashMap<String, Vec<Transaction>> = HashMap::new();
         for (seed, &(index, hash, height)) in (0x40u8..).zip(signals) {
@@ -14456,7 +15145,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::new(),
         );
@@ -14479,7 +15168,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &content,
         );
@@ -14503,7 +15192,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial.clone(),
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, others_hash, 100)],
             &HashMap::new(),
         );
@@ -14517,7 +15206,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, others_hash, 100), (0, ours_hash, 200)],
             &HashMap::new(),
         );
@@ -14537,7 +15226,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             None,
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::new(),
         );
@@ -14564,7 +15253,7 @@ mod tests {
         drive_beacon_signals(
             initial,
             None,
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(map_update_hash, bytes)]),
         )
@@ -14953,7 +15642,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(map_update_hash, announcement_bytes(&announcement))]),
         );
@@ -15001,7 +15690,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(SidecarData::new(None, vec![v2], None, None)),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(map_update_hash, bytes)]),
         );
@@ -15110,7 +15799,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::new(),
         );
@@ -15144,7 +15833,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(raw, pretty)]),
         );
@@ -15175,7 +15864,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, map_update_hash, 100)],
             &HashMap::from([(h2, jcs_bytes(&v2))]),
         );
@@ -15198,8 +15887,13 @@ mod tests {
             (h2, jcs_bytes(&v2)),
         ]);
 
-        let (result, rounds) =
-            drive_beacon_signals(initial, None, &[0], &[(0, map_update_hash, 100)], &content);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(0, BeaconType::Cas)],
+            &[(0, map_update_hash, 100)],
+            &content,
+        );
         assert_eq!(rounds, vec![vec![map_update_hash], vec![h2]]);
         let result = result.expect("the answered v2 applies");
         assert_eq!(result.document_metadata.version_id.get(), 2);
@@ -15218,8 +15912,13 @@ mod tests {
         let m = announcement.json_document_hash();
         let content = HashMap::from([(m, announcement_bytes(&announcement)), (h2, jcs_bytes(&v2))]);
 
-        let (result, rounds) =
-            drive_beacon_signals(initial, None, &[1], &[(0, x, 100), (1, m, 110)], &content);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(1, BeaconType::Cas)],
+            &[(0, x, 100), (1, m, 110)],
+            &content,
+        );
         assert_eq!(
             rounds,
             vec![byte_order(vec![x, m])],
@@ -15245,8 +15944,13 @@ mod tests {
         let m = announcement.json_document_hash();
         let content = HashMap::from([(m, announcement_bytes(&announcement)), (h2, jcs_bytes(&v2))]);
 
-        let (result, rounds) =
-            drive_beacon_signals(initial, None, &[0], &[(0, m, 100), (1, x, 110)], &content);
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(0, BeaconType::Cas)],
+            &[(0, m, 100), (1, x, 110)],
+            &content,
+        );
         assert_eq!(rounds, vec![byte_order(vec![x, m]), vec![h2]]);
         let err = result.expect_err("the Singleton signal's update is not available");
         assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
@@ -15276,7 +15980,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, m, 100), (1, h2, 110)],
             &content,
         );
@@ -15306,7 +16010,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0],
+            &[(0, BeaconType::Cas)],
             &[(0, m, 100), (1, y, 110)],
             &content,
         );
@@ -15341,7 +16045,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             None,
-            &[0, 1],
+            &[(0, BeaconType::Cas), (1, BeaconType::Cas)],
             &[(0, m1, 100), (1, m2, 110)],
             &content,
         );
@@ -15371,7 +16075,7 @@ mod tests {
         let tx = confirmed_signal_tx(m, 100, 1_700_000_000, 0x71, &head);
 
         let mut resolver = resolver_without_updates(initial);
-        retype_as_cas(&mut resolver, 0);
+        retype_beacon(&mut resolver, 0, BeaconType::Cas);
         let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
             panic!("expected Requests from Init step");
         };
@@ -15444,7 +16148,7 @@ mod tests {
         let (result, rounds) = drive_beacon_signals(
             initial,
             Some(sidecar),
-            &[0, 2],
+            &[(0, BeaconType::Cas), (2, BeaconType::Cas)],
             &[(0, m1, 100), (1, x, 110), (2, m3, 120)],
             &content_for(&v2),
         );
@@ -15497,5 +16201,354 @@ mod tests {
             err.detail(),
             format!("update_hash={}", hex::encode(h1.as_bytes()))
         );
+    }
+
+    // ──────────────────────────────────────────────────────────────────────
+    // SMT Beacons end to end: requested like the other beacons, their
+    // signals judged by Process SMT Beacon against the sidecar's proofs.
+    // ──────────────────────────────────────────────────────────────────────
+
+    /// An SMT signal whose proof and update are both in the sidecar resolves
+    /// from the sidecar alone: the proof is found by the signal's root,
+    /// verifies for the DID, and its `updateId` names the sidecar's update
+    /// (did-btcr2/src/operations/resolve.md:80, :175-177).
+    #[test]
+    fn an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+        let sidecar = SidecarData::new(None, vec![v2], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("the update the SMT Proof names applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An SMT signal whose proof is in the sidecar but whose update is not
+    /// has the update asked for by the hash the proof's `updateId` names, in
+    /// one content round (did-btcr2/src/operations/resolve.md:159-161, :177).
+    #[test]
+    fn an_smt_signal_whose_update_is_only_in_content_takes_one_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes()));
+        let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]], "one content round, naming v2");
+        let result = result.expect("the update the SMT Proof names applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// The `MISSING_UPDATE_DATA` detail for an SMT root no sidecar proof has
+    /// as its id, with no proof ignored.
+    fn no_smt_proof_detail(root: Sha256Hash) -> String {
+        format!(
+            "smt_root={}: no SMT Proof in the sidecar has this id",
+            hex::encode(root.as_bytes())
+        )
+    }
+
+    /// An SMT signal whose root no sidecar proof has as its id is
+    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:175), even
+    /// with the update in the sidecar, and the proof is never asked of the
+    /// caller: it is not content-addressed by its own hash.
+    #[test]
+    fn an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
+        let root = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h2.as_bytes())).root_hash();
+        let sidecar = SidecarData::new(None, vec![v2], None, None);
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, root, 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let err = result.expect_err("a root with no proof fails the resolution");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(err.detail(), no_smt_proof_detail(root));
+    }
+
+    /// A sidecar whose only proof has non-zero pad bits in its id ignores it
+    /// (did-btcr2/src/operations/resolve.md:82), so the signal's root has no
+    /// proof; the detail counts the ignored proof, which resolve.md:64 lets
+    /// the resolver report.
+    #[test]
+    fn an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let tree = Tree::cohort(
+            &did,
+            Some(&[0x0a; 32]),
+            Some(v2.json_document_hash().as_bytes()),
+        );
+        let sidecar = SidecarData::from_json_value(
+            serde_json::json!({ "smtProofs": [with_pad_bit_id(tree.proof(&did))] }),
+        )
+        .expect("a proof with pad bits in its id is ignored, not refused");
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let err = result.expect_err("the only proof is ignored");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "{}; 1 proof in the sidecar was ignored because its id has non-zero pad bits",
+                no_smt_proof_detail(tree.root_hash())
+            )
+        );
+    }
+
+    /// A proof under the signal's root that does not verify for the DID (here
+    /// another cohort member's) fails the resolution as `INVALID_SIGNAL_DATA`
+    /// (did-btcr2/src/operations/resolve.md:177), the verifier's failure kept
+    /// as the cause, and no content is asked.
+    #[test]
+    fn an_smt_proof_that_does_not_verify_fails_the_resolution_as_invalid_signal_data() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let tree = Tree::cohort(
+            &did,
+            Some(&[0x0a; 32]),
+            Some(v2.json_document_hash().as_bytes()),
+        );
+        let other = tree.smt_proof(&external_did(COHORT_SEEDS[0]));
+        let sidecar = SidecarData::new(None, vec![v2], None, Some(vec![other]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let err = result.expect_err("a proof that does not verify fails the resolution");
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "smt_root={}: the SMT Proof for this root does not verify for {}",
+                hex::encode(tree.root_hash().as_bytes()),
+                did.encode()
+            )
+        );
+        assert_eq!(
+            assert_keeps_cause::<SmtVerifyError>(&err),
+            &SmtVerifyError::RootMismatch
+        );
+    }
+
+    /// A verified proof without an `updateId` announces no update
+    /// (did-btcr2/src/operations/resolve.md:177): the DID stays at its
+    /// genesis version and no content is asked.
+    #[test]
+    fn an_smt_proof_without_an_update_id_leaves_the_did_at_version_1() {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), None);
+        let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("a nonce-only proof announces no update");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+    }
+
+    /// The DID's proof and another cohort member's proof under one root
+    /// resolve the same in either sidecar order: the member's proof does not
+    /// verify for the DID, so it has no effect
+    /// (did-btcr2/src/operations/resolve.md:64).
+    #[test]
+    fn smt_proofs_under_one_root_resolve_the_same_in_either_order() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let tree = Tree::cohort(
+            &did,
+            Some(&[0x0a; 32]),
+            Some(v2.json_document_hash().as_bytes()),
+        );
+        let own = tree.smt_proof(&did);
+        let other = tree.smt_proof(&external_did(COHORT_SEEDS[0]));
+        for (order, proofs) in [
+            ("the DID's proof first", vec![own.clone(), other.clone()]),
+            ("the member's proof first", vec![other, own]),
+        ] {
+            let sidecar = SidecarData::new(None, vec![v2.clone()], None, Some(proofs));
+            let (result, rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(sidecar),
+                &[(0, BeaconType::SparseMerkleTree)],
+                &[(0, tree.root_hash(), 100)],
+                &HashMap::new(),
+            );
+            assert!(rounds.is_empty(), "{order}: no content round: {rounds:?}");
+            let result = result.unwrap_or_else(|e| panic!("{order}: v2 applies: {e:?}"));
+            assert_eq!(result.document_metadata.version_id.get(), 2, "{order}");
+        }
+    }
+
+    /// An SMT signal the sidecar shows fails stops the first content round:
+    /// a Singleton signal judged after it, whose update is only in content,
+    /// has nothing fetched, and the resolution fails on the SMT root. No
+    /// content round is fetched for a tuple behind one already known to fail.
+    #[test]
+    fn a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let root =
+            Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes())).root_hash();
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, root, 100), (1, h2, 110)],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let err = result.expect_err("the SMT root has no proof");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(err.detail(), no_smt_proof_detail(root));
+    }
+
+    /// A Singleton signal judged before a failing SMT signal still has its
+    /// missing update asked in the first content round; the resolution then
+    /// fails on the SMT root.
+    #[test]
+    fn a_singleton_signal_before_a_failing_smt_signal_still_has_its_update_asked() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let root =
+            Tree::cohort(&initial.fields.id, Some(&[0x0a; 32]), Some(h2.as_bytes())).root_hash();
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            None,
+            &[(1, BeaconType::SparseMerkleTree)],
+            &[(0, h2, 100), (1, root, 110)],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]], "the Singleton update is asked");
+        let err = result.expect_err("the SMT root has no proof");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(err.detail(), no_smt_proof_detail(root));
+    }
+
+    /// A Singleton update the sidecar lacks and an update a sidecar SMT Proof
+    /// names that the sidecar lacks are asked in one content round, sorted by
+    /// their bytes: what an SMT signal announces is decided from the sidecar
+    /// alone, so it joins the first round.
+    #[test]
+    fn a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round() {
+        let (initial, v2, v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(h3.as_bytes()));
+        let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(1, BeaconType::SparseMerkleTree)],
+            &[(0, h2, 100), (1, tree.root_hash(), 110)],
+            &HashMap::from([(h2, jcs_bytes(&v2)), (h3, jcs_bytes(&v3))]),
+        );
+        assert_eq!(rounds.len(), 1, "one content round: {rounds:?}");
+        assert_eq!(
+            rounds[0],
+            byte_order(vec![h2, h3]),
+            "distinct, ascending by bytes"
+        );
+        let result = result.expect("v2 and the update the SMT Proof names apply");
+        assert_eq!(result.document_metadata.version_id.get(), 3);
+    }
+
+    /// An SMT beacon an applied update adds is requested at the next request
+    /// build and its signal is processed as an SMT signal: U1, announced on a
+    /// genesis beacon at height 100, adds the beacon; its history carries, at
+    /// height 110, a root whose sidecar proof names U2, so the SMT arm decides
+    /// the outcome, not the height filter
+    /// (did-btcr2/src/operations/resolve.md:139).
+    #[test]
+    fn an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies() {
+        let (did, initial, u1, u2) = chained_smt_beacon_addition();
+        let tree = Tree::cohort(
+            &did,
+            Some(&[0x0a; 32]),
+            Some(u2.json_document_hash().as_bytes()),
+        );
+        let beacon = chain_first_beacon(&initial);
+        let histories = HashMap::from([
+            (
+                beacon.clone(),
+                vec![confirmed_signal_tx(
+                    u1.json_document_hash(),
+                    100,
+                    1_700_000_100,
+                    0xe1,
+                    &beacon,
+                )],
+            ),
+            (
+                ROTATED_BEACON_ADDRESS.to_string(),
+                vec![confirmed_signal_tx(
+                    tree.root_hash(),
+                    110,
+                    1_700_000_110,
+                    0xe2,
+                    ROTATED_BEACON_ADDRESS,
+                )],
+            ),
+        ]);
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(
+                None,
+                vec![u1, u2],
+                None,
+                Some(vec![tree.smt_proof(&did)]),
+            )),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) =
+            drive_histories_answering_content(resolver, histories, &HashMap::new());
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("U1 adds the SMT beacon, whose signal applies U2");
+        assert_eq!(result.document_metadata.version_id.get(), 3);
     }
 }

@@ -64,12 +64,12 @@
  {
   "row": "beacons.md:resolvers-support-beacon-types",
   "label": "a",
-  "desc": "`src/resolver.rs` `next_signals_requests`: a Singleton beacon is refused as `UNSUPPORTED_BEACON`, as the SMT arm refuses its type",
+  "desc": "`src/resolver.rs` `next_signals_requests`: a Singleton beacon is refused as `UNSUPPORTED_BEACON` at request build while CAS and SMT beacons are still requested",
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "                BeaconType::Singleton | BeaconType::Cas => {\n                    // TODO: Move this to Esploda",
-    "new": "                BeaconType::Singleton => {\n                    return Err(Btcr2Error::unsupported_beacon(\n                        \"singleton beacon resolution is not yet implemented\",\n                    ));\n                }\n                BeaconType::Cas => {\n                    // TODO: Move this to Esploda"
+    "old": "                BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {\n                    // TODO: Move this to Esploda",
+    "new": "                BeaconType::Singleton => {\n                    return Err(Btcr2Error::unsupported_beacon(\n                        \"singleton beacon resolution is not yet implemented\",\n                    ));\n                }\n                BeaconType::Cas | BeaconType::SparseMerkleTree => {\n                    // TODO: Move this to Esploda"
    }
   ],
   "tests": [

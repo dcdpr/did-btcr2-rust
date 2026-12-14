@@ -976,7 +976,10 @@ const CURATED: &[ConformanceRow] = &[
         // the CAS arm stops processing. The vector driver resolves the CAS
         // test vectors (sets 09a, 09b, 10a and 10b announce through CAS
         // Beacons) from the in-repo CAS objects and chain snapshots, and
-        // fails when a CAS signal is read as a Singleton one.
+        // fails when a CAS signal is read as a Singleton one. SMT Beacons are
+        // requested and processed (`resolver::tests` covers Process SMT
+        // Beacon), but the SMT test vectors are not driven, so the row stays
+        // Partial and cites no SMT test.
         status: Status::Partial {
             tests: &[
                 "resolver::tests::a_later_update_at_the_introducing_height_is_found_and_applied",
@@ -986,8 +989,8 @@ const CURATED: &[ConformanceRow] = &[
                 "resolver::tests::a_cas_announcement_with_no_entry_for_the_did_announces_no_update",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
-            missing: "SMT Beacons: the resolver returns `UNSUPPORTED_BEACON` for a document declaring \
-                 one, until SMT resolution is implemented",
+            missing: "SMT Beacons: the resolver requests and processes them, but the SMT test vectors \
+                 are not driven yet and this row cites no SMT test",
             rejection: Rejection::NotARejection,
         },
     },
@@ -1622,9 +1625,10 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "whether or not it builds `smt_lookup_table`, the resolver must ignore a proof in",
-        // SMT resolution is not implemented (the resolver reports SMT beacons
-        // as unsupported), and the crate keeps `smtProofs` as opaque JSON it
-        // never reads (did-btcr2#390).
+        // The sidecar parse ignores such a proof and keeps it
+        // (`document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept`),
+        // but the SMT test vectors are not driven, so the row is not yet
+        // claimed Covered (did-btcr2#390).
         status: Status::DeferredAggregation,
     },
     ConformanceRow {
@@ -2230,9 +2234,9 @@ fn render_matrix() -> String {
          none, so for them it is `NOT_FOUND` (resolve.md:84, :86).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
-         (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented; the CAS test vectors\n  \
-         drive CAS resolution. The pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
-         RFC 2119 keyword.\n\n",
+         (resolve.md:80-82, :170, :175, :177). The resolver keys SMT Proofs by the decoded `id` and\n  \
+         ignores a proof with non-zero pad bits, but the SMT test vectors are not driven yet, so the\n  \
+         pad-bit MUST stays DeferredAggregation below. The other lines carry no RFC 2119 keyword.\n\n",
     );
 
     out.push_str(

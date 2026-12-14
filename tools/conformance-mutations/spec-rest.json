@@ -90,12 +90,12 @@
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "a",
-  "desc": "`src/resolver.rs` `Resolver::with_options`: the sidecar is ignored (`match None::<SidecarData>`, empty update and announcement lookup tables)",
+  "desc": "`src/resolver.rs` `Resolver::with_options`: the sidecar is ignored (`match None::<SidecarData>`, empty update, announcement and SMT Proof lookup tables)",
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "let (update_lookup_table, cas_lookup_table) = match resolution_options.sidecar_data {",
-    "new": "let (update_lookup_table, cas_lookup_table) = match None::<SidecarData> {"
+    "old": "match resolution_options.sidecar_data {",
+    "new": "match None::<SidecarData> {"
    }
   ],
   "tests": [
@@ -124,7 +124,7 @@
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "c",
-  "desc": "`src/document.rs` `SidecarData::new` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document.rs` `SidecarData`'s builder `from_parts` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
     "file": "src/document.rs",
@@ -373,7 +373,7 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "a",
-  "desc": "`src/document.rs` `SidecarData::new` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document.rs` `SidecarData`'s builder `from_parts` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
     "file": "src/document.rs",
