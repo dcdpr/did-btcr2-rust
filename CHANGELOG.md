@@ -324,6 +324,24 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   client as its content source.
 - `did-btcr2-resolver-http`: `GatewayConfigError` (re-exported from the crate
   root) and `GatewayConfigError::network`.
+- Tests feed a DID with a Bech32 (constant 1) checksum to the CLI and the HTTP
+  binding: both refuse it as `INVALID_DID` before any request.
+- `did-btcr2-client`: `MAX_ESPLORA_BODY_BYTES` (64 MiB of decoded bytes,
+  every Esplora endpoint).
+- `limits::text_depth_breach`, `TextDepthBreach`, `PATCH_TEXT_EXTRA_DEPTH`,
+  `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
+  nesting scan run before parsing caller text.
+- `SidecarData::from_json_slice`: read sidecar data from bytes; the nesting
+  scan runs before the UTF-8 check, so text nested past the document bound
+  gets the depth code even when it is not UTF-8.
+- `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`.
+- Documentation of the trust the resolver places in its Esplora and CAS
+  endpoints: what an endpoint can do to a resolution (omit signals, skew
+  heights and times, present a signed but unannounced update, make a valid
+  DID fail with `MISSING_UPDATE_DATA` or `INTERNAL_ERROR`, withhold content),
+  what it cannot (make the resolver accept an update the controller did not
+  sign, substitute content), and what it learns (the DIDs resolved); the
+  client's hosted defaults are third parties.
 
 ### Changed
 
@@ -846,6 +864,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: `--request-budget` counts IPFS gateway fetches as
   well as Esplora requests, and its help says so. `--bind`'s help notes that
   its default, `127.0.0.1:8080`, is also a local Kubo gateway's port.
+- `did-btcr2-cli`: `--beacon P2PKH|P2WPKH|P2TR` (and the `P2WPKH` default) on
+  a document whose only beacon of that address type is a CAS or SMT beacon is
+  refused naming that beacon and its beacon type, before any funding request;
+  it was `NoMatchingBeacon`. A Singleton beacon of the type is still
+  preferred; of several CAS or SMT beacons of the type, the first in document
+  order is the one named.
+- `did-btcr2-resolver-http`: an Esplora answer over the client's bound answers
+  500 `INTERNAL_ERROR` "the Bitcoin backend returned a response larger than
+  this resolver reads" (was "the resolver failed internally").
 
 ### Deprecated
 
@@ -862,6 +889,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   their variants carried. They are internal; a `Btcr2Error` reaches them as
   `source()`.
 - `did-btcr2`: the `ProblemDetails` trait (use `Btcr2Error::problem_details`).
+- `did-btcr2`: `ErrorCode::InvalidSidecarData` (`INVALID_SIDECAR_DATA`) and
+  `Btcr2Error::invalid_sidecar_data`: the did:btcr2 specification no longer
+  defines the code and nothing raised it; malformed sidecar data is
+  `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:76).
 - `did-btcr2`: `from_file` and `to_file` on `Document`, `InitialDocument`,
   `IntermediateDocument` and `Update`. The core does no file I/O: read the
   file and parse the text.
@@ -1005,6 +1036,59 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `Caused by: the IPFS gateway URL carries a query string; pass the gateway's
   base URL alone`. An `--esplora-url` value that is not UTF-8 is refused
   without being quoted, as an `--ipfs-gateway` one already was.
+- `chain-capture`: argument refusals are typed errors with their own
+  messages; an argument that was given no longer reports as "Missing required
+  argument".
+- A DID document whose service `type` is a set of strings naming no beacon
+  type is accepted, the service kept and ignored like any non-beacon service
+  (CID 1.0 §2.1.4); a set naming a beacon type is `INVALID_DID_DOCUMENT`
+  (`INVALID_DID_UPDATE` through an update): a beacon service's `type` is a
+  single string.
+- A DID document's `@context` must begin with `https://www.w3.org/ns/did/v1.1`
+  and include `https://btcr2.dev/context/v1` (DID Core 1.1 §JSON-LD,
+  data-structures.md:56-58); an embedded context map is accepted. A document
+  that breaks this is `INVALID_DID_DOCUMENT` (`INVALID_DID_UPDATE` through an
+  update).
+- A genesis document, update or CAS Announcement fetched by hash, and sidecar
+  text, nested past the 64-level document bound get the bound's code at any
+  depth; past serde_json's own limit (127) they used to fail as "not JSON"
+  with another code (`INVALID_DID` for a fetched genesis document,
+  `INVALID_OPTIONS` for a sidecar). For text with a single fault the code at
+  depth 65-127 is unchanged. The depth breach now wins over every other fault
+  of the same text: sidecar text with a sidecar fault and a too-deep
+  `genesisDocument` is `INVALID_DID_DOCUMENT`, no longer `INVALID_OPTIONS`.
+  An unreferenced sidecar `updates` entry nested past the bound, and an update
+  with a deep unknown member, now fail the resolution with
+  `INVALID_DID_UPDATE`; before, they were never checked.
+- `did-btcr2-resolver-http`: a `POST` body nested past the document depth
+  bound is answered with the core's code at any depth (`INVALID_DID_DOCUMENT`
+  under `sidecar.genesisDocument`, `INVALID_DID_UPDATE` under
+  `sidecar.updates`, else `INVALID_OPTIONS`); once the body nested past 127
+  levels (a genesis document from depth 126, an update's document from depth
+  122) it used to be `INVALID_OPTIONS` "not valid JSON". For a body with a
+  single fault nested 65-127 levels deep the code is unchanged, except as
+  below. The depth refusal now wins over every
+  other fault of the body: a request with a bad `versionId` and a too-deep
+  `sidecar.genesisDocument` answers 500 `INVALID_DID_DOCUMENT`, no longer 400
+  `INVALID_OPTIONS`. An unreferenced sidecar `updates` entry nested past the
+  bound, and an update with a deep unknown member, now fail the resolution
+  with 500 `INVALID_DID_UPDATE`.
+- `did-btcr2-cli`: a `--patch` or `--intermediate-document` file nested past
+  the document depth bound prints `Code: INVALID_DID_UPDATE` or
+  `Code: INVALID_DID_DOCUMENT` at any depth; past 127 levels it used to be a
+  JSON error with no code. The depth refusal comes first, so a `--patch` both
+  that deep and otherwise malformed (a repeated member name, an operation
+  written as an array) prints `INVALID_DID_UPDATE`, not that fault's
+  codeless refusal.
+- `did-btcr2-cli`: a `--sidecar` or `--patch` file nested past the document
+  depth bound prints its depth code (`INVALID_DID_DOCUMENT` under
+  `genesisDocument`, `INVALID_DID_UPDATE` under `updates` or in a patch) even
+  when it is not UTF-8; the UTF-8 check came first and printed
+  `INVALID_OPTIONS` for a sidecar and an I/O error with no code for a patch.
+  A `--patch` file that is not UTF-8 is now refused as not JSON
+  (`--patch is not JSON: it is not UTF-8 text`), no longer as an I/O error.
+- `chain-capture`: the arguments after a leading `--` are kept;
+  `chain-capture -- capture …` failed as if no command were given.
 
 ### Security
 
@@ -1039,3 +1123,21 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `Client::create_external` mints no DID for it). A genesis document naming
   another DID still hashes to an x1 DID of its own, which resolved to a
   document claiming to be the other DID.
+- `did-btcr2-client`: `UreqTransport::execute` reads at most
+  `MAX_ESPLORA_BODY_BYTES` (64 MiB) of decoded bytes from any Esplora answer
+  and fails with `TransportError::BodyTooLarge` past it; before, ureq's 10 MiB
+  limit counted compressed bytes, so a gzip answer could decode to far more.
+- `chain-capture`: an unrecognized argument is refused naming only its flag
+  part, so a joined `--flag=value` (`--gateway=https://user:secret@…`,
+  `--bitcoind-auth=u:p`) or a stray URL is never echoed to stderr; a `--fee`
+  value that is not a number (`mint --fee --bitcoind-auth=u:p`) is refused
+  naming only the flag; a non-UTF-8 value of any flag is refused without echo.
+- `chain-capture`: `capture` and `mint` refuse an `--esplora-url` or
+  `--bitcoind-url` that carries a userinfo component or a query string while
+  parsing, before the session line would print it (the node credential goes in
+  `--bitcoind-auth-file`); a value that starts with `-` is refused naming only
+  its flag, so a flag given without its value no longer takes the next argument
+  (`--network --bitcoind-auth=u:p`, `--key-file --bitcoind-auth=u:p`) and
+  prints it, for value and path flags alike (a file whose name starts with `-`
+  is given as `./-name`); an unknown single-dash argument longer than `-x`
+  (`-pS3cret`) is refused without being named.

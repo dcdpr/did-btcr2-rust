@@ -39,6 +39,11 @@
 //! [`network_name`] are the one name <-> `Network` table behind the `--network`
 //! flag, and [`Client::for_did`] derives the endpoint from the network a DID
 //! encodes.
+//!
+//! The hosted defaults are third-party services: a resolution through one
+//! trusts it for chain data and tells it which DIDs are resolved (see
+//! [`network_base_url`] and the core crate's
+//! [trust section](did_btcr2#trust-in-the-chain-data-and-content-sources)).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -65,7 +70,7 @@ pub use funding::{
 };
 pub use gateway::{IpfsGateway, ipfs_gateway_base_url};
 pub use signing::sign_beacon_tx;
-pub use transport::{BtcTransport, UreqTransport};
+pub use transport::{BtcTransport, MAX_ESPLORA_BODY_BYTES, UreqTransport};
 pub use url::{
     esplora_base_url_without_echo, network_base_url, network_from_name, network_name,
     resolve_base_url,

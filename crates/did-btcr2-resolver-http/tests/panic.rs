@@ -136,6 +136,7 @@ fn a_handler_panic_is_answered_and_does_not_abort() {
         );
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .proxy(None)
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .into();

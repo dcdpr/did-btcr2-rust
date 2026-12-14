@@ -257,6 +257,12 @@ enum CliRunError {
     #[error("--patch is not an RFC 6902 JSON Patch: {0}")]
     PatchRefused(did_btcr2::PatchShapeError),
 
+    /// The `--patch` file is not UTF-8, so it is not JSON text (RFC 8259
+    /// §8.1). An input-file failure, so it carries no specification code; the
+    /// UTF-8 decoder's error is the source and quotes none of the file.
+    #[error("--patch is not JSON: it is not UTF-8 text")]
+    PatchNotUtf8(#[source] std::str::Utf8Error),
+
     /// `--change` was given for a DID whose network has no Bitcoin network (a
     /// custom network), so the change address cannot be checked against it.
     /// An input refusal: it carries no specification code.
@@ -287,8 +293,8 @@ enum CliRunError {
         min_conf: u32,
     },
 
-    /// `--beacon` names no beacon of the resolved document: no Singleton
-    /// beacon with that address type, or no service with that id.
+    /// `--beacon` names no beacon of the resolved document: no beacon of any
+    /// type with that address type, or no service with that id.
     #[error("no beacon in the resolved document matches --beacon {requested}")]
     NoMatchingBeacon {
         /// The `--beacon` value, or the default when the flag is omitted.
@@ -446,9 +452,11 @@ impl Args {
         "    --feerate <sat/vB>          Fee rate (single-input only).\n",
         "    --change <addr>             Change address (defaults to the beacon address).\n",
         "    --beacon <type|id>          Beacon to announce on: P2PKH, P2WPKH or P2TR\n",
-        "                                (any case) names the one Singleton beacon with\n",
-        "                                that address type; a service id (#initialP2WPKH\n",
-        "                                or the full DID URL) names that service.\n",
+        "                                (any case) names the Singleton beacon with that\n",
+        "                                address type; with none, a CAS or SMT beacon of\n",
+        "                                that type is selected and refused by its beacon\n",
+        "                                type. A service id (#initialP2WPKH or the full\n",
+        "                                DID URL) names that service.\n",
         "                                Default: P2WPKH.\n",
         "    --dry-run                   Build and print the tx without broadcasting.\n",
         "    --yes                       Skip the broadcast confirm prompt.\n",
@@ -832,16 +840,24 @@ fn resolution_output(result: &ResolutionResult) -> Result<String, serde_json::Er
 /// The beacon `--beacon` names in the resolved document `doc`.
 ///
 /// `P2PKH`, `P2WPKH` or `P2TR` (any case) is an address type: it names the
-/// one Singleton beacon whose address has that type. Any other value is a
-/// service id, such as `#initialP2WPKH` or the full DID URL, compared with
+/// one Singleton beacon whose address has that type. When the document has
+/// no Singleton beacon of that type, a CAS or SMT beacon whose address has
+/// that type is selected, the first in document order if there are several,
+/// so the client refuses it by its beacon type and names the service. Every
+/// such beacon is refused the same way, so listing them as `AmbiguousBeacon`
+/// would ask for an id that is refused anyway. No beacon of any type with
+/// that address type is `NoMatchingBeacon`.
+///
+/// Any other value is a service id, such as `#initialP2WPKH` or the full DID
+/// URL, compared with
 /// [`Document::beacons_with_id`](did_btcr2::Document::beacons_with_id); it is
 /// not limited to Singleton beacons, so the client's beacon-type refusal
 /// reports a CAS or SMT service by name. A service whose relative id is
 /// spelled like an address type is named by its full DID URL. Without the
 /// flag the type is `P2WPKH`, and a document with no such beacon is refused as
-/// for the explicit flag. A value matching several beacons is refused as
-/// `AmbiguousBeacon`, including a service id the document declares more than
-/// once.
+/// for the explicit flag. A value matching several Singleton beacons, or a
+/// service id the document declares more than once, is refused as
+/// `AmbiguousBeacon`.
 fn select_beacon<'d>(
     doc: &'d did_btcr2::Document,
     flag: Option<&str>,
@@ -858,12 +874,20 @@ fn select_beacon<'d>(
         _ => None,
     };
     let matches: Vec<&did_btcr2::beacon::Beacon> = match address_type {
-        Some(ty) => doc
-            .beacons()
-            .filter(|b| {
-                b.beacon_type() == BeaconType::Singleton && b.address().address_type() == Some(ty)
-            })
-            .collect(),
+        Some(ty) => {
+            let (singleton, other): (Vec<_>, Vec<_>) = doc
+                .beacons()
+                .filter(|b| b.address().address_type() == Some(ty))
+                .partition(|b| b.beacon_type() == BeaconType::Singleton);
+            if singleton.is_empty() {
+                // The client refuses a CAS or SMT beacon before any request
+                // (`Client::build_update_tx`), naming it and its type.
+                if let Some(first) = other.first() {
+                    return Ok(first);
+                }
+            }
+            singleton
+        }
         None => doc.beacons_with_id(requested.value()).collect(),
     };
     match matches.as_slice() {
@@ -896,23 +920,19 @@ fn load_sidecar(
     Ok(options)
 }
 
-/// Read a `--sidecar` file through the core's checked text entry point,
-/// [`SidecarData::from_json_str`]: a repeated member name, text that is not
-/// JSON and JSON that is not sidecar data are refused with the core's code,
-/// `INVALID_DID_DOCUMENT` for a repeat inside `genesisDocument` when nothing
-/// else is wrong with the file and `INVALID_OPTIONS` otherwise, whatever the
-/// order of its members. Bytes that are not UTF-8 are not JSON text
-/// (RFC 8259 §8.1), so they get `INVALID_OPTIONS` too.
+/// Read a `--sidecar` file's bytes through the core's checked entry point,
+/// [`SidecarData::from_json_slice`], which scans them for nesting before it
+/// checks them as UTF-8: a file nested past the document depth bound is
+/// refused first, with the code of the member the nesting sits under
+/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE`
+/// under `updates`, `INVALID_OPTIONS` elsewhere), even when it is not UTF-8.
+/// Otherwise bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text
+/// that is not JSON, JSON that is not sidecar data and a repeated member name
+/// outside `genesisDocument` are `INVALID_OPTIONS`, and a repeat inside
+/// `genesisDocument` when nothing else is wrong with the file is
+/// `INVALID_DID_DOCUMENT`, whatever the order of its members.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
-    let text = std::str::from_utf8(bytes).map_err(|e| {
-        did_btcr2_client::Error::Btcr2(
-            did_btcr2::error::Btcr2Error::invalid_options(
-                "the sidecar is not JSON: it is not UTF-8 text",
-            )
-            .with_source(e),
-        )
-    })?;
-    Ok(SidecarData::from_json_str(text).map_err(did_btcr2_client::Error::Btcr2)?)
+    Ok(SidecarData::from_json_slice(bytes).map_err(did_btcr2_client::Error::Btcr2)?)
 }
 
 /// The RFC 6901 pointer of the first member name `bytes` repeats inside an
@@ -1086,6 +1106,21 @@ fn run_create(
         // text is checked first: a whole DID document that repeats one is not
         // I-JSON (RFC 8785 §3.1), `INVALID_DID_DOCUMENT`.
         let bytes = std::fs::read(path)?;
+        // Past serde_json's own nesting limit (127) the file would fail as
+        // JSON with no code, while at 65-127 levels x1 creation refuses it
+        // as `INVALID_DID_DOCUMENT` (the document bound); the scan gives that
+        // code at any depth. The file is the document, so no envelope.
+        if did_btcr2::limits::text_depth_breach(&bytes, 0).is_some() {
+            return Err(did_btcr2_client::Error::Btcr2(
+                did_btcr2::error::Btcr2Error::invalid_did_document(
+                    "--intermediate-document nests past the document depth bound",
+                )
+                .with_source(did_btcr2::limits::LimitBreach::Depth {
+                    limit: did_btcr2::limits::MAX_DOCUMENT_DEPTH,
+                }),
+            )
+            .into());
+        }
         if let Some(pointer) = repeated_member(&bytes) {
             return Err(did_btcr2_client::Error::Btcr2(
                 did_btcr2::error::Btcr2Error::invalid_did_document(format!(
@@ -1368,7 +1403,35 @@ fn execute_write<T: BtcTransport, C: ContentSource>(
     // Read the patch once (update only); deactivate has an implicit patch.
     let patch = match &p.patch {
         Some(path) => {
-            let patch_json = std::fs::read_to_string(path)?;
+            let patch_bytes = std::fs::read(path)?;
+            // The patch array and one operation object sit around an
+            // operation's value, and a value is never deeper than the
+            // patched document it lands in, so no patch the document bound
+            // accepts is refused here. Past serde_json's own nesting limit
+            // (127) the file would fail as JSON with no code, while at 65-127
+            // levels the patched-document bound refuses it as
+            // `INVALID_DID_UPDATE`; the scan gives that code at any depth, and
+            // before any other check of the text. It reads the raw bytes,
+            // before the UTF-8 check, so a deep file that is also not UTF-8
+            // gets the depth code too.
+            if did_btcr2::limits::text_depth_breach(
+                &patch_bytes,
+                did_btcr2::limits::PATCH_TEXT_EXTRA_DEPTH,
+            )
+            .is_some()
+            {
+                return Err(did_btcr2_client::Error::Btcr2(
+                    did_btcr2::error::Btcr2Error::invalid_did_update(
+                        "--patch nests past the document depth bound",
+                    )
+                    .with_source(did_btcr2::limits::LimitBreach::Depth {
+                        limit: did_btcr2::limits::MAX_DOCUMENT_DEPTH,
+                    }),
+                )
+                .into());
+            }
+            let patch_json = String::from_utf8(patch_bytes)
+                .map_err(|e| CliRunError::PatchNotUtf8(e.utf8_error()))?;
             // The typed parse keeps only the last of repeated member names, and
             // the update is signed over what it parsed, so the text is checked
             // first.
@@ -1855,17 +1918,26 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
 /// whichever subcommand parsed it, while argument (an unparseable
 /// `--min-conf` included), I/O, key, JSON (a `--patch` or
-/// `--intermediate-document` file that is not JSON) and transport failures
+/// `--intermediate-document` file that is not JSON, unless it nests past the
+/// document depth bound: a `--patch` then prints `INVALID_DID_UPDATE` and an
+/// `--intermediate-document` `INVALID_DID_DOCUMENT`, at any depth, the scan
+/// coming before every other check of the file) and transport failures
 /// (an unreachable Esplora) print no `Code:` line; the HTTP binding reports an
 /// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
-/// `SidecarData::from_json_str`, so one that is not UTF-8, not JSON or not
-/// sidecar data, or that repeats a member name, prints `INVALID_OPTIONS`, the
-/// code the HTTP binding answers for a malformed sidecar; a repeat inside its
-/// `genesisDocument`, or in an `--intermediate-document` file, prints
-/// `INVALID_DID_DOCUMENT`, as does an `--intermediate-document` that is not a
-/// conformant DID document. A repeat in a `--patch` file, or an operation in
-/// it that is not a JSON object, prints no `Code:` line. Neither does the
+/// `SidecarData::from_json_slice`, so one nested past the document depth bound
+/// prints the code of the member the nesting sits under
+/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE` under
+/// `updates`) even when it is not UTF-8, and a `--patch` file nested past the
+/// bound prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a
+/// sidecar that is not UTF-8, not JSON or not sidecar data, or that repeats a
+/// member name, prints `INVALID_OPTIONS`, the code the HTTP binding answers
+/// for a malformed sidecar; a repeat inside its `genesisDocument`, or in an
+/// `--intermediate-document` file, prints `INVALID_DID_DOCUMENT`, as does an
+/// `--intermediate-document` that is not a conformant DID document. A
+/// `--patch` file that is not UTF-8, a repeat in a `--patch` file, or an
+/// operation in it that is not a JSON object, prints no `Code:` line. Neither
+/// does the
 /// refusal to announce while the `--sidecar` input holds an unprocessed
 /// update: that is a rule for the DID controller, not a resolution outcome.
 /// A driver precondition (the resolver was not given what it asked for)
@@ -2889,9 +2961,9 @@ mod tests {
         );
     }
 
-    /// A document with no P2WPKH Singleton beacon refuses the omitted flag as
-    /// it refuses `--beacon P2WPKH`, with no fallback to another beacon; only
-    /// the message says the value was the default.
+    /// A document with no P2WPKH beacon of any type refuses the omitted flag
+    /// as it refuses `--beacon P2WPKH`, with no fallback to a beacon of
+    /// another address type; only the message says the value was the default.
     #[test]
     fn select_beacon_without_a_p2wpkh_beacon_fails_like_an_explicit_p2wpkh() {
         let (_, doc) = created_document_with(|services| {
@@ -3542,9 +3614,8 @@ mod tests {
     /// A service id that names a CAS or SMT beacon passes selection, and the
     /// client refuses it: the refusal comes before any funding request or
     /// broadcast, names the service id and the beacon type, and prints no
-    /// `Code:` line. An address type counts Singleton beacons only, so
-    /// `--beacon P2TR` on a document whose P2TR service is not a Singleton
-    /// beacon matches nothing.
+    /// `Code:` line. An address type whose only beacon is a CAS or SMT beacon
+    /// selects it, and the client refuses it the same way.
     ///
     /// The test composes `select_beacon`, `Client::build_update_tx`, the
     /// conversion into `CliRunError` and `render_error`, because
@@ -3644,11 +3715,42 @@ mod tests {
 
         for beacon_type in ["CASBeacon", "SMTBeacon"] {
             let edited = retyped(2, beacon_type);
-            match select_beacon(&edited, Some("P2TR")) {
-                Err(CliRunError::NoMatchingBeacon { requested }) => {
-                    assert_eq!(requested, BeaconRequest::Given("P2TR".to_string()));
+            let beacon = select_beacon(&edited, Some("P2TR")).unwrap_or_else(|e| {
+                panic!("--beacon P2TR selects the {beacon_type} P2TR service: {e:?}")
+            });
+            let listed = edited
+                .beacons()
+                .nth(2)
+                .expect("the document has three beacons");
+            assert_eq!(beacon.id(), listed.id(), "--beacon P2TR, {beacon_type}");
+            let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
+                "op": "add",
+                "path": "/alsoKnownAs",
+                "value": ["https://example.com/alias"]
+            }]))
+            .expect("a JSON Patch");
+            let signed = edited
+                .construct_signed_update(
+                    patch,
+                    NonZeroU64::new(2).expect("2 is non-zero"),
+                    &vm_id,
+                    test_update_sk(),
+                )
+                .expect("the update is signed");
+
+            let err = client
+                .build_update_tx(&edited, signed, beacon.id(), Fee::Absolute(1_000), None, sk)
+                .map_err(CliRunError::from)
+                .expect_err("a P2TR beacon that is not a Singleton beacon is refused");
+            match &err {
+                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                    id: refused_id,
+                    beacon_type: refused_type,
+                }) => {
+                    assert_eq!(refused_id, &listed.id().to_string());
+                    assert_eq!(refused_type.to_string(), beacon_type);
                 }
-                other => panic!("a {beacon_type} P2TR service is no P2TR beacon: {other:?}"),
+                other => panic!("expected UnsupportedBeacon for P2TR {beacon_type}, got {other:?}"),
             }
         }
 
@@ -3989,6 +4091,222 @@ mod tests {
             assert!(printed.contains(&id), "{label}: {printed}");
             assert!(printed.contains("CASBeacon"), "{label}: {printed}");
             assert!(!printed.contains("Code:"), "{label}: {printed}");
+        }
+        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
+    }
+
+    /// A regtest P2WPKH address of a key other than [`test_secret_key`].
+    fn other_regtest_p2wpkh() -> esploda::bitcoin::Address {
+        let sk = secp256k1::SecretKey::from_slice(&[0x09; 32]).expect("[9u8; 32] is valid");
+        let pk = sk.public_key(&secp256k1::Secp256k1::new());
+        let key = esploda::bitcoin::PublicKey::from_slice(&pk.serialize())
+            .expect("a compressed secp256k1 key");
+        esploda::bitcoin::Address::p2wpkh(&key, esploda::bitcoin::Network::Regtest)
+            .expect("a compressed key has a P2WPKH address")
+    }
+
+    /// The document `execute_write` selects the beacon from: the DID resolved
+    /// with its `--sidecar` file.
+    fn x1_resolved_document<T: BtcTransport>(
+        client: &Client<T>,
+        did: &did_btcr2::identifier::Did,
+        sidecar: &Path,
+    ) -> did_btcr2::Document {
+        let bytes = std::fs::read(sidecar).expect("read the sidecar file");
+        let mut opts = ResolutionOptions::default();
+        opts.sidecar_data = Some(parse_sidecar(&bytes).expect("the sidecar parses"));
+        let resolved = client.resolve(did, opts).expect("the DID resolves");
+        did_btcr2::Document::from_json_value(resolved.document.as_ref().clone())
+            .expect("the resolved document parses")
+    }
+
+    /// `--beacon P2WPKH`, and the omitted flag, on a DID whose only P2WPKH
+    /// beacon is a CAS beacon select it, and the client refuses it through
+    /// `execute_write` for an update dry run and for a deactivation: the
+    /// error names the service id and `CASBeacon`, and comes before any
+    /// funding request or broadcast. The DID's P2PKH Singleton beacon is not
+    /// chosen in its place.
+    #[test]
+    fn cli_beacon_by_address_type_onto_a_cas_beacon_is_refused_through_execute_write() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[("SingletonBeacon", &p2pkh), ("CASBeacon", &p2wpkh)],
+            "cas-by-type",
+        );
+
+        let mut results = Vec::new();
+        for beacon in [None, Some("P2WPKH")] {
+            let update = execute_write(
+                &client,
+                x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), beacon, true),
+                || unreachable!("the refusal comes before the confirm"),
+            );
+            results.push((beacon, "update --dry-run", update));
+            let deactivate = execute_write(
+                &client,
+                x1_write_params(&did, &sidecar_path, None, beacon, false),
+                || unreachable!("the refusal comes before the confirm"),
+            );
+            results.push((beacon, "deactivate", deactivate));
+        }
+        let counters = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        let id = format!("{}#service-1", did.encode());
+        assert_eq!(results.len(), 4);
+        for (beacon, label, result) in results {
+            let err = result.expect_err("a CAS beacon cannot carry the announcement");
+            match &err {
+                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                    id: refused_id,
+                    beacon_type,
+                }) => {
+                    assert_eq!(refused_id, &id, "{beacon:?} {label}");
+                    assert_eq!(beacon_type.to_string(), "CASBeacon", "{beacon:?} {label}");
+                }
+                other => panic!("{beacon:?} {label}: expected UnsupportedBeacon, got {other:?}"),
+            }
+            let printed = render_error(&err);
+            assert!(
+                printed.starts_with("Error: "),
+                "{beacon:?} {label}: {printed}"
+            );
+            assert!(printed.contains(&id), "{beacon:?} {label}: {printed}");
+            assert!(
+                printed.contains("only SingletonBeacon announcements are supported"),
+                "{beacon:?} {label}: {printed}"
+            );
+            assert!(!printed.contains("Code:"), "{beacon:?} {label}: {printed}");
+        }
+        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
+    }
+
+    /// A Singleton beacon of the requested address type wins over a CAS
+    /// beacon of the same type at another address, for the omitted flag and
+    /// for `--beacon P2WPKH`: the dry run funds the Singleton beacon's
+    /// address once and broadcasts nothing.
+    #[test]
+    fn cli_beacon_by_address_type_prefers_a_singleton_over_a_cas_beacon() {
+        let (_, p2wpkh) = test_key_regtest_addresses();
+        let other = other_regtest_p2wpkh();
+        assert_ne!(p2wpkh, other, "two distinct P2WPKH addresses");
+
+        for beacon in [None, Some("P2WPKH")] {
+            let post_count = Rc::new(Cell::new(0usize));
+            let utxo_count = Rc::new(Cell::new(0usize));
+            let utxo_paths = Rc::new(RefCell::new(Vec::new()));
+            let transport = FakeTransport::with_utxo_paths(
+                Rc::clone(&post_count),
+                Rc::clone(&utxo_count),
+                Rc::clone(&utxo_paths),
+            );
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+                &client,
+                &[("CASBeacon", &other), ("SingletonBeacon", &p2wpkh)],
+                "singleton-over-cas",
+            );
+
+            let doc = x1_resolved_document(&client, &did, &sidecar_path);
+            let selected = select_beacon(&doc, beacon)
+                .unwrap_or_else(|e| panic!("{beacon:?} selects a beacon: {e:?}"));
+            assert_eq!(
+                selected.id().to_string(),
+                format!("{}#service-1", did.encode()),
+                "{beacon:?}"
+            );
+            assert_eq!(
+                selected.beacon_type(),
+                did_btcr2::beacon::BeaconType::Singleton,
+                "{beacon:?}"
+            );
+
+            let result = execute_write(
+                &client,
+                x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), beacon, true),
+                || unreachable!("--dry-run never confirms"),
+            );
+            let counters = (utxo_count.get(), post_count.get());
+
+            let _ = std::fs::remove_file(&sidecar_path);
+            let _ = std::fs::remove_file(&patch_path);
+            drop(client);
+
+            result.unwrap_or_else(|e| panic!("{beacon:?}: the dry run builds: {e:?}"));
+            assert_eq!(
+                counters,
+                (1, 0),
+                "{beacon:?}: funds once, broadcasts nothing"
+            );
+            let paths = utxo_paths.borrow();
+            assert!(
+                paths[0].contains(&p2wpkh.to_string()) && !paths[0].contains(&other.to_string()),
+                "{beacon:?}: the funding request is for the Singleton beacon {p2wpkh}: {paths:?}"
+            );
+        }
+    }
+
+    /// Two CAS beacons of the requested address type and no Singleton one:
+    /// the first in document order is selected, so its refusal by beacon
+    /// type is the one reported, not a list of ids that are all refused.
+    #[test]
+    fn cli_beacon_by_address_type_selects_the_first_of_several_cas_beacons() {
+        let post_count = Rc::new(Cell::new(0usize));
+        let utxo_count = Rc::new(Cell::new(0usize));
+        let transport =
+            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+        let client = Client::new("http://fake".to_string(), transport);
+
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        let other = other_regtest_p2wpkh();
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[
+                ("SingletonBeacon", &p2pkh),
+                ("CASBeacon", &other),
+                ("CASBeacon", &p2wpkh),
+            ],
+            "two-cas",
+        );
+        let first = format!("{}#service-1", did.encode());
+
+        let doc = x1_resolved_document(&client, &did, &sidecar_path);
+        for beacon in [None, Some("P2WPKH"), Some("p2wpkh")] {
+            let selected = select_beacon(&doc, beacon)
+                .unwrap_or_else(|e| panic!("{beacon:?} selects a CAS beacon: {e:?}"));
+            assert_eq!(selected.id().to_string(), first, "{beacon:?}");
+        }
+
+        let result = execute_write(
+            &client,
+            x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), None, true),
+            || unreachable!("the refusal comes before the confirm"),
+        );
+        let counters = (utxo_count.get(), post_count.get());
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        drop(client);
+
+        match result {
+            Err(CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                id,
+                beacon_type,
+            })) => {
+                assert_eq!(id, first);
+                assert_eq!(beacon_type.to_string(), "CASBeacon");
+            }
+            other => panic!("expected UnsupportedBeacon for the first CAS beacon, got {other:?}"),
         }
         assert_eq!(counters, (0, 0), "no funding request and no broadcast");
     }
@@ -4721,6 +5039,40 @@ mod tests {
         assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
     }
 
+    /// The key-based spec example re-checksummed with the Bech32 (BIP 173,
+    /// constant 1) checksum. The core refuses it at `Did::from_str`
+    /// (`src/identifier.rs`, `Error::NotBech32m`); this pins that the CLI adds
+    /// no pre-parse that would let it through.
+    const BECH32_PROBE: &str =
+        "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqz8x9qc";
+
+    /// A DID whose method-specific-id carries a Bech32 checksum, not Bech32m,
+    /// is `INVALID_DID` on `resolve`: refused at the parse, before a client is
+    /// built, so no request is made.
+    #[test]
+    fn render_error_names_invalid_did_for_a_bech32_checksum_did() {
+        let err = run_resolve(BECH32_PROBE, None, None, None, None, None)
+            .expect_err("a Bech32-checksummed DID is refused");
+        match &err {
+            CliRunError::DidParse(e) => assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}"),
+            other => panic!("expected DidParse, got {other:?}"),
+        }
+        let printed = render_error(&err);
+        assert!(
+            printed.starts_with("Error: invalid or unsupported DID\n"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("did:btcr2 requires Bech32m (BIP350)"),
+            "the cause names the checksum: {printed}"
+        );
+        assert_eq!(
+            printed.lines().last(),
+            Some("  Code: INVALID_DID"),
+            "{printed}"
+        );
+    }
+
     /// A DID of another method is refused before any request, and the
     /// printed cause says in a sentence which method is not supported.
     #[test]
@@ -4813,6 +5165,7 @@ mod tests {
             },
             CliRunError::UrlArgument,
             CliRunError::UnknownCommand,
+            CliRunError::PatchNotUtf8(utf8_error()),
             unreachable,
         ];
         for err in cases {
@@ -4900,7 +5253,7 @@ mod tests {
     #[test]
     fn every_error_variant_has_an_explicit_message() {
         let enums = [
-            (include_str!("main.rs"), "CliRunError", 20),
+            (include_str!("main.rs"), "CliRunError", 21),
             (include_str!("keyload.rs"), "KeyError", 5),
         ];
         for (src, name, count) in enums {
@@ -4940,6 +5293,7 @@ mod tests {
                 CliRunError::StdinConflict => "StdinConflict",
                 CliRunError::CreateKeySourceConflict => "CreateKeySourceConflict",
                 CliRunError::PatchRefused(_) => "PatchRefused",
+                CliRunError::PatchNotUtf8(_) => "PatchNotUtf8",
                 CliRunError::ChangeWithoutBitcoinNetwork(_) => "ChangeWithoutBitcoinNetwork",
                 CliRunError::UnprocessedAnnouncement { .. } => "UnprocessedAnnouncement",
                 CliRunError::NoMatchingBeacon { .. } => "NoMatchingBeacon",
@@ -5018,6 +5372,10 @@ mod tests {
                  index 0 is not a JSON object",
             ),
             (
+                CliRunError::PatchNotUtf8(utf8_error()),
+                "--patch is not JSON: it is not UTF-8 text",
+            ),
+            (
                 CliRunError::ChangeWithoutBitcoinNetwork(did_btcr2::identifier::Network::Custom(
                     12,
                 )),
@@ -5072,7 +5430,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(err, _)| variant_name(err)).collect();
-        assert_eq!(names.len(), 20, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 21, "one sample per variant: {names:?}");
 
         for (err, expected) in &samples {
             let message = err.to_string();
@@ -6369,6 +6727,419 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = result.expect_err("a truncated patch is refused");
         assert!(matches!(err, CliRunError::Json(_)), "got {err:?}");
+    }
+
+    // ── input files nested past the document depth bound ──────────────────
+
+    /// An object `depth` levels deep, as text: a member named by a marker no
+    /// refusal may echo, opening `depth - 1` nested objects, the innermost
+    /// holding the marker again. Built as text, never as a `Value`, so depths
+    /// past serde_json's limit can be written.
+    fn deep_object_text(depth: usize) -> String {
+        assert!(depth >= 2, "the object and at least one more");
+        format!(
+            r#"{{"secret-marker":{}"secret-marker"{}"#,
+            r#"{"a":"#.repeat(depth - 1),
+            "}".repeat(depth)
+        )
+    }
+
+    /// The printed refusal of a file nested past the bound: the depth cause,
+    /// the `Code:` line last, and none of the file's text.
+    fn assert_depth_printed(label: &str, err: &CliRunError, code: &str) {
+        assert!(
+            !matches!(err, CliRunError::Json(_)),
+            "{label}: not a JSON error: {err:?}"
+        );
+        let printed = render_error(err);
+        assert!(printed.contains("deeper than 64"), "{label}: {printed}");
+        assert_eq!(
+            printed.lines().last(),
+            Some(format!("  Code: {code}").as_str()),
+            "{label}: {printed}"
+        );
+        assert!(!printed.contains("secret-marker"), "{label}: {printed}");
+    }
+
+    /// An `--intermediate-document` nested past the document bound is
+    /// `INVALID_DID_DOCUMENT` at every depth, the code x1 creation gives it at
+    /// 65; past serde_json's limit (128 and deeper) it used to be a JSON error
+    /// with no code.
+    #[test]
+    fn intermediate_document_past_the_depth_bound_prints_invalid_did_document_at_any_depth() {
+        for depth in [65, 127, 128, 10_000] {
+            let label = format!("intermediate document at {depth}");
+            let path = temp_file("intermediate-deep", deep_object_text(depth).as_bytes());
+            let result = run_create(
+                Some("regtest"),
+                None,
+                false,
+                false,
+                Some(path.clone()),
+                None,
+            );
+            let _ = std::fs::remove_file(&path);
+            let err = result.expect_err(&label);
+            assert!(
+                is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
+                "{label}: got {err:?}"
+            );
+            assert_depth_printed(&label, &err, "INVALID_DID_DOCUMENT");
+            assert!(
+                render_error(&err).contains("--intermediate-document nests past"),
+                "{label}: refused by the scan"
+            );
+        }
+    }
+
+    /// A valid intermediate document with one member nested so the document
+    /// is exactly 64 deep passes the scan and the document bound, and mints.
+    #[test]
+    fn intermediate_document_at_the_depth_bound_mints_a_did() {
+        let valid = serde_json::to_string(&x1_intermediate_json()).expect("serialises");
+        let deep = format!(
+            r#"{},"x":{}{}}}"#,
+            &valid[..valid.len() - 1],
+            "[".repeat(63),
+            "]".repeat(63)
+        );
+        assert_eq!(
+            did_btcr2::limits::depth(&serde_json::from_str(&deep).expect("JSON")),
+            64
+        );
+        let path = temp_file("intermediate-at-bound", deep.as_bytes());
+        let minted = run_create(
+            Some("regtest"),
+            None,
+            false,
+            false,
+            Some(path.clone()),
+            None,
+        );
+        let _ = std::fs::remove_file(&path);
+        minted.expect("a document at the bound mints");
+    }
+
+    /// A `--patch` file of one `add` at `/x` whose value is `value_depth`
+    /// deep.
+    fn deep_patch_text(value_depth: usize) -> String {
+        format!(
+            r#"[{{"op":"add","path":"/x","value":{}}}]"#,
+            deep_object_text(value_depth)
+        )
+    }
+
+    /// A `--patch` whose operation value nests past the document bound is
+    /// `INVALID_DID_UPDATE` at every depth, the code the patched-document
+    /// bound gives at 65, before any funding request, dry run or not; past
+    /// serde_json's limit it used to be a JSON error with no code.
+    #[test]
+    fn patch_past_the_depth_bound_prints_invalid_did_update_at_any_depth() {
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for depth in [65, 127, 128, 10_000] {
+                let label = format!("patch value at {depth}, dry run {dry_run}");
+                let path = temp_file("patch-deep", deep_patch_text(depth).as_bytes());
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, path.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&path);
+                let err = result.expect_err(&label);
+                assert!(
+                    is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+                    "{label}: got {err:?}"
+                );
+                assert_depth_printed(&label, &err, "INVALID_DID_UPDATE");
+                assert!(
+                    render_error(&err).contains("--patch nests past"),
+                    "{label}: refused by the scan"
+                );
+                assert_eq!(state.utxo_seq.get(), 0, "{label}: no funding request");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "{label}: nothing is broadcast"
+                );
+            }
+        }
+    }
+
+    /// The scan's boundary agrees with the patched-document bound: a value
+    /// 64 deep under `/x` passes the scan and makes the document 65 deep, so
+    /// the bound refuses it with the same code and cause; a value 63 deep
+    /// dry-runs.
+    #[test]
+    fn patch_value_at_the_depth_bound_agrees_with_the_patched_document_bound() {
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let text = deep_patch_text(64);
+        assert!(
+            did_btcr2::limits::text_depth_breach(
+                text.as_bytes(),
+                did_btcr2::limits::PATCH_TEXT_EXTRA_DEPTH
+            )
+            .is_none(),
+            "a value at the bound passes the scan"
+        );
+        let path = temp_file("patch-at-bound", text.as_bytes());
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, path.clone(), None, true),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&path);
+        let err = result.expect_err("the patched document is 65 deep");
+        assert!(
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+            "got {err:?}"
+        );
+        let printed = render_error(&err);
+        assert!(
+            !printed.contains("--patch nests past"),
+            "refused by the document bound, not the scan: {printed}"
+        );
+        assert_depth_printed("value at 64", &err, "INVALID_DID_UPDATE");
+        assert_eq!(state.post_tx_calls.get(), 0);
+
+        let path = temp_file("patch-below-bound", deep_patch_text(63).as_bytes());
+        let result = execute_write(
+            &client,
+            update_params(&did, &vm_id, path.clone(), None, true),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&path);
+        result.expect("a value 63 deep dry-runs");
+        assert_eq!(state.post_tx_calls.get(), 0, "a dry run broadcasts nothing");
+    }
+
+    /// Text that is both deep and otherwise faulty: the depth scan is the
+    /// first rung, so a deep patch that also repeats a member name is
+    /// `INVALID_DID_UPDATE`, not the repeat's codeless refusal. An
+    /// unterminated string hides every bracket after it from the scan, so a
+    /// patch whose string never closes before 200 openers keeps its JSON
+    /// error with no code.
+    #[test]
+    fn a_malformed_and_deep_patch_is_pinned() {
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (did, vm_id) = genesis_did(&client);
+        let repeated = format!(
+            r#"[{{"op":"add","op":"add","path":"/x","value":{}}}]"#,
+            deep_object_text(200)
+        );
+        let unterminated = format!(
+            r#"[{{"op":"add","path":"/x","value":"secret-marker{}"#,
+            "[".repeat(200)
+        );
+        for (label, text, coded) in [
+            ("deep and repeated", repeated, true),
+            ("unterminated string", unterminated, false),
+        ] {
+            let path = temp_file("patch-malformed-deep", text.as_bytes());
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, path.clone(), None, true),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&path);
+            let err = result.expect_err(label);
+            if coded {
+                assert!(
+                    is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+                    "{label}: got {err:?}"
+                );
+                assert_depth_printed(label, &err, "INVALID_DID_UPDATE");
+            } else {
+                assert!(matches!(err, CliRunError::Json(_)), "{label}: got {err:?}");
+                let printed = render_error(&err);
+                assert!(!printed.contains("Code:"), "{label}: {printed}");
+                assert!(!printed.contains("secret-marker"), "{label}: {printed}");
+            }
+        }
+        assert_eq!(state.post_tx_calls.get(), 0);
+    }
+
+    /// The UTF-8 decoder's refusal of a byte that never starts a character.
+    fn utf8_error() -> std::str::Utf8Error {
+        let bytes = vec![0xff_u8];
+        std::str::from_utf8(&bytes).expect_err("0xff is not UTF-8")
+    }
+
+    /// `prefix`, `levels` opening brackets, `middle`, `levels` closing
+    /// brackets and `suffix`, as bytes, so the file can hold a byte that is
+    /// not UTF-8.
+    fn nested_file_bytes(prefix: &[u8], levels: usize, middle: &[u8], suffix: &[u8]) -> Vec<u8> {
+        let mut bytes = prefix.to_vec();
+        bytes.extend(std::iter::repeat_n(b'[', levels));
+        bytes.extend_from_slice(middle);
+        bytes.extend(std::iter::repeat_n(b']', levels));
+        bytes.extend_from_slice(suffix);
+        bytes
+    }
+
+    /// A `--sidecar` file nested past the document bound that is also not
+    /// UTF-8 prints the depth code of the member the nesting sits under, as
+    /// the HTTP binding answers, wherever the invalid byte sits: the bytes are
+    /// scanned before they are checked as UTF-8.
+    #[test]
+    fn a_deep_sidecar_file_that_is_not_utf8_prints_the_depth_code() {
+        let invalid = [0xff_u8];
+        let genesis = nested_file_bytes(br#"{"genesisDocument":"#, 200, &invalid, b"}");
+        let mut genesis_led_by_invalid = invalid.to_vec();
+        genesis_led_by_invalid.extend_from_slice(&genesis);
+        let updates = nested_file_bytes(br#"{"updates":["#, 200, &invalid, b"]}");
+        let mut updates_led_by_invalid = br#"{"x":""#.to_vec();
+        updates_led_by_invalid.extend_from_slice(&invalid);
+        updates_led_by_invalid.extend_from_slice(&nested_file_bytes(
+            br#"","updates":["#,
+            200,
+            b"",
+            b"]}",
+        ));
+        for (label, bytes, code, error_code) in [
+            (
+                "genesis",
+                genesis,
+                "INVALID_DID_DOCUMENT",
+                ErrorCode::InvalidDidDocument,
+            ),
+            (
+                "genesis led by the invalid byte",
+                genesis_led_by_invalid,
+                "INVALID_DID_DOCUMENT",
+                ErrorCode::InvalidDidDocument,
+            ),
+            (
+                "updates",
+                updates,
+                "INVALID_DID_UPDATE",
+                ErrorCode::InvalidDidUpdate,
+            ),
+            (
+                "updates led by the invalid byte",
+                updates_led_by_invalid,
+                "INVALID_DID_UPDATE",
+                ErrorCode::InvalidDidUpdate,
+            ),
+        ] {
+            assert!(std::str::from_utf8(&bytes).is_err(), "{label}: not UTF-8");
+            let path = temp_file("sidecar-deep-not-utf8", &bytes);
+            let loaded = load_sidecar(Some(path.clone()), None);
+            let _ = std::fs::remove_file(&path);
+            let err = loaded.expect_err(label);
+            let CliRunError::Client(did_btcr2_client::Error::Btcr2(core)) = &err else {
+                panic!("{label}: expected a core error, got {err:?}");
+            };
+            assert_eq!(core.code(), error_code, "{label}");
+            assert_depth_printed(label, &err, code);
+            assert!(
+                !render_error(&err).contains("UTF-8"),
+                "{label}: the depth breach wins over the UTF-8 fault"
+            );
+        }
+    }
+
+    /// A `--patch` file nested past the document bound that is also not
+    /// UTF-8 prints `INVALID_DID_UPDATE` with the depth cause before any
+    /// funding request, dry run or not, wherever the invalid byte sits.
+    #[test]
+    fn a_deep_patch_file_that_is_not_utf8_prints_invalid_did_update() {
+        let invalid_string = [b'"', 0xff_u8, b'"'];
+        let inside = nested_file_bytes(
+            br#"[{"op":"add","path":"/x","value":"#,
+            200,
+            &invalid_string,
+            b"}]",
+        );
+        let mut led_by_invalid = br#"[{"op":"add","path":"/x"#.to_vec();
+        led_by_invalid.push(0xff);
+        led_by_invalid.extend_from_slice(&nested_file_bytes(br#"","value":"#, 200, b"1", b"}]"));
+        for dry_run in [false, true] {
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            for (name, bytes) in [("inside", &inside), ("led by", &led_by_invalid)] {
+                let label = format!("invalid byte {name} the nesting, dry run {dry_run}");
+                assert!(std::str::from_utf8(bytes).is_err(), "{label}: not UTF-8");
+                let path = temp_file("patch-deep-not-utf8", bytes);
+                let result = execute_write(
+                    &client,
+                    update_params(&did, &vm_id, path.clone(), None, dry_run),
+                    || unreachable!("--yes skips the broadcast confirm"),
+                );
+                let _ = std::fs::remove_file(&path);
+                let err = result.expect_err(&label);
+                assert!(
+                    is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
+                    "{label}: got {err:?}"
+                );
+                assert_depth_printed(&label, &err, "INVALID_DID_UPDATE");
+                assert!(
+                    render_error(&err).contains("--patch nests past"),
+                    "{label}: refused by the scan"
+                );
+                assert_eq!(state.utxo_seq.get(), 0, "{label}: no funding request");
+                assert_eq!(
+                    state.post_tx_calls.get(),
+                    0,
+                    "{label}: nothing is broadcast"
+                );
+            }
+        }
+    }
+
+    /// A `--patch` file that is not UTF-8 and not nested past the bound is
+    /// not JSON text: refused as such, with the UTF-8 decoder's error printed
+    /// once as the cause and no `Code:` line, before any funding request.
+    #[test]
+    fn a_shallow_patch_file_that_is_not_utf8_is_refused_as_not_utf8() {
+        let mut bytes = br#"[{"op":"add","path":"/x","value":""#.to_vec();
+        bytes.push(0xff);
+        bytes.extend_from_slice(br#""}]"#);
+        assert!(std::str::from_utf8(&bytes).is_err());
+        for dry_run in [false, true] {
+            let label = format!("dry run {dry_run}");
+            let (transport, state) = GrowingTransport::new();
+            let client = Client::new("http://fake".to_string(), transport);
+            let (did, vm_id) = genesis_did(&client);
+            let path = temp_file("patch-not-utf8", &bytes);
+            let result = execute_write(
+                &client,
+                update_params(&did, &vm_id, path.clone(), None, dry_run),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&path);
+            let err = result.expect_err(&label);
+            let CliRunError::PatchNotUtf8(cause) = &err else {
+                panic!("{label}: expected PatchNotUtf8, got {err:?}");
+            };
+            let printed = render_error(&err);
+            assert!(
+                printed.starts_with("Error: --patch is not JSON: it is not UTF-8 text\n"),
+                "{label}: {printed}"
+            );
+            assert_eq!(
+                printed.matches(&cause.to_string()).count(),
+                1,
+                "{label}: the cause is printed once: {printed}"
+            );
+            assert!(
+                printed.contains(&format!("  Caused by: {cause}\n")),
+                "{label}: {printed}"
+            );
+            assert!(!printed.contains("Code:"), "{label}: {printed}");
+            assert_eq!(state.utxo_seq.get(), 0, "{label}: no funding request");
+            assert_eq!(
+                state.post_tx_calls.get(),
+                0,
+                "{label}: nothing is broadcast"
+            );
+        }
     }
 
     /// A `--change` address is checked against the DID's Bitcoin network. A

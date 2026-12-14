@@ -62,11 +62,11 @@ the minted `clean` fixture and the `chain-capture` RUNBOOK at compile time.
 
 | Crate | Tests |
 |---|---|
-| `did-btcr2` | 868 lib + 35 conformance + 36 doctests |
-| `did-btcr2-client` | 185 + 2 cas-resolve + 1 e2e + 10 gateway-http |
-| `did-btcr2-cli` | 107 + 2 broken-pipe + 4 cas-resolve + 2 version-and-help |
-| `chain-capture` | 365 + 2 gateway-credentials |
-| `did-btcr2-resolver-http` | 85 lib + 22 bin + 8 cas + 50 conformance + 10 fixtures + 14 guard + 2 panic + 19 post + 5 schema + 6 smoke + 5 doctests |
+| `did-btcr2` | 906 lib + 35 conformance + 36 doctests |
+| `did-btcr2-client` | 192 + 5 cas-resolve + 1 e2e + 7 esplora-http + 11 gateway-http |
+| `did-btcr2-cli` | 122 + 2 broken-pipe + 8 cas-resolve + 4 cas-write + 2 version-and-help |
+| `chain-capture` | 377 + 13 gateway-credentials |
+| `did-btcr2-resolver-http` | 89 lib + 19 bin + 13 cas + 51 conformance + 10 fixtures + 14 guard + 2 panic + 23 post + 5 schema + 6 smoke + 5 doctests |
 
 Counts are copied from `cargo test` output; re-measure before editing them.
 
@@ -80,6 +80,31 @@ answers the resolver's content rounds from the CAS objects committed under
 the binding's per-network gateways are tested against loopback fakes on
 127.0.0.1 (`crates/did-btcr2-client/tests/support/upstream.rs`, which the CLI,
 binding and chain-capture tests include); no test contacts a real gateway.
+The vector-oracle rows (`a_cas_beacon_did_resolves_through_a_gateway_with_no_sidecar`
+and its CLI and binding counterparts) read
+`test-suite/regtest/x1/<id>/resolve/output.json` at run time and skip without
+the submodule, failing instead under `BTCR2_REQUIRE_TEST_SUITE`.
+The CLI's `cas_write` tests drive `update` and `deactivate` through the
+built binary against the same fakes: the fake Esplora also answers the funding
+(`/address/<a>/utxo`) and broadcast (`POST /tx`) routes the test supplies, and
+the binary runs without the proxy variables, so the one broadcast is answered
+on loopback. All four take the vector's genesis key (`other.json`) and its
+P2WPKH beacon address (`resolve/output.json`) from
+`test-suite/regtest/x1/qfmlfxut/` at run time, so they too skip without the
+submodule, failing instead under `BTCR2_REQUIRE_TEST_SUITE`.
+The production transport's bound on Esplora answers is tested against the
+same loopback fakes (`crates/did-btcr2-client/tests/esplora_http.rs`).
+ureq sends a request through a proxy named by `ALL_PROXY`, `HTTPS_PROXY` or
+`HTTP_PROXY` (or their lowercase forms) unless `NO_PROXY` lists its host, and
+loopback has no exemption, so a request meant for a fake must not see those
+variables. A test in the process builds its transport with
+`UreqTransport::without_proxy()` (the binding's with
+`ClientResolver::new_with_transport`, the socket tests' agents with
+`proxy(None)`); a test running a built binary starts it with `upstream.rs`'s
+`loopback_command`, which removes them from the child's environment. The
+production transports keep honoring them:
+`a_proxy_in_the_environment_takes_the_binarys_requests_from_the_fakes` (CLI
+`cas_resolve`) pins that the binary sends its requests to such a proxy.
 
 ## 3. The operation-vector ledger
 
@@ -617,6 +642,20 @@ naming the file (`a_misnamed_cas_object_fails_the_load` and
 `a_corrupted_cas_object_fails_the_load`, both on a temporary copy of the
 regtest store). A store that does not load panics with the command that
 re-creates it; it is never a skipped row.
+
+Both readers also run one table of good and bad stores, `src/cas_store_cases.rs`
+(`the_shared_store_cases_load_or_refuse_as_the_table_says` in
+`src/test_vectors.rs` and in the client's `src/content.rs`): bytes that do not
+hash to the name, names that are not canonical CIDs (not a CID, upper-cased,
+an upper-cased body, not UTF-8 on Linux), a file over the size bound and one
+at it, a subdirectory, a symbolic link (unix), a skipped dot entry, the first bad file
+in name order, and a store path that is a file, not a directory. Each must be
+refused with the same kind and message by both, or loaded alike: the same
+objects by CID, each holding its file's bytes
+(`every_load_row_fails_a_load_that_differs_from_it` pins that a load row
+fails an extra object, a renamed one or altered bytes). A missing directory is
+the one row whose outcome differs: an empty store for the core, `Unreadable`
+for the client.
 
 Three tests pin the store's contents:
 

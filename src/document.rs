@@ -403,9 +403,6 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     /// DID identifier
     pub(crate) id: T,
 
-    /// Document context
-    pub(crate) context: Vec<String>,
-
     /// Document controller (DID Core 1.1 §5.1.2): a string or a set of
     /// strings, each a DID of any method — not only `did:btcr2` — kept as
     /// text because nothing in resolution reads it. Parsed by
@@ -435,6 +432,37 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
     /// equivalent). The same `bool` in both the `T = Did` and the
     /// `T = String` modes.
     pub(crate) deactivated: bool,
+}
+
+/// Checks a DID document's `@context`, which the caller has found present and
+/// not null.
+///
+/// DID Core 1.1 §JSON-LD: the value is a JSON array whose first item is the
+/// string `https://www.w3.org/ns/did/v1.1` and whose later items are strings
+/// or ordered maps (an embedded context). did-btcr2/src/data-structures.md:56-58:
+/// the array contains `https://www.w3.org/ns/did/v1.1` and
+/// `https://btcr2.dev/context/v1`, so the btcr2 context is one of the later
+/// items. A bare string, which DID Core also allows, cannot hold both and is
+/// refused.
+fn check_context(context: &Value) -> Result<(), json_tools::JsonError> {
+    use json_tools::{ExpectedType, JsonError};
+
+    let entries = context
+        .as_array()
+        .ok_or_else(|| JsonError::UnexpectedJsonType("@context".into(), ExpectedType::Array))?;
+    if entries.first().and_then(Value::as_str) != Some(DID_CORE_V1_1_CONTEXT) {
+        return Err(JsonError::ContextFirstEntry);
+    }
+    for (index, entry) in entries.iter().enumerate().skip(1) {
+        if !(entry.is_string() || entry.is_object()) {
+            return Err(JsonError::ContextEntryType(index));
+        }
+    }
+    let names_btcr2 = |entry: &Value| entry.as_str() == Some(BTCR2_V1_CONTEXT);
+    if !entries.iter().skip(1).any(names_btcr2) {
+        return Err(JsonError::ContextMissingBtcr2);
+    }
+    Ok(())
 }
 
 // TODO: Can we replace this with serde?
@@ -467,9 +495,7 @@ where
         if value["@context"].is_null() {
             return Err(JsonError::JsonMissingKey("@context".into()).into());
         }
-        let context = vec_from_object(value, "@context", |id| {
-            string_from_value(id).map(ToString::to_string)
-        })?;
+        check_context(&value["@context"])?;
 
         let controller = controllers_from_object(value)?;
         let verification_method =
@@ -509,9 +535,18 @@ where
         // envelope) but excluded from the typed beacon vec, so a single
         // non-beacon service can no longer fail the whole document. This
         // leniency covers unknown-but-PRESENT types only: a service missing
-        // `type` entirely is malformed and still errors (the `?` below
-        // propagates the missing-key error), as does a real beacon with a
-        // malformed `serviceEndpoint`.
+        // `type` entirely is malformed and still errors (the missing-key
+        // error below), as does a real beacon with a malformed
+        // `serviceEndpoint`.
+        //
+        // CID 1.0 §2.1.4 allows a service `type` to be a string or a set of
+        // strings; beacons.md Table 1 lists beacon types only as strings.
+        // did:btcr2 implementers decided on 2026-11-02 that a service `type`
+        // set naming a beacon type is refused; the specification text is
+        // pending. So a set of strings naming no beacon type is a non-beacon
+        // service, kept like an unknown string type; a set naming one is
+        // refused, because a JSON-LD reader would see a beacon this resolver
+        // ignores; any other JSON type is refused.
         let service_array = &value["service"];
         let mut beacons: Vec<Beacon> = Vec::new();
         if !service_array.is_null() {
@@ -519,13 +554,44 @@ where
                 JsonError::UnexpectedJsonType("service".into(), ExpectedType::Array)
             })?;
             for service in services {
-                let ty = match string_from_object(service, "type")?.parse::<BeaconType>() {
-                    Ok(ty) => ty,
-                    // Non-beacon service: retained in json_data, skipped here.
-                    Err(crate::beacon::Error::InvalidBeaconType) => continue,
-                    // `BeaconType::from_str` only yields `InvalidBeaconType`;
-                    // any other beacon error is a real parse fault — propagate.
-                    Err(e) => return Err(JsonError::from(e).into()),
+                let ty = match &service["type"] {
+                    Value::String(name) => match name.parse::<BeaconType>() {
+                        Ok(ty) => ty,
+                        // Non-beacon service: retained in json_data, skipped here.
+                        Err(crate::beacon::Error::InvalidBeaconType) => continue,
+                        // `BeaconType::from_str` only yields `InvalidBeaconType`;
+                        // any other beacon error is a real parse fault — propagate.
+                        Err(e) => return Err(JsonError::from(e).into()),
+                    },
+                    Value::Array(names) => {
+                        let names = names
+                            .iter()
+                            .map(|name| {
+                                name.as_str().ok_or_else(|| {
+                                    JsonError::UnexpectedJsonType(
+                                        "type".into(),
+                                        ExpectedType::StringOrArray,
+                                    )
+                                })
+                            })
+                            .collect::<Result<Vec<&str>, JsonError>>()?;
+                        if let Some(name) =
+                            names.iter().find(|name| name.parse::<BeaconType>().is_ok())
+                        {
+                            return Err(JsonError::BeaconTypeInSet((*name).to_owned()).into());
+                        }
+                        // Non-beacon service: retained in json_data, skipped here.
+                        continue;
+                    }
+                    // Absent (or null): the missing-key error.
+                    Value::Null => return Err(JsonError::JsonMissingKey("type".into()).into()),
+                    _ => {
+                        return Err(JsonError::UnexpectedJsonType(
+                            "type".into(),
+                            ExpectedType::StringOrArray,
+                        )
+                        .into());
+                    }
                 };
                 let declared = string_from_object(service, "id")?.to_string();
                 let descriptor =
@@ -555,7 +621,6 @@ where
 
         Ok(DocumentFields {
             id,
-            context,
             controller,
             verification_method,
             authentication,
@@ -783,6 +848,12 @@ pub struct ResolutionOptions {
     /// dropped. Sans-I/O caller-injected config, same category as
     /// `chain_tip_height`; the `did-btcr2-client` crate fills it from the
     /// network name.
+    ///
+    /// The endpoint is trusted: the resolver takes each address history it
+    /// serves as complete and takes block heights and times from it, with no
+    /// check against the chain, and the endpoint learns every beacon address
+    /// resolved. See
+    /// [the crate documentation](crate#trust-in-the-chain-data-and-content-sources).
     pub esplora_url: Option<String>,
 }
 
@@ -1203,7 +1274,8 @@ impl SidecarData {
     ///
     /// `value` is already parsed, so a member name its text repeated has been
     /// reduced to its last occurrence and cannot be refused here. Read sidecar
-    /// text with [`SidecarData::from_json_str`].
+    /// text with [`SidecarData::from_json_str`], or its bytes with
+    /// [`SidecarData::from_json_slice`].
     pub fn from_json_value(value: Value) -> Result<Self, Btcr2Error> {
         serde_json::from_value(value).map_err(|e| {
             Btcr2Error::invalid_options("the sidecar does not parse as sidecar data").with_source(e)
@@ -1223,16 +1295,71 @@ impl SidecarData {
     /// [`ErrorCode::InvalidOptions`] too
     /// (did-btcr2/src/operations/resolve.md:76).
     ///
-    /// When the text has more than one fault, a fault of the sidecar itself
-    /// wins over a repeat inside `genesisDocument`, whatever the order of the
-    /// members: text that is not JSON, then a repeat outside the genesis
-    /// document, then JSON that is not sidecar data, and only then a repeat
-    /// inside it.
+    /// Before anything else the text's nesting is scanned
+    /// ([`crate::limits::text_depth_breach`]). Sidecar text may nest
+    /// [`crate::limits::SIDECAR_TEXT_EXTRA_DEPTH`] levels around a document
+    /// (the sidecar object, `updates`, an update, its `patch`, an operation),
+    /// so a genesis document 65 to 68 deep passes the scan and is still
+    /// refused by the document bound, with the same code. Text nested past
+    /// that is refused with [`crate::limits::LimitBreach::Depth`] as the
+    /// cause.
+    ///
+    /// When the text has more than one fault, a nesting depth past the
+    /// document bound wins over every other fault, whatever the order of the
+    /// members: it is reported with the code of the member it sits under
+    /// (`genesisDocument`: [`ErrorCode::InvalidDidDocument`]; `updates`:
+    /// [`ErrorCode::InvalidDidUpdate`], the code an applied update that deep
+    /// gets; anywhere else: [`ErrorCode::InvalidOptions`]). Text nested past
+    /// serde_json's own limit cannot be parsed to find its other faults, so
+    /// the same order holds at every depth. A sidecar fault together with a
+    /// too-deep `genesisDocument` is therefore
+    /// [`ErrorCode::InvalidDidDocument`], not [`ErrorCode::InvalidOptions`].
+    /// Below that, a fault of the sidecar itself wins over a repeat inside
+    /// `genesisDocument`: text that is not JSON, then a repeat outside the
+    /// genesis document, then JSON that is not sidecar data, and only then a
+    /// repeat inside it.
     ///
     /// The detail can quote serde_json's message about the text. A server that
     /// must not echo client text in an error should classify the text itself,
     /// as `did-btcr2-resolver-http` does for a POST body.
+    ///
+    /// Bytes not yet checked as UTF-8, such as a file's contents, are read
+    /// with [`SidecarData::from_json_slice`], which runs the same steps.
     pub fn from_json_str(text: &str) -> Result<Self, Btcr2Error> {
+        Self::from_json_slice(text.as_bytes())
+    }
+
+    /// Read sidecar data from JSON text given as bytes, such as a file's
+    /// contents.
+    ///
+    /// The steps of [`SidecarData::from_json_str`], with the nesting scan run
+    /// on the bytes before they are checked as UTF-8: text nested past the
+    /// document bound gets the depth refusal, with the code of the member it
+    /// sits under, whether or not it is UTF-8. Bytes that are not UTF-8 and
+    /// not nested past the bound are not JSON text (RFC 8259 §8.1):
+    /// [`ErrorCode::InvalidOptions`], with the UTF-8 decoder's error as the
+    /// source.
+    pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Btcr2Error> {
+        if let Some(breach) = limits::text_depth_breach(bytes, limits::SIDECAR_TEXT_EXTRA_DEPTH) {
+            let error = if breach.is_under(&["genesisDocument"]) {
+                Btcr2Error::invalid_did_document(
+                    "the sidecar genesis document nests past the document depth bound",
+                )
+            } else if breach.is_under(&["updates"]) {
+                Btcr2Error::invalid_did_update(
+                    "a sidecar update nests past the document depth bound",
+                )
+            } else {
+                Btcr2Error::invalid_options("the sidecar nests past the document depth bound")
+            };
+            return Err(error.with_source(limits::LimitBreach::Depth {
+                limit: limits::MAX_DOCUMENT_DEPTH,
+            }));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|e| {
+            Btcr2Error::invalid_options("the sidecar is not JSON: it is not UTF-8 text")
+                .with_source(e)
+        })?;
         let repeats = crate::json::first_repeats(text.as_bytes(), &["genesisDocument"])
             .map_err(|e| Btcr2Error::invalid_options("the sidecar is not JSON").with_source(e))?;
         if let Some(pointer) = repeats.outside {
@@ -2767,6 +2894,189 @@ pub(crate) mod tests {
         assert!(Document::from_json_value(did_document).is_err());
     }
 
+    /// The regtest k1 qgpakaw4 resolved document (three SingletonBeacon
+    /// services) with one more service whose `type` is `ty`.
+    fn document_with_service_type(ty: Value) -> Value {
+        let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
+        let mut did_document = resolve_output["didDocument"].clone();
+        let did_id = did_document["id"].as_str().unwrap().to_string();
+        did_document["service"].as_array_mut().unwrap().push(json!({
+            "id": format!("{did_id}#site"),
+            "type": ty,
+            "serviceEndpoint": "https://example.com"
+        }));
+        did_document
+    }
+
+    /// CID 1.0 §2.1.4, which DID Core 1.1 uses for services: a service
+    /// `type` is a string or a set of strings. A set of strings that names no
+    /// beacon type (the empty set included) is a non-beacon service: kept in
+    /// the document, so in its hash, and left out of the beacons.
+    #[test]
+    fn a_service_typed_as_a_set_naming_no_beacon_type_is_kept() {
+        for ty in [json!(["LinkedDomains", "Website"]), json!([])] {
+            let input = document_with_service_type(ty.clone());
+            let doc = Document::from_json_value(input.clone())
+                .unwrap_or_else(|e| panic!("{ty}: a set-typed service parses: {e:?}"));
+            assert_eq!(doc.beacons().count(), 3, "{ty}");
+            let services = doc.as_ref()["service"].as_array().unwrap();
+            assert_eq!(services.len(), 4, "{ty}");
+            assert_eq!(services[3]["type"], ty);
+            assert_eq!(
+                doc.hash().unwrap(),
+                RawDocument(input).hash().unwrap(),
+                "{ty}: the hash covers the kept service"
+            );
+        }
+    }
+
+    /// CID 1.0 §2.1.4 allows a service `type` to be a set of strings;
+    /// beacons.md Table 1 lists beacon types only as strings. did:btcr2
+    /// implementers decided on 2026-11-02 that a service `type` set naming a
+    /// beacon type is refused; the specification text is pending. Such a
+    /// document is INVALID_DID_DOCUMENT, naming the beacon type, wherever the
+    /// beacon type sits in the set.
+    #[test]
+    fn a_service_typed_as_a_set_naming_a_beacon_type_is_rejected() {
+        for (ty, named) in [
+            (json!(["SingletonBeacon"]), "SingletonBeacon"),
+            (
+                json!(["SingletonBeacon", "LinkedDomains"]),
+                "SingletonBeacon",
+            ),
+            (json!(["LinkedDomains", "CASBeacon"]), "CASBeacon"),
+            (json!(["SMTBeacon"]), "SMTBeacon"),
+        ] {
+            let err = Document::from_json_value(document_with_service_type(ty.clone()))
+                .expect_err("a set naming a beacon type is refused");
+            assert!(
+                matches!(document_cause(&err), json_tools::JsonError::BeaconTypeInSet(n) if n == named),
+                "{ty}: {err:?}"
+            );
+        }
+    }
+
+    /// A service `type` that is neither a string nor a set of strings is
+    /// INVALID_DID_DOCUMENT naming `type`; a missing `type` keeps its
+    /// missing-key error.
+    #[test]
+    fn a_service_type_of_another_json_type_is_rejected() {
+        for ty in [
+            json!(42),
+            json!({}),
+            json!(true),
+            json!(["LinkedDomains", 1]),
+            json!(["SingletonBeacon", null]),
+        ] {
+            let err = Document::from_json_value(document_with_service_type(ty.clone()))
+                .expect_err("a service type of another JSON type is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::UnexpectedJsonType(f, json_tools::ExpectedType::StringOrArray)
+                        if f == "type"
+                ),
+                "{ty}: {err:?}"
+            );
+        }
+
+        let mut missing = document_with_service_type(json!("LinkedDomains"));
+        missing["service"][3]
+            .as_object_mut()
+            .unwrap()
+            .remove("type");
+        let err = Document::from_json_value(missing).expect_err("a service without type");
+        assert!(
+            matches!(document_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "type"),
+            "{err:?}"
+        );
+    }
+
+    /// An update whose patch adds a set-typed non-beacon service constructs
+    /// and applies: the patched document conforms, keeps the service, and
+    /// its beacons are unchanged.
+    #[test]
+    fn an_update_adding_a_set_typed_service_applies() {
+        let (did, vm_id, initial, document) = source_documents();
+        let service = json!({
+            "id": format!("{}#site", did.encode()),
+            "type": ["LinkedDomains", "Website"],
+            "serviceEndpoint": "https://example.com"
+        });
+        let patch: Patch = serde_json::from_value(json!([
+            { "op": "add", "path": "/service/-", "value": service }
+        ]))
+        .expect("a valid patch");
+        let update = document
+            .construct_signed_update(
+                patch,
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                source_secret_key(),
+            )
+            .expect("the set-typed service patch constructs");
+        let mut target = initial.clone();
+        target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("the set-typed service patch applies on the resolve path");
+        let services = target.as_ref()["service"].as_array().unwrap();
+        assert_eq!(services.last(), Some(&service));
+        let beacons = |doc: Document| doc.beacons().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            beacons(Document::from(target)),
+            beacons(Document::from(initial))
+        );
+    }
+
+    /// An update whose patch adds a service typed `["SMTBeacon"]` leaves a
+    /// document that is refused, so the update is INVALID_DID_UPDATE, on
+    /// construction and on apply, with the document's failure as its source.
+    #[test]
+    fn an_update_adding_a_set_typed_beacon_service_is_invalid_did_update() {
+        let (did, vm_id, initial, document) = source_documents();
+        let patch: Patch = serde_json::from_value(json!([{
+            "op": "add",
+            "path": "/service/-",
+            "value": {
+                "id": format!("{}#smt", did.encode()),
+                "type": ["SMTBeacon"],
+                "serviceEndpoint": initial.as_ref()["service"][0]["serviceEndpoint"]
+            }
+        }]))
+        .expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let constructed = document
+            .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+            .expect_err("construction refuses the patch");
+        let mut target_value = initial.as_ref().clone();
+        json_patch::patch(&mut target_value, &patch).expect("the patch applies");
+        let update = hand_signed_update(
+            &initial,
+            &vm_id,
+            &patch,
+            RawDocument(target_value).hash().unwrap(),
+            version,
+        );
+        let mut target = initial.clone();
+        let applied = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("apply refuses the patch");
+        for (path, err) in [("construct", constructed), ("apply", applied)] {
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{path}: {err:?}");
+            let source = cause_of::<Btcr2Error>(&err).expect("the document's failure");
+            assert_eq!(source.code(), ErrorCode::InvalidDidDocument, "{path}");
+            assert!(
+                matches!(json_cause(&err), json_tools::JsonError::BeaconTypeInSet(n) if n == "SMTBeacon"),
+                "{path}: {err:?}"
+            );
+        }
+        assert_eq!(
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
+            "a rejected update leaves the document unchanged"
+        );
+    }
+
     // Drives the EXTERNAL x1 q26jeds9 vector. The vector's
     // `other.json.genesisDocument` is authored with the spec-form `did:btcr2:_`
     // genesis placeholder; `into_initial` substitutes it for the real DID, and
@@ -2846,7 +3156,7 @@ pub(crate) mod tests {
     /// placeholder in every position the literal replacement must reach: the
     /// id, a `#fragment` id, a controller, and INSIDE a non-beacon service's
     /// endpoint URL.
-    fn genesis_with_placeholder_in_an_endpoint() -> Value {
+    pub(crate) fn genesis_with_placeholder_in_an_endpoint() -> Value {
         json!({
             "id": "did:btcr2:_",
             "@context": [
@@ -3968,7 +4278,7 @@ pub(crate) mod tests {
     }
 
     /// The regtest x1 DID whose genesis bytes are the raw SHA-256 of `bytes`.
-    fn x1_did_over_bytes(bytes: &[u8]) -> Did {
+    pub(crate) fn x1_did_over_bytes(bytes: &[u8]) -> Did {
         use sha2::Digest as _;
         DidComponents::new(
             DidVersion::One,
@@ -3983,7 +4293,7 @@ pub(crate) mod tests {
     }
 
     /// The JCS bytes of `genesis`.
-    fn genesis_jcs_bytes(genesis: &Value) -> Vec<u8> {
+    pub(crate) fn genesis_jcs_bytes(genesis: &Value) -> Vec<u8> {
         crate::jcs::canonicalize(genesis)
             .expect("the genesis document is I-JSON")
             .into_bytes()
@@ -4030,14 +4340,14 @@ pub(crate) mod tests {
 
     /// The error of answering the genesis round of `did` with `bytes` under
     /// its genesis hash.
-    fn supplied_genesis_error(did: &Did, bytes: Vec<u8>) -> Btcr2Error {
+    pub(crate) fn supplied_genesis_error(did: &Did, bytes: Vec<u8>) -> Btcr2Error {
         let answer = HashMap::from([(did.hash_unchecked(), bytes)]);
         resolve_answering_genesis(did, content_round_options(), answer)
             .expect_err("the supplied genesis is refused")
     }
 
     /// The not-available detail for `did`.
-    fn genesis_not_available_detail(did: &Did) -> String {
+    pub(crate) fn genesis_not_available_detail(did: &Did) -> String {
         format!(
             "genesis_bytes={}: the Genesis Document is in neither the sidecar nor the content the caller supplied",
             hex::encode(did.hash_unchecked().as_bytes())
@@ -4293,8 +4603,9 @@ pub(crate) mod tests {
     }
 
     /// Genesis bytes within the raw size bound whose document is past the
-    /// depth bound are refused by the sidecar path's bounds check, not by
-    /// the raw size check (whose detail names `genesis_bytes`).
+    /// depth bound are refused by the scan of their text before the parse,
+    /// with the code and cause the sidecar path's bounds check gives the
+    /// same document, not by the raw size check.
     #[test]
     fn a_supplied_genesis_past_a_document_bound_is_invalid_did_document() {
         let mut nested = json!({});
@@ -4316,7 +4627,11 @@ pub(crate) mod tests {
             "{breach:?}"
         );
         assert!(err.rendered_detail().contains("deeper than 64"), "{err:?}");
-        assert!(!err.detail().contains("genesis_bytes="), "{err:?}");
+        assert!(
+            err.detail()
+                .ends_with(": the genesis document nests past the document depth bound"),
+            "{err:?}"
+        );
     }
 
     /// Content under a hash the genesis round did not request is a driver
@@ -4542,6 +4857,157 @@ pub(crate) mod tests {
             err.code() == ErrorCode::InvalidDidDocument
                 && matches!(json_cause(&err), json_tools::JsonError::JsonMissingKey(k) if k == "@context"),
             "got {err:?}"
+        );
+    }
+
+    /// The source document with its `@context` set to `context`, parsed.
+    fn parse_with_context(context: Value) -> Result<Document, Btcr2Error> {
+        let (_did, _vm_id, _initial, document) = source_documents();
+        let mut json = document.as_ref().clone();
+        json["@context"] = context;
+        Document::from_json_value(json)
+    }
+
+    /// DID Core 1.1 §JSON-LD and did-btcr2/src/data-structures.md:56-58: the
+    /// DID Core context first and the btcr2 context after it parse, with any
+    /// other string or an embedded context map among the later entries. The
+    /// `@context` is kept as given, so the hash covers it.
+    #[test]
+    fn a_context_with_the_two_urls_and_an_embedded_map_is_accepted() {
+        for context in [
+            json!([DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT]),
+            json!([
+                DID_CORE_V1_1_CONTEXT,
+                BTCR2_V1_CONTEXT,
+                { "website": "https://schema.org/url" }
+            ]),
+            json!([
+                DID_CORE_V1_1_CONTEXT,
+                "https://example.com/ctx",
+                BTCR2_V1_CONTEXT
+            ]),
+            json!([
+                DID_CORE_V1_1_CONTEXT,
+                { "website": "https://schema.org/url" },
+                BTCR2_V1_CONTEXT
+            ]),
+        ] {
+            let doc = parse_with_context(context.clone())
+                .unwrap_or_else(|e| panic!("{context}: the @context is accepted: {e:?}"));
+            assert_eq!(doc.as_ref()["@context"], context);
+            assert_eq!(
+                doc.hash().unwrap(),
+                RawDocument(doc.as_ref().clone()).hash().unwrap()
+            );
+        }
+    }
+
+    /// DID Core 1.1 §JSON-LD: the first `@context` entry is the string
+    /// `https://www.w3.org/ns/did/v1.1`. A document whose first entry is
+    /// anything else, or whose `@context` is empty, is INVALID_DID_DOCUMENT.
+    #[test]
+    fn a_context_whose_first_entry_is_not_did_core_is_rejected() {
+        for context in [
+            json!([BTCR2_V1_CONTEXT, DID_CORE_V1_1_CONTEXT]),
+            json!([]),
+            json!(["https://www.w3.org/ns/did/v1", BTCR2_V1_CONTEXT]),
+            json!([{ "@vocab": DID_CORE_V1_1_CONTEXT }, BTCR2_V1_CONTEXT]),
+        ] {
+            let err = parse_with_context(context.clone()).expect_err("the @context is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::ContextFirstEntry
+                ),
+                "{context}: {err:?}"
+            );
+        }
+    }
+
+    /// did-btcr2/src/data-structures.md:56-58: `@context` contains
+    /// `https://btcr2.dev/context/v1`. A document without it as a string
+    /// entry after the DID Core context is INVALID_DID_DOCUMENT.
+    #[test]
+    fn a_context_without_the_btcr2_url_is_rejected() {
+        for context in [
+            json!([DID_CORE_V1_1_CONTEXT]),
+            json!([DID_CORE_V1_1_CONTEXT, "https://example.com/ctx"]),
+            json!([DID_CORE_V1_1_CONTEXT, { "btcr2": BTCR2_V1_CONTEXT }]),
+        ] {
+            let err = parse_with_context(context.clone()).expect_err("the @context is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::ContextMissingBtcr2
+                ),
+                "{context}: {err:?}"
+            );
+        }
+    }
+
+    /// DID Core 1.1 §JSON-LD: an `@context` entry after the first is a
+    /// string or an ordered map. Any other JSON type is INVALID_DID_DOCUMENT
+    /// naming the entry's index.
+    #[test]
+    fn a_context_entry_that_is_neither_a_string_nor_an_object_is_rejected() {
+        for (context, index) in [
+            (json!([DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT, 1]), 2),
+            (json!([DID_CORE_V1_1_CONTEXT, BTCR2_V1_CONTEXT, null]), 2),
+            (json!([DID_CORE_V1_1_CONTEXT, [BTCR2_V1_CONTEXT]]), 1),
+        ] {
+            let err = parse_with_context(context.clone()).expect_err("the @context is refused");
+            assert!(
+                matches!(
+                    document_cause(&err),
+                    json_tools::JsonError::ContextEntryType(i) if *i == index
+                ),
+                "{context}: {err:?}"
+            );
+        }
+    }
+
+    /// An update whose patch removes `https://btcr2.dev/context/v1` leaves a
+    /// document that breaks did-btcr2/src/data-structures.md:56-58, which the
+    /// patched document must meet (data-structures.md:152-155), so it is
+    /// INVALID_DID_UPDATE on construction and on apply, with the document's
+    /// failure as its source.
+    #[test]
+    fn an_update_removing_the_btcr2_context_is_invalid_did_update() {
+        let (_did, vm_id, initial, document) = source_documents();
+        assert_eq!(initial.as_ref()["@context"][1], BTCR2_V1_CONTEXT);
+        let patch: Patch =
+            serde_json::from_value(json!([{ "op": "remove", "path": "/@context/1" }]))
+                .expect("a valid patch");
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let constructed = document
+            .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+            .expect_err("construction refuses the patch");
+        let mut target_value = initial.as_ref().clone();
+        json_patch::patch(&mut target_value, &patch).expect("the patch applies");
+        let update = hand_signed_update(
+            &initial,
+            &vm_id,
+            &patch,
+            RawDocument(target_value).hash().unwrap(),
+            version,
+        );
+        let mut target = initial.clone();
+        let applied = target
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect_err("apply refuses the patch");
+        for (path, err) in [("construct", constructed), ("apply", applied)] {
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{path}: {err:?}");
+            let source = cause_of::<Btcr2Error>(&err).expect("the document's failure");
+            assert_eq!(source.code(), ErrorCode::InvalidDidDocument, "{path}");
+            assert!(
+                matches!(json_cause(&err), json_tools::JsonError::ContextMissingBtcr2),
+                "{path}: {err:?}"
+            );
+        }
+        assert_eq!(
+            target.hash().unwrap(),
+            initial.hash().unwrap(),
+            "a rejected update leaves the document unchanged"
         );
     }
 
@@ -5325,6 +5791,407 @@ pub(crate) mod tests {
                 "{text}"
             );
             assert!(detail.contains("`/genesisDocument/id`"), "{text}: {detail}");
+        }
+    }
+
+    /// `levels` nested objects, each holding the next under `"a"`, as text.
+    fn nested_objects_text(levels: usize) -> String {
+        let inner = levels.saturating_sub(1);
+        format!("{}{{}}{}", r#"{"a":"#.repeat(inner), "}".repeat(inner))
+    }
+
+    /// `levels` nested arrays, as text.
+    fn nested_arrays_text(levels: usize) -> String {
+        format!("{}{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    /// The first update of the spec-form sidecar fixture, a signed update
+    /// that parses.
+    fn fixture_update() -> Value {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/spec-form/sidecar-two-updates.json"
+        ))
+        .expect("the fixture is JSON");
+        fixture["updates"][0].clone()
+    }
+
+    /// Sidecar text whose one update replaces the root with a document
+    /// `depth` deep: the sidecar object, `updates`, the update, its patch and
+    /// the operation around it, 5 levels. Built as text, since a value past
+    /// serde_json's limit cannot be built by parsing.
+    fn sidecar_with_update_at_depth(depth: usize) -> String {
+        let mut update = fixture_update();
+        update["patch"] = json!([{"op": "replace", "path": "", "value": "deep-value"}]);
+        serde_json::to_string(&json!({ "updates": [update] }))
+            .expect("serializes")
+            .replacen(r#""deep-value""#, &nested_objects_text(depth), 1)
+    }
+
+    /// The sidecar's refusal for `text`, asserting its code, its detail and
+    /// `LimitBreach::Depth { limit: 64 }` as its cause.
+    fn assert_sidecar_depth_refusal(text: &str, code: ErrorCode, detail: &str, label: &str) {
+        let (err, uri, _) = sidecar_refusal(text);
+        assert_eq!(err.code(), code, "{label}: {err:?}");
+        assert_eq!(uri, code.type_uri(), "{label}");
+        assert_eq!(err.detail(), detail, "{label}");
+        let breach = crate::error::assert_keeps_cause::<limits::LimitBreach>(&err);
+        assert_eq!(
+            *breach,
+            limits::LimitBreach::Depth {
+                limit: limits::MAX_DOCUMENT_DEPTH
+            },
+            "{label}"
+        );
+        assert!(
+            err.rendered_detail().contains("deeper than 64"),
+            "{label}: {}",
+            err.rendered_detail()
+        );
+    }
+
+    const SIDECAR_GENESIS_TOO_DEEP: &str =
+        "the sidecar genesis document nests past the document depth bound";
+    const SIDECAR_UPDATE_TOO_DEEP: &str = "a sidecar update nests past the document depth bound";
+    const SIDECAR_TOO_DEEP: &str = "the sidecar nests past the document depth bound";
+
+    /// A sidecar `genesisDocument` nested past the sidecar envelope is
+    /// INVALID_DID_DOCUMENT with the depth breach as its cause at every
+    /// depth: past serde_json's own limit (127) it no longer fails as text
+    /// that is not JSON (INVALID_OPTIONS).
+    #[test]
+    fn sidecar_genesis_past_the_depth_bound_is_invalid_did_document_at_any_depth() {
+        for depth in [69, 127, 128, 10_000] {
+            let text = format!(r#"{{"genesisDocument":{}}}"#, nested_objects_text(depth));
+            assert_sidecar_depth_refusal(
+                &text,
+                ErrorCode::InvalidDidDocument,
+                SIDECAR_GENESIS_TOO_DEEP,
+                &format!("genesis at depth {depth}"),
+            );
+        }
+    }
+
+    /// A sidecar update whose patched document would be past the document
+    /// bound is INVALID_DID_UPDATE with the depth breach as its cause at
+    /// every depth, the code applying it gets; one exactly at the bound
+    /// parses.
+    #[test]
+    fn sidecar_update_past_the_depth_bound_is_invalid_did_update_at_any_depth() {
+        for depth in [65, 127, 128, 10_000] {
+            assert_sidecar_depth_refusal(
+                &sidecar_with_update_at_depth(depth),
+                ErrorCode::InvalidDidUpdate,
+                SIDECAR_UPDATE_TOO_DEEP,
+                &format!("update replacing the root at depth {depth}"),
+            );
+        }
+        let at_the_bound = SidecarData::from_json_str(&sidecar_with_update_at_depth(64))
+            .expect("an update replacing the root at the depth bound parses");
+        assert_eq!(at_the_bound.updates.len(), 1);
+    }
+
+    /// Nesting past the envelope anywhere but under `genesisDocument` or
+    /// `updates`, the root included, is INVALID_OPTIONS with the depth breach
+    /// as its cause.
+    #[test]
+    fn sidecar_text_nested_past_the_bound_elsewhere_is_invalid_options() {
+        let deep = nested_arrays_text(70);
+        for text in [
+            format!(r#"{{"casUpdates":{deep}}}"#),
+            format!(r#"{{"smtProofs":{deep}}}"#),
+            format!(r#"{{"other":{deep}}}"#),
+            format!(r#"{{"updates":[],"other":{deep}}}"#),
+            deep.clone(),
+        ] {
+            assert_sidecar_depth_refusal(&text, ErrorCode::InvalidOptions, SIDECAR_TOO_DEEP, &text);
+        }
+    }
+
+    /// `prefix`, `levels` opening brackets, `middle`, `levels` closing
+    /// brackets and `suffix`, as bytes, so `middle` can hold a byte that is
+    /// not UTF-8.
+    fn nested_bytes(prefix: &[u8], levels: usize, middle: &[u8], suffix: &[u8]) -> Vec<u8> {
+        let mut bytes = prefix.to_vec();
+        bytes.extend(std::iter::repeat_n(b'[', levels));
+        bytes.extend_from_slice(middle);
+        bytes.extend(std::iter::repeat_n(b']', levels));
+        bytes.extend_from_slice(suffix);
+        bytes
+    }
+
+    /// The depth refusal of `from_json_slice` for `bytes`: its code, its
+    /// detail and `LimitBreach::Depth { limit: 64 }` as its cause.
+    fn assert_slice_depth_refusal(bytes: &[u8], code: ErrorCode, detail: &str, label: &str) {
+        let err = SidecarData::from_json_slice(bytes).expect_err(label);
+        assert_eq!(err.code(), code, "{label}: {err:?}");
+        assert_eq!(err.detail(), detail, "{label}");
+        let breach = crate::error::assert_keeps_cause::<limits::LimitBreach>(&err);
+        assert_eq!(
+            *breach,
+            limits::LimitBreach::Depth {
+                limit: limits::MAX_DOCUMENT_DEPTH
+            },
+            "{label}"
+        );
+    }
+
+    /// Sidecar bytes are scanned for nesting before they are checked as
+    /// UTF-8: text nested past the bound that is also not UTF-8 gets the depth
+    /// refusal with the code of the member it sits under, wherever the
+    /// invalid byte sits, and text at the bound reads the same through bytes
+    /// as through `&str`.
+    #[test]
+    fn sidecar_bytes_are_scanned_for_depth_before_utf8() {
+        let invalid = [0xff_u8];
+        let deep_genesis = nested_bytes(br#"{"genesisDocument":"#, 200, &invalid, b"}");
+        assert!(std::str::from_utf8(&deep_genesis).is_err());
+        assert_slice_depth_refusal(
+            &deep_genesis,
+            ErrorCode::InvalidDidDocument,
+            SIDECAR_GENESIS_TOO_DEEP,
+            "deep genesis with an invalid byte inside",
+        );
+        let mut led_by_invalid = invalid.to_vec();
+        led_by_invalid.extend_from_slice(&deep_genesis);
+        assert_slice_depth_refusal(
+            &led_by_invalid,
+            ErrorCode::InvalidDidDocument,
+            SIDECAR_GENESIS_TOO_DEEP,
+            "deep genesis led by an invalid byte",
+        );
+        let deep_update = nested_bytes(br#"{"updates":["#, 200, &invalid, b"]}");
+        assert_slice_depth_refusal(
+            &deep_update,
+            ErrorCode::InvalidDidUpdate,
+            SIDECAR_UPDATE_TOO_DEEP,
+            "deep update with an invalid byte inside",
+        );
+        let deep_elsewhere = nested_bytes(br#"{"other":"#, 200, &invalid, b"}");
+        assert_slice_depth_refusal(
+            &deep_elsewhere,
+            ErrorCode::InvalidOptions,
+            SIDECAR_TOO_DEEP,
+            "deep elsewhere with an invalid byte inside",
+        );
+
+        let at_the_bound = sidecar_with_update_at_depth(64);
+        let from_bytes = SidecarData::from_json_slice(at_the_bound.as_bytes())
+            .expect("an update at the depth bound parses from bytes");
+        let from_text = SidecarData::from_json_str(&at_the_bound)
+            .expect("an update at the depth bound parses from text");
+        assert_eq!(from_bytes.updates.len(), 1);
+        assert_eq!(from_text.updates.len(), 1);
+        assert_eq!(
+            from_bytes.updates[0].json_document_hash(),
+            from_text.updates[0].json_document_hash()
+        );
+    }
+
+    /// Sidecar bytes that are not UTF-8 and not nested past the bound are not
+    /// JSON text: INVALID_OPTIONS with the UTF-8 decoder's error as the cause,
+    /// before any other check of the text.
+    #[test]
+    fn sidecar_bytes_that_are_not_utf8_are_invalid_options() {
+        let shallow = [b'{', 0xff_u8, b'}'];
+        let deep_but_within = nested_bytes(br#"{"genesisDocument":"#, 60, &[0xff_u8], b"}");
+        let mut repeated_and_invalid = br#"{"updates":[],"updates":[],"x":""#.to_vec();
+        repeated_and_invalid.extend_from_slice(&[0xff_u8, b'"', b'}']);
+        for (label, bytes) in [
+            ("shallow", shallow.to_vec()),
+            ("genesis within the bound", deep_but_within),
+            ("a repeated member", repeated_and_invalid),
+        ] {
+            let err = SidecarData::from_json_slice(&bytes).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                "the sidecar is not JSON: it is not UTF-8 text",
+                "{label}"
+            );
+            crate::error::assert_keeps_cause::<std::str::Utf8Error>(&err);
+        }
+    }
+
+    /// The breach is classified by the member name unescaped (RFC 7493
+    /// §2.3), as serde reads it. The keys are spelled with a JSON unicode
+    /// escape (code points U+0067 and U+0075), which serde reads as
+    /// `genesisDocument` and `updates`, so a classifier comparing the raw key
+    /// bytes would report INVALID_OPTIONS.
+    #[test]
+    fn sidecar_depth_breach_reads_an_escaped_member_name() {
+        let deep = nested_arrays_text(70);
+        let escaped_genesis = format!(r#"{{"\u0067enesisDocument":{deep}}}"#);
+        assert!(
+            escaped_genesis.contains(char::from(92)),
+            "the member name is spelled with an escape"
+        );
+        assert_sidecar_depth_refusal(
+            &escaped_genesis,
+            ErrorCode::InvalidDidDocument,
+            SIDECAR_GENESIS_TOO_DEEP,
+            "escaped genesisDocument",
+        );
+        let escaped_updates = format!(r#"{{"\u0075pdates":[{deep}]}}"#);
+        assert!(
+            escaped_updates.contains(char::from(92)),
+            "the member name is spelled with an escape"
+        );
+        assert_sidecar_depth_refusal(
+            &escaped_updates,
+            ErrorCode::InvalidDidUpdate,
+            SIDECAR_UPDATE_TOO_DEEP,
+            "escaped updates",
+        );
+    }
+
+    /// The depth breach wins over every other fault of the text, whatever
+    /// the order of the members: a genesis document 80 deep, within
+    /// serde_json's limit, beside a sidecar fault, an outside repeat or a
+    /// second shallow `genesisDocument` is INVALID_DID_DOCUMENT.
+    #[test]
+    fn sidecar_depth_breach_is_reported_first() {
+        let genesis = format!(r#""genesisDocument":{}"#, nested_objects_text(80));
+        let shallow = r#""genesisDocument":{"id":"did:btcr2:_"}"#;
+        let mut texts = Vec::new();
+        for other in [
+            r#""updates":5"#,
+            r#""updates":[1]"#,
+            r#""updates":[{"a":1,"a":2}]"#,
+            r#""casUpdates":[],"casUpdates":[]"#,
+            shallow,
+        ] {
+            texts.push(format!("{{{other},{genesis}}}"));
+            texts.push(format!("{{{genesis},{other}}}"));
+        }
+        for text in &texts {
+            let label = text.replace(&nested_objects_text(80), "<80 deep>");
+            assert_sidecar_depth_refusal(
+                text,
+                ErrorCode::InvalidDidDocument,
+                SIDECAR_GENESIS_TOO_DEEP,
+                &label,
+            );
+        }
+    }
+
+    /// A sidecar update nested past the envelope is refused when the sidecar
+    /// is read, whether or not any signal names it, and so is an update whose
+    /// deep part is an unknown member.
+    #[test]
+    fn sidecar_updates_past_the_bound_fail_even_when_unreferenced() {
+        let unreferenced = sidecar_with_update_at_depth(65).replacen(
+            r#""updates":["#,
+            &format!(r#""updates":[{},"#, fixture_update()),
+            1,
+        );
+        let mut unknown_member = fixture_update();
+        let mut deep = json!([]);
+        for _ in 1..70 {
+            deep = json!([deep]);
+        }
+        unknown_member["extra"] = deep;
+        let unknown_member =
+            serde_json::to_string(&json!({ "updates": [fixture_update(), unknown_member] }))
+                .expect("serializes");
+        for (text, label) in [
+            (unreferenced, "an unreferenced deep update"),
+            (unknown_member, "an update with a deep unknown member"),
+        ] {
+            assert_sidecar_depth_refusal(
+                &text,
+                ErrorCode::InvalidDidUpdate,
+                SIDECAR_UPDATE_TOO_DEEP,
+                label,
+            );
+        }
+    }
+
+    /// Sidecar text that is malformed and too deep: when the openers pass the
+    /// bound first, the breach is classified by its member whatever else is
+    /// wrong; an unterminated string before them hides them, and the text is
+    /// not JSON.
+    #[test]
+    fn a_malformed_and_deep_sidecar_is_pinned() {
+        let openers = "[".repeat(100);
+        for (text, code, detail) in [
+            (
+                format!(r#"{{"genesisDocument":{openers}garbage"#),
+                ErrorCode::InvalidDidDocument,
+                SIDECAR_GENESIS_TOO_DEEP,
+            ),
+            (
+                format!(r#"{{"updates":[{}"#, "{".repeat(100)),
+                ErrorCode::InvalidDidUpdate,
+                SIDECAR_UPDATE_TOO_DEEP,
+            ),
+            (
+                format!(r#"{{"x":nul,"smtProofs":{openers}"#),
+                ErrorCode::InvalidOptions,
+                SIDECAR_TOO_DEEP,
+            ),
+        ] {
+            assert_sidecar_depth_refusal(&text, code, detail, &text);
+        }
+
+        for text in [
+            format!("\"{openers}"),
+            format!(r#"{{"genesisDocument":"{openers}"#),
+        ] {
+            let (err, _, detail) = sidecar_refusal(&text);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{text}: {err:?}");
+            assert!(
+                detail.starts_with("the sidecar is not JSON"),
+                "{text}: {detail}"
+            );
+        }
+    }
+
+    /// Inside the sidecar envelope, a `genesisDocument` 65 to 68 deep passes
+    /// the scan and is refused when the DID is resolved, by the document
+    /// bound: INVALID_DID_DOCUMENT with the depth breach as its cause.
+    #[test]
+    fn sidecar_text_genesis_inside_the_envelope_past_the_bound_is_invalid_did_document_at_resolution()
+     {
+        for depth in [65, 68] {
+            let label = format!("genesis at depth {depth}");
+            // The genesis document is depth 1, its `padding` member the rest.
+            let mut nested = json!({});
+            for _ in 2..depth {
+                nested = json!({ "a": nested });
+            }
+            let genesis = padded_intermediate(nested).0;
+            assert_eq!(limits::depth(&genesis), depth, "{label}");
+            let did = x1_did_over_bytes(&genesis_jcs_bytes(&genesis));
+            let text =
+                serde_json::to_string(&json!({ "genesisDocument": genesis })).expect("serializes");
+            let sidecar = SidecarData::from_json_str(&text)
+                .unwrap_or_else(|e| panic!("{label}: the sidecar reads: {e:?}"));
+            let err = InitialDocument::from_did(
+                &did,
+                &ResolutionOptions {
+                    sidecar_data: Some(sidecar),
+                    ..content_round_options()
+                },
+            )
+            .expect_err(&label);
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidDidDocument,
+                "{label}: {err:?}"
+            );
+            let breach = crate::error::assert_keeps_cause::<limits::LimitBreach>(&err);
+            assert_eq!(
+                *breach,
+                limits::LimitBreach::Depth {
+                    limit: limits::MAX_DOCUMENT_DEPTH
+                },
+                "{label}"
+            );
+            assert!(
+                err.rendered_detail().contains("deeper than 64"),
+                "{label}: {}",
+                err.rendered_detail()
+            );
         }
     }
 

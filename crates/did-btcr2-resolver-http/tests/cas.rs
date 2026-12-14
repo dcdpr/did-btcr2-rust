@@ -5,8 +5,10 @@
 //! These rows live apart from `conformance.rs`, which answers through a
 //! scripted `Resolve` with no port, thread or network, so a CAS row there
 //! would prove nothing; and apart from `post.rs`, whose tests `guard.rs`
-//! lists. They are binding rules, not rows of the W3C suite, which `guard.rs`
-//! scans `conformance.rs` and `schema.rs` for.
+//! lists. The POST rows here are those that need a real resolver (a DID
+//! delivered through CAS), while `post.rs` keeps the POST rules a scripted
+//! resolver can answer. They are binding rules, not rows of the W3C suite,
+//! which `guard.rs` scans `conformance.rs` and `schema.rs` for.
 
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
@@ -15,9 +17,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
+use did_btcr2_client::UreqTransport;
 use did_btcr2_resolver_http::{ClientResolver, Request, Response, handle};
 use serde_json::Value;
-use upstream::{Reply, Upstream, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did};
+use upstream::{
+    Reply, Upstream, asked_cids, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did,
+};
 
 const FULL: &str = "application/did-resolution";
 
@@ -58,6 +63,24 @@ fn full(did: &str) -> Request {
     get(&resolve_path(did), &[("Accept", FULL)])
 }
 
+/// A POST for `did` asking for the full resolution result, with `body` as
+/// its JSON options.
+fn post_full(did: &str, body: &[u8]) -> Request {
+    let mut req = request(
+        "POST",
+        &resolve_path(did),
+        &[("Accept", FULL), ("Content-Type", "application/json")],
+    );
+    req.body = body.to_vec();
+    req
+}
+
+/// POST bodies that carry no update data: the empty body and `{}` (default
+/// options, no sidecar), and `{"sidecar": {}}` (a sidecar with no genesis
+/// document, updates or `casUpdates`, so the genesis document, the CAS
+/// Announcement and the update must still come from the gateway).
+const BODIES_WITHOUT_UPDATE_DATA: [&[u8]; 3] = [b"", b"{}", br#"{"sidecar": {}}"#];
+
 fn body(resp: &Response) -> Value {
     serde_json::from_slice(&resp.body).expect("body is JSON")
 }
@@ -81,7 +104,8 @@ fn error_detail(resp: &Response) -> String {
 }
 
 /// A production resolver whose Esplora for each listed network is the given
-/// fake, and whose IPFS gateway for each listed network is the given fake.
+/// fake, and whose IPFS gateway for each listed network is the given fake. Its
+/// transport ignores the proxy environment, so the requests reach the fakes.
 fn resolver(esplora: &[(&str, &Upstream)], gateways: &[(&str, &Upstream)]) -> ClientResolver {
     let urls = |pairs: &[(&str, &Upstream)]| -> HashMap<String, String> {
         pairs
@@ -89,31 +113,9 @@ fn resolver(esplora: &[(&str, &Upstream)], gateways: &[(&str, &Upstream)]) -> Cl
             .map(|(network, upstream)| (network.to_string(), upstream.base_url()))
             .collect()
     };
-    ClientResolver::new(urls(esplora))
+    ClientResolver::new_with_transport(urls(esplora), UreqTransport::without_proxy())
         .with_gateways(urls(gateways))
         .expect("loopback gateway URLs pass the rule")
-}
-
-/// The CIDs a fake gateway was asked for, each request checked to be a raw
-/// block request (`?format=raw` with the raw-block `Accept`).
-fn cids_asked(gateway: &Upstream) -> BTreeSet<String> {
-    gateway
-        .seen()
-        .iter()
-        .map(|request| {
-            assert_eq!(request.query.as_deref(), Some("format=raw"), "{request:?}");
-            assert_eq!(
-                request.accept.as_deref(),
-                Some("application/vnd.ipld.raw"),
-                "{request:?}"
-            );
-            request
-                .path
-                .strip_prefix("/ipfs/")
-                .unwrap_or_else(|| panic!("a CID path: {request:?}"))
-                .to_string()
-        })
-        .collect()
 }
 
 /// The regtest DID whose one update is delivered only through CAS (not
@@ -151,7 +153,7 @@ fn a_get_with_no_sidecar_resolves_a_cas_delivered_did() {
         deactivated.is_null() || deactivated == &Value::Bool(false),
         "{deactivated}"
     );
-    let asked = cids_asked(&gateway);
+    let asked = asked_cids(&gateway);
     assert!(!asked.is_empty(), "the gateway was asked for the update");
     let held = cids_in("regtest");
     assert!(asked.is_subset(&held), "{asked:?}");
@@ -172,7 +174,7 @@ fn a_cas_delivered_deactivated_did_answers_410() {
         body(&resp)["didDocumentMetadata"]["deactivated"],
         Value::Bool(true)
     );
-    assert!(!cids_asked(&gateway).is_empty(), "the gateway was asked");
+    assert!(!asked_cids(&gateway).is_empty(), "the gateway was asked");
 }
 
 /// One resolver with a gateway per network: each DID's content is fetched
@@ -195,8 +197,8 @@ fn each_network_fetches_only_from_its_own_gateway() {
         assert_eq!(resp.status, 410, "{}", body_text(&resp));
     }
 
-    let asked_a = cids_asked(&gateway_a);
-    let asked_b = cids_asked(&gateway_b);
+    let asked_a = asked_cids(&gateway_a);
+    let asked_b = asked_cids(&gateway_b);
     assert!(!asked_a.is_empty(), "the regtest gateway was asked");
     assert!(!asked_b.is_empty(), "the signet gateway was asked");
     let held_a = cids_in("regtest");
@@ -339,6 +341,41 @@ fn key_based_regtest_did() -> Did {
         .expect("the encoded DID parses back")
 }
 
+/// An Esplora answer past the client's read bound is a backend fault: 500
+/// with the fixed backend category, the bound in the operator diagnostic
+/// only, and nothing of the endpoint on the wire.
+#[test]
+fn an_oversized_esplora_answer_is_internal_error_with_a_fixed_detail() {
+    let esplora = Upstream::serve(|path, _| {
+        if path == "/blocks/tip/height" {
+            Reply::ok("100")
+        } else if path.starts_with("/address/") && path.ends_with("/txs") {
+            Reply::ok(vec![b' '; did_btcr2_client::MAX_ESPLORA_BODY_BYTES + 1])
+        } else {
+            Reply::status(404)
+        }
+    });
+    let resolver = resolver(&[("regtest", &esplora)], &[]);
+    let did = key_based_regtest_did();
+
+    let resp = handle(&full(did.encode()), &resolver);
+
+    assert_eq!(resp.status, 500, "{}", body_text(&resp));
+    assert_eq!(error_type(&resp), ErrorCode::InternalError.type_uri());
+    assert_eq!(
+        error_detail(&resp),
+        "the Bitcoin backend returned a response larger than this resolver reads"
+    );
+    let text = body_text(&resp);
+    assert!(!text.contains("127.0.0.1"), "{text}");
+    assert!(!text.contains("67108864"), "{text}");
+    let diagnostic = resp
+        .diagnostic
+        .as_deref()
+        .expect("a 500 keeps a diagnostic");
+    assert!(diagnostic.contains("67108864"), "{diagnostic}");
+}
+
 /// A resolver whose only gateway is another network's still resolves a DID
 /// that needs no CAS content, and asks no gateway.
 #[test]
@@ -371,4 +408,135 @@ fn a_did_on_a_network_without_a_gateway_resolves_when_it_needs_no_cas() {
             .any(|request| request.path == "/blocks/tip/height"),
         "the resolver fetched the tip from the regtest Esplora"
     );
+}
+
+/// Each DID's genesis document, CAS Announcement and update are held only by
+/// its network's gateway, and the binding asks it for exactly those three.
+/// The answer is checked against the vector's `resolve/output.json`, read
+/// from the test-suite submodule; `updated` is left out because the resolver
+/// does not emit it yet, and `confirmations` because it counts from the
+/// fake's tip.
+#[test]
+fn a_get_with_no_sidecar_resolves_a_cas_beacon_did_through_its_network_gateway() {
+    for id in upstream::CAS_BEACON_IDS {
+        let Some(output) =
+            upstream::test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+        else {
+            return;
+        };
+        let fixture = chain_fixture("regtest", "x1", id);
+        let esplora = fake_esplora(&fixture);
+        let gateway = fake_gateway("regtest");
+        let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+        let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+        assert_eq!(resp.status, 200, "{id}: {}", body_text(&resp));
+        let b = body(&resp);
+        upstream::assert_matches_resolve_output(
+            id,
+            &b["didDocument"],
+            &b["didDocumentMetadata"],
+            &output,
+        );
+        assert_eq!(
+            asked_cids(&gateway),
+            upstream::cas_cids_by_role(&fixture, "regtest"),
+            "{id}"
+        );
+    }
+}
+
+/// The POST twin of the test above, for each body that carries no update
+/// data. The body is parsed into resolution options on a path the GET does
+/// not take, so each answer is checked against the same vector and the
+/// gateway against the same three CIDs.
+#[test]
+fn a_post_with_no_update_data_resolves_a_cas_beacon_did_through_its_network_gateway() {
+    for id in upstream::CAS_BEACON_IDS {
+        let Some(output) =
+            upstream::test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+        else {
+            return;
+        };
+        let fixture = chain_fixture("regtest", "x1", id);
+        for payload in BODIES_WITHOUT_UPDATE_DATA {
+            let shown = String::from_utf8_lossy(payload);
+            let esplora = fake_esplora(&fixture);
+            let gateway = fake_gateway("regtest");
+            let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+            let resp = handle(&post_full(&fixture_did(&fixture), payload), &resolver);
+
+            assert_eq!(resp.status, 200, "{id} {shown:?}: {}", body_text(&resp));
+            let b = body(&resp);
+            upstream::assert_matches_resolve_output(
+                &format!("{id} {shown:?}"),
+                &b["didDocument"],
+                &b["didDocumentMetadata"],
+                &output,
+            );
+            assert_eq!(
+                asked_cids(&gateway),
+                upstream::cas_cids_by_role(&fixture, "regtest"),
+                "{id} {shown:?}"
+            );
+        }
+    }
+}
+
+/// A gateway that lacks the CAS Announcement leaves the DID's update
+/// unavailable: the binding answers `MISSING_UPDATE_DATA`.
+#[test]
+fn a_cas_beacon_did_whose_announcement_the_gateway_lacks_answers_missing_update_data() {
+    let fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let announcement = upstream::announcement_cid(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = upstream::fake_gateway_without("regtest", BTreeSet::from([announcement.clone()]));
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(
+        resp.status,
+        did_btcr2_resolver_http::status_for(ErrorCode::MissingUpdateData),
+        "{}",
+        body_text(&resp)
+    );
+    assert_eq!(error_type(&resp), ErrorCode::MissingUpdateData.type_uri());
+    assert!(asked_cids(&gateway).contains(&announcement));
+}
+
+/// The POST twin of the test above, for each body that carries no update
+/// data. With `{"sidecar": {}}` it also shows that a sidecar present but
+/// holding no `casUpdates` does not stand in for the missing announcement.
+#[test]
+fn a_post_whose_gateway_lacks_the_cas_announcement_answers_missing_update_data() {
+    let fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let announcement = upstream::announcement_cid(&fixture);
+    for payload in BODIES_WITHOUT_UPDATE_DATA {
+        let shown = String::from_utf8_lossy(payload);
+        let esplora = fake_esplora(&fixture);
+        let gateway =
+            upstream::fake_gateway_without("regtest", BTreeSet::from([announcement.clone()]));
+        let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+        let resp = handle(&post_full(&fixture_did(&fixture), payload), &resolver);
+
+        assert_eq!(
+            resp.status,
+            did_btcr2_resolver_http::status_for(ErrorCode::MissingUpdateData),
+            "{shown:?}: {}",
+            body_text(&resp)
+        );
+        assert_eq!(
+            error_type(&resp),
+            ErrorCode::MissingUpdateData.type_uri(),
+            "{shown:?}"
+        );
+        assert!(
+            asked_cids(&gateway).contains(&announcement),
+            "{shown:?}: the gateway was asked for the announcement"
+        );
+    }
 }

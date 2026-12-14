@@ -2,7 +2,9 @@
 //! servers: the bound holds while the body is read (gzip-encoded bodies
 //! included), the body of an answer that is not a success is never read, and
 //! every request asks for a raw block. Also checks that the shared loopback
-//! fakes serve their fixtures.
+//! fakes serve their fixtures. The transport is built `without_proxy`, the
+//! production configuration except that a proxy named in the environment
+//! cannot take the requests.
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -30,7 +32,7 @@ fn answering(reply: impl Fn() -> Reply + Send + 'static) -> Upstream {
 }
 
 fn gateway_at(server: &Upstream) -> IpfsGateway<UreqTransport> {
-    IpfsGateway::new(&server.base_url(), UreqTransport::new()).expect("a loopback URL")
+    IpfsGateway::new(&server.base_url(), UreqTransport::without_proxy()).expect("a loopback URL")
 }
 
 fn assert_too_large(error: &GatewayFetchError) {
@@ -84,7 +86,7 @@ fn a_gzip_body_that_decodes_past_the_bound_is_refused() {
     let request = http::Request::get(format!("{}/ipfs/x", server.base_url()))
         .body(Vec::new())
         .expect("a valid request");
-    let error = UreqTransport::new()
+    let error = UreqTransport::without_proxy()
         .execute_bounded(request, MAX_ANNOUNCEMENT_BYTES)
         .expect_err("decodes past the bound");
     assert!(
@@ -93,9 +95,9 @@ fn a_gzip_body_that_decodes_past_the_bound_is_refused() {
     );
 }
 
-/// A body past the 10 MiB at which `execute`'s whole-body read gives up is
-/// still refused as too large: the bounded read stops at the bound, before
-/// that limit is reached.
+/// A body past the 10 MiB at which ureq's own whole-body reads give up is
+/// refused as too large, not as a failed read: the bounded read applies no
+/// ureq limit and stops at the bound.
 #[test]
 fn a_body_past_ureqs_read_limit_is_refused_at_the_bound() {
     let server = answering(|| Reply::ok(vec![1; 11 * MIB]));
@@ -133,8 +135,8 @@ fn an_oversized_502_is_a_failed_source_and_unread() {
 /// Nothing listens on port 1 (privileged), so the connection is refused.
 #[test]
 fn a_gateway_with_no_listener_is_a_failed_source() {
-    let gateway =
-        IpfsGateway::new("http://127.0.0.1:1", UreqTransport::new()).expect("a loopback URL");
+    let gateway = IpfsGateway::new("http://127.0.0.1:1", UreqTransport::without_proxy())
+        .expect("a loopback URL");
     let error = gateway.fetch_raw(&some_cid()).expect_err("no listener");
     assert!(
         matches!(error, GatewayFetchError::Transport { cid, .. } if cid == some_cid()),
@@ -157,6 +159,24 @@ fn the_gateway_request_carries_the_raw_block_accept_header() {
         assert_eq!(request.query.as_deref(), Some("format=raw"));
         assert_eq!(request.accept.as_deref(), Some("application/vnd.ipld.raw"));
     }
+}
+
+/// A fake whose callback panics answers 500, which reads as a failed source,
+/// so a test expecting one would pass on a broken fake; dropping the fake
+/// re-raises the callback's panic instead.
+#[test]
+fn a_fake_whose_callback_panics_fails_when_dropped() {
+    let server = answering(|| panic!("the callback panicked"));
+    let error = gateway_at(&server)
+        .fetch_raw(&some_cid())
+        .expect_err("a failed source");
+    assert!(
+        matches!(error, GatewayFetchError::Status { status: 500, .. }),
+        "{error:?}"
+    );
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(server)))
+        .expect_err("dropping the fake re-raises the callback's panic");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"the callback panicked"));
 }
 
 /// The fixture gateway serves a CAS object by its CID, bytes that hash to
@@ -188,7 +208,7 @@ fn the_fixture_esplora_serves_a_chain_fixture() {
     let fixture = chain_fixture("regtest", "x1", "qtg5vcwk");
     assert!(fixture_did(&fixture).starts_with("did:btcr2:"));
     let server = fake_esplora(&fixture);
-    let transport = UreqTransport::new();
+    let transport = UreqTransport::without_proxy();
     let get = |path: &str| {
         let request = http::Request::get(format!("{}{path}", server.base_url()))
             .body(Vec::new())

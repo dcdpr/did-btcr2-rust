@@ -626,6 +626,30 @@ fn a_did_that_does_not_parse_answers_its_one_code() {
     assert_eq!(error_detail(&resp), "DID method `example` is not supported");
 }
 
+/// The key-based spec example re-checksummed with the Bech32 (BIP 173,
+/// constant 1) checksum. The core refuses it at `Did::from_str`
+/// (`src/identifier.rs`, `Error::NotBech32m`); this pins that the binding adds
+/// no pre-parse that would let it through.
+const BECH32_PROBE: &str =
+    "did:btcr2:k1qqp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqz8x9qc";
+
+/// A DID whose method-specific-id carries a Bech32 checksum, not Bech32m, is
+/// 400 `INVALID_DID` from the handler's own parse, without a resolver call
+/// (`Untouchable`); the detail names the checksum and does not echo the DID.
+#[test]
+fn a_bech32_checksum_did_answers_invalid_did() {
+    let resp = handle(&full(&resolve_path(BECH32_PROBE)), &Untouchable);
+    assert_eq!(resp.status, 400);
+    assert_error_result(&resp, INVALID_DID);
+    let detail = error_detail(&resp);
+    assert!(
+        detail.starts_with("the DID is malformed: ")
+            && detail.contains("did:btcr2 requires Bech32m (BIP350)"),
+        "{detail}"
+    );
+    assert!(!detail.contains("x9qc"), "the DID is not echoed: {detail}");
+}
+
 /// 10-bindings.js:180 "METHOD_NOT_SUPPORTED error MUST map to HTTP status 501".
 #[test]
 fn method_not_supported_maps_to_501() {

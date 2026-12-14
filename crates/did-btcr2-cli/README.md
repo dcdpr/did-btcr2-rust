@@ -17,7 +17,10 @@ This crate is `publish = false` — it is a workspace-local tool, run with
 Pre-1.0, tracking the in-progress
 [did:btcr2 method specification](https://github.com/dcdpr/did-btcr2).
 `update` and `deactivate` announce on **Singleton** beacons only (single-party,
-single beacon). `resolve` follows Singleton and CAS beacons, and fetches
+single beacon). `--beacon P2PKH|P2WPKH|P2TR` selects the Singleton beacon with
+that address type; only when no Singleton beacon has that address type is a
+CAS or SMT beacon of that type selected, and the command is then refused
+naming that beacon and its type, before any funding request. `resolve` follows Singleton and CAS beacons, and fetches
 content held only in CAS through `--ipfs-gateway` (below); Sparse Merkle Tree
 beacons are not resolved. See the
 [workspace CONFORMANCE.md](../../CONFORMANCE.md) for the full matrix.
@@ -61,6 +64,20 @@ DID:
 Omitting it errors with
 `regtest has no default Esplora endpoint; pass --esplora-url`
 rather than falling back to testnet.
+
+The hosted endpoints in the table are third-party services, and the resolver
+takes chain data from whichever endpoint it uses without checking it against
+the chain. The endpoint can omit beacon signals (an earlier version is then
+returned as current, so a rotated-away or deactivated key stays valid), skew
+block heights, times and confirmations, and make a valid DID fail to resolve,
+but it cannot make the resolver accept an update the controller did not sign.
+It also learns which DIDs you resolve, from the beacon addresses queried. Pass
+`--esplora-url` naming an endpoint you trust, ideally your own node. An
+`--ipfs-gateway` (below) can withhold content but not substitute it, since
+every byte is checked against the requested hash; it learns the hashes
+requested, which for an `x1` DID resolved without a sidecar genesis document
+is the DID's own payload. The [core crate documentation](../../src/lib.rs)
+gives the full account.
 
 ## CAS endpoint (`--ipfs-gateway`)
 
