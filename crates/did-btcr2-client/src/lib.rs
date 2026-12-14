@@ -17,7 +17,8 @@
 //! - [`Client::resolve`] drives the core resolver FSM, serving each round of
 //!   beacon-signal requests through the transport and each content request (a
 //!   genesis document or an update the sidecar lacks) through a
-//!   [`ContentSource`], when the client has one.
+//!   [`ContentSource`], when the client has one. [`IpfsGateway`] is the
+//!   production source: it fetches raw blocks by CID from an IPFS gateway.
 //! - [`Client::update`] and [`Client::deactivate`] build a signed update, fund
 //!   and construct its beacon announcement, then broadcast it.
 //!
@@ -47,22 +48,28 @@ mod content;
 mod error;
 mod esplora;
 mod funding;
+mod gateway;
 mod signing;
 mod transport;
 mod url;
 
-pub use client::{Client, DEFAULT_REQUEST_BUDGET};
+pub use client::{Client, DEFAULT_REQUEST_BUDGET, MAX_CONTENT_BYTES_PER_RESOLVE};
 pub use content::{ContentSource, DirectoryContentSource, NoContentSource};
 pub use error::{
-    ContentSourceError, DirectoryStoreError, Error, TransportError, spec_code_in_chain,
+    ContentSourceError, DirectoryStoreError, Error, EsploraUrlRefusal, GatewayFetchError,
+    GatewayUrlError, NoCasEndpoint, TransportError, spec_code_in_chain,
 };
 pub use funding::{
     DEFAULT_CONF_TARGET, EsploraUtxo, Fee, UtxoStatus, confirmed_total, fetch_fee_estimates,
     fetch_utxos, rate_from_estimates, resolve_fee, select,
 };
+pub use gateway::{IpfsGateway, ipfs_gateway_base_url};
 pub use signing::sign_beacon_tx;
 pub use transport::{BtcTransport, UreqTransport};
-pub use url::{network_base_url, network_from_name, network_name, resolve_base_url};
+pub use url::{
+    esplora_base_url_without_echo, network_base_url, network_from_name, network_name,
+    resolve_base_url,
+};
 
 // Re-export the resolve option/result surface a facade caller needs, so callers
 // do not depend on `did-btcr2` paths directly for the common case.

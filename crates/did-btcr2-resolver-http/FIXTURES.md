@@ -200,7 +200,7 @@ cargo run -q -p did-btcr2-cli -- update "$DID" --patch patch.json --key-file <se
 
 Resolves to (`DEPLOY.md` §10 rows 1–3): `versionId "2"` with two `assertionMethod` entries via
 `POST` with the sidecar; `versionId "1"` via `POST` with the sidecar and `versionId: 1`;
-`500 MISSING_UPDATE_DATA` via `GET`, which carries no sidecar. On the laptop the same three
+`400 MISSING_UPDATE_DATA` via `GET`, which carries no sidecar. On the laptop the same three
 answers come from `did-btcr2-cli resolve --network mutinynet` with and without
 `--sidecar demo/updated-v2.sidecar.json`; without it the CLI fails with "Update payload could not
 be located in the sidecar data or CAS" (the same did:btcr2 error, rendered as its message rather

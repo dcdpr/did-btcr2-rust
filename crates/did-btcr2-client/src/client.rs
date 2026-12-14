@@ -16,8 +16,10 @@ use did_btcr2::cid::Cid;
 use did_btcr2::document::{
     Document, InitialDocument, IntermediateDocument, ResolutionOptions, ResolutionResult,
 };
+use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
 use did_btcr2::key::PublicKey;
+use did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES;
 use did_btcr2::resolver::ResolverState;
 use did_btcr2::{SignedBeaconTx, Update};
 use esploda::bitcoin::address::NetworkUnchecked;
@@ -27,7 +29,7 @@ use json_patch::Patch;
 use secp256k1::SecretKey;
 
 use crate::content::{ContentSource, NoContentSource};
-use crate::error::{Error, TransportError};
+use crate::error::{Error, NoCasEndpoint, TransportError};
 use crate::esplora;
 use crate::funding::{self, Fee};
 use crate::signing::sign_beacon_tx;
@@ -42,6 +44,15 @@ pub const DEFAULT_REQUEST_BUDGET: NonZeroUsize = match NonZeroUsize::new(1000) {
     None => panic!("the default request budget is non-zero"),
 };
 
+/// Content bytes one [`Client::resolve`] may fetch in total: 64 MiB. Each
+/// answer is held until the resolver takes the round, and only the request
+/// budget bounds how many answers there are, so without this cap a resolve
+/// could hold the budget times the per-object bound (4 MiB,
+/// [`MAX_ANNOUNCEMENT_BYTES`](did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES)).
+/// The specification names no number; this is this resolver's own limit.
+/// Past it the resolve fails as `RESOURCE_LIMIT_EXCEEDED`.
+pub const MAX_CONTENT_BYTES_PER_RESOLVE: usize = 64 * 1024 * 1024;
+
 /// The `did:btcr2` client facade.
 ///
 /// Holds the Esplora base URL, an injected [`BtcTransport`], an optional
@@ -54,6 +65,9 @@ pub struct Client<T: BtcTransport, C: ContentSource = NoContentSource> {
     transport: T,
     content_source: Option<C>,
     request_budget: NonZeroUsize,
+    /// The content bytes one resolve may fetch: always
+    /// [`MAX_CONTENT_BYTES_PER_RESOLVE`] outside this module's tests.
+    content_byte_cap: usize,
 }
 
 impl<T: BtcTransport> Client<T> {
@@ -78,6 +92,7 @@ impl<T: BtcTransport> Client<T> {
             transport,
             content_source: None,
             request_budget: DEFAULT_REQUEST_BUDGET,
+            content_byte_cap: MAX_CONTENT_BYTES_PER_RESOLVE,
         }
     }
 
@@ -148,15 +163,34 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// Fetch the content the sidecar lacks (a genesis document, or a signed
     /// update the resolver asks for by hash) from `source`, by its CID. A
     /// fetch `source` answers with nothing is content that is not available;
-    /// a fetch that fails fails the resolve ([`Error::ContentSource`]).
-    /// Replaces any source set before.
+    /// content over a bound fails the resolve as `RESOURCE_LIMIT_EXCEEDED`
+    /// (see [`Client::resolve`]); any other failed fetch fails it as
+    /// [`Error::ContentSource`]. Replaces any source set before.
     pub fn with_content_source<D: ContentSource>(self, source: D) -> Client<T, D> {
+        self.with_optional_content_source(Some(source))
+    }
+
+    /// As [`Client::with_content_source`], for a caller that decides at run
+    /// time whether it has a source: `None` is a client with no content
+    /// source, which answers every content request not available and, when
+    /// that is why a resolve fails, says no CAS endpoint is configured (see
+    /// [`Client::resolve`]). Replaces any source set before.
+    pub fn with_optional_content_source<D: ContentSource>(self, source: Option<D>) -> Client<T, D> {
         Client {
             base_url: self.base_url,
             transport: self.transport,
-            content_source: Some(source),
+            content_source: source,
             request_budget: self.request_budget,
+            content_byte_cap: self.content_byte_cap,
         }
+    }
+
+    /// Lower the per-resolve content cap, so a test can reach it with small
+    /// content. Not public: the cap is not configurable.
+    #[cfg(test)]
+    pub(crate) fn with_content_byte_cap(mut self, cap: usize) -> Self {
+        self.content_byte_cap = cap;
+        self
     }
 
     /// The per-resolve request budget.
@@ -240,6 +274,21 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     /// exceed it is not made; the resolve fails with
     /// [`ErrorCode::ResourceLimitExceeded`](did_btcr2::error::ErrorCode::ResourceLimitExceeded)
     /// (`RESOURCE_LIMIT_EXCEEDED`), whose detail names the budget.
+    ///
+    /// Content has two more limits, each `RESOURCE_LIMIT_EXCEEDED` with a
+    /// detail naming the CID or the cap: one object longer than
+    /// [`MAX_ANNOUNCEMENT_BYTES`](did_btcr2::limits::MAX_ANNOUNCEMENT_BYTES)
+    /// (4 MiB), or a smaller bound the source itself reports
+    /// ([`ContentSourceError::too_large`](crate::ContentSourceError::too_large)),
+    /// and more than [`MAX_CONTENT_BYTES_PER_RESOLVE`] in total. A content
+    /// source that fails any other way fails the resolve as
+    /// [`Error::ContentSource`], with no specification code.
+    ///
+    /// A client with no content source answers every content request not
+    /// available. When it skipped such a request and the resolve then fails
+    /// `NOT_FOUND` or `MISSING_UPDATE_DATA`, the error carries a
+    /// [`NoCasEndpoint`] cause naming the DID's network; its code and detail
+    /// are unchanged, and its problem-details `detail` ends with the cause.
     pub fn resolve(
         &self,
         did: &Did,
@@ -266,8 +315,13 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
         // to issue; the facade runs them through the transport and feeds the
         // typed responses back.
         let mut fsm = Document::resolve(did, opts)?;
+        let mut tally = ContentTally::new(self.content_byte_cap);
+        let mut skipped_round = false;
         let result = loop {
-            match fsm.resolve()? {
+            match fsm
+                .resolve()
+                .map_err(|e| missing_endpoint_cause(e, skipped_round, did))?
+            {
                 ResolverState::Requests(next_state, beacons) => {
                     // Each request is one beacon address; the core expects the
                     // address's COMPLETE confirmed history back, which Esplora
@@ -308,17 +362,42 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // runs out is deterministic too. Content the source does
                     // not hold is left out of the answer, which the core reads
                     // as not available, and the core judges every answered
-                    // byte. A source that fails fails the resolve as
-                    // `Error::ContentSource` (the only conversion from its
-                    // error). A client without a source answers every hash not
-                    // available, makes no request and spends nothing.
+                    // byte. Content over the per-object bound, whether the
+                    // source reports it or returns it anyway, and content past
+                    // the per-resolve cap fail the resolve as
+                    // `RESOURCE_LIMIT_EXCEEDED`: the store answered, so this is
+                    // this resolver's own limit, as the request budget is. Any
+                    // other source error fails it as `Error::ContentSource`,
+                    // never as content that is not available: a resolver must
+                    // not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for data
+                    // it could not look for (did-btcr2/src/errors.md:14). A
+                    // client without a source answers every hash not
+                    // available, makes no request and spends nothing, and
+                    // remembers that it skipped a round, so a failure the
+                    // resolver then reports can say why.
                     let mut answers = HashMap::new();
-                    if let Some(source) = &self.content_source {
-                        for hash in hashes {
-                            budget.spend()?;
-                            let cid = Cid::from(hash);
-                            if let Some(bytes) = source.fetch(&cid)? {
-                                answers.insert(hash, bytes);
+                    match &self.content_source {
+                        None => skipped_round |= !hashes.is_empty(),
+                        Some(source) => {
+                            for hash in hashes {
+                                budget.spend()?;
+                                let cid = Cid::from(hash);
+                                match source.fetch(&cid) {
+                                    Ok(Some(bytes)) if bytes.len() > MAX_ANNOUNCEMENT_BYTES => {
+                                        return Err(content_over_the_bound(&cid));
+                                    }
+                                    Ok(Some(bytes)) => {
+                                        tally.add(bytes.len())?;
+                                        answers.insert(hash, bytes);
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => match e.too_large_limit() {
+                                        Some(limit) => {
+                                            return Err(content_over_the_source_bound(&cid, limit));
+                                        }
+                                        None => return Err(Error::ContentSource(e)),
+                                    },
+                                }
                             }
                         }
                     }
@@ -669,6 +748,69 @@ fn address_segment(path: &str) -> Result<&str, Error> {
     }
 }
 
+/// Attach the reason a client with no content source failed: it skipped a
+/// content round, so it never looked for the content the resolver then
+/// reports missing. The code and detail stay the core's; the wire detail
+/// gains the cause through the source chain. Only `NOT_FOUND` and
+/// `MISSING_UPDATE_DATA` are what an unanswered content round raises, and an
+/// error that already has a cause keeps it (`with_source` replaces).
+fn missing_endpoint_cause(e: Btcr2Error, skipped_round: bool, did: &Did) -> Btcr2Error {
+    if skipped_round
+        && matches!(e.code(), ErrorCode::NotFound | ErrorCode::MissingUpdateData)
+        && std::error::Error::source(&e).is_none()
+    {
+        e.with_source(NoCasEndpoint::new(network_name(did.components().network())))
+    } else {
+        e
+    }
+}
+
+/// The coded failure for bytes the client measured over the per-object bound:
+/// the store answered, so this is this resolver's own fetch limit (as the
+/// request budget is), not a failed source.
+fn content_over_the_bound(cid: &Cid) -> Error {
+    Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
+        "content {cid} is larger than {MAX_ANNOUNCEMENT_BYTES} bytes, the most this resolver fetches for one object"
+    )))
+}
+
+/// The coded failure for content a source reports over its own bound
+/// ([`ContentSourceError::too_large`](crate::ContentSourceError::too_large)).
+/// The detail names the source's bound, which a third-party source may set
+/// below this resolver's, so it is not attributed to the resolver.
+fn content_over_the_source_bound(cid: &Cid, limit: usize) -> Error {
+    Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
+        "content {cid} is larger than {limit} bytes, the most the content source reads for one object"
+    )))
+}
+
+/// The content bytes one resolve has fetched, against the cap.
+struct ContentTally {
+    used: usize,
+    cap: usize,
+}
+
+impl ContentTally {
+    fn new(cap: usize) -> Self {
+        Self { used: 0, cap }
+    }
+
+    /// Count `len` more bytes, or fail as `RESOURCE_LIMIT_EXCEEDED` naming the
+    /// cap if the total would pass it. A refused add counts nothing.
+    fn add(&mut self, len: usize) -> Result<(), Error> {
+        match self.used.checked_add(len) {
+            Some(total) if total <= self.cap => {
+                self.used = total;
+                Ok(())
+            }
+            _ => Err(Error::Btcr2(Btcr2Error::resource_limit_exceeded(format!(
+                "the resolve fetched more than {} bytes of content, the most this resolver fetches for one resolution",
+                self.cap
+            )))),
+        }
+    }
+}
+
 /// Lowercase-hex encode a byte slice (the `POST /tx` body is raw tx hex). Kept
 /// local so the facade carries no extra hex dependency for this single use.
 fn hex_encode(bytes: &[u8]) -> String {
@@ -746,6 +888,31 @@ mod tests {
     impl ContentSource for FailingCas {
         fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
             Err(ContentSourceError::new("the content store is unreachable"))
+        }
+    }
+
+    /// A content store that stops reading at 1000 bytes and holds content
+    /// longer than that under every CID: every fetch reports the content
+    /// over its bound. Records every CID fetched.
+    #[derive(Default)]
+    struct TooLargeCas {
+        fetched: RefCell<Vec<Cid>>,
+    }
+
+    impl ContentSource for TooLargeCas {
+        fn fetch(&self, cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+            self.fetched.borrow_mut().push(*cid);
+            Err(ContentSourceError::too_large(1000))
+        }
+    }
+
+    /// A content store with no bound of its own, answering every CID with one
+    /// byte more than the most this resolver fetches for one object.
+    struct OversizedCas;
+
+    impl ContentSource for OversizedCas {
+        fn fetch(&self, _cid: &Cid) -> Result<Option<Vec<u8>>, ContentSourceError> {
+            Ok(Some(vec![b'x'; MAX_ANNOUNCEMENT_BYTES + 1]))
         }
     }
 
@@ -1498,10 +1665,9 @@ mod tests {
 
     /// A content source that fails fails the resolve as the client's own
     /// error, with no specification code, and no beacon is scanned after it.
-    /// resolve.md:84 raises `NOT_FOUND` when the Genesis Document "cannot be
-    /// retrieved"; this client reserves that for content the source reports it
-    /// does not hold, and reports a source that failed as a client error
-    /// instead (an implementation choice, not a specification rule).
+    /// A resolver that could not reach a service must not raise `NOT_FOUND`
+    /// for the data it could not look for (errors.md:14), so `NOT_FOUND`
+    /// (resolve.md:84) stays for content the source reports it does not hold.
     #[test]
     fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {
         let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -2502,7 +2668,397 @@ mod tests {
 
         assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
         assert_eq!(
+            no_cas_endpoint(&err),
+            Some(NoCasEndpoint::new("regtest")),
+            "{err:?}"
+        );
+        assert_eq!(
             client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// The [`NoCasEndpoint`] a resolution failure carries as its source, if
+    /// it is a specification error with that cause.
+    fn no_cas_endpoint(err: &Error) -> Option<NoCasEndpoint> {
+        let Error::Btcr2(e) = err else {
+            return None;
+        };
+        std::error::Error::source(e)
+            .and_then(|cause| cause.downcast_ref::<NoCasEndpoint>())
+            .copied()
+    }
+
+    /// The detail a resolution failure carries on the wire: its own detail
+    /// and then its cause chain.
+    fn wire_detail(err: &Error) -> String {
+        let details = err
+            .spec_error()
+            .expect("a resolution failure is a spec error")
+            .problem_details();
+        details["detail"]
+            .as_str()
+            .expect("the problem details carry a detail")
+            .to_string()
+    }
+
+    /// A client with no content source that skipped the genesis round says
+    /// why the resolve failed: the code and the detail are the core's
+    /// `NOT_FOUND`, and the cause names the missing CAS endpoint and the DID's
+    /// network, so the wire detail ends with it. A client that holds nothing
+    /// fails with the same detail, so the detail is unchanged.
+    #[test]
+    fn a_client_without_a_source_names_the_missing_cas_endpoint() {
+        let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_optional_content_source::<FakeCas>(None);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        let holds_nothing = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([]))
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the source holds nothing");
+        let Error::Btcr2(core) = &holds_nothing else {
+            panic!("expected Error::Btcr2(_), got {holds_nothing:?}");
+        };
+        assert_eq!(e.detail(), core.detail(), "the detail is the core's");
+        let cause = no_cas_endpoint(&err).expect("the cause is the missing endpoint");
+        assert_eq!(cause.network(), "regtest");
+        assert_eq!(
+            wire_detail(&err),
+            format!(
+                "{}: no CAS endpoint (IPFS gateway) is configured for network `regtest`",
+                e.detail()
+            )
+        );
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// A client with a source that holds nothing asked it, so its `NOT_FOUND`
+    /// carries no missing-endpoint cause and no such text.
+    #[test]
+    fn a_client_with_a_source_that_holds_nothing_adds_no_endpoint_text() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_optional_content_source(Some(FakeCas::new([])));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the source holds nothing");
+
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert!(std::error::Error::source(e).is_none(), "{err:?}");
+        assert!(!wire_detail(&err).contains("CAS endpoint"), "{err:?}");
+        assert_eq!(fetched(&client), vec![cid]);
+    }
+
+    /// A client with no content source that skipped an update's round
+    /// attaches the same cause to `MISSING_UPDATE_DATA`, naming the DID's
+    /// network; the code and the detail stay the core's.
+    #[test]
+    fn missing_update_data_without_a_source_names_the_missing_cas_endpoint() {
+        let (did, update, beacon) = k1_with_update();
+        let h = update.json_document_hash();
+        let client = Client::new(
+            "http://fake".to_string(),
+            FakeTransport::new(&txs_body(vec![signal_tx_json(0x700f, 100, &beacon, h)])),
+        );
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the update");
+
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            e.detail(),
+            format!("update_hash={}", hex::encode(h.as_bytes()))
+        );
+        assert_eq!(
+            no_cas_endpoint(&err),
+            Some(NoCasEndpoint::new("mutinynet")),
+            "{err:?}"
+        );
+        assert_eq!(
+            wire_detail(&err),
+            format!(
+                "update_hash={}: no CAS endpoint (IPFS gateway) is configured for network `mutinynet`",
+                hex::encode(h.as_bytes())
+            )
+        );
+    }
+
+    /// A `NOT_FOUND` the core raises before any content round (a `versionId`
+    /// past the DID's history) carries no missing-endpoint cause: the client
+    /// skipped no round, so its missing source is not why the resolve
+    /// failed. The same resolve through a client with a source asks it for
+    /// nothing and fails the same way, which shows no round happened.
+    #[test]
+    fn a_failure_before_any_content_round_adds_no_endpoint_text() {
+        let did = fresh_k1_did();
+        let opts = || {
+            let mut opts = ResolutionOptions::default();
+            opts.version_id = Some(NonZeroU64::new(2).expect("2 is non-zero"));
+            opts
+        };
+
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let err = client
+            .resolve(&did, opts())
+            .expect_err("the history ends at version 1");
+        let Error::Btcr2(e) = &err else {
+            panic!("expected Error::Btcr2(_), got {err:?}");
+        };
+        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert!(e.detail().contains("history ends at version 1"), "{err:?}");
+        assert!(std::error::Error::source(e).is_none(), "{err:?}");
+        assert!(!wire_detail(&err).contains("CAS endpoint"), "{err:?}");
+
+        let twin = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([]));
+        let twin_err = twin
+            .resolve(&did, opts())
+            .expect_err("the history ends at version 1");
+        assert_eq!(twin_err.spec_code(), Some(ErrorCode::NotFound));
+        assert!(fetched(&twin).is_empty(), "{:?}", fetched(&twin));
+    }
+
+    /// `with_optional_content_source(None)` is a client with no source: the
+    /// same requests, the same failure and the same wire detail as a client
+    /// built without one.
+    #[test]
+    fn an_optional_source_of_none_is_a_client_without_a_source() {
+        let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let plain = Client::new("http://fake".to_string(), FakeTransport::new("[]"));
+        let none = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_optional_content_source::<FakeCas>(None);
+
+        let plain_err = plain
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+        let none_err = none
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("no source holds the genesis document");
+
+        assert_eq!(none_err.spec_code(), plain_err.spec_code());
+        assert_eq!(wire_detail(&none_err), wire_detail(&plain_err));
+        assert_eq!(no_cas_endpoint(&none_err), no_cas_endpoint(&plain_err));
+        assert_eq!(none.transport.seen_paths(), plain.transport.seen_paths());
+        assert!(none.content_source.is_none());
+    }
+
+    /// The cause goes only where an unanswered content round explains the
+    /// failure: after a skipped round, on `NOT_FOUND` or
+    /// `MISSING_UPDATE_DATA` with no cause of its own. A failure with any
+    /// other code, one after no skipped round, and one that already has a
+    /// cause are returned as they are.
+    #[test]
+    fn the_missing_endpoint_cause_goes_only_on_an_unanswered_rounds_codes() {
+        let did = did_on(Network::TestnetV4);
+        let attached = |e: &Btcr2Error| {
+            std::error::Error::source(e)
+                .and_then(|cause| cause.downcast_ref::<NoCasEndpoint>())
+                .copied()
+        };
+
+        let unanswered: [fn() -> Btcr2Error; 2] = [
+            || Btcr2Error::not_found("x"),
+            || Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])),
+        ];
+        for make in unanswered {
+            let (code, detail) = (make().code(), make().detail().to_string());
+            let out = missing_endpoint_cause(make(), true, &did);
+            assert_eq!((out.code(), out.detail()), (code, detail.as_str()));
+            assert_eq!(attached(&out), Some(NoCasEndpoint::new("testnet4")));
+
+            let out = missing_endpoint_cause(make(), false, &did);
+            assert!(std::error::Error::source(&out).is_none(), "{out:?}");
+        }
+
+        for e in [
+            Btcr2Error::resource_limit_exceeded("x"),
+            Btcr2Error::invalid_did_update("x"),
+            Btcr2Error::internal_error("x"),
+        ] {
+            let out = missing_endpoint_cause(e, true, &did);
+            assert!(std::error::Error::source(&out).is_none(), "{out:?}");
+        }
+
+        let with_cause = Btcr2Error::not_found("x").with_source(std::fmt::Error);
+        let out = missing_endpoint_cause(with_cause, true, &did);
+        assert!(
+            std::error::Error::source(&out)
+                .is_some_and(|cause| cause.downcast_ref::<std::fmt::Error>().is_some()),
+            "an existing cause is kept: {out:?}"
+        );
+    }
+
+    /// The detail of a `RESOURCE_LIMIT_EXCEEDED` resolution failure, read
+    /// through its code.
+    fn limit_exceeded_detail(err: &Error) -> &str {
+        assert_eq!(
+            err.spec_code(),
+            Some(ErrorCode::ResourceLimitExceeded),
+            "{err:?}"
+        );
+        match err {
+            Error::Btcr2(e) => e.detail(),
+            other => panic!("expected Error::Btcr2(_), got {other:?}"),
+        }
+    }
+
+    /// A source that holds the content but reports it over its own bound
+    /// fails the resolve as `RESOURCE_LIMIT_EXCEEDED`, not as a failed source:
+    /// the store answered. The detail names the source's bound, which is not
+    /// this resolver's, and no beacon is scanned after it.
+    #[test]
+    fn a_source_reporting_too_large_content_fails_as_a_resource_limit() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(TooLargeCas::default());
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the genesis document is over the source's bound");
+
+        assert!(!matches!(err, Error::ContentSource(_)), "{err:?}");
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            format!(
+                "content {cid} is larger than 1000 bytes, the most the content source reads for one object"
+            )
+        );
+        let source = client.content_source.as_ref().expect("a source");
+        assert_eq!(*source.fetched.borrow(), vec![cid]);
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// Bytes a source returns over the most this resolver fetches for one
+    /// object (a source with no bound of its own) fail the resolve as
+    /// `RESOURCE_LIMIT_EXCEEDED`, with a detail naming that bound.
+    #[test]
+    fn oversized_bytes_from_a_source_fail_as_a_resource_limit() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(OversizedCas);
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the answer is over the bound");
+
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            format!(
+                "content {cid} is larger than {MAX_ANNOUNCEMENT_BYTES} bytes, the most this resolver fetches for one object"
+            )
+        );
+        assert_eq!(
+            client.transport.seen_paths(),
+            vec!["/blocks/tip/height".to_string()]
+        );
+    }
+
+    /// Bytes of exactly the per-object bound are not refused by the client:
+    /// the core judges them, and since they do not hash to the genesis hash
+    /// the genesis document is not available (`NOT_FOUND`, resolve.md:84).
+    #[test]
+    fn content_at_the_bound_is_left_to_the_core() {
+        let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+            .with_content_source(FakeCas::new([(cid, vec![b'x'; MAX_ANNOUNCEMENT_BYTES])]));
+
+        let err = client
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the bytes are not the genesis document");
+
+        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        assert_eq!(fetched(&client), vec![cid]);
+    }
+
+    /// The tally admits content up to the cap exactly (sixteen objects of the
+    /// per-object bound fill the default cap) and refuses one byte more,
+    /// naming the cap.
+    #[test]
+    fn the_content_tally_allows_the_cap_and_refuses_one_byte_more() {
+        assert_eq!(
+            MAX_CONTENT_BYTES_PER_RESOLVE,
+            16 * MAX_ANNOUNCEMENT_BYTES,
+            "the cap is sixteen objects of the per-object bound"
+        );
+        let mut tally = ContentTally::new(MAX_CONTENT_BYTES_PER_RESOLVE);
+        for _ in 0..16 {
+            tally
+                .add(MAX_ANNOUNCEMENT_BYTES)
+                .expect("the cap admits sixteen objects of the bound");
+        }
+        let err = tally.add(1).expect_err("one byte past the cap");
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            "the resolve fetched more than 67108864 bytes of content, the most this resolver fetches for one resolution"
+        );
+
+        let mut tally = ContentTally::new(10);
+        tally.add(7).expect("under the cap");
+        let err = tally.add(usize::MAX).expect_err("an overflowing total");
+        limit_exceeded_detail(&err);
+        tally
+            .add(3)
+            .expect("a refused add counts nothing, so the cap still admits three");
+    }
+
+    /// The per-resolve cap is wired into the content round: with the cap at
+    /// the genesis document's length the resolve succeeds, and one byte lower
+    /// it fails `RESOURCE_LIMIT_EXCEEDED` naming the cap. The fetch is made
+    /// once in both cases, and the failing one scans no beacon after it.
+    #[test]
+    fn a_resolve_at_the_content_cap_succeeds_and_one_byte_lower_fails() {
+        let (did, cid, bytes) = x1_genesis_from_cas(&x1_intermediate_json());
+        let len = bytes.len();
+        let client = |cap: usize| {
+            Client::new("http://fake".to_string(), FakeTransport::new("[]"))
+                .with_content_source(FakeCas::new([(cid, bytes.clone())]))
+                .with_content_byte_cap(cap)
+        };
+
+        let at_cap = client(len);
+        let result = at_cap
+            .resolve(&did, ResolutionOptions::default())
+            .expect("content of exactly the cap is fetched");
+        assert_eq!(result.document_metadata.version_id.get(), 1);
+        assert_eq!(fetched(&at_cap), vec![cid]);
+
+        let below = client(len - 1);
+        let err = below
+            .resolve(&did, ResolutionOptions::default())
+            .expect_err("the genesis document is over the cap");
+        assert_eq!(
+            limit_exceeded_detail(&err),
+            format!(
+                "the resolve fetched more than {} bytes of content, the most this resolver fetches for one resolution",
+                len - 1
+            )
+        );
+        assert_eq!(fetched(&below), vec![cid]);
+        assert_eq!(
+            below.transport.seen_paths(),
             vec!["/blocks/tip/height".to_string()]
         );
     }
@@ -4575,9 +5131,9 @@ mod tests {
     /// An update whose stored bytes are not its JCS text: the signal
     /// announces the raw SHA-256 of the bytes, so the store's answer is used,
     /// but the update's JSON Document Hash is not the announced hash, which
-    /// is `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:162).
+    /// is `INVALID_DID_UPDATE` naming both hashes (resolve.md:162).
     #[test]
-    fn an_update_whose_bytes_are_not_canonical_is_invalid_signal_data() {
+    fn an_update_whose_bytes_are_not_canonical_is_invalid_did_update() {
         let (did, update, beacon) = k1_with_update();
         let pretty = serde_json::to_vec_pretty(update.as_ref()).expect("the update serializes");
         let h_raw = sha256_of(&pretty);
@@ -4595,7 +5151,7 @@ mod tests {
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(e.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        assert_eq!(e.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         assert_eq!(
             e.detail(),
             format!(
@@ -5164,8 +5720,7 @@ mod tests {
     /// An announcement whose stored bytes are not its JCS text: the signal
     /// names the raw SHA-256 of the bytes, so the store's answer is used, but
     /// the announcement's JSON Document Hash is not the signal's, which is
-    /// `INVALID_SIGNAL_DATA` naming both hashes, as for an update
-    /// (resolve.md:168, :162).
+    /// `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:168).
     #[test]
     fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);

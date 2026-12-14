@@ -280,6 +280,7 @@ dependencies = [
  "did-btcr2-client",
  "error-iter",
  "esploda",
+ "flate2",
  "hex",
  "http",
  "json-patch",
@@ -289,6 +290,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tiny_http",
 ]
 
 [[package]]
@@ -448,6 +450,7 @@ dependencies = [
  "secp256k1",
  "serde",
  "serde_json",
+ "tiny_http",
  "ureq",
 ]
 
@@ -459,6 +462,7 @@ dependencies = [
  "chrono",
  "did-btcr2",
  "esploda",
+ "flate2",
  "hex",
  "http",
  "json-patch",
@@ -467,6 +471,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tiny_http",
  "ureq",
 ]
 

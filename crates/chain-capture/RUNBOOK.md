@@ -144,8 +144,14 @@ node; and the flatfs bookkeeping files `SHARDING`, `_README` and
 ### 2. mutinynet, signet and testnet4, from the gateway
 
 The test suite's public objects are served by `https://ipfs.jintek.co`: no
-authentication, a single host. The tool has no built-in gateway; it asks for
-`<gateway>/ipfs/<cid>?format=raw` for each needed CID. Run the three one after
+authentication, a single host. The tool has no built-in gateway. `cas-fetch`
+fetches through the client's IPFS gateway source, the one the CLI and the HTTP
+binding use: the same URL rule, `<gateway>/ipfs/<cid>?format=raw` with
+`Accept: application/vnd.ipld.raw` for each needed CID, and a body read to at
+most 4 MiB. The CLI's `--ipfs-gateway` and the HTTP binding's
+`--ipfs-gateway <network>=<url>` take the same URLs: `https://ipfs.jintek.co`
+for these three networks, and `http://127.0.0.1:8080` (the Polar stack's Kubo
+gateway, while it runs) for regtest. Run the three one after
 another, never in parallel, mutinynet first: requests are paced like a hosted
 indexer (see "Pacing and rate limits"), and two sessions at once would double
 the rate against the one host.
@@ -156,8 +162,11 @@ cargo run -q -p chain-capture -- cas-fetch --network signet --gateway https://ip
 cargo run -q -p chain-capture -- cas-fetch --network testnet4 --gateway https://ipfs.jintek.co
 ```
 
-Expected: **14 written** per network. A gateway URL carrying a userinfo
-component or a query string is refused before any request, without echoing it.
+Expected: **14 written** per network. A gateway URL that is not an absolute
+`http` or `https` URL, that carries a userinfo component, a query string or a
+fragment, or whose path ends in `/ipfs`, is refused while the arguments are
+parsed, before the session line and any request: an argument error naming
+`--gateway` with the reason, without echoing the URL.
 
 ### 3. What each object is checked against
 
@@ -183,10 +192,12 @@ with `N of 14 needed CAS objects were not captured`.
 | `the bytes' SHA-256 is not the CID's digest` | The block or the answer is not that object. From the gateway, a broken or substituted answer: re-run later. From the blockstore it cannot happen, since the import keys by the hash. |
 | `the object is N bytes, over the M-byte bound of its role` | No resolver would accept it; report the set upstream. |
 | `the object is not JSON` / `does not parse as the … it is needed as` | The bytes hash right but are not a genesis document, update or announcement the core accepts; report the set upstream. |
-| `the … is not in JCS form: its raw SHA-256 is not the SHA-256 of its canonical JSON` | A conformant resolver refuses this object (`INVALID_SIGNAL_DATA`), so the sets using it cannot resolve as their outputs say. A question for the vector author; never patch the bytes here. |
+| `the … is not in JCS form: its raw SHA-256 is not the SHA-256 of its canonical JSON` | A conformant resolver refuses this object (`INVALID_DID_UPDATE` for an update, `INVALID_SIGNAL_DATA` for a CAS Announcement, `INVALID_DID` for a genesis document), so the sets using it cannot resolve as their outputs say. A question for the vector author; never patch the bytes here. |
 | `the genesis document mints …, not …` | Either the bytes are not canonical, or the document belongs to another DID: the resolver refuses it (`INVALID_DID`). A question for the vector author. |
 | `the CAS Announcement's entry for … is not the update that DID's set signals` | The set's update file and its announcement disagree. A question for the vector author. |
 | `needed by …, but no block holds it` | The blockstore lacks the object: check the archive is the suite's current export. |
+| `the gateway does not hold it (HTTP 404 or 410)` | The gateway lacks that object. Check the CID and the network; for a gateway that fetches from the IPFS network, re-run later. |
+| `the gateway answered more than 4194304 bytes` | The answer is over the 4 MiB the client reads for one object and was not read past it; no role allows a larger object. A wrong or substituted answer: check the gateway URL. |
 | `the gateway answered HTTP N` / `the gateway request did not complete` | A transport failure, not the object's: re-run the same command later. |
 | `already holds other bytes for this CID; delete it to capture again` | The store holds other bytes under this name, which cannot hash to it. Delete that file and re-run. |
 

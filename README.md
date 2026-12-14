@@ -89,6 +89,12 @@ resolution result as JSON.
 - `--network <net>` — default: the DID's network.
 - `--esplora-url <url>` — Esplora base URL override, no trailing slash;
   required for `regtest`.
+- `--ipfs-gateway <url>` — an IPFS gateway base URL serving
+  `/ipfs/<cid>?format=raw`, for a genesis document or updates held only in
+  CAS; without the `/ipfs` path and with no credential, query or fragment.
+  None by default: without it a
+  CAS-delivered DID fails `NOT_FOUND` (genesis) or `MISSING_UPDATE_DATA`
+  (update) with a detail saying no CAS endpoint is configured.
 - `--sidecar <file>` — sidecar data JSON file.
 - `--min-conf <n>` — confirmations a beacon signal needs before it is
   processed; default 6, at least 1.
@@ -121,9 +127,12 @@ transaction spent from one of the document's Singleton beacons.
 - `--yes` — broadcast without the confirmation prompt.
 - `--network <net>` — as for `resolve`.
 - `--esplora-url <url>` — as for `resolve`.
+- `--ipfs-gateway <url>` — as for `resolve`.
 - `--sidecar <file>` — as for `resolve`.
 - `--sidecar-out <file>` — after a broadcast, write the `--sidecar` input plus
-  the new update to this file.
+  the new update to this file. Content fetched through `--ipfs-gateway` is not
+  written, so a later `resolve --sidecar <file>` of a DID with content held
+  only in CAS needs the same gateway.
 - `--min-conf <n>` — as for `resolve`.
 
 ### deactivate
@@ -144,9 +153,43 @@ patch, and takes no patch of its own.
 - `--yes` — as for `update`.
 - `--network <net>` — as for `update`.
 - `--esplora-url <url>` — as for `update`.
+- `--ipfs-gateway <url>` — as for `update`.
 - `--sidecar <file>` — as for `update`.
 - `--sidecar-out <file>` — as for `update`.
 - `--min-conf <n>` — as for `update`.
+
+## CAS endpoint
+
+A DID whose genesis document or updates are held only in content-addressed
+storage resolves without a sidecar when the resolver is given an IPFS gateway
+to fetch them from. No gateway is compiled in: the CLI takes one
+`--ipfs-gateway <url>` for `resolve`, `update` and `deactivate`, and the HTTP
+binding (`did-btcr2-resolver-http`) takes `--ipfs-gateway <network>=<url>`,
+repeatable, one per network. Either way the URL is a gateway base URL serving
+`/ipfs/<cid>?format=raw`, without the `/ipfs` path (`https://ipfs.jintek.co`,
+not `https://ipfs.jintek.co/ipfs/`) and with no credential, query or fragment.
+Name an IPFS gateway: other resolvers of the DID cannot read another store.
+
+The test suite's objects are served by `https://ipfs.jintek.co` for
+mutinynet, signet and testnet4 (no authentication), and for regtest by the
+Polar stack's Kubo gateway at `http://127.0.0.1:8080`. The HTTP binding's
+default `--bind 127.0.0.1:8080` is the same address, so a local regtest run of
+the binding binds elsewhere, for example `--bind 127.0.0.1:8081`. Against
+the Polar stack (its Esplora at `http://localhost:3000`):
+
+```bash
+did-btcr2 resolve <regtest did> --esplora-url http://localhost:3000 --ipfs-gateway http://127.0.0.1:8080
+did-btcr2-resolver-http --bind 127.0.0.1:8081 --esplora-url regtest=http://localhost:3000 \
+  --ipfs-gateway regtest=http://127.0.0.1:8080
+```
+
+Without a gateway, such a DID fails `NOT_FOUND` (its genesis document) or
+`MISSING_UPDATE_DATA` (an update) with a detail ending in the cause "no CAS
+endpoint (IPFS gateway) is configured for network", followed by the DID's
+network in backticks. A gateway that fails, rather than answering that it does
+not hold the object, is never reported as missing data. The binding's
+[DEPLOY.md](https://github.com/dcdpr/did-btcr2-rust/blob/main/crates/did-btcr2-resolver-http/DEPLOY.md)
+states what each gateway answer becomes and the bounds on what is read.
 
 ## One-time Setup
 

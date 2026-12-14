@@ -816,9 +816,9 @@ fn clean_fixture_sidecar_resolves_through_the_binding() {
 
 /// A well-formed sidecar that does not verify keeps the GET mapping: an
 /// update the resolver could not locate is `MISSING_UPDATE_DATA`, which
-/// refines `NOT_FOUND` (did-btcr2#381), so a 404 with the type URI verbatim
-/// and the hash in the detail; a genesis document that does not match the
-/// identifier is `INVALID_DID`, 400.
+/// refines `INVALID_OPTIONS` (did-btcr2#393), so a 400 with the type URI
+/// verbatim and the hash in the detail; a genesis document that does not
+/// match the identifier is `INVALID_DID`, 400.
 #[test]
 fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
@@ -829,7 +829,7 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
             )))
         }),
     );
-    assert_eq!(resp.status, 404);
+    assert_eq!(resp.status, 400);
     let kind = error_type(&resp);
     assert!(kind.starts_with("https://btcr2.dev/"), "{kind}");
     assert!(kind.ends_with("#MISSING_UPDATE_DATA"), "{kind}");
@@ -838,7 +838,7 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
         error_detail(&resp),
         format!("update_hash={}", "0".repeat(64))
     );
-    assert!(resp.diagnostic.is_none(), "a 404 carries no chain");
+    assert!(resp.diagnostic.is_none(), "a 400 carries no chain");
 
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
@@ -1290,11 +1290,11 @@ const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/context/v1#MISSING_UPDATE_D
 
 /// A DID whose beacon carries a signal, resolved with no sidecar, so the
 /// update the signal announces is nowhere to be found. `MISSING_UPDATE_DATA`
-/// refines `NOT_FOUND` (did-btcr2#381), so a GET and a POST with an empty
-/// options object both answer 404 with the type URI verbatim, the announced
-/// hash in the detail and no operator diagnostic.
+/// refines `INVALID_OPTIONS` (did-btcr2#393), so a GET and a POST with an
+/// empty options object both answer 400 with the type URI verbatim, the
+/// announced hash in the detail and no operator diagnostic.
 #[test]
-fn resolve_without_the_sidecar_is_404_missing_update_data() {
+fn resolve_without_the_sidecar_is_400_missing_update_data() {
     use did_btcr2::identifier::Network;
 
     let client =
@@ -1348,14 +1348,14 @@ fn resolve_without_the_sidecar_is_404_missing_update_data() {
         let resp = handle(&request, &client_resolver(transport.clone(), None));
         assert_eq!(
             resp.status,
-            404,
+            400,
             "{form}: {}",
             String::from_utf8_lossy(&resp.body)
         );
         assert_error_result(&resp, MISSING_UPDATE_DATA);
         let detail = error_detail(&resp);
         assert!(detail.contains(&announced), "{form}: {detail}");
-        assert!(resp.diagnostic.is_none(), "{form}: a 404 carries no chain");
+        assert!(resp.diagnostic.is_none(), "{form}: a 400 carries no chain");
     }
     let paths = transport.paths();
     assert!(

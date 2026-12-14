@@ -116,8 +116,8 @@ pub enum ErrorCode {
     MissingUpdateData,
     /// `INVALID_UPDATE_PROOF`: an update's proof is invalid.
     InvalidUpdateProof,
-    /// `INVALID_DID_UPDATE`: an error was found when creating or applying an
-    /// update.
+    /// `INVALID_DID_UPDATE`: an error was found in an update, or when creating
+    /// or applying one.
     InvalidDidUpdate,
     /// `PROOF_VERIFICATION_ERROR`: a Data Integrity proof did not verify.
     ProofVerificationError,
@@ -132,11 +132,10 @@ pub enum ErrorCode {
     /// `RESOURCE_LIMIT_EXCEEDED`: a limit of this implementation was reached.
     ResourceLimitExceeded,
     /// `INVALID_SIGNAL_DATA`: the data for a beacon signal does not agree
-    /// with its signal bytes: an update the caller supplied for a signal that
-    /// is not JSON, gives a member name more than once, is not I-JSON, or
-    /// whose JSON Document Hash is not the signal's `update_hash`
-    /// (resolve.md:162). The SMT arm (a proof that does not verify) is not
-    /// resolved yet.
+    /// with its signal bytes: a CAS Announcement the caller supplied for a
+    /// signal that is not JSON, gives a member name more than once, is not an
+    /// announcement, or whose JSON Document Hash is not the signal's. The SMT
+    /// arm (a proof that does not verify) is not resolved yet.
     InvalidSignalData,
 }
 
@@ -262,15 +261,14 @@ impl ErrorCode {
 
     /// The DID Resolution code this code refines, as the method's error
     /// registry (did-btcr2/src/errors.md) declares it: `INVALID_DID_UPDATE`
-    /// and `LATE_PUBLISHING` refine `INVALID_DID_DOCUMENT`,
-    /// `MISSING_UPDATE_DATA` refines `NOT_FOUND`, and `INVALID_SIGNAL_DATA`
-    /// refines `INVALID_OPTIONS`. `None` for a DID Resolution code and for a
-    /// method code the registry does not list.
+    /// and `LATE_PUBLISHING` refine `INVALID_DID_DOCUMENT`, and
+    /// `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` refine
+    /// `INVALID_OPTIONS`. `None` for a DID Resolution code and for a method
+    /// code the registry does not list.
     pub const fn refines(self) -> Option<ErrorCode> {
         match self {
             Self::InvalidDidUpdate | Self::LatePublishing => Some(Self::InvalidDidDocument),
-            Self::MissingUpdateData => Some(Self::NotFound),
-            Self::InvalidSignalData => Some(Self::InvalidOptions),
+            Self::MissingUpdateData | Self::InvalidSignalData => Some(Self::InvalidOptions),
             Self::InvalidDid
             | Self::InvalidDidUrl
             | Self::InvalidDidDocument
@@ -1283,7 +1281,7 @@ mod tests {
         let refined = [
             (ErrorCode::InvalidDidUpdate, ErrorCode::InvalidDidDocument),
             (ErrorCode::LatePublishing, ErrorCode::InvalidDidDocument),
-            (ErrorCode::MissingUpdateData, ErrorCode::NotFound),
+            (ErrorCode::MissingUpdateData, ErrorCode::InvalidOptions),
             (ErrorCode::InvalidSignalData, ErrorCode::InvalidOptions),
         ];
         for (code, parent) in refined {

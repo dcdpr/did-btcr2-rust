@@ -40,7 +40,8 @@ pub struct Recording {
     pub blocks: BTreeMap<String, Value>,
 }
 
-/// A transport that delegates to `inner` and keeps the Esplora read traffic.
+/// A transport that delegates both reads, whole and bounded, to `inner` and
+/// keeps the Esplora read traffic.
 ///
 /// Only the three endpoint families a resolve reads are recorded: the
 /// per-address transaction lists, the chain tip, and block headers (`GET
@@ -89,9 +90,35 @@ impl<T: BtcTransport> BtcTransport for RecordingTransport<T> {
     ) -> Result<http::Response<Vec<u8>>, TransportError> {
         let path = req.uri().path().to_string();
         let resp = self.inner.execute(req)?;
+        self.record(&path, resp)
+    }
+
+    /// As [`RecordingTransport::execute`], reading through the inner
+    /// transport's bounded read, so wrapping a transport never loosens its
+    /// bound. What is recorded is the bounded answer.
+    fn execute_bounded(
+        &self,
+        req: http::Request<Vec<u8>>,
+        max_body: usize,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
+        let path = req.uri().path().to_string();
+        let resp = self.inner.execute_bounded(req, max_body)?;
+        self.record(&path, resp)
+    }
+}
+
+impl<T: BtcTransport> RecordingTransport<T> {
+    /// Record the answer to a request for `path` when it is one of the three
+    /// endpoint families a resolve reads, refusing a failed answer there, and
+    /// hand the answer back.
+    fn record(
+        &self,
+        path: &str,
+        resp: http::Response<Vec<u8>>,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
         let status = resp.status().as_u16();
 
-        if let Some(page) = txs_page_from_path(&path) {
+        if let Some(page) = txs_page_from_path(path) {
             let address = page.address();
             if !(200..300).contains(&status) {
                 return Err(TransportError::Io(std::io::Error::other(format!(
@@ -142,7 +169,7 @@ impl<T: BtcTransport> BtcTransport for RecordingTransport<T> {
                 ))
             })?;
             self.recording.borrow_mut().tip = Some(tip);
-        } else if let Some(hash) = block_hash_from_path(&path) {
+        } else if let Some(hash) = block_hash_from_path(path) {
             if !(200..300).contains(&status) {
                 return Err(TransportError::Io(std::io::Error::other(format!(
                     "capture of block `{hash}` failed: HTTP {status} from {path} — \
@@ -387,6 +414,11 @@ mod tests {
         blocks: BTreeMap<String, Vec<u8>>,
         /// Every path the fake was asked for, in order.
         seen: RefCell<Vec<String>>,
+        /// When set, `execute` panics: only the bounded read may be used.
+        bounded_only: bool,
+        /// The `max_body` of every bounded read, shared so a test keeps a
+        /// handle after the fake moves into a recorder.
+        bounds: Rc<RefCell<Vec<usize>>>,
     }
 
     impl FakeInner {
@@ -397,7 +429,14 @@ mod tests {
                 tip: None,
                 blocks: BTreeMap::new(),
                 seen: RefCell::new(Vec::new()),
+                bounded_only: false,
+                bounds: Rc::new(RefCell::new(Vec::new())),
             }
+        }
+
+        fn bounded_only(mut self) -> Self {
+            self.bounded_only = true;
+            self
         }
 
         fn with_txs(mut self, address: &str, body: &str) -> Self {
@@ -426,6 +465,35 @@ mod tests {
 
     impl BtcTransport for FakeInner {
         fn execute(
+            &self,
+            req: http::Request<Vec<u8>>,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            assert!(!self.bounded_only, "the bounded read fell back to execute");
+            self.respond(req)
+        }
+
+        /// As the transport contract says: a non-2xx body comes back empty and
+        /// a 2xx body over `max_body` is refused.
+        fn execute_bounded(
+            &self,
+            req: http::Request<Vec<u8>>,
+            max_body: usize,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            self.bounds.borrow_mut().push(max_body);
+            let resp = self.respond(req)?;
+            if !resp.status().is_success() {
+                return Ok(resp.map(|_| Vec::new()));
+            }
+            if resp.body().len() > max_body {
+                return Err(TransportError::BodyTooLarge { limit: max_body });
+            }
+            Ok(resp)
+        }
+    }
+
+    impl FakeInner {
+        /// The answer to `req`, from the paths a test set up.
+        fn respond(
             &self,
             req: http::Request<Vec<u8>>,
         ) -> Result<http::Response<Vec<u8>>, TransportError> {
@@ -484,6 +552,106 @@ mod tests {
             .body(Vec::new())
             .expect("a static URI is valid");
         Ok(transport.execute(req)?.body().clone())
+    }
+
+    /// The bound the bounded-read tests pass, recognizable in the fake's record.
+    const BOUND: usize = 4096;
+
+    fn get_bounded(
+        transport: &impl BtcTransport,
+        uri: &str,
+    ) -> Result<http::Response<Vec<u8>>, TransportError> {
+        let req = http::Request::get(uri)
+            .body(Vec::new())
+            .expect("a static URI is valid");
+        transport.execute_bounded(req, BOUND)
+    }
+
+    #[test]
+    fn a_bounded_read_records_the_tip_and_txs_pages() {
+        let inner = FakeInner::new()
+            .with_tip("212")
+            .with_txs(ADDR, &one_tx_body())
+            .bounded_only();
+        let bounds = Rc::clone(&inner.bounds);
+        let transport = RecordingTransport::new(inner);
+        let handle = transport.recording();
+
+        let tip = get_bounded(&transport, &format!("{BASE}/blocks/tip/height")).expect("the tip");
+        assert_eq!(tip.body(), b"212", "the answer is passed up as read");
+        get_bounded(&transport, &format!("{BASE}/address/{ADDR}/txs")).expect("the txs page");
+
+        let recording = handle.borrow();
+        assert_eq!(recording.tip, Some(212));
+        assert_eq!(
+            recording.addresses[ADDR],
+            serde_json::from_str::<Vec<Value>>(&one_tx_body()).expect("a JSON array")
+        );
+        assert_eq!(
+            *bounds.borrow(),
+            vec![BOUND, BOUND],
+            "the bound is passed through"
+        );
+    }
+
+    /// A failed answer on each recorded path is refused with the message the
+    /// whole-body read gives, and nothing is recorded.
+    #[test]
+    fn a_bounded_read_refuses_a_failed_answer_on_a_recorded_path() {
+        for path in [
+            format!("/address/{ADDR}/txs"),
+            format!("/address/{ADDR}/txs/chain/{}", "bb".repeat(32)),
+            "/blocks/tip/height".to_string(),
+            format!("/block/{}", block_hash()),
+        ] {
+            let uri = format!("{BASE}{path}");
+            let through_execute = get(&RecordingTransport::new(FakeInner::new()), &uri)
+                .expect_err("a 404 is refused");
+
+            let transport = RecordingTransport::new(FakeInner::new().bounded_only());
+            let handle = transport.recording();
+            let bounded = get_bounded(&transport, &uri).expect_err("a 404 is refused");
+
+            assert_eq!(chain(&bounded), chain(&through_execute), "{path}");
+            assert!(
+                chain(&bounded).contains("HTTP 404"),
+                "{path}: {}",
+                chain(&bounded)
+            );
+            let recording = handle.borrow();
+            assert!(
+                recording.addresses.is_empty()
+                    && recording.tip.is_none()
+                    && recording.blocks.is_empty(),
+                "{path}: nothing is recorded"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bounded_read_passes_other_paths_unrecorded() {
+        let transport = RecordingTransport::new(FakeInner::new().bounded_only());
+        let handle = transport.recording();
+
+        let utxo = get_bounded(&transport, &format!("{BASE}/address/{ADDR}/utxo"))
+            .expect("passed through");
+        assert_eq!(
+            (utxo.status().as_u16(), utxo.body().as_slice()),
+            (200, &b"[]"[..])
+        );
+        let other = get_bounded(&transport, &format!("{BASE}/ipfs/x")).expect("passed through");
+        assert_eq!(
+            other.status().as_u16(),
+            404,
+            "a failure off the recorded paths is passed up"
+        );
+
+        let recording = handle.borrow();
+        assert!(
+            recording.addresses.is_empty()
+                && recording.tip.is_none()
+                && recording.blocks.is_empty()
+        );
     }
 
     /// An Esplora transaction confirmed at height 120 in block `hash`,

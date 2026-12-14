@@ -58,7 +58,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data"
+   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update"
   ]
  },
  {
@@ -79,7 +79,7 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "cas-d",
-  "desc": "`src/resolver.rs` `update_from_content`: an update whose JSON Document Hash is not the signal's update hash is treated as not available (`return Ok(None)`, MISSING_UPDATE_DATA) instead of INVALID_SIGNAL_DATA",
+  "desc": "`src/resolver.rs` `update_from_content`: an update whose JSON Document Hash is not the signal's update hash is treated as not available (`return Ok(None)`, MISSING_UPDATE_DATA) instead of INVALID_DID_UPDATE",
   "edits": [
    {
     "file": "src/resolver.rs",
@@ -88,7 +88,7 @@
    }
   ],
   "tests": [
-   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data"
+   "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update"
   ]
  },
  {

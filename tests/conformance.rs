@@ -431,7 +431,7 @@ struct ConformanceRow {
 
 /// The curated Singleton conformance table.
 ///
-/// One row per method-spec MUST/SHALL line in the vendored snapshot (93 rows).
+/// One row per method-spec MUST/SHALL line in the vendored snapshot (94 rows).
 /// `prefix` values are the normalized 80-char join keys; they MUST match the
 /// INDEX guard's `normalize_prefix` output for the corresponding snippet (the
 /// `index_guard` + `curated_len_matches_parsed_must_rows` tests enforce this).
@@ -1357,7 +1357,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "ErrorCode::InvalidSignalData",
+                    "ErrorCode::InvalidDidUpdate",
                     &[
                         "resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash",
                     ],
@@ -1441,6 +1441,28 @@ const CURATED: &[ConformanceRow] = &[
              (resolve.md:255); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
+        ),
+    },
+    // ---- errors.md ---------------------------------------------------------
+    ConformanceRow {
+        id: "errors.md:unreachable-service-not-reported-as-missing",
+        file: "did-btcr2/src/errors.md",
+        keyword: "MUST NOT",
+        prefix: "a resolver that cannot reach a service it uses, such as a bitcoin rpc service or",
+        status: Status::NotApplicable(
+            "the core makes no network calls, so it cannot tell a service it could not reach from \
+             content its caller left out of an answer. `did-btcr2-client` fails the resolve instead of \
+             answering: `Error::ContentSource` or `Error::Transport`, with no specification code \
+             (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, \
+             `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, \
+             `transport_non_2xx_is_typed_error`); its IPFS gateway source reports every answer other \
+             than 404 or 410 (`gateway_answers_map_by_status`), a connection failure and a timeout \
+             (`a_gateway_transport_failure_is_a_failed_source`, \
+             `a_gateway_with_no_listener_is_a_failed_source`) as a failed source. The HTTP binding answers `INTERNAL_ERROR` 500 \
+             (`a_content_source_failure_answers_a_fixed_category`, \
+             `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, \
+             `backend_failures_answer_a_fixed_category`), and does for a gateway that fails \
+             (`a_gateway_failure_answers_internal_error_without_the_gateway_url`)",
         ),
     },
     // ---- operations/create.md ----------------------------------------------
@@ -1676,7 +1698,7 @@ const CURATED: &[ConformanceRow] = &[
         // Test code that inserts under a foreign hash (e.g.
         // `unconfirmed_needed_signal_is_skipped`) is test-only. CAS arm: an
         // update retrieved from CAS (content the caller supplies) whose JSON
-        // Document Hash is not the signal is INVALID_SIGNAL_DATA
+        // Document Hash is not the signal is INVALID_DID_UPDATE
         // (`update_from_content`), proven by the pretty-printed update whose
         // raw hash matches; the vector driver applies the updates of the CAS
         // test vectors retrieved from CAS through that comparison.
@@ -1684,7 +1706,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
-                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data",
+                "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::Rejects {
@@ -1696,9 +1718,9 @@ const CURATED: &[ConformanceRow] = &[
                         ],
                     ),
                     (
-                        "ErrorCode::InvalidSignalData",
+                        "ErrorCode::InvalidDidUpdate",
                         &[
-                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_signal_data",
+                            "resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update",
                         ],
                     ),
                 ],
@@ -2042,7 +2064,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 
 /// The did-btcr2 commit the matrix was triaged against; the parent repository's
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
-const SPEC_PIN: &str = "cc96c580";
+const SPEC_PIN: &str = "ac458113";
 
 /// `tests` as a comma-separated list of code spans.
 fn backticked(tests: &[&str]) -> String {
@@ -2184,6 +2206,19 @@ fn render_matrix() -> String {
          (resolve.md:80-82, :170, :175, :177). SMT resolution is not implemented; the CAS test vectors\n  \
          drive CAS resolution. The pad-bit MUST is DeferredAggregation below and the other lines carry no\n  \
          RFC 2119 keyword.\n\n",
+    );
+
+    out.push_str(
+        "`ac458113` (did-btcr2#393) changes three things:\n\n\
+         - `MISSING_UPDATE_DATA` refines `INVALID_OPTIONS` (errors.md:39), so the HTTP binding answers\n  \
+         400.\n\
+         - An update whose JSON Document Hash is not `update_hash` raises `INVALID_DID_UPDATE`\n  \
+         (resolve.md:162, errors.md:19). The crate raises it too for content whose raw hash matches but\n  \
+         which cannot be hashed; the specification names no code for that. A CAS Announcement keeps\n  \
+         `INVALID_SIGNAL_DATA` (errors.md:25); the specification is silent on it.\n\
+         - A resolver that cannot reach a service SHOULD raise `INTERNAL_ERROR` and MUST NOT raise\n  \
+         `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:14). The core\n  \
+         makes no network calls; the client and the binding carry it (NotApplicable below).\n\n",
     );
 
     // Matrix table
@@ -2342,9 +2377,9 @@ fn render_matrix() -> String {
          fetched content are resolver policy: past them the DID is not invalid, and the\n\
          resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the\n\
          HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent\n\
-         from its table to the implementation). `MISSING_UPDATE_DATA` answers 404 and\n\
-         `INVALID_SIGNAL_DATA` 400, the statuses of the DID Resolution errors they refine\n\
-         (did-btcr2#381). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
+         from its table to the implementation). `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA`\n\
+         answer 400, the status of `INVALID_OPTIONS`, the DID Resolution error they refine\n\
+         (did-btcr2#381, did-btcr2#393). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
@@ -2922,7 +2957,7 @@ fn names_token(body: &[&str], token: &str) -> bool {
 /// is not listed because no `by` test asserts through it.
 const TOKEN_HELPERS: &[&str] = &[
     "document::tests::invalid_did_update_detail",
-    "resolver::tests::assert_invalid_signal_data",
+    "resolver::tests::assert_invalid_did_update",
 ];
 
 /// The last `::` segment of a path: the fn name.
