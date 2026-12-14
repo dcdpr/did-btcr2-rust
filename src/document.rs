@@ -130,7 +130,7 @@ impl From<Error> for Btcr2Error {
 }
 
 /// A genesis document that fails the DID Core structure checks, as
-/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:96). A
+/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:98). A
 /// parse failure is already `INVALID_DID_DOCUMENT` and is kept as it is.
 fn not_conformant(err: Btcr2Error) -> Btcr2Error {
     if err.code() == ErrorCode::InvalidDidDocument {
@@ -168,7 +168,7 @@ fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Err
 /// and after the patch, not against the DID: on resolve, the document a
 /// resolution starts from already has the DID as its `id`
 /// ([`check_genesis_id`] on the x1 paths, the rendered template for k1), so an
-/// unchanged `id` is the DID, and resolve.md:231's "`current_document.id`
+/// unchanged `id` is the DID, and resolve.md:233's "`current_document.id`
 /// equals `did`" holds for every version. The comparison is on the raw JSON
 /// values, before any typed parse: the typed parse decodes `id` as a
 /// did:btcr2 identifier, so an `id` rewritten to a DID-Core-valid but
@@ -265,6 +265,73 @@ fn check_genesis_bounds(initial: &InitialDocument) -> Result<(), Btcr2Error> {
         Btcr2Error::invalid_did_document("the genesis document is past a document bound")
             .with_source(breach)
     })
+}
+
+/// The genesis document of a resolution, or the hash of one the caller must
+/// be asked for.
+// Unboxed: the value is consumed as soon as genesis_for_resolve returns it.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub(crate) enum GenesisSource {
+    /// Generated (k1) or supplied by the sidecar (x1), judged and bounded.
+    Established(InitialDocument),
+    /// An x1 DID whose sidecar has no genesis document: its `genesis_bytes`.
+    Pending(Sha256Hash),
+}
+
+/// The refusal of an x1 resolution whose sidecar has no genesis document,
+/// where nothing can ask the caller for it ([`Document::resolve`] asks the
+/// caller instead). The detail names the condition, not this crate's API, as
+/// it can reach a problem details `detail`.
+fn genesis_not_supplied() -> Btcr2Error {
+    Btcr2Error::not_found(
+        "no sidecar genesisDocument was supplied, so the Genesis Document cannot be established \
+         without retrieving it by genesis_bytes",
+    )
+}
+
+/// The checks an `x1` genesis document gets once it is a JSON value, in the
+/// spec's order: its numbers (I-JSON), then its hash against the identifier's
+/// `genesis_bytes` (resolve.md:84, `INVALID_DID`), then its structure
+/// (`INVALID_DID_DOCUMENT`); then its bridging into the initial document by
+/// substituting the DID for the placeholder.
+fn initial_from_genesis_value(
+    did: &Did,
+    hash: Sha256Hash,
+    genesis: &Value,
+) -> Result<InitialDocument, Btcr2Error> {
+    // resolve.md:84: hash `sidecar.genesisDocument` AS SHIPPED and
+    // compare it to `genesis_bytes` before anything else reads it, so a
+    // document the identifier did not commit to is INVALID_DID whatever
+    // its shape. The hash is of the bytes the identifier committed to,
+    // before any substitution, so a genesis document that spells its
+    // own full DID somewhere is not judged on a reverse-substituted
+    // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
+    // could otherwise match the hash.
+    crate::jcs::check_numbers(genesis).map_err(|e| {
+        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
+    })?;
+    let shipped = crate::jcs::hash(genesis).map_err(|e| {
+        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
+    })?;
+    if shipped != hash {
+        return Err(Btcr2Error::invalid_did(
+            "the genesisDocument does not match the DID's genesis hash: the \
+             document's JCS SHA-256 differs from the hash committed in the identifier"
+                .to_string(),
+        ));
+    }
+    // resolve.md:98 and resolve.md:133: the committed document must be a
+    // conformant DID document whose beacon endpoints are Beacon
+    // Addresses; the spec names no error, and committed document
+    // content that fails is INVALID_DID_DOCUMENT. The network is this
+    // DID's own.
+    let intermediate =
+        IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
+            .map_err(not_conformant)?;
+    // Then "Establish current_document": every placeholder replaced
+    // with the DID in the serialized document.
+    intermediate.into_initial(did)
 }
 
 /// Sealed marker trait that selects the sequence type for fields constrained
@@ -766,15 +833,13 @@ pub struct ResolutionOptions {
     /// Chain tip height, the basis for every confirmation count: the
     /// `minConf` gate on each beacon signal (`tip - height + 1` against
     /// [`ResolutionOptions::min_conf`]) and `DocumentMetadata.confirmations`.
-    /// `None` means the caller did not supply the tip: a walk that meets no
-    /// confirmed signal still resolves (with `confirmations: None`, fail-closed
-    /// rather than misleadingly `0`), but the first confirmed signal is an
-    /// `INTERNAL_ERROR` whose driver error is
-    /// [`DriverError::MissingChainTip`](crate::resolver::DriverError::MissingChainTip),
-    /// because its confirmations cannot be counted.
+    /// Required by [`Document::resolve`]: a resolution without it is refused
+    /// as `INVALID_OPTIONS` before any request, so `confirmations` is present
+    /// on every resolution (did-btcr2/src/operations/resolve.md:57).
     ///
-    /// Sans-I/O: the resolver does NOT fetch the tip. The
-    /// did-btcr2-client crate owns the `/blocks/tip/height` call.
+    /// Sans-I/O: the resolver does not fetch the tip. `None` is for a driver
+    /// that fetches it first: the did-btcr2-client crate's `Client::resolve`
+    /// asks Esplora's `/blocks/tip/height` when it is `None`.
     pub chain_tip_height: Option<u32>,
 
     /// `resolutionOptions.minConf`: the confirmations a beacon signal's
@@ -890,9 +955,9 @@ pub struct ResolutionMetadata {
 /// - `version_id`: REQUIRED per resolve.md:55-56 and
 ///   data-structures.md:402. Always emitted.
 /// - `confirmations`: REQUIRED per resolve.md:57 and
-///   data-structures.md:399. `0` when the tip is known and no update was
-///   applied (the spec's starting value); `None` only when the caller did
-///   not supply `chain_tip_height` (fail-closed).
+///   data-structures.md:399. `0` when no update was applied (the spec's
+///   starting value). Present on every resolution: the resolver refuses to
+///   start without a chain tip.
 /// - `deactivated`: REQUIRED per both sources.
 /// - `updated`: OPTIONAL per data-structures.md; ABSENT in resolve.md.
 ///   Always emitted as a UNION.
@@ -906,7 +971,7 @@ pub struct ResolutionMetadata {
 /// // Every field, but a struct literal: refused outside this crate.
 /// let _ = DocumentMetadata {
 ///     version_id: NonZeroU64::MIN,
-///     confirmations: None,
+///     confirmations: 0,
 ///     deactivated: false,
 ///     updated: None,
 /// };
@@ -915,9 +980,9 @@ pub struct ResolutionMetadata {
 /// ```
 /// use did_btcr2::document::DocumentMetadata;
 /// use std::num::NonZeroU64;
-/// // Built with `new`, then assigned.
-/// let mut metadata = DocumentMetadata::new(NonZeroU64::MIN);
-/// metadata.confirmations = Some(6);
+/// // Built with `new`, which takes the version and the confirmation count.
+/// let metadata = DocumentMetadata::new(NonZeroU64::MIN, 6);
+/// assert_eq!(metadata.confirmations, 6);
 /// assert!(!metadata.deactivated);
 /// ```
 #[non_exhaustive]
@@ -929,10 +994,10 @@ pub struct DocumentMetadata {
     pub version_id: std::num::NonZeroU64,
 
     /// Confirmations of the block holding the most recently applied unique
-    /// update; `0` when none was applied. `None` (omitted on the wire) only
-    /// when the caller did not supply `ResolutionOptions::chain_tip_height`.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub confirmations: Option<u32>,
+    /// update; `0` when none was applied. REQUIRED (resolve.md:57), so
+    /// always present: the resolver refuses to start without a chain tip,
+    /// and metadata without the member does not deserialize.
+    pub confirmations: u32,
 
     /// Sourced from `contemporary_doc.fields.deactivated` after the
     /// resolver's final apply_update.
@@ -945,12 +1010,15 @@ pub struct DocumentMetadata {
 }
 
 impl DocumentMetadata {
-    /// Metadata for version `version_id`: no confirmation count, not
-    /// deactivated, no `updated` time.
-    pub fn new(version_id: NonZeroU64) -> Self {
+    /// Metadata for version `version_id` with `confirmations` confirmations,
+    /// not deactivated, no `updated` time.
+    ///
+    /// The count is a parameter rather than a default: a count the caller
+    /// did not compute would read as a statement about the chain.
+    pub fn new(version_id: NonZeroU64, confirmations: u32) -> Self {
         Self {
             version_id,
-            confirmations: None,
+            confirmations,
             deactivated: false,
             updated: None,
         }
@@ -997,7 +1065,7 @@ where
 #[derive(Debug, Default)]
 pub struct SidecarData {
     /// Spec wire-form `genesisDocument` field: the intermediate (placeholder-DID)
-    /// document for an external (`x`-HRP) DID. Consumed by `resolve_external`,
+    /// document for an external (`x`-HRP) DID. Consumed by `external_genesis`,
     /// which bridges it into an initial document (substituting the DID and
     /// validating against the External `genesisBytes`) when no in-memory
     /// `initial_document` is supplied.
@@ -1028,9 +1096,9 @@ pub struct SidecarData {
     pub(crate) update_lookup_table: HashMap<Sha256Hash, Update>,
 
     /// Legacy in-memory initial document used by the `x`-HRP
-    /// `resolve_external` path. Not populated from the spec wire form (that is
+    /// `external_genesis` path. Not populated from the spec wire form (that is
     /// `genesis_document`); set programmatically by callers/tests. To be
-    /// removed once `resolve_external` consumes `genesis_document`.
+    /// removed once `external_genesis` consumes `genesis_document`.
     pub(crate) initial_document: Option<InitialDocument>,
 }
 
@@ -1390,13 +1458,21 @@ impl Document {
     /// Named to match the spec verb (`fn resolve(did, resolutionOptions)`,
     /// did-btcr2/src/operations/resolve.md:16-17). The
     /// `Document::<verb>` convention now matches every other operation.
+    ///
+    /// For an `x1` DID whose sidecar has no genesis document, the first step
+    /// of the returned resolver is a
+    /// [`crate::resolver::ResolverState::ContentRequests`] naming
+    /// `genesis_bytes`: the caller is asked for it (resolve.md:84).
     pub fn resolve(
         did: &Did,
         resolution_options: ResolutionOptions,
     ) -> Result<Resolver, Btcr2Error> {
-        let initial_document = InitialDocument::from_did(did, &resolution_options)?;
-
-        Resolver::new(initial_document, resolution_options)
+        match InitialDocument::genesis_for_resolve(did, &resolution_options)? {
+            GenesisSource::Established(initial) => Resolver::new(initial, resolution_options),
+            GenesisSource::Pending(hash) => {
+                Resolver::awaiting_genesis(did.clone(), hash, resolution_options)
+            }
+        }
     }
 
     /// Build the unsigned BTCR2 update for `patch` against this document,
@@ -1799,12 +1875,46 @@ impl InitialDocument {
     ///
     /// The initial document, generated (k1) or supplied by the sidecar (x1),
     /// must be within the bounds in [`crate::limits`]; past either one it is
-    /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first.
+    /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first. An x1
+    /// DID whose sidecar has no genesis document is `NOT_FOUND` here, while
+    /// [`Document::resolve`] asks the caller for it.
     pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Btcr2Error> {
+        match Self::genesis_for_resolve(did, resolution_options)? {
+            GenesisSource::Established(initial) => Ok(initial),
+            GenesisSource::Pending(_) => Err(genesis_not_supplied()),
+        }
+    }
+
+    /// The genesis document of a resolution of `did`: generated (k1), or
+    /// supplied by the sidecar (x1), then bounded; or, for an x1 DID whose
+    /// sidecar has no genesis document, its `genesis_bytes`, for the resolver
+    /// to ask the caller for ([`Self::from_did`] refuses it instead).
+    pub(crate) fn genesis_for_resolve(
+        did: &Did,
+        resolution_options: &ResolutionOptions,
+    ) -> Result<GenesisSource, Btcr2Error> {
         let initial = match did.components().id_type() {
             IdType::Key(_) => Self::deterministically_generate(did, resolution_options)?,
-            IdType::External(hash) => Self::resolve_external(did, hash, resolution_options)?,
+            IdType::External(hash) => {
+                match Self::external_genesis(did, hash, resolution_options)? {
+                    Some(doc) => doc,
+                    None => return Ok(GenesisSource::Pending(hash)),
+                }
+            }
         };
+        check_genesis_bounds(&initial)?;
+        Ok(GenesisSource::Established(initial))
+    }
+
+    /// The genesis document a caller supplied by `hash` (`genesis_bytes`),
+    /// parsed, judged exactly as a sidecar `genesisDocument`: numbers, hash,
+    /// structure, then the document bounds.
+    pub(crate) fn from_supplied_genesis(
+        did: &Did,
+        hash: Sha256Hash,
+        genesis: &Value,
+    ) -> Result<Self, Btcr2Error> {
+        let initial = initial_from_genesis_value(did, hash, genesis)?;
         check_genesis_bounds(&initial)?;
         Ok(initial)
     }
@@ -1837,11 +1947,13 @@ impl InitialDocument {
     }
 
     // Spec section 7.2.1.2
-    fn resolve_external(
+    /// The genesis document of an x1 DID from the sidecar, judged; `None`
+    /// when the sidecar holds none.
+    fn external_genesis(
         did: &Did,
         hash: Sha256Hash,
         resolution_options: &ResolutionOptions,
-    ) -> Result<Self, Btcr2Error> {
+    ) -> Result<Option<Self>, Btcr2Error> {
         let sidecar = resolution_options.sidecar_data.as_ref();
 
         // Step 1: obtain the initial document. Precedence:
@@ -1850,72 +1962,37 @@ impl InitialDocument {
         //   2. the spec wire-form `genesisDocument` — the intermediate
         //      (placeholder-DID) document — judged in the spec's order: its
         //      numbers (I-JSON), then its hash as shipped against the External
-        //      `genesisBytes` (resolve.md:82, INVALID_DID), and only then its
-        //      structure (resolve.md:96, and the Beacon Address parse of
-        //      resolve.md:131, both INVALID_DID_DOCUMENT), before it is bridged
+        //      `genesisBytes` (resolve.md:84, INVALID_DID), and only then its
+        //      structure (resolve.md:98, and the Beacon Address parse of
+        //      resolve.md:133, both INVALID_DID_DOCUMENT), before it is bridged
         //      into an initial document by substituting this DID's own
         //      identifier. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
         //      `genesis_document: Some(..)`).
-        // If neither is present (no sidecar, or both fields None) the Genesis
-        // Document cannot be retrieved: this crate has no CAS fetcher, and the
-        // resolve algorithm names that outcome NOT_FOUND
-        // (did-btcr2/src/operations/resolve.md, Process Sidecar Data).
-        let initial_document = if let Some(doc) =
-            sidecar.and_then(|data| data.initial_document.as_ref())
-        {
-            doc.sidecar_initial_validation(did, hash)?
-        } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-            // resolve.md:82: hash `sidecar.genesisDocument` AS SHIPPED and
-            // compare it to `genesis_bytes` before anything else reads it, so a
-            // document the identifier did not commit to is INVALID_DID whatever
-            // its shape. The hash is of the bytes the identifier committed to,
-            // before any substitution, so a genesis document that spells its
-            // own full DID somewhere is not judged on a reverse-substituted
-            // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
-            // could otherwise match the hash.
-            crate::jcs::check_numbers(genesis).map_err(|e| {
-                Btcr2Error::invalid_did_document("the genesis document is not I-JSON")
-                    .with_source(e)
-            })?;
-            let shipped = crate::jcs::hash(genesis).map_err(|e| {
-                Btcr2Error::invalid_did_document("the genesis document is not I-JSON")
-                    .with_source(e)
-            })?;
-            if shipped != hash {
-                return Err(Btcr2Error::invalid_did(
-                    "sidecar genesisDocument does not match the DID's genesis hash: the \
-                     document's JCS SHA-256 differs from the hash committed in the identifier"
-                        .to_string(),
-                ));
-            }
-            // resolve.md:96 and :130: the committed document must be a
-            // conformant DID document whose beacon endpoints are Beacon
-            // Addresses; the spec names no error, and committed document
-            // content that fails is INVALID_DID_DOCUMENT. The network is this
-            // DID's own.
-            let intermediate =
-                IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
-                    .map_err(not_conformant)?;
-            // Then "Establish current_document": the placeholder replaced
-            // with the DID by a simple string replacement.
-            intermediate.into_initial(did)?
-        } else {
-            return Err(Btcr2Error::not_found(
-                "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher; \
-                 the Genesis Document cannot be retrieved",
-            ));
-        };
+        // If neither is present (no sidecar, or both fields None) the genesis
+        // document cannot be built from the sidecar: `from_did` names that
+        // outcome NOT_FOUND (did-btcr2/src/operations/resolve.md, Process
+        // Sidecar Data), while `Document::resolve` asks the caller for the
+        // content `genesis_bytes` names.
+        let initial_document =
+            if let Some(doc) = sidecar.and_then(|data| data.initial_document.as_ref()) {
+                doc.sidecar_initial_validation(did, hash)?
+            } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
+                initial_from_genesis_value(did, hash, genesis)?
+            } else {
+                return Ok(None);
+            };
 
         // Step 3: Validate conformant DID document according to the DID Core 1.1 specification
         // The document bounds are checked twice: `into_initial` refuses an
         // intermediate document already past them before substitution, and
-        // `from_did` checks the initial document returned here exactly
-        // (`check_genesis_bounds`, also covering the in-memory shortcut).
+        // `genesis_for_resolve` checks the initial document
+        // returned here exactly (`check_genesis_bounds`, also covering the
+        // in-memory shortcut).
 
         // todo: Add a function to validate DID document conformance
 
-        Ok(initial_document)
+        Ok(Some(initial_document))
     }
 
     /// The in-memory `initial_document` sidecar shortcut's check: recover the
@@ -1925,7 +2002,7 @@ impl InitialDocument {
     /// the document's own `id`, so a genesis document substituted with another
     /// DID passes the hash check and is refused by the second. The spec-form
     /// `genesisDocument` path hashes the shipped document itself in
-    /// `resolve_external`.
+    /// `external_genesis`.
     fn sidecar_initial_validation(&self, did: &Did, hash: Sha256Hash) -> Result<Self, Btcr2Error> {
         let intermediate_doc = IntermediateDocument::from_initial(self)?;
 
@@ -2048,7 +2125,7 @@ impl InitialDocument {
         }
 
         // Resolve-path apply site: a proof-verification failure MUST surface as
-        // INVALID_DID_UPDATE (resolve.md:275), not the granular ProofVerification
+        // INVALID_DID_UPDATE (resolve.md:277), not the granular ProofVerification
         // code. Every other error apply_update raises is already InvalidDidUpdate,
         // so the whole apply step is spec-uniform. Find-refs confirms apply_update
         // has one production caller — the resolver resolve path — so this collapse
@@ -2068,7 +2145,7 @@ impl InitialDocument {
         let mut patched = self.json_data.clone();
         apply_patch_bounded(&mut patched, &update.patch)?;
 
-        // The post-patch document id MUST equal the DID (resolve.md:231). This
+        // The post-patch document id MUST equal the DID (resolve.md:233). This
         // compares it with the pre-patch id; that one is the DID, because the
         // document a resolution starts from was refused unless its id was the
         // DID (`check_genesis_id`, or the k1 template) and every applied patch
@@ -2151,8 +2228,12 @@ impl IntermediateDocument {
 
     /// Build the Initial DID Document from this genesis (intermediate)
     /// document by replacing every `did:btcr2:_` placeholder with `did`
-    /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document":
-    /// "A simple string replacement is sufficient").
+    /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document").
+    /// Since did-btcr2#387 the spec serializes the Genesis Document, from the
+    /// sidecar or from CAS, with JCS (RFC 8785), replaces every occurrence of
+    /// `did:btcr2:_` in that text with the DID, and parses the result. This
+    /// crate replaces in its own serialization of the parsed document, which
+    /// yields the same document; `replace_text` says why.
     ///
     /// Literal, on the serialized document: every occurrence of the
     /// placeholder text is replaced — as a whole value, as a `#fragment`
@@ -2219,12 +2300,25 @@ impl IntermediateDocument {
     }
 }
 
-/// The spec's "simple string replacement": serialize `value`, replace every
-/// occurrence of `from` with `to` in the text, and parse the result back.
-/// Neither a DID nor the placeholder contains a character JSON escapes, so
-/// the text form is the document itself and the result re-parses; a failure
-/// to would mean the replacement produced a document that is not JSON, which
-/// is reported rather than assumed away.
+/// Serialize `value`, replace every occurrence of `from` with `to` in the
+/// text, and parse the result back. A failure to re-parse would mean the
+/// replacement produced a document that is not JSON, which is reported
+/// rather than assumed away.
+///
+/// The spec (did-btcr2#387, "Establish current_document") replaces in the
+/// JCS (RFC 8785) text of the document; this serializes with
+/// `serde_json::to_string` instead, and the parsed result is the same
+/// document. serde_json writes a string as RFC 8785 does: `"` and the
+/// backslash escaped, the short escapes for backspace, form feed, line feed,
+/// carriage return and tab, lowercase `\u00xx` for the other control
+/// characters, and every other character as itself. Both write the decoded
+/// string, so a placeholder the source text spelled with an escape is
+/// replaced either way, and the placeholder and every DID are printable
+/// ASCII with no `"` and no backslash, so each is written as itself. The two
+/// serializations can differ in member order and in the spelling of a
+/// number; neither changes the document's JCS form, which is what every hash
+/// the crate takes is computed over. The same holds for the reverse
+/// replacement [`IntermediateDocument::from_initial`] makes.
 ///
 /// The replacement can make two member names of one object equal (a key
 /// holding the placeholder beside one holding the DID), which a parsed value
@@ -2442,6 +2536,19 @@ mod tests {
         }
     }
 
+    impl InitialDocument {
+        /// The sidecar path of an x1 DID alone, before the document bounds:
+        /// the genesis document the sidecar supplies, judged, or the
+        /// `NOT_FOUND` [`InitialDocument::from_did`] raises when it holds none.
+        fn resolve_external(
+            did: &Did,
+            hash: Sha256Hash,
+            resolution_options: &ResolutionOptions,
+        ) -> Result<Self, Btcr2Error> {
+            Self::external_genesis(did, hash, resolution_options)?.ok_or_else(genesis_not_supplied)
+        }
+    }
+
     /// The first error of type `E` in `err`'s source chain, for a test that
     /// checks which check refused a document.
     fn cause_of<E: std::error::Error + 'static>(err: &Btcr2Error) -> Option<&E> {
@@ -2474,8 +2581,8 @@ mod tests {
 
     impl CanonicalHash for RawDocument {}
 
-    /// The spec's "simple string replacement": every occurrence of the
-    /// placeholder text is rewritten — a whole value, a `#fragment` id, a
+    /// Every occurrence of `did:btcr2:_` in the serialized document is
+    /// rewritten (did-btcr2#387) — a whole value, a `#fragment` id, a
     /// `/path` or `?query` DID URL, text inside a longer string such as a
     /// service endpoint URL, an array element, and an object key — and the
     /// result is a document again. Nothing is left for a narrower rule to
@@ -2808,8 +2915,8 @@ mod tests {
     /// document, which is what anchors the first update's `sourceHash`.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Sidecar Data" and
-    /// "Establish current_document" ("A simple string replacement is
-    /// sufficient").
+    /// "Establish current_document" (every occurrence of `did:btcr2:_` in the
+    /// serialized document is replaced, did-btcr2#387).
     #[test]
     fn resolve_external_hashes_the_shipped_genesis_and_replaces_every_placeholder() {
         let genesis = genesis_with_placeholder_in_an_endpoint();
@@ -2855,6 +2962,102 @@ mod tests {
             "the initial document is not the genesis document: its hash is what the first \
              update's sourceHash names"
         );
+    }
+
+    /// The placeholder `did:btcr2:_` with its `_` written as a JSON escape
+    /// (backslash, `u005f`), built at run time so this source holds no escape.
+    fn escaped_placeholder() -> String {
+        let backslash = char::from(0x5c_u8);
+        format!("did:btcr2:{backslash}u005f")
+    }
+
+    /// did-btcr2#387 replaces the placeholder in the JCS text of the Genesis
+    /// Document, which writes a decoded `_`, so a placeholder the source text
+    /// writes with an escape is still replaced. This crate receives the
+    /// document parsed and replaces in its own serialization, with the same
+    /// result: genesis text whose every placeholder is escaped resolves,
+    /// through the sidecar path, to the initial document the plain text gives.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md "Establish current_document".
+    #[test]
+    fn an_escaped_placeholder_in_the_genesis_text_is_substituted_like_a_plain_one() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let escaped = escaped_placeholder();
+        let plain_text = serde_json::to_string(&genesis).unwrap();
+        let escaped_text = plain_text.replace(DID_PLACEHOLDER, &escaped);
+        assert!(
+            !escaped_text.contains(DID_PLACEHOLDER),
+            "every placeholder in the text is escaped: {escaped_text}"
+        );
+        assert!(escaped_text.contains(&escaped), "{escaped_text}");
+        let parsed = document_value(&escaped_text).expect("the escaped text is a document");
+        assert_eq!(parsed, genesis, "the escape decodes to the placeholder");
+
+        let intermediate = IntermediateDocument::from_json_value(genesis, Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, created) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+
+        let sidecar = SidecarData::from_json_value(json!({ "genesisDocument": parsed }))
+            .expect("the sidecar deserializes");
+        let resolution_options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..Default::default()
+        };
+        let resolved =
+            InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options)
+                .expect("the escaped genesis text hashes to the DID's genesis bytes");
+
+        assert_eq!(
+            resolved, created,
+            "the escaped and the plain text give one document"
+        );
+        assert_eq!(resolved.fields.id, did);
+        assert_eq!(
+            resolved.as_ref()["service"][1]["serviceEndpoint"],
+            format!("https://hub.example/{}", did.encode())
+        );
+        let rendered = serde_json::to_string(resolved.as_ref()).unwrap();
+        assert!(
+            !rendered.contains(DID_PLACEHOLDER),
+            "no placeholder is left: {rendered}"
+        );
+    }
+
+    /// An escaped placeholder cannot smuggle a repeated member name past the
+    /// substitution: a member named by the escaped placeholder beside one
+    /// named by the DID becomes two members of one name once the placeholder
+    /// is replaced, and the document is refused as `INVALID_DID_DOCUMENT`
+    /// rather than collapsed to the last member.
+    #[test]
+    fn an_escaped_placeholder_key_that_collides_with_the_did_is_refused() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let intermediate = IntermediateDocument::from_json_value(genesis.clone(), Network::Regtest)
+            .expect("the genesis document is structurally valid");
+        let (did, _) =
+            InitialDocument::from_external_intermediate(intermediate, None, Some(Network::Regtest))
+                .expect("the genesis document mints an x1 DID");
+
+        let plain_text = serde_json::to_string(&genesis).unwrap();
+        let body = plain_text
+            .strip_suffix('}')
+            .expect("the genesis text is an object");
+        let text = format!(
+            r#"{body},"{escaped}":"one","{did}":"two"}}"#,
+            escaped = escaped_placeholder(),
+            did = did.encode()
+        );
+        let value =
+            document_value(&text).expect("the text repeats no member name before substitution");
+        let collided = IntermediateDocument::from_json_value(value, Network::Regtest)
+            .expect("extra members leave the document structurally valid");
+
+        let err = collided
+            .into_initial(&did)
+            .expect_err("the substituted document repeats a member name");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert!(err.detail().contains("repeats the member name"), "{err:?}");
     }
 
     /// A `genesisDocument` whose content is not what the DID committed to is
@@ -2999,11 +3202,11 @@ mod tests {
     const OTHER_K1_DID: &str =
         "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 
-    /// resolve.md:96: the Genesis Document, after the placeholder is
+    /// resolve.md:98: the Genesis Document, after the placeholder is
     /// replaced, MUST be conformant to DID Core 1.1. The spec names no error
     /// for one that is not; this resolver raises `INVALID_DID_DOCUMENT`, and
     /// the detail names the fault, not the wrapper's summary. Each DID commits
-    /// to the broken document itself, so the hash check (resolve.md:82)
+    /// to the broken document itself, so the hash check (resolve.md:84)
     /// passes and the structure is what fails: before substitution for most
     /// rows, after it for the empty `service`, the `id` that is not a
     /// did:btcr2 identifier and the `id` that is another DID. The last is
@@ -3089,7 +3292,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:131 parses each beacon `serviceEndpoint` as a Beacon
+    /// resolve.md:133 parses each beacon `serviceEndpoint` as a Beacon
     /// Address and names no error for one that does not parse. On the
     /// genesis path the endpoint is committed document content, as at :95,
     /// so it is `INVALID_DID_DOCUMENT`, and the detail carries the address
@@ -3132,7 +3335,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:82 before :95: a `genesisDocument` the DID did not commit to
+    /// resolve.md:84 before :95: a `genesisDocument` the DID did not commit to
     /// is `INVALID_DID`, judged by its hash before anything reads its
     /// structure, although each document below would also fail the
     /// structure checks.
@@ -3395,11 +3598,13 @@ mod tests {
         }
     }
 
-    // When `resolve_external` is given no sidecar genesis source at all, the
-    // Genesis Document cannot be retrieved (this crate has no CAS fetcher) and
-    // the resolve algorithm names that outcome NOT_FOUND. It must return the
+    // When `from_did` is given no sidecar genesis source at all, it
+    // cannot build the Genesis Document and names that outcome NOT_FOUND, as
+    // the resolve algorithm does (`Document::resolve` instead asks the caller
+    // for the content `genesis_bytes` names). It must return the
     // typed `ErrorCode::NotFound` rather than panicking — a remote-published
-    // External DID with no sidecar genesis cannot crash the resolver.
+    // External DID with no sidecar genesis cannot crash the resolver. Its
+    // detail names the condition in the spec's terms, not this crate's API.
     #[test]
     fn external_genesis_without_sidecar_is_not_found() {
         let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
@@ -3410,11 +3615,13 @@ mod tests {
         // None and the not-found branch fires.
         let resolution_options = ResolutionOptions::default();
 
-        let hash = did.hash_unchecked();
-        let result = InitialDocument::resolve_external(&did, hash, &resolution_options);
-        assert!(
-            matches!(&result, Err(e) if e.code() == ErrorCode::NotFound),
-            "an x1 DID with no genesis source must error NOT_FOUND, got: {result:?}"
+        let result = InitialDocument::from_did(&did, &resolution_options);
+        let err = result.expect_err("an x1 DID with no genesis source is not found");
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "no sidecar genesisDocument was supplied, so the Genesis Document cannot be \
+             established without retrieving it by genesis_bytes"
         );
     }
 
@@ -3664,6 +3871,551 @@ mod tests {
         crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&e);
         let msg = e.rendered_detail();
         assert!(msg.contains("deeper than 64"), "{msg}");
+    }
+
+    /// The genesis source of an x1 DID whose sidecar has no genesis document
+    /// is its `genesis_bytes`, for the resolver to ask the caller for.
+    #[test]
+    fn genesis_for_resolve_defers_an_x1_genesis_the_sidecar_lacks() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        for options in [ResolutionOptions::default(), content_round_options()] {
+            match InitialDocument::genesis_for_resolve(&did, &options) {
+                Ok(GenesisSource::Pending(hash)) => assert_eq!(hash, did.hash_unchecked()),
+                other => panic!("expected the genesis hash, got {other:?}"),
+            }
+        }
+    }
+
+    /// A k1 genesis document and an x1 one in the sidecar are established
+    /// now, the same document `from_did` returns; a sidecar genesis that
+    /// fails is the same error from both.
+    #[test]
+    fn genesis_for_resolve_establishes_a_k1_and_a_sidecar_genesis() {
+        let k1: Did = OTHER_K1_DID.parse().expect("a well-formed k1 DID parses");
+        let options = ResolutionOptions::default();
+        match InitialDocument::genesis_for_resolve(&k1, &options) {
+            Ok(GenesisSource::Established(doc)) => assert_eq!(
+                doc,
+                InitialDocument::from_did(&k1, &options).expect("a k1 DID generates its genesis")
+            ),
+            other => panic!("expected an established k1 genesis, got {other:?}"),
+        }
+
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        let options = sidecar_genesis_options(genesis);
+        match InitialDocument::genesis_for_resolve(&did, &options) {
+            Ok(GenesisSource::Established(doc)) => assert_eq!(
+                doc,
+                InitialDocument::from_did(&did, &options).expect("the sidecar genesis resolves")
+            ),
+            other => panic!("expected an established x1 genesis, got {other:?}"),
+        }
+
+        let tampered = genesis_with(|g| g["service"][1]["serviceEndpoint"] = json!("x"));
+        let options = sidecar_genesis_options(tampered);
+        let deferred = match InitialDocument::genesis_for_resolve(&did, &options) {
+            Err(e) => e,
+            Ok(source) => panic!("expected InvalidDid, got {source:?}"),
+        };
+        let now = InitialDocument::from_did(&did, &options).expect_err("the genesis differs");
+        assert_eq!(deferred.code(), ErrorCode::InvalidDid, "{deferred:?}");
+        assert_same_error(&deferred, &now);
+    }
+
+    /// Genesis bytes a caller supplied, once parsed, are judged exactly as
+    /// the same document in the sidecar: the same document, or the same
+    /// code and detail, for a valid genesis, a number no double holds, a
+    /// document the DID did not commit to, a non-conformant document and
+    /// one past a document bound.
+    #[test]
+    fn a_supplied_genesis_is_judged_like_a_sidecar_one() {
+        let valid = genesis_with_placeholder_in_an_endpoint();
+
+        let mut committed_number = genesis_with_placeholder_in_an_endpoint();
+        committed_number["n"] = json!(9_007_199_254_740_992u64);
+        let mut inexact = committed_number.clone();
+        inexact["n"] = json!(9_007_199_254_740_993u64);
+
+        let tampered = genesis_with(|g| g["service"][1]["serviceEndpoint"] = json!("x"));
+        let non_conformant = genesis_with(|g| {
+            g.as_object_mut().expect("an object").remove("@context");
+        });
+        let (oversized, oversized_intermediate) = oversized_intermediate();
+
+        let cases: [(&str, Did, Value, Option<ErrorCode>); 5] = [
+            ("valid", x1_did_over(&valid), valid, None),
+            (
+                "a number no double holds",
+                x1_did_over(&committed_number),
+                inexact,
+                Some(ErrorCode::InvalidDidDocument),
+            ),
+            (
+                "a document the DID did not commit to",
+                x1_did_over(&genesis_with_placeholder_in_an_endpoint()),
+                tampered,
+                Some(ErrorCode::InvalidDid),
+            ),
+            (
+                "non-conformant",
+                x1_did_over(&non_conformant),
+                non_conformant,
+                Some(ErrorCode::InvalidDidDocument),
+            ),
+            (
+                "past a document bound",
+                x1_did_for(&oversized_intermediate),
+                oversized,
+                Some(ErrorCode::InvalidDidDocument),
+            ),
+        ];
+        for (name, did, genesis, code) in cases {
+            let supplied =
+                InitialDocument::from_supplied_genesis(&did, did.hash_unchecked(), &genesis);
+            let sidecar = InitialDocument::from_did(&did, &sidecar_genesis_options(genesis));
+            match (supplied, sidecar, code) {
+                (Ok(supplied), Ok(sidecar), None) => assert_eq!(supplied, sidecar, "{name}"),
+                (Err(supplied), Err(sidecar), Some(code)) => {
+                    assert_eq!(supplied.code(), code, "{name}: {supplied:?}");
+                    assert_same_error(&supplied, &sidecar);
+                }
+                (supplied, sidecar, _) => {
+                    panic!("{name}: supplied {supplied:?} differs from sidecar {sidecar:?}")
+                }
+            }
+        }
+    }
+
+    /// Two errors with the same code and the same detail, with and without
+    /// the cause.
+    fn assert_same_error(left: &Btcr2Error, right: &Btcr2Error) {
+        assert_eq!(left.code(), right.code(), "{left:?} / {right:?}");
+        assert_eq!(left.detail(), right.detail());
+        assert_eq!(left.rendered_detail(), right.rendered_detail());
+    }
+
+    /// Options carrying `genesis` as the sidecar `genesisDocument`.
+    fn sidecar_genesis_options(genesis: Value) -> ResolutionOptions {
+        ResolutionOptions {
+            sidecar_data: Some(
+                SidecarData::from_json_value(json!({ "genesisDocument": genesis }))
+                    .expect("the sidecar carries the genesis document unparsed"),
+            ),
+            ..content_round_options()
+        }
+    }
+
+    /// Options a resolution can start with (an Esplora base and a chain tip)
+    /// and no sidecar.
+    fn content_round_options() -> ResolutionOptions {
+        ResolutionOptions {
+            esplora_url: Some("http://esplora.test/api".into()),
+            chain_tip_height: Some(3_000_000),
+            ..Default::default()
+        }
+    }
+
+    /// The regtest x1 DID whose genesis bytes are the raw SHA-256 of `bytes`.
+    fn x1_did_over_bytes(bytes: &[u8]) -> Did {
+        use sha2::Digest as _;
+        DidComponents::new(
+            DidVersion::One,
+            Network::Regtest,
+            IdType::External(Sha256Hash::from(<[u8; 32]>::from(sha2::Sha256::digest(
+                bytes,
+            )))),
+        )
+        .expect("regtest is a valid network")
+        .try_into()
+        .expect("an external id type encodes to a valid DID")
+    }
+
+    /// The JCS bytes of `genesis`.
+    fn genesis_jcs_bytes(genesis: &Value) -> Vec<u8> {
+        crate::jcs::canonicalize(genesis)
+            .expect("the genesis document is I-JSON")
+            .into_bytes()
+    }
+
+    /// Drive a resolver from `state` to its result, answering every beacon
+    /// round with no history.
+    fn drive_without_signals(
+        mut state: crate::resolver::ResolverState,
+    ) -> Result<ResolutionResult, Btcr2Error> {
+        use crate::resolver::ResolverState;
+        loop {
+            state = match state {
+                ResolverState::Resolved(result) => return Ok(result),
+                ResolverState::Requests(next, _requests) => {
+                    next.process_responses(HashMap::new()).resolve()?
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("no signal was fed, so no block is asked for")
+                }
+                ResolverState::ContentRequests(..) => {
+                    panic!("only the genesis document is asked for, once")
+                }
+            };
+        }
+    }
+
+    /// Resolve `did`, answering its first round, which must ask for the
+    /// genesis document alone, with `answer`, and every beacon round with
+    /// no history.
+    fn resolve_answering_genesis(
+        did: &Did,
+        options: ResolutionOptions,
+        answer: HashMap<Sha256Hash, Vec<u8>>,
+    ) -> Result<ResolutionResult, Btcr2Error> {
+        use crate::resolver::ResolverState;
+        let resolver = Document::resolve(did, options)?;
+        let ResolverState::ContentRequests(next, hashes) = resolver.resolve()? else {
+            panic!("expected the genesis document to be asked for first");
+        };
+        assert_eq!(hashes, vec![did.hash_unchecked()]);
+        drive_without_signals(next.process_content(answer).resolve()?)
+    }
+
+    /// The error of answering the genesis round of `did` with `bytes` under
+    /// its genesis hash.
+    fn supplied_genesis_error(did: &Did, bytes: Vec<u8>) -> Btcr2Error {
+        let answer = HashMap::from([(did.hash_unchecked(), bytes)]);
+        resolve_answering_genesis(did, content_round_options(), answer)
+            .expect_err("the supplied genesis is refused")
+    }
+
+    /// The not-available detail for `did`.
+    fn genesis_not_available_detail(did: &Did) -> String {
+        format!(
+            "genesis_bytes={}: the Genesis Document is in neither the sidecar nor the content the caller supplied",
+            hex::encode(did.hash_unchecked().as_bytes())
+        )
+    }
+
+    /// resolve.md:84: an x1 DID whose sidecar has no genesis document is
+    /// not refused when the resolver is built; its first round asks for the
+    /// content `genesis_bytes` names, alone.
+    #[test]
+    fn an_x1_genesis_the_sidecar_lacks_is_the_first_content_round() {
+        use crate::resolver::ResolverState;
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let resolver = Document::resolve(&did, content_round_options())
+            .expect("the genesis document is asked for, not refused");
+        match resolver.resolve() {
+            Ok(ResolverState::ContentRequests(_, hashes)) => {
+                assert_eq!(hashes, vec![did.hash_unchecked()]);
+            }
+            other => panic!("expected a content round for the genesis document, got {other:?}"),
+        }
+    }
+
+    /// Genesis bytes the caller supplies resolve to the same document and
+    /// metadata as the same genesis in the sidecar, and the beacons are
+    /// scanned once it is established.
+    #[test]
+    fn a_supplied_genesis_resolves_like_a_sidecar_one() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        let answer = HashMap::from([(did.hash_unchecked(), genesis_jcs_bytes(&genesis))]);
+        let supplied = resolve_answering_genesis(&did, content_round_options(), answer)
+            .expect("the supplied genesis resolves");
+
+        let resolver = Document::resolve(&did, sidecar_genesis_options(genesis))
+            .expect("the sidecar genesis resolves");
+        let sidecar = drive_without_signals(resolver.resolve().expect("the beacon round"))
+            .expect("the sidecar genesis resolves");
+
+        assert_eq!(supplied.document.as_ref(), sidecar.document.as_ref());
+        assert_eq!(supplied.document.as_ref()["id"], json!(did.encode()));
+        assert_eq!(
+            serde_json::to_value(&supplied.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&sidecar.document_metadata).expect("metadata serializes"),
+        );
+        assert_eq!(
+            supplied.resolution_metadata.content_type,
+            sidecar.resolution_metadata.content_type
+        );
+    }
+
+    /// A genesis document the caller does not supply is not found
+    /// (resolve.md:84), after the round instead of when the resolver is
+    /// built.
+    #[test]
+    fn a_genesis_answered_not_available_is_not_found() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let err = resolve_answering_genesis(&did, content_round_options(), HashMap::new())
+            .expect_err("no genesis document");
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.detail(), genesis_not_available_detail(&did));
+    }
+
+    /// update-data-distribution.md:50: bytes whose SHA-256 is not
+    /// `genesis_bytes` are not used, even when they are the same JSON in
+    /// another form: the pretty-printed genesis has the right JSON Document
+    /// Hash but not the right raw hash.
+    #[test]
+    fn a_supplied_genesis_whose_raw_hash_differs_is_not_found() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        let pretty = serde_json::to_vec_pretty(&genesis).expect("the genesis serializes");
+        assert_ne!(pretty, genesis_jcs_bytes(&genesis));
+        let err = supplied_genesis_error(&did, pretty);
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.detail(), genesis_not_available_detail(&did));
+    }
+
+    /// Bytes over the document size bound that are not the content are not
+    /// used: not found, not refused for their size.
+    #[test]
+    fn an_oversized_supplied_genesis_that_is_not_the_content_is_not_found() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let err = supplied_genesis_error(&did, vec![b' '; crate::limits::MAX_DOCUMENT_BYTES + 1]);
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.detail(), genesis_not_available_detail(&did));
+    }
+
+    /// Genesis bytes over the document size bound are refused before the
+    /// parse with the code and wording the same document gets in the
+    /// sidecar (`INVALID_DID_DOCUMENT`, past a document bound) and the size
+    /// breach as the cause.
+    #[test]
+    fn an_oversized_supplied_genesis_is_invalid_did_document() {
+        let bytes = vec![b' '; crate::limits::MAX_DOCUMENT_BYTES + 1];
+        let did = x1_did_over_bytes(&bytes);
+        let err = supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "genesis_bytes={}: the genesis document is past a document bound",
+                hex::encode(did.hash_unchecked().as_bytes())
+            )
+        );
+        let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+        assert!(
+            matches!(
+                breach,
+                crate::limits::LimitBreach::Size { limit } if *limit == crate::limits::MAX_DOCUMENT_BYTES
+            ),
+            "{breach:?}"
+        );
+    }
+
+    /// Genesis bytes that are not JSON cannot hash to `genesis_bytes` as a
+    /// JSON document: `INVALID_DID`.
+    #[test]
+    fn a_supplied_genesis_that_is_not_json_is_invalid_did() {
+        let bytes = b"not json".to_vec();
+        let did = x1_did_over_bytes(&bytes);
+        let err = supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "genesis_bytes={}: the supplied Genesis Document is not JSON",
+                hex::encode(did.hash_unchecked().as_bytes())
+            )
+        );
+    }
+
+    /// Genesis bytes that give a member name twice get no check of their
+    /// own: the parse keeps the last one, so the JSON Document Hash is not
+    /// `genesis_bytes` and the hash comparison refuses them.
+    #[test]
+    fn a_supplied_genesis_repeating_a_member_name_is_invalid_did() {
+        let bytes = br#"{"a":1,"a":2}"#.to_vec();
+        let did = x1_did_over_bytes(&bytes);
+        let err = supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            err.detail()
+                .starts_with("the genesisDocument does not match the DID's genesis hash"),
+            "{err:?}"
+        );
+    }
+
+    /// Genesis bytes that are the raw preimage of `genesis_bytes` but not in
+    /// JCS form fail the sidecar path's hash comparison.
+    #[test]
+    fn a_supplied_genesis_not_in_jcs_form_is_invalid_did() {
+        let bytes = br#"{"b":1,"a":2}"#.to_vec();
+        let did = x1_did_over_bytes(&bytes);
+        let err = supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert!(
+            err.detail()
+                .starts_with("the genesisDocument does not match the DID's genesis hash"),
+            "{err:?}"
+        );
+    }
+
+    /// Genesis bytes holding an integer no double holds fail the sidecar
+    /// path's number check, before the hash: `INVALID_DID_DOCUMENT`.
+    #[test]
+    fn a_supplied_genesis_that_is_not_i_json_is_invalid_did_document() {
+        let bytes = br#"{"a":9007199254740993}"#.to_vec();
+        let did = x1_did_over_bytes(&bytes);
+        let err = supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert_eq!(err.detail(), "the genesis document is not I-JSON");
+    }
+
+    /// Genesis bytes the DID committed to that are not a conformant DID
+    /// document fail the sidecar path's structure check.
+    #[test]
+    fn a_supplied_genesis_that_is_not_conformant_is_invalid_did_document() {
+        let genesis = genesis_with(|g| {
+            g.as_object_mut().expect("an object").remove("@context");
+        });
+        let did = x1_did_over(&genesis);
+        let err = supplied_genesis_error(&did, genesis_jcs_bytes(&genesis));
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        assert!(
+            err.rendered_detail().contains("`@context` does not exist"),
+            "{}",
+            err.rendered_detail()
+        );
+    }
+
+    /// Genesis bytes within the raw size bound whose document is past the
+    /// depth bound are refused by the sidecar path's bounds check, not by
+    /// the raw size check (whose detail names `genesis_bytes`).
+    #[test]
+    fn a_supplied_genesis_past_a_document_bound_is_invalid_did_document() {
+        let mut nested = json!({});
+        for _ in 1..65 {
+            nested = json!({ "a": nested });
+        }
+        let genesis = padded_intermediate(nested).0;
+        let bytes = genesis_jcs_bytes(&genesis);
+        assert!(bytes.len() <= crate::limits::MAX_DOCUMENT_BYTES);
+        let did = x1_did_over_bytes(&bytes);
+        let err = supplied_genesis_error(&did, bytes);
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+        let breach = crate::error::assert_keeps_cause::<crate::limits::LimitBreach>(&err);
+        assert!(
+            matches!(
+                breach,
+                crate::limits::LimitBreach::Depth { limit } if *limit == crate::limits::MAX_DOCUMENT_DEPTH
+            ),
+            "{breach:?}"
+        );
+        assert!(err.rendered_detail().contains("deeper than 64"), "{err:?}");
+        assert!(!err.detail().contains("genesis_bytes="), "{err:?}");
+    }
+
+    /// Content under a hash the genesis round did not request is a driver
+    /// error, reported before the requested bytes are read.
+    #[test]
+    fn content_the_genesis_round_did_not_request_is_a_driver_error() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        let other = Sha256Hash::from([0x11; 32]);
+        let answer = HashMap::from([
+            (did.hash_unchecked(), genesis_jcs_bytes(&genesis)),
+            (other, b"{}".to_vec()),
+        ]);
+        let err = resolve_answering_genesis(&did, content_round_options(), answer)
+            .expect_err("content the round did not request must not be read");
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        match err.driver_error() {
+            Some(crate::resolver::DriverError::UnrequestedContent { hash }) => {
+                assert_eq!(*hash, other);
+            }
+            other => panic!("expected UnrequestedContent, got {other:?} from {err:?}"),
+        }
+    }
+
+    /// Options with both `versionId` and `versionTime`.
+    fn conflicting_version_options() -> ResolutionOptions {
+        ResolutionOptions {
+            version_id: Some(NonZeroU64::MIN),
+            version_time: Some(
+                DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                    .expect("a valid timestamp")
+                    .to_utc(),
+            ),
+            ..content_round_options()
+        }
+    }
+
+    /// The spec retrieves the genesis document (resolve.md:84) before it
+    /// checks `versionId` against `versionTime` (resolve.md:23-25): a genesis
+    /// document that is not available is not found whatever the options.
+    #[test]
+    fn a_pending_genesis_with_both_version_options_is_not_found_when_not_available() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let err = resolve_answering_genesis(&did, conflicting_version_options(), HashMap::new())
+            .expect_err("no genesis document");
+        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+    }
+
+    /// Once the genesis document is established, both `versionId` and
+    /// `versionTime` are refused before any beacon is scanned.
+    #[test]
+    fn a_pending_genesis_with_both_version_options_is_invalid_options_once_supplied() {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let did = x1_did_over(&genesis);
+        let answer = HashMap::from([(did.hash_unchecked(), genesis_jcs_bytes(&genesis))]);
+        let err = resolve_answering_genesis(&did, conflicting_version_options(), answer)
+            .expect_err("the options conflict");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "versionId and versionTime are mutually exclusive; supply at most one"
+        );
+    }
+
+    /// The chain tip is a precondition of every resolution: an x1 DID
+    /// awaiting its genesis document without one is refused when the
+    /// resolver is built.
+    #[test]
+    fn a_pending_genesis_without_a_chain_tip_is_invalid_options() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let options = ResolutionOptions {
+            chain_tip_height: None,
+            ..content_round_options()
+        };
+        let err = Document::resolve(&did, options).expect_err("no chain tip");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert!(
+            err.detail().starts_with("chain_tip_height is required"),
+            "{err:?}"
+        );
+    }
+
+    /// `esplora_url` is a precondition of every resolution: an x1 DID
+    /// awaiting its genesis document without one is refused when the
+    /// resolver is built.
+    #[test]
+    fn a_pending_genesis_without_an_esplora_url_is_invalid_options() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let options = ResolutionOptions {
+            esplora_url: None,
+            ..content_round_options()
+        };
+        let err = Document::resolve(&did, options).expect_err("no esplora_url");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert!(
+            err.detail().starts_with("esplora_url is required"),
+            "{err:?}"
+        );
+    }
+
+    /// A sidecar genesis document is judged when the resolver is built,
+    /// before every option check: one the DID did not commit to is
+    /// `INVALID_DID` even without a chain tip.
+    #[test]
+    fn a_sidecar_genesis_is_judged_before_the_options() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        let tampered = genesis_with(|g| g["service"][1]["serviceEndpoint"] = json!("x"));
+        let options = ResolutionOptions {
+            chain_tip_height: None,
+            ..sidecar_genesis_options(tampered)
+        };
+        let err = Document::resolve(&did, options).expect_err("the genesis differs");
+        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
     }
 
     /// `controller` per DID Core 1.1 §5.1.2 on a resolved (`T = Did`)
@@ -4618,7 +5370,7 @@ mod tests {
         use std::num::NonZeroU64;
         let meta = super::DocumentMetadata {
             version_id: NonZeroU64::new(5).expect("5 is non-zero"),
-            confirmations: None,
+            confirmations: 0,
             deactivated: false,
             updated: None,
         };
@@ -4641,7 +5393,7 @@ mod tests {
         assert_eq!(decoded.version_id.get(), 5);
 
         // Negative check: a malformed JSON with version_id as number must fail to deserialize.
-        let bad = r#"{"versionId":5,"deactivated":false}"#;
+        let bad = r#"{"versionId":5,"confirmations":0,"deactivated":false}"#;
         let result: Result<super::DocumentMetadata, _> = serde_json::from_str(bad);
         assert!(
             result.is_err(),
@@ -4650,15 +5402,16 @@ mod tests {
     }
 
     /// The constructors outside callers use in place of a struct literal:
-    /// `DocumentMetadata::new` leaves every optional member unset and the
-    /// DID active; `ResolutionResult::new` keeps the document and metadata it
-    /// is given and starts from default resolution metadata.
+    /// `DocumentMetadata::new` sets the version and the confirmation count it
+    /// is given, leaves `updated` unset and the DID active;
+    /// `ResolutionResult::new` keeps the document and metadata it is given
+    /// and starts from default resolution metadata.
     #[test]
-    fn resolution_constructors_start_from_the_unset_values() {
+    fn resolution_constructors_keep_what_they_are_given() {
         use std::num::NonZeroU64;
-        let metadata = DocumentMetadata::new(NonZeroU64::MIN);
+        let metadata = DocumentMetadata::new(NonZeroU64::MIN, 0);
         assert_eq!(metadata.version_id, NonZeroU64::MIN);
-        assert_eq!(metadata.confirmations, None);
+        assert_eq!(metadata.confirmations, 0);
         assert!(!metadata.deactivated);
         assert_eq!(metadata.updated, None);
 
@@ -4669,15 +5422,43 @@ mod tests {
             InitialDocument::from_did(&did, &ResolutionOptions::default())
                 .expect("a k1 DID generates its initial document"),
         );
-        let mut metadata = DocumentMetadata::new(NonZeroU64::new(3).expect("3 is non-zero"));
-        metadata.confirmations = Some(2);
+        let mut metadata = DocumentMetadata::new(NonZeroU64::new(3).expect("3 is non-zero"), 2);
         metadata.deactivated = true;
         let result = ResolutionResult::new(document.clone(), metadata);
         assert_eq!(result.resolution_metadata.content_type, None);
         assert_eq!(result.document, document);
         assert_eq!(result.document_metadata.version_id.get(), 3);
-        assert_eq!(result.document_metadata.confirmations, Some(2));
+        assert_eq!(result.document_metadata.confirmations, 2);
         assert!(result.document_metadata.deactivated);
+    }
+
+    /// `confirmations` is REQUIRED in `didDocumentMetadata`, so it is on the
+    /// wire even at `0`, and metadata without it does not deserialize.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:57.
+    #[test]
+    fn document_metadata_always_carries_confirmations() {
+        use std::num::NonZeroU64;
+        let json = serde_json::to_string(&DocumentMetadata::new(NonZeroU64::MIN, 0))
+            .expect("DocumentMetadata serializes");
+        assert!(
+            json.contains(r#""confirmations":0"#),
+            "a zero count is still serialized, got: {json}"
+        );
+
+        let missing: Result<DocumentMetadata, _> =
+            serde_json::from_str(r#"{"versionId":"1","deactivated":false}"#);
+        let err = missing.expect_err("metadata without confirmations is refused");
+        assert!(
+            err.to_string().contains("confirmations"),
+            "the refusal names the missing member, got: {err}"
+        );
+
+        let present: DocumentMetadata =
+            serde_json::from_str(r#"{"versionId":"1","confirmations":3,"deactivated":false}"#)
+                .expect("metadata with confirmations deserializes");
+        assert_eq!(present.confirmations, 3);
+        assert_eq!(present.version_id, NonZeroU64::MIN);
     }
 
     /// A deterministically-generated key-based document exposes its three
@@ -5301,6 +6082,12 @@ mod tests {
                         .resolve()
                         .expect("empty-signal step resolves");
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next
+                        .process_content(HashMap::new())
+                        .resolve()
+                        .expect("the sidecar holds every update this test announces");
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
                 }
@@ -5458,6 +6245,12 @@ mod tests {
                         .resolve()
                         .expect("empty-signal step resolves without a false late-publishing");
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next
+                        .process_content(HashMap::new())
+                        .resolve()
+                        .expect("the sidecar holds every update this test announces");
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
                 }
@@ -5590,6 +6383,12 @@ mod tests {
                         .resolve()
                         .expect("empty-signal step resolves");
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next
+                        .process_content(HashMap::new())
+                        .resolve()
+                        .expect("the sidecar holds every update this test announces");
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
                 }
@@ -5667,7 +6466,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:255 — apply_update MUST reject an update whose proof
+    /// resolve.md:257 — apply_update MUST reject an update whose proof
     /// verificationMethod is NOT a member of the document's capabilityInvocation
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
@@ -5773,7 +6572,7 @@ mod tests {
         err.detail().to_string()
     }
 
-    /// resolve.md:231 — apply_update MUST reject an update whose patch changes the
+    /// resolve.md:233 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
     /// (`ErrorCode::InvalidDidUpdate`).
@@ -5834,7 +6633,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:231 — an id rewritten to a DID-Core-valid but non-bech32
+    /// resolve.md:233 — an id rewritten to a DID-Core-valid but non-bech32
     /// did:btcr2 string is reported as the id change it is, not as an encoding
     /// error from parsing the new id.
     #[test]
@@ -7897,7 +8696,7 @@ mod tests {
     /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
     /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
     /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
-    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:275), so this security
+    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:277), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
     #[test]
@@ -7944,7 +8743,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:275: a proof-verification failure raised on the resolve
+    /// resolve.md:277: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
     /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed
@@ -8745,7 +9544,7 @@ mod tests {
             document: Document::from(initial),
             document_metadata: DocumentMetadata {
                 version_id: NonZeroU64::new(7).expect("7 is non-zero"),
-                confirmations: Some(3),
+                confirmations: 3,
                 deactivated: true,
                 updated: Some(Utc.with_ymd_and_hms(2026, 9, 19, 0, 0, 0).unwrap()),
             },

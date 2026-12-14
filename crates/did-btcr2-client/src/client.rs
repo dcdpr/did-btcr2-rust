@@ -199,8 +199,8 @@ impl<T: BtcTransport> Client<T> {
     /// Resolve a `did:btcr2` identifier to the spec resolution triple.
     ///
     /// Fetches the chain-tip height unless the caller pinned one (a hard,
-    /// propagated fetch — a None tip would stop the resolver at the first
-    /// confirmed signal and weaken confirmation reporting), then drives the
+    /// propagated fetch: the core refuses a resolution without a tip as
+    /// `INVALID_OPTIONS`), then drives the
     /// sans-I/O resolver FSM to completion, issuing each beacon request —
     /// and, when an update's proof carries `expires`, each block request —
     /// through the injected transport.
@@ -266,6 +266,12 @@ impl<T: BtcTransport> Client<T> {
                         responses.entry(address).or_default().extend(txs);
                     }
                     fsm = next_state.process_responses(responses);
+                }
+                ResolverState::ContentRequests(next_state, _hashes) => {
+                    // This client has no content source: every requested hash
+                    // is answered not available, and the core raises the spec
+                    // error for missing data.
+                    fsm = next_state.process_content(HashMap::new());
                 }
                 ResolverState::BlockRequests(next_state, requests) => {
                     // The body's `id` must be the block that was requested. A
@@ -2461,8 +2467,7 @@ mod tests {
         );
         assert_eq!(result.document_metadata.version_id.get(), 2);
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(10),
+            result.document_metadata.confirmations, 10,
             "confirmations are measured against the pinned tip"
         );
 
@@ -2603,12 +2608,13 @@ mod tests {
         }
     }
 
-    /// An externally-created (`x1`) DID whose genesis document is supplied
-    /// neither in the sidecar nor by a CAS fetcher cannot be resolved: the
-    /// core raises the standard DID Resolution `NOT_FOUND` while constructing
-    /// the resolver, and the client surfaces it unchanged inside
-    /// `Error::Btcr2`. The check happens before any beacon request is issued,
-    /// so the transport body is never consulted.
+    /// An externally-created (`x1`) DID whose sidecar has no genesis document
+    /// cannot be resolved by this client: the core asks for the genesis
+    /// document by its hash, the client has no content source and answers not
+    /// available, and the core raises the standard DID Resolution `NOT_FOUND`,
+    /// which the client surfaces unchanged inside `Error::Btcr2`. The genesis
+    /// document is asked for before any beacon is scanned, so no beacon
+    /// request is issued and the history body is never consulted.
     #[test]
     fn resolve_external_without_genesis_is_not_found() {
         let transport = FakeTransport::new("[]");

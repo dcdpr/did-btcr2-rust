@@ -132,9 +132,11 @@ pub enum ErrorCode {
     /// `RESOURCE_LIMIT_EXCEEDED`: a limit of this implementation was reached.
     ResourceLimitExceeded,
     /// `INVALID_SIGNAL_DATA`: the data for a beacon signal does not agree
-    /// with its signal bytes, such as an SMT proof that does not verify
-    /// against the root in the signal. Raised by the CAS and SMT signal arms,
-    /// which this implementation does not resolve yet.
+    /// with its signal bytes: an update the caller supplied for a signal that
+    /// is not JSON, gives a member name more than once, is not I-JSON, or
+    /// whose JSON Document Hash is not the signal's `update_hash`
+    /// (resolve.md:162). The SMT arm (a proof that does not verify) is not
+    /// resolved yet.
     InvalidSignalData,
 }
 
@@ -901,7 +903,7 @@ mod tests {
     #[test]
     fn not_found_problem_details_shape() {
         for message in [
-            "no sidecar genesisDocument was supplied and this resolver has no CAS fetcher",
+            "genesis_bytes=00ff: the Genesis Document is in neither the sidecar nor the content the caller supplied",
             "versionId 5 was requested but the DID's history ends at version 3",
         ] {
             let err = Btcr2Error::not_found(message);
@@ -1484,16 +1486,15 @@ mod tests {
             DriverError::MissingBlockMediantime {
                 block_hash: BlockHash::all_zeros(),
             },
-            DriverError::MissingChainTip {
-                txid: Txid::all_zeros(),
-                block_height: 1,
-            },
             DriverError::UnrequestedBeaconHistory {
                 address: "bc1qexample".into(),
             },
             DriverError::MissingPrevout {
                 txid: Txid::all_zeros(),
                 address: "bc1qexample".into(),
+            },
+            DriverError::UnrequestedContent {
+                hash: Sha256Hash::from([0; 32]),
             },
         ];
         let member_name = [

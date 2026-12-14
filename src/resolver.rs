@@ -7,6 +7,8 @@ use crate::document::{
     AnnouncingBlock, InitialDocument, ResolutionOptions, ResolutionResult, SidecarData,
 };
 use crate::error::Btcr2Error;
+use crate::identifier::Did;
+use crate::limits::{LimitBreach, MAX_DOCUMENT_BYTES};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
 use chrono::{DateTime, Utc};
@@ -14,7 +16,7 @@ use esploda::bitcoin::address::Address;
 use esploda::bitcoin::hashes::Hash as _;
 use esploda::bitcoin::{BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
-use onlyerror::Error;
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -38,6 +40,10 @@ pub const MAX_BEACONS: usize = 32;
 /// supported", does not change it.
 const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 
+/// The refusal of a resolution that sets both `versionId` and `versionTime`.
+const VERSION_CONFLICT: &str =
+    "versionId and versionTime are mutually exclusive; supply at most one";
+
 /// A precondition the driver of the sans-I/O loop did not meet: it did not
 /// supply what a request asked for, or supplied something no request asked
 /// for. A bug in the driver, not a statement about the DID. Reported as an
@@ -53,9 +59,9 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 /// fn arm(value: &DriverError) -> u8 {
 ///     match value {
 ///         DriverError::MissingBlockMediantime { .. } => 0,
-///         DriverError::MissingChainTip { .. } => 1,
-///         DriverError::UnrequestedBeaconHistory { .. } => 2,
-///         DriverError::MissingPrevout { .. } => 3,
+///         DriverError::UnrequestedBeaconHistory { .. } => 1,
+///         DriverError::MissingPrevout { .. } => 2,
+///         DriverError::UnrequestedContent { .. } => 3,
 ///     }
 /// }
 /// ```
@@ -66,17 +72,16 @@ const DOCUMENT_MEDIA_TYPE: &str = "application/did";
 /// fn arm(value: &DriverError) -> u8 {
 ///     match value {
 ///         DriverError::MissingBlockMediantime { .. } => 0,
-///         DriverError::MissingChainTip { .. } => 1,
-///         DriverError::UnrequestedBeaconHistory { .. } => 2,
-///         DriverError::MissingPrevout { .. } => 3,
+///         DriverError::UnrequestedBeaconHistory { .. } => 1,
+///         DriverError::MissingPrevout { .. } => 2,
+///         DriverError::UnrequestedContent { .. } => 3,
 ///         _ => 4,
 ///     }
 /// }
 /// ```
-// Each `#[error]` message is a single-line literal: the derive copies the
-// literal without processing a `\` line continuation, so a wrapped message
-// would print the backslash, the newline and the indentation.
-#[derive(Error, Debug)]
+// `Display` is written by hand: a content hash has no `Display` of its own,
+// and its message carries the hash as lowercase hex.
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum DriverError {
     /// The resolver asked for the `mediantime` of the block that confirmed a
@@ -85,37 +90,18 @@ pub enum DriverError {
     /// include it. The check cannot run, so resolution stops rather than
     /// applying an update it could not check. A driver precondition, not a
     /// spec error: the update has not been judged.
-    #[error("mediantime of block {block_hash} was requested but not supplied")]
     MissingBlockMediantime {
         /// Hash of the block whose mediantime is missing.
         block_hash: BlockHash,
-    },
-
-    /// A confirmed beacon signal was met but the caller supplied no chain
-    /// tip (`ResolutionOptions::chain_tip_height`), so the signal's
-    /// confirmations cannot be counted against `minConf`. A driver
-    /// precondition, not a spec error: the tip is the driver's to fetch, and
-    /// applying the signal unchecked would silently ignore the gate.
-    #[error(
-        "beacon signal {txid} confirmed at height {block_height} was met with no chain tip supplied, so its confirmations cannot be counted against minConf"
-    )]
-    MissingChainTip {
-        /// Transaction id of the confirmed beacon signal.
-        txid: Txid,
-        /// Height of the block that confirmed it.
-        block_height: u32,
     },
 
     /// The caller answered a [`ResolverState::Requests`] with a history keyed
     /// by an address the resolver did not request in that round: an address
     /// the document declares no beacon at, or a beacon an earlier round
     /// already scanned. Every tuple must carry the Beacon Address whose
-    /// history announced it (resolve.md:156), and each beacon's history is
+    /// history announced it (resolve.md:158), and each beacon's history is
     /// read once, in the round that requested it. A driver precondition, not
     /// a spec error: the history is not judged, it is refused.
-    #[error(
-        "a history for address {address} was supplied, but the resolver did not request that address in this round"
-    )]
     UnrequestedBeaconHistory {
         /// The address the supplied history was keyed by.
         address: String,
@@ -126,25 +112,64 @@ pub enum DriverError {
     /// the current block height with at least `minConf` confirmations, none of its supplied
     /// prevouts is locked to the beacon address, and at least one input that
     /// is not a coinbase input came without its prevout. Whether it spends
-    /// from the beacon (resolve.md:136) cannot be decided, and treating it as
+    /// from the beacon (resolve.md:138) cannot be decided, and treating it as
     /// no signal could silently resolve to an older document. A driver
     /// precondition, not a spec error: every history transaction must carry
     /// each input's `prevout`.
-    #[error(
-        "transaction {txid} in the history of beacon {address} has the shape of a beacon signal, but an input came without its prevout, so whether it spends from the beacon cannot be decided"
-    )]
     MissingPrevout {
         /// Transaction id of the transaction that cannot be judged.
         txid: Txid,
         /// The beacon address whose history carried it.
         address: String,
     },
+
+    /// The caller answered a [`ResolverState::ContentRequests`] with content
+    /// keyed by a hash that round did not request. Content is read only
+    /// under a requested hash, and an answer to a question the resolver did
+    /// not ask is refused rather than kept. A driver precondition, not a spec
+    /// error: the content is not judged.
+    UnrequestedContent {
+        /// The hash the supplied content was keyed by.
+        hash: Sha256Hash,
+    },
 }
+
+impl std::fmt::Display for DriverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingBlockMediantime { block_hash } => {
+                write!(
+                    f,
+                    "mediantime of block {block_hash} was requested but not supplied"
+                )
+            }
+            Self::UnrequestedBeaconHistory { address } => write!(
+                f,
+                "a history for address {address} was supplied, but the resolver did not request that address in this round"
+            ),
+            Self::MissingPrevout { txid, address } => write!(
+                f,
+                "transaction {txid} in the history of beacon {address} has the shape of a beacon signal, but an input came without its prevout, so whether it spends from the beacon cannot be decided"
+            ),
+            Self::UnrequestedContent { hash } => write!(
+                f,
+                "content for hash {} was supplied, but the resolver did not request that hash in this round",
+                hex::encode(hash.as_bytes())
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DriverError {}
 
 /// State machine for Bitcoin blockchain resolver.
 #[derive(Debug)]
 pub struct Resolver<T = ()> {
-    contemporary_doc: InitialDocument,
+    /// The genesis document as the walk's applied updates change it; read
+    /// through [`Self::doc`] and [`Self::doc_mut`]. `None` only while the
+    /// genesis document is being asked for (`ResolverFsm::RequestGenesis` /
+    /// `CheckGenesis`); neither state calls [`Self::doc`].
+    contemporary_doc: Option<InitialDocument>,
     current_version_id: NonZeroU64,
     target_condition: TargetCondition,
     update_hash_history: Vec<Sha256Hash>,
@@ -152,19 +177,18 @@ pub struct Resolver<T = ()> {
     /// Replaces the old txid-keyed `signals_metadata` HashMap. The hot path is
     /// `update_lookup_table.get(&signal_bytes)`.
     update_lookup_table: HashMap<Sha256Hash, Update>,
-    /// Caller-supplied chain tip height, the basis for every confirmation
-    /// count: the `minConf` gate in `find_next_signals` and the terminal
-    /// `confirmations`. `None` => no confirmed signal can be processed
-    /// ([`DriverError::MissingChainTip`]) and `DocumentMetadata.confirmations` is
-    /// `None` (fail-closed).
-    chain_tip_height: Option<u32>,
+    /// Caller-supplied chain tip height, required ([`Resolver::new`] refuses a
+    /// resolution without one): the basis for every confirmation count, the
+    /// `minConf` gate in `find_next_signals` and the terminal
+    /// `confirmations`.
+    chain_tip_height: u32,
     /// `resolutionOptions.minConf` (default 6): a signal with fewer
     /// confirmations than this is skipped by `find_next_signals`.
     min_conf: NonZeroU32,
     /// The spec's `current_block_height` (resolve.md:40): the block height of
     /// the most recently applied update, set in "Apply `update`"
-    /// (resolve.md:237). It is the basis for both `confirmations` and the
-    /// Find Beacon Signals height condition (resolve.md:138). `None` until an
+    /// (resolve.md:239). It is the basis for both `confirmations` and the
+    /// Find Beacon Signals height condition (resolve.md:140). `None` until an
     /// update applies, which the filter reads as the spec's initial `0` and
     /// `terminal_state` reports as `confirmations = 0` — height 0 is a real
     /// block height, hence the `Option`.
@@ -185,6 +209,12 @@ pub struct Resolver<T = ()> {
     /// beacon is scanned first. The next round's tuples are merged into these
     /// and the merged pool re-sorted before processing resumes.
     pending_signals: Vec<AppliedSignal>,
+    /// The hashes the current content round asked for
+    /// ([`ResolverState::ContentRequests`]); empty between rounds.
+    content_requested: Vec<Sha256Hash>,
+    /// The caller's answer to the current content round, judged by the next
+    /// [`Resolver::resolve`].
+    content_answers: HashMap<Sha256Hash, Vec<u8>>,
 
     // Finite State Machine
     fsm: ResolverFsm,
@@ -199,22 +229,68 @@ impl Resolver {
     /// (DID Resolution defines them as mutually exclusive and resolve.md
     /// raises the error before any beacon is read), or when `esplora_url` is
     /// absent or not an absolute HTTP(S) base the request URIs can be formed
-    /// from — see [`esplora_base`].
+    /// from — see [`esplora_base`] — or when `chain_tip_height` is absent: the
+    /// tip is the basis of every confirmation count, so `confirmations` is
+    /// present on every resolution (resolve.md:57). The checks run in that
+    /// order, each before any request.
     pub(crate) fn new(
         initial_doc: InitialDocument,
         resolution_options: ResolutionOptions,
     ) -> Result<Self, Btcr2Error> {
         if resolution_options.version_id.is_some() && resolution_options.version_time.is_some() {
-            return Err(Btcr2Error::invalid_options(
-                "versionId and versionTime are mutually exclusive; supply at most one",
-            ));
+            return Err(Btcr2Error::invalid_options(VERSION_CONFLICT));
         }
+        Self::with_options(Some(initial_doc), ResolverFsm::Init, resolution_options)
+    }
+
+    /// Build a resolver for an `x1` DID whose genesis document the caller
+    /// must be asked for: its first step is a
+    /// [`ResolverState::ContentRequests`] naming `genesis_hash`
+    /// (`genesis_bytes`).
+    ///
+    /// `esplora_url` and the chain tip are preconditions of the resolution,
+    /// so they are checked here, as in [`Resolver::new`], and their refusal
+    /// is `INVALID_OPTIONS` before any round. The `versionId`/`versionTime`
+    /// conflict is checked once the genesis document is established, because
+    /// the spec retrieves the genesis document (resolve.md:84) before it
+    /// checks those options (resolve.md:23-25): a genesis document that is
+    /// not available is `NOT_FOUND` whatever the options.
+    pub(crate) fn awaiting_genesis(
+        did: Did,
+        genesis_hash: Sha256Hash,
+        resolution_options: ResolutionOptions,
+    ) -> Result<Self, Btcr2Error> {
+        let version_conflict =
+            resolution_options.version_id.is_some() && resolution_options.version_time.is_some();
+        Self::with_options(
+            None,
+            ResolverFsm::RequestGenesis(PendingGenesis {
+                did,
+                hash: genesis_hash,
+                version_conflict,
+            }),
+            resolution_options,
+        )
+    }
+
+    /// The options checks other than the version conflict (`esplora_url`,
+    /// then the chain tip), and the resolver built from them, starting at
+    /// `fsm` over `initial_doc`.
+    fn with_options(
+        initial_doc: Option<InitialDocument>,
+        fsm: ResolverFsm,
+        resolution_options: ResolutionOptions,
+    ) -> Result<Self, Btcr2Error> {
         let target_condition = TargetCondition::from(&resolution_options);
-        let chain_tip_height = resolution_options.chain_tip_height;
         let min_conf = resolution_options
             .min_conf
             .unwrap_or(ResolutionOptions::DEFAULT_MIN_CONF);
         let rpc_host = esplora_base(resolution_options.esplora_url.as_deref())?;
+        let Some(chain_tip_height) = resolution_options.chain_tip_height else {
+            return Err(Btcr2Error::invalid_options(
+                "chain_tip_height is required: the resolver counts the confirmations of every beacon signal, and of the resolution, against it",
+            ));
+        };
         let update_lookup_table = match resolution_options.sidecar_data {
             Some(SidecarData {
                 update_lookup_table,
@@ -237,7 +313,9 @@ impl Resolver {
             round_addresses: Vec::new(),
             block_mediantimes: HashMap::new(),
             pending_signals: Vec::new(),
-            fsm: ResolverFsm::Init,
+            content_requested: Vec::new(),
+            content_answers: HashMap::new(),
+            fsm,
             _type_state: (),
         })
     }
@@ -252,8 +330,10 @@ impl Resolver {
 
     /// Advance the resolution FSM one step, returning either a
     /// [`ResolverState::Requests`] (blockchain data the caller must fetch and
-    /// feed back), a [`ResolverState::BlockRequests`], or a
-    /// [`ResolverState::Resolved`] result (did:btcr2 spec section 7.2.2.1).
+    /// feed back), a [`ResolverState::BlockRequests`], a
+    /// [`ResolverState::ContentRequests`] (content the sidecar lacks, by
+    /// hash), or a [`ResolverState::Resolved`] result (did:btcr2 spec section
+    /// 7.2.2.1).
     ///
     /// The loop is the spec's (resolve.md:43-49): scan every beacon not yet
     /// scanned, then take ONE tuple, apply it, and scan again. Each round's
@@ -270,11 +350,37 @@ impl Resolver {
         std::mem::swap(&mut self.fsm, &mut fsm);
 
         match fsm {
+            ResolverFsm::RequestGenesis(pending) => {
+                // resolve.md:84: the sidecar has no genesis document, so the
+                // caller is asked for the content `genesis_bytes` names,
+                // alone, before any beacon is scanned.
+                let hash = pending.hash;
+                self.content_requested = vec![hash];
+                self.fsm = ResolverFsm::CheckGenesis(pending);
+                Ok(ResolverState::ContentRequests(
+                    self.with_state(WaitingForContent),
+                    vec![hash],
+                ))
+            }
+
+            ResolverFsm::CheckGenesis(pending) => {
+                let mut answers = self.take_content_answers()?;
+                let initial = genesis_from_content(&pending, answers.remove(&pending.hash))?;
+                // The option check the constructor deferred: the genesis
+                // document is established, so the options are judged now
+                // (resolve.md:23-25), before any beacon is read.
+                if pending.version_conflict {
+                    return Err(Btcr2Error::invalid_options(VERSION_CONFLICT));
+                }
+                self.contemporary_doc = Some(initial);
+                self.next_signals_requests()
+            }
+
             ResolverFsm::Init => {
                 // Find Beacon Signals runs before the first Process Next
                 // Update (resolve.md:46-49), and the versionId and
                 // deactivation stops are that step's steps 1 and 2
-                // (resolve.md:180-187). So even `versionId=1`, or a genesis
+                // (resolve.md:182-189). So even `versionId=1`, or a genesis
                 // document that is itself deactivated, scans the genesis
                 // beacons first: an announcement there whose update cannot
                 // be found invalidates the DID at every version
@@ -292,50 +398,119 @@ impl Resolver {
                 // Step 4. (Assignment)
                 let next_signals = self.find_next_signals(responses)?;
 
-                // Tuples parked when an applied update introduced the beacon
-                // this round scanned. They and the new round form ONE pool.
-                let mut signals = std::mem::take(&mut self.pending_signals);
-
                 // Process Next Update step 2 on the MERGED pool: an empty
-                // round ends the walk only when nothing is parked behind it.
-                if next_signals.is_empty() && signals.is_empty() {
+                // round ends the walk only when nothing is parked behind it
+                // (tuples parked when an applied update introduced the beacon
+                // this round scanned; they and the new round form ONE pool).
+                if next_signals.is_empty() && self.pending_signals.is_empty() {
                     return self.history_exhausted();
                 }
 
-                // Find Beacon Signals (resolve.md:129-161): build the tuples
-                // (raises MISSING_UPDATE_DATA here, before the version_time bound —
-                // resolve.md:157-159).
-                signals.extend(self.process_beacon_signals(next_signals)?);
+                // Find Beacon Signals builds the tuples, retrieving each
+                // update from the sidecar's lookup table or, failing that,
+                // from the caller (resolve.md:159-161). Every update this
+                // pass needs and the table lacks is asked for in one round,
+                // before any tuple is built, so MISSING_UPDATE_DATA is still
+                // raised while the tuples are built, before the versionTime
+                // bound. The parked tuples stay in `pending_signals` while
+                // the caller answers.
+                let missing = self.missing_updates(&next_signals);
+                if !missing.is_empty() {
+                    self.content_requested = missing.clone();
+                    self.fsm = ResolverFsm::BuildTuples(next_signals);
+                    return Ok(ResolverState::ContentRequests(
+                        self.with_state(WaitingForContent),
+                        missing,
+                    ));
+                }
+                self.build_and_apply(next_signals, HashMap::new())
+            }
 
-                // Process Next Update step 3 (resolve.md:188): sort the union
-                // of parked and new tuples by targetVersionId (ascending), then
-                // block height; the spec removes the FIRST tuple, and that is
-                // what the version_time bound is evaluated against. The spec
-                // says nothing past block height, and two announcements for one
-                // targetVersionId in one block can lead to different results
-                // depending on which is taken first. Ties are broken by txid
-                // in display byte order, then by beacon address (one
-                // transaction spending from two declared beacons yields two
-                // tuples with the same txid). The sort is stable and the key
-                // is complete, so the order does not depend on the order the
-                // histories arrived in. The tiebreak is an open question to the
-                // spec authors.
-                signals.sort_by_cached_key(|s| {
-                    (
-                        s.update.target_version_id,
-                        s.block_height,
-                        txid_display_key(&s.txid),
-                        s.beacon_address.to_string(),
-                    )
-                });
-
-                // `may_request` is true: a parked tuple may need its block's
-                // mediantime, and this is the first pass over the merged pool.
-                self.apply_signals(signals, true)
+            ResolverFsm::BuildTuples(next_signals) => {
+                let answers = self.take_content_answers()?;
+                self.build_and_apply(next_signals, answers)
             }
 
             ResolverFsm::ApplySignals(signals) => self.apply_signals(signals, false),
         }
+    }
+
+    /// Build this pass's tuples, retrieving each update from the lookup
+    /// table or from `answers` (the caller's answer to this pass's content
+    /// round, empty when there was none), merge them with the parked tuples,
+    /// sort the pool and apply it.
+    fn build_and_apply(
+        mut self,
+        next_signals: Vec<NextSignal>,
+        answers: HashMap<Sha256Hash, Vec<u8>>,
+    ) -> Result<ResolverState, Btcr2Error> {
+        // Find Beacon Signals (resolve.md:131-163): build the tuples
+        // (raises MISSING_UPDATE_DATA here, before the version_time bound —
+        // resolve.md:159-161).
+        let built = self.process_beacon_signals(next_signals, answers)?;
+        let mut signals = std::mem::take(&mut self.pending_signals);
+        signals.extend(built);
+
+        // Process Next Update step 3 (resolve.md:190): sort the union
+        // of parked and new tuples by targetVersionId (ascending), then
+        // block height; the spec removes the FIRST tuple, and that is
+        // what the version_time bound is evaluated against. The spec
+        // says nothing past block height, and two announcements for one
+        // targetVersionId in one block can lead to different results
+        // depending on which is taken first. Ties are broken by txid
+        // in display byte order, then by beacon address (one
+        // transaction spending from two declared beacons yields two
+        // tuples with the same txid). The sort is stable and the key
+        // is complete, so the order does not depend on the order the
+        // histories arrived in. The tiebreak is an open question to the
+        // spec authors.
+        signals.sort_by_cached_key(|s| {
+            (
+                s.update.target_version_id,
+                s.block_height,
+                txid_display_key(&s.txid),
+                s.beacon_address.to_string(),
+            )
+        });
+
+        // `may_request` is true: a parked tuple may need its block's
+        // mediantime, and this is the first pass over the merged pool.
+        self.apply_signals(signals, true)
+    }
+
+    /// The caller's answer to the current content round, refused as
+    /// [`DriverError::UnrequestedContent`] if it holds a hash the round did
+    /// not request, before any answered byte is read. Of several such
+    /// hashes, the smallest by bytes is reported, so the report does not
+    /// depend on the map's iteration order. Ends the round either way.
+    fn take_content_answers(&mut self) -> Result<HashMap<Sha256Hash, Vec<u8>>, Btcr2Error> {
+        let answers = std::mem::take(&mut self.content_answers);
+        let requested = std::mem::take(&mut self.content_requested);
+        let mut unrequested: Vec<Sha256Hash> = answers
+            .keys()
+            .filter(|hash| !requested.contains(hash))
+            .copied()
+            .collect();
+        unrequested.sort_by_key(|hash| *hash.as_bytes());
+        if let Some(hash) = unrequested.first() {
+            return Err(DriverError::UnrequestedContent { hash: *hash }.into());
+        }
+        Ok(answers)
+    }
+
+    /// The update hashes `signals` announce that the lookup table lacks:
+    /// the content round of this pass, distinct and sorted by their bytes so
+    /// the round does not depend on the order the histories arrived in.
+    fn missing_updates(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
+        let mut missing: Vec<Sha256Hash> = signals
+            .iter()
+            .filter(|signal| signal.beacon_type == BeaconType::Singleton)
+            .map(|signal| signal.signal_bytes)
+            .filter(|hash| !self.update_lookup_table.contains_key(hash))
+            .collect();
+        missing.sort_by_key(|hash| *hash.as_bytes());
+        missing.dedup();
+        missing
     }
 
     /// Process a sorted pool of matched signals one tuple at a time
@@ -343,7 +518,7 @@ impl Resolver {
     /// every applied update. A tuple whose Beacon Address the document no
     /// longer declares when it is taken — removed by an update applied
     /// earlier in the pool — is skipped without being judged at all (step 4,
-    /// resolve.md:189). An update that introduced a beacon yields a
+    /// resolve.md:191). An update that introduced a beacon yields a
     /// [`ResolverState::Requests`] for it, with the tuples not yet processed
     /// parked in `pending_signals` for the next
     /// [`ResolverFsm::FindNextSignals`] to merge. Once the pool is drained
@@ -426,7 +601,7 @@ impl Resolver {
         }
 
         // Step 10.
-        let mut contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
+        let mut contemporary_hash = contemporary_document_hash(self.doc())?;
 
         // Taken one at a time so the unprocessed remainder can be parked when
         // an applied update introduces a beacon.
@@ -440,7 +615,7 @@ impl Resolver {
             txid: _,
         }) = signals.next()
         {
-            // Process Next Update step 4 (resolve.md:189): the tuple's Beacon
+            // Process Next Update step 4 (resolve.md:191): the tuple's Beacon
             // Address must still be a beacon of the document AT THIS MOMENT —
             // an update applied earlier in this pool may have removed it.
             // Ignored outright: no versionTime gate (step 5), no
@@ -448,7 +623,7 @@ impl Resolver {
             // it. A key that once controlled a removed beacon cannot advance
             // the document past the version that removed it.
             if !self
-                .contemporary_doc
+                .doc()
                 .fields
                 .service
                 .iter()
@@ -475,7 +650,7 @@ impl Resolver {
                 update.confirm_duplicate(&self.update_hash_history)?;
             }
 
-            // Process Next Update step 5 (resolve.md:190-199): the
+            // Process Next Update step 5 (resolve.md:192-201): the
             // versionTime bound applies to ANY tuple whose targetVersionId is
             // more than current_version_id (the targetVersionId bullet), evaluated against
             // THIS tuple's block. The duplicate branch above (`<= current`)
@@ -540,8 +715,7 @@ impl Resolver {
                     timestamp: block_time,
                     mediantime: self.block_mediantimes.get(&block_hash).copied(),
                 };
-                self.contemporary_doc
-                    .apply_update(&update, &announcing_block)?;
+                self.doc_mut().apply_update(&update, &announcing_block)?;
 
                 // Step 10.2.4.
                 self.current_version_id = next_update_version_id;
@@ -563,7 +737,7 @@ impl Resolver {
                     })?);
 
                 // Step 10.2.9.
-                contemporary_hash = contemporary_document_hash(&self.contemporary_doc)?;
+                contemporary_hash = contemporary_document_hash(self.doc())?;
 
                 // Find Beacon Signals runs before every Process Next Update
                 // (resolve.md:43-49): a beacon this update introduced is
@@ -627,7 +801,7 @@ impl Resolver {
         }
     }
 
-    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:180-187),
+    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:182-189),
     /// evaluated before the next tuple is taken and only once every beacon
     /// declared so far has been scanned. Step 1 precedes step 2: a versionId
     /// equal to the version a deactivating update produced resolves that
@@ -643,7 +817,7 @@ impl Resolver {
         {
             return Some(Stop::Resolve);
         }
-        if self.contemporary_doc.fields.deactivated {
+        if self.doc().fields.deactivated {
             return Some(Stop::Exhausted);
         }
         None
@@ -673,7 +847,7 @@ impl Resolver {
             return Err(Btcr2Error::not_found(format!(
                 "versionId {version_id} was requested but the DID's history ends at version {}{}",
                 self.current_version_id,
-                if self.contemporary_doc.fields.deactivated {
+                if self.doc().fields.deactivated {
                     ", where it is deactivated"
                 } else {
                     ""
@@ -720,7 +894,7 @@ impl Resolver {
             // Every requested address was a beacon of the document when the
             // round was built, and nothing applies before the answer arrives.
             let Some(beacon) = self
-                .contemporary_doc
+                .doc()
                 .fields
                 .service
                 .iter()
@@ -759,15 +933,15 @@ impl Resolver {
                 // height is equal to or more than `current_block_height` are found.
                 // `None` (no update applied yet) is the spec's initial height 0.
                 // A transaction that is not found raises nothing, so this runs
-                // before the chain-tip check.
+                // before the `minConf` check.
                 if block_height < self.current_block_height.unwrap_or(0) {
                     continue;
                 }
 
-                // resolve.md:136: a Beacon Signal is a transaction that spends from the
+                // resolve.md:138: a Beacon Signal is a transaction that spends from the
                 // Beacon Address. Anything else in the address history (a payment to the
                 // beacon, a change output from another address) is not a signal, whatever
-                // its last output holds, and never reaches the chain-tip check. Only a
+                // its last output holds, and never reaches the `minConf` check. Only a
                 // signal-shaped transaction that survived the status and height filters
                 // is judged, so a missing prevout matters only where it could change the
                 // result.
@@ -784,13 +958,8 @@ impl Resolver {
                 // yet part of the settled history. Fewer than `minConf` is skipped whether or not the sidecar
                 // holds the update — the same rule as an unconfirmed
                 // transaction — never an error: the signal is not yet part of
-                // the settled history. No tip at all is the driver's omission
-                // and is reported rather than guessed around.
-                let tip = self.chain_tip_height.ok_or(DriverError::MissingChainTip {
-                    txid: tx.txid,
-                    block_height,
-                })?;
-                if confirmations(tip, block_height) < self.min_conf.get() {
+                // the settled history.
+                if confirmations(self.chain_tip_height, block_height) < self.min_conf.get() {
                     continue;
                 }
 
@@ -825,31 +994,38 @@ impl Resolver {
     /// document declaring more than [`MAX_BEACONS`] beacons fails here, before
     /// any request is built.
     fn next_signals_requests(mut self) -> Result<ResolverState, Btcr2Error> {
-        let declared = self.contemporary_doc.fields.service.len();
+        let declared = self.doc().fields.service.len();
         if declared > MAX_BEACONS {
             return Err(Btcr2Error::resource_limit_exceeded(format!(
                 "the DID document declares {declared} beacons; this resolver processes at most {MAX_BEACONS}"
             )));
         }
 
+        // The round's addresses must be exactly the ones its requests name:
+        // the driver keys each history by the address segment of the request
+        // it answered, and a key missing from `round_addresses` is refused as
+        // `UnrequestedBeaconHistory`. One string serves both. Collected
+        // before the loop, which updates the request cache.
+        let beacons: Vec<(BeaconType, String)> = self
+            .doc()
+            .fields
+            .service
+            .iter()
+            .map(|beacon| (beacon.ty, beacon.address().to_string()))
+            .collect();
+
         let mut map: HashMap<_, Vec<_>> = HashMap::new();
         let mut round_addresses = Vec::new();
 
-        for beacon in &self.contemporary_doc.fields.service {
-            match beacon.ty {
+        for (ty, address) in beacons {
+            match ty {
                 BeaconType::Singleton => {
-                    // The round's addresses must be exactly the ones its
-                    // requests name: the driver keys each history by the
-                    // address segment of the request it answered, and a key
-                    // missing from `round_addresses` is refused as
-                    // `UnrequestedBeaconHistory`. One string serves both.
-                    let address = beacon.address().to_string();
                     // TODO: Move this to Esploda
                     let req = self.request(&format!("/address/{address}/txs"))?;
 
                     if !self.request_cache.contains(req.uri()) {
                         self.request_cache.insert(req.uri().clone());
-                        map.entry(beacon.ty).or_default().push(req);
+                        map.entry(ty).or_default().push(req);
                         round_addresses.push(address);
                     }
                 }
@@ -871,49 +1047,70 @@ impl Resolver {
     }
 
     // Spec section 7.2.2.3
+    //
+    // Signals are judged in `beacon_signals` order, the order of the
+    // histories, so of several updates that cannot be found the first one
+    // the histories announce is the one reported.
     fn process_beacon_signals(
-        &self,
+        &mut self,
         beacon_signals: Vec<NextSignal>,
+        mut answers: HashMap<Sha256Hash, Vec<u8>>,
     ) -> Result<Vec<AppliedSignal>, Btcr2Error> {
-        beacon_signals
-            .into_iter()
-            .map(|beacon_signal| {
-                let update = match beacon_signal.beacon_type {
-                    BeaconType::Singleton => {
-                        // the spec-form sidecar is keyed by JSON
-                        // Document Hash; the beacon signal's pushed bytes ARE
-                        // that hash. O(1) lookup on the hot path.
-                        //
-                        // raise the spec error directly here,
-                        // where `signal_bytes` (the missed update hash) is in
-                        // scope — a sentinel mapped later would lose the hash.
-                        self.update_lookup_table
-                            .get(&beacon_signal.signal_bytes)
-                            .cloned()
-                            .ok_or(Btcr2Error::missing_update_data(beacon_signal.signal_bytes))?
+        let mut applied = Vec::with_capacity(beacon_signals.len());
+        for beacon_signal in beacon_signals {
+            let update = match beacon_signal.beacon_type {
+                BeaconType::Singleton => {
+                    // The spec-form sidecar is keyed by JSON Document Hash;
+                    // the beacon signal's pushed bytes ARE that hash, so the
+                    // sidecar is consulted first (resolve.md:160) and the
+                    // caller's answer only for what it lacks.
+                    //
+                    // The spec error is raised here, where `signal_bytes`
+                    // (the missed update hash) is in scope; a sentinel
+                    // mapped later would lose the hash.
+                    let hash = beacon_signal.signal_bytes;
+                    if let Some(update) = self.update_lookup_table.get(&hash) {
+                        update.clone()
+                    } else {
+                        // An answered update that passes every check joins
+                        // the lookup table, so a repeat of `hash` later in
+                        // this pass, or in a later pass, is not asked for
+                        // again.
+                        let found = match answers.remove(&hash) {
+                            Some(bytes) => update_from_content(hash, &bytes)?,
+                            None => None,
+                        };
+                        match found {
+                            Some(update) => {
+                                self.update_lookup_table.insert(hash, update.clone());
+                                update
+                            }
+                            None => return Err(Btcr2Error::missing_update_data(hash)),
+                        }
                     }
-                    BeaconType::Cas => {
-                        return Err(Btcr2Error::unsupported_beacon(
-                            "CAS Map beacon resolution is not yet implemented",
-                        ));
-                    }
-                    BeaconType::SparseMerkleTree => {
-                        return Err(Btcr2Error::unsupported_beacon(
-                            "sparse Merkle tree beacon resolution is not yet implemented",
-                        ));
-                    }
-                };
+                }
+                BeaconType::Cas => {
+                    return Err(Btcr2Error::unsupported_beacon(
+                        "CAS Map beacon resolution is not yet implemented",
+                    ));
+                }
+                BeaconType::SparseMerkleTree => {
+                    return Err(Btcr2Error::unsupported_beacon(
+                        "sparse Merkle tree beacon resolution is not yet implemented",
+                    ));
+                }
+            };
 
-                Ok(AppliedSignal {
-                    update,
-                    block_height: beacon_signal.block_height,
-                    block_time: beacon_signal.block_time,
-                    block_hash: beacon_signal.block_hash,
-                    beacon_address: beacon_signal.beacon_address,
-                    txid: beacon_signal.txid,
-                })
-            })
-            .collect()
+            applied.push(AppliedSignal {
+                update,
+                block_height: beacon_signal.block_height,
+                block_time: beacon_signal.block_time,
+                block_hash: beacon_signal.block_hash,
+                beacon_address: beacon_signal.beacon_address,
+                txid: beacon_signal.txid,
+            });
+        }
+        Ok(applied)
     }
 }
 
@@ -935,6 +1132,21 @@ impl<T> Resolver<T> {
             })
     }
 
+    /// The current document. Present from the moment the genesis document is
+    /// established, before anything reads it.
+    fn doc(&self) -> &InitialDocument {
+        self.contemporary_doc
+            .as_ref()
+            .expect("the genesis document is established before the walk reads it")
+    }
+
+    /// The current document, for an applied update to change.
+    fn doc_mut(&mut self) -> &mut InitialDocument {
+        self.contemporary_doc
+            .as_mut()
+            .expect("the genesis document is established before the walk reads it")
+    }
+
     /// Move every field into a resolver in type state `state`. The type-state
     /// marker is the only thing that changes between FSM steps.
     fn with_state<U>(self, state: U) -> Resolver<U> {
@@ -952,6 +1164,8 @@ impl<T> Resolver<T> {
             round_addresses: self.round_addresses,
             block_mediantimes: self.block_mediantimes,
             pending_signals: self.pending_signals,
+            content_requested: self.content_requested,
+            content_answers: self.content_answers,
             fsm: self.fsm,
             _type_state: state,
         }
@@ -964,21 +1178,19 @@ impl<T> Resolver<T> {
     ///
     /// `confirmations` is [`confirmations`]`(tip, current_block_height)` for
     /// the most recently applied unique update (zero for a block above the
-    /// tip, which the minConf check never lets apply), and
-    /// `0` when the tip is known but no update was applied — the spec starts
-    /// `block_confirmations` at `0` and lists `confirmations` as REQUIRED
-    /// (resolve.md "Process", footnote 2). `None` is reserved for a caller
-    /// that supplied no chain tip: nothing can be counted, and an invented
-    /// `0` would read as "the update is unconfirmed".
+    /// tip, which the minConf check never lets apply), and `0` when no update
+    /// was applied — the spec starts `block_confirmations` at `0` and lists
+    /// `confirmations` as REQUIRED (resolve.md:57). It is present on every
+    /// resolution because [`Resolver::new`] refuses to start without a chain
+    /// tip.
     fn terminal_state(&self) -> ResolutionResult {
-        let confirmations = self.chain_tip_height.map(|tip| {
-            self.current_block_height
-                .map_or(0, |height| confirmations(tip, height))
-        });
+        let confirmations = self
+            .current_block_height
+            .map_or(0, |height| confirmations(self.chain_tip_height, height));
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
             confirmations,
-            deactivated: self.contemporary_doc.fields.deactivated,
+            deactivated: self.doc().fields.deactivated,
             // spec-OPTIONAL; populated by future operations.
             updated: None,
         };
@@ -986,7 +1198,7 @@ impl<T> Resolver<T> {
             resolution_metadata: crate::document::ResolutionMetadata {
                 content_type: Some(DOCUMENT_MEDIA_TYPE.to_string()),
             },
-            document: self.contemporary_doc.clone().into(),
+            document: self.doc().clone().into(),
             document_metadata,
         }
     }
@@ -1180,7 +1392,7 @@ pub fn esplora_base_url(url: &str) -> Result<String, EsploraUrlError> {
 }
 
 /// Which of Process Next Update's two early exits applies
-/// (resolve.md:180-187).
+/// (resolve.md:182-189).
 ///
 /// `Resolve` is the step-1 exit as the spec read before did-btcr2#391, which
 /// made step 1 a copy into `requested_state`; this resolver still takes it.
@@ -1192,11 +1404,11 @@ enum Stop {
     Exhausted,
 }
 
-/// The spec's `updates` tuple (resolve.md:33,154-161): a beacon signal paired
+/// The spec's `updates` tuple (resolve.md:33,156-163): a beacon signal paired
 /// with the sidecar [`Update`] it resolves to, the confirming block's
 /// metadata (height for the confirmations computation, time and hash for the
 /// mediantime checks), and the Beacon Address whose history announced it
-/// (resolve.md:156). Produced by [`Resolver::process_beacon_signals`].
+/// (resolve.md:158). Produced by [`Resolver::process_beacon_signals`].
 #[derive(Debug)]
 struct AppliedSignal {
     update: Update,
@@ -1207,7 +1419,7 @@ struct AppliedSignal {
     block_hash: BlockHash,
     /// The Beacon Address whose history this signal was found in — the
     /// address the round's request named, not anything read off the
-    /// transaction. Process Next Update step 4 (resolve.md:189) checks it
+    /// transaction. Process Next Update step 4 (resolve.md:191) checks it
     /// against the document's beacons when the tuple is taken.
     beacon_address: Address,
     /// The announcing transaction: the tiebreak, after block height, between
@@ -1246,6 +1458,19 @@ impl Resolver<WaitingForResponses> {
     }
 }
 
+impl Resolver<WaitingForContent> {
+    /// Feed back the content a [`ResolverState::ContentRequests`] asked for,
+    /// keyed by the requested hash; the next [`Resolver::resolve`] judges it.
+    /// A requested hash left out of the map is not available. Any other key
+    /// was not requested in this round, and the next [`Resolver::resolve`]
+    /// reports it as [`DriverError::UnrequestedContent`] before any answered
+    /// byte is read.
+    pub fn process_content(mut self, content: HashMap<Sha256Hash, Vec<u8>>) -> Resolver {
+        self.content_answers = content;
+        self.with_state(())
+    }
+}
+
 impl Resolver<WaitingForBlockTimes> {
     /// Feed back the mediantimes a [`ResolverState::BlockRequests`] asked for,
     /// keyed by block hash.
@@ -1267,10 +1492,35 @@ pub struct WaitingForResponses;
 #[derive(Debug)]
 pub struct WaitingForBlockTimes;
 
+/// Marker: the FSM has asked for content by SHA-256 hash.
+#[derive(Debug)]
+pub struct WaitingForContent;
+
+/// An `x1` DID whose genesis document the caller is asked for, and the
+/// option check that waits for it.
+#[derive(Debug)]
+struct PendingGenesis {
+    /// The DID being resolved.
+    did: Did,
+    /// Its `genesis_bytes`: the SHA-256 the genesis document must have.
+    hash: Sha256Hash,
+    /// Both `versionId` and `versionTime` were supplied: `INVALID_OPTIONS`
+    /// once the genesis document is established.
+    version_conflict: bool,
+}
+
 #[derive(Debug)]
 enum ResolverFsm {
     /// FSM just initialized.
     Init,
+
+    /// The sidecar has no genesis document: the next step asks the caller
+    /// for it by `genesis_bytes`.
+    RequestGenesis(PendingGenesis),
+
+    /// The caller was asked for the genesis document: the next step judges
+    /// its answer and, if the document is established, scans the beacons.
+    CheckGenesis(PendingGenesis),
 
     /// FSM is ready to find the next beacon signals, holding each requested
     /// address's history under the address as the request path names it.
@@ -1279,10 +1529,15 @@ enum ResolverFsm {
     /// Signals already matched to sidecar updates, held while the caller
     /// fetches the block mediantimes the proof checks need.
     ApplySignals(Vec<AppliedSignal>),
+
+    /// The signals of this Find Beacon Signals pass, held while the caller
+    /// looks up the updates the sidecar lacks.
+    BuildTuples(Vec<NextSignal>),
 }
 
 /// The result of advancing the resolver FSM one step: either outstanding
-/// blockchain requests the caller must satisfy, or the fully resolved DID.
+/// requests the caller must satisfy (blockchain data or content), or the
+/// fully resolved DID.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum ResolverState {
@@ -1298,7 +1553,7 @@ pub enum ResolverState {
     /// by the address exactly as it appears in each request's path
     /// (`/address/{address}/txs` → `address`) — every tuple the resolver
     /// builds carries the Beacon Address whose history announced it
-    /// (resolve.md:156), and the driver is the only party that knows which
+    /// (resolve.md:158), and the driver is the only party that knows which
     /// history came from which request. A requested address left out of the
     /// map is an empty history; an address no request of this round named
     /// is a driver error ([`DriverError::UnrequestedBeaconHistory`]). Under each key, the
@@ -1306,7 +1561,7 @@ pub enum ResolverState {
     /// returns it, oldest included, with `prevout` on every input — not only
     /// the first page an indexer serves. The driver need not filter it: the
     /// resolver keeps only the transactions that spend from the beacon
-    /// (resolve.md:136), so a payment to the beacon or a change output from
+    /// (resolve.md:138), so a payment to the beacon or a change output from
     /// another address is ignored. Telling the two apart needs each input's
     /// `prevout`: a transaction whose last output has the shape of a signal,
     /// none of whose supplied prevouts is locked to the beacon, and which has
@@ -1346,6 +1601,46 @@ pub enum ResolverState {
     /// neither never asks.
     BlockRequests(Resolver<WaitingForBlockTimes>, Vec<esploda::Req>),
 
+    /// Content the resolver needs and the sidecar lacks, by SHA-256 hash: a
+    /// signed update a Singleton Beacon Signal announces whose `update_hash`
+    /// is not among the sidecar's updates (resolve.md:159-161). One round per
+    /// Find Beacon Signals pass carries every such hash of that pass; the
+    /// hashes are distinct and sorted by their bytes. A round can arrive in
+    /// the middle of a batch, like [`ResolverState::Requests`]; the tuples
+    /// waiting behind it are kept.
+    ///
+    /// Or the Genesis Document of an `x1` DID whose sidecar has no
+    /// `genesisDocument` (resolve.md:84), always alone in the first round;
+    /// not available raises `NOT_FOUND`; genesis bytes over
+    /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
+    /// the same document in the sidecar does; genesis bytes that are not JSON
+    /// raise `INVALID_DID`, and parsed ones are judged as a sidecar
+    /// `genesisDocument`, except that bytes repeating a member name raise
+    /// `INVALID_DID` through the JSON Document Hash comparison where the
+    /// sidecar text raises `INVALID_DID_DOCUMENT`.
+    ///
+    /// Answer with [`Resolver::<WaitingForContent>::process_content`]: a map
+    /// from a requested hash to the raw bytes retrieved for it, for instance
+    /// from a content-addressed store (update-data-distribution.md:43-56). A
+    /// requested hash left out of the map is not available, and the resolver
+    /// raises the spec error for missing data: `MISSING_UPDATE_DATA` for an
+    /// update, `NOT_FOUND` for the genesis document. A driver with no content
+    /// source answers with an empty map.
+    ///
+    /// Every answered byte is checked before use: content whose SHA-256 is
+    /// not the requested hash is not used, the same as not available
+    /// (update-data-distribution.md:50); an update over
+    /// [`crate::limits::MAX_DOCUMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`; an
+    /// update that is not JSON, gives a member name twice, is not I-JSON, or
+    /// whose JSON Document Hash is not the requested hash is
+    /// `INVALID_SIGNAL_DATA` (resolve.md:162); one that is not a BTCR2 Signed
+    /// Update is `INVALID_DID_UPDATE`. An update that passes joins the
+    /// updates the sidecar supplied, so it is not asked for again. A hash no
+    /// request of this round named is a driver error
+    /// ([`DriverError::UnrequestedContent`]), reported by the next
+    /// [`Resolver::resolve`] before any answered byte is read.
+    ContentRequests(Resolver<WaitingForContent>, Vec<Sha256Hash>),
+
     /// Document is fully resolved. Carries the spec resolution triple
     /// (`didResolutionMetadata`, `didDocument`, `didDocumentMetadata`) as a
     /// [`ResolutionResult`].
@@ -1356,7 +1651,7 @@ pub enum ResolverState {
 struct NextSignal {
     beacon_type: BeaconType,
     /// The Beacon Address whose history this signal was found in, carried
-    /// into [`AppliedSignal`] (resolve.md:156).
+    /// into [`AppliedSignal`] (resolve.md:158).
     beacon_address: Address,
     signal_bytes: Sha256Hash,
     block_time: DateTime<Utc>,
@@ -1380,6 +1675,150 @@ fn txid_display_key(txid: &Txid) -> [u8; 32] {
     let mut bytes = txid.to_byte_array();
     bytes.reverse();
     bytes
+}
+
+/// What bytes a caller supplied under a hash are, judged before they are
+/// parsed.
+#[derive(Debug, PartialEq, Eq)]
+enum RawContent {
+    /// Their SHA-256 is not the hash: not the content, so not used
+    /// (update-data-distribution.md:50).
+    Other,
+    /// The content, longer than [`MAX_DOCUMENT_BYTES`].
+    OverBound {
+        /// The length of the supplied bytes.
+        len: usize,
+    },
+    /// The content, within the size bound.
+    Within,
+}
+
+/// The SHA-256 of the raw bytes first, then the document size bound. Content
+/// that passes both hash checks is JCS, so its raw length is its canonical
+/// length and the bound is exact. Builds no error: each kind of content maps
+/// an over-bound outcome to its own code.
+fn raw_content(hash: Sha256Hash, bytes: &[u8]) -> RawContent {
+    let digest = Sha256Hash::from(<[u8; 32]>::from(Sha256::digest(bytes)));
+    if digest != hash {
+        RawContent::Other
+    } else if bytes.len() > MAX_DOCUMENT_BYTES {
+        RawContent::OverBound { len: bytes.len() }
+    } else {
+        RawContent::Within
+    }
+}
+
+/// The genesis document the caller supplied for `pending` (resolve.md:84),
+/// judged in the spec's order: bytes whose SHA-256 is not `genesis_bytes` are
+/// not used (update-data-distribution.md:50), the same as not available
+/// (`NOT_FOUND`); then the document size bound; then the parse; then the
+/// checks a sidecar `genesisDocument` gets.
+fn genesis_from_content(
+    pending: &PendingGenesis,
+    bytes: Option<Vec<u8>>,
+) -> Result<InitialDocument, Btcr2Error> {
+    let hex = hex::encode(pending.hash.as_bytes());
+    let not_available = || {
+        Btcr2Error::not_found(format!(
+            "genesis_bytes={hex}: the Genesis Document is in neither the sidecar nor the content the caller supplied"
+        ))
+    };
+    let Some(bytes) = bytes else {
+        return Err(not_available());
+    };
+    match raw_content(pending.hash, &bytes) {
+        RawContent::Other => return Err(not_available()),
+        // The document bounds are validity rules (the `limits` module), so a
+        // DID gets one code whatever the source of its genesis document: the
+        // code the same document gets in the sidecar. An update past the
+        // bound is instead a limit on fetched content
+        // (RESOURCE_LIMIT_EXCEEDED).
+        RawContent::OverBound { .. } => {
+            return Err(Btcr2Error::invalid_did_document(format!(
+                "genesis_bytes={hex}: the genesis document is past a document bound"
+            ))
+            .with_source(LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES,
+            }));
+        }
+        RawContent::Within => {}
+    }
+    // No repeated-name check: bytes whose raw SHA-256 matched are the exact
+    // preimage of `genesis_bytes`, so a repeated member name is reachable
+    // only for a DID minted over non-canonical text. Parsing keeps the last
+    // of two equal names, so the JSON Document Hash comparison refuses it as
+    // INVALID_DID. The same text in a sidecar `genesisDocument` is
+    // INVALID_DID_DOCUMENT instead, because the sidecar text is checked for
+    // repeats before it is parsed.
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        Btcr2Error::invalid_did(format!(
+            "genesis_bytes={hex}: the supplied Genesis Document is not JSON"
+        ))
+        .with_source(e)
+    })?;
+    InitialDocument::from_supplied_genesis(&pending.did, pending.hash, &value)
+}
+
+/// An update the caller supplied for `hash`, judged in the spec's order
+/// (resolve.md:159-162). `Ok(None)`: the bytes are not the content, so the
+/// update is not available.
+fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>, Btcr2Error> {
+    let hex = hex::encode(hash.as_bytes());
+    match raw_content(hash, bytes) {
+        RawContent::Other => return Ok(None),
+        // A limit on fetched content: the core bounds no sidecar update's
+        // size, but bytes a caller retrieved are read only within the
+        // document bound.
+        RawContent::OverBound { len } => {
+            return Err(Btcr2Error::resource_limit_exceeded(format!(
+                "update_hash={hex}: the supplied content is {len} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}"
+            ))
+            .with_source(LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES,
+            }));
+        }
+        RawContent::Within => {}
+    }
+
+    // The raw SHA-256 matched, so these are the bytes the controller
+    // committed to; what remains is whether their JSON Document Hash is the
+    // signal's `update_hash` (resolve.md:162). The repeated-name and number
+    // checks only name the fault earlier: parsing keeps the last of two
+    // equal names and JCS rewrites an inexact number, so either would
+    // otherwise end in a JSON Document Hash mismatch, the same code. Which
+    // error a resolver raises for content that cannot be hashed at all is an
+    // open question to the spec authors.
+    let not_json = || {
+        Btcr2Error::invalid_signal_data(format!(
+            "update_hash={hex}: the supplied content is not JSON"
+        ))
+    };
+    match crate::json::first_repeat(bytes) {
+        Err(e) => return Err(not_json().with_source(e)),
+        Ok(Some(pointer)) => {
+            return Err(Btcr2Error::invalid_signal_data(format!(
+                "update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
+            )));
+        }
+        Ok(None) => {}
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| not_json().with_source(e))?;
+    let not_i_json = |e| {
+        Btcr2Error::invalid_signal_data(format!(
+            "update_hash={hex}: the supplied content is not I-JSON"
+        ))
+        .with_source(e)
+    };
+    crate::jcs::check_numbers(&value).map_err(not_i_json)?;
+    let json_document_hash = crate::jcs::hash(&value).map_err(not_i_json)?;
+    if json_document_hash != hash {
+        return Err(Btcr2Error::invalid_signal_data(format!(
+            "update_hash={hex}: the JSON Document Hash of the supplied content is {}",
+            hex::encode(json_document_hash.as_bytes())
+        )));
+    }
+    Update::from_json_value(value).map(Some)
 }
 
 /// Where the walk stops, from `resolutionOptions` (resolve.md "Process Next
@@ -2918,7 +3357,7 @@ mod tests {
     /// `resolve/NN/` cases carry them; those are replayed, never captured.
     /// `SidecarData::from_json_value` always builds `update_lookup_table` and
     /// sets `genesis_document` from the wire `genesisDocument` field;
-    /// `resolve_external` bridges that into the initial document itself
+    /// `external_genesis` bridges that into the initial document itself
     /// (`document.rs`'s `resolve_external_bridges_genesis_document_from_serde_path`
     /// proves it, and `SidecarData::initial_document` is documented there as
     /// the legacy in-memory shortcut). The capture tool assembles options
@@ -2942,8 +3381,8 @@ mod tests {
     /// vacuous, and a set whose update is withheld on purpose ships none.
     ///
     /// Pinning the replay tip is what makes `confirmations` a fixed input
-    /// rather than a moving observation. With no capture there is no tip, as
-    /// before.
+    /// rather than a moving observation. With no capture the tip is
+    /// [`TEST_CHAIN_TIP`]; that path compares no `confirmations`.
     fn case_options(
         input: &serde_json::Value,
         fixture: Option<&ChainFixture>,
@@ -2985,7 +3424,7 @@ mod tests {
 
         ResolutionOptions {
             sidecar_data: Some(sidecar),
-            chain_tip_height: fixture.map(|f| f.tip_height),
+            chain_tip_height: Some(fixture.map_or(TEST_CHAIN_TIP, |f| f.tip_height)),
             version_id,
             version_time,
             min_conf,
@@ -2996,7 +3435,15 @@ mod tests {
     /// [`resolve_with_no_signals`] surfacing a walk error instead of panicking,
     /// for a case that expects one.
     fn try_resolve_with_no_signals(resolver: Resolver) -> Result<ResolutionResult, Btcr2Error> {
-        let ResolverState::Requests(next_state, _beacons) = resolver.resolve()? else {
+        // An x1 DID whose sidecar has no genesis document asks for it first;
+        // this driver has no content source, so it is not available.
+        let first = match resolver.resolve()? {
+            ResolverState::ContentRequests(waiting, _hashes) => {
+                waiting.process_content(HashMap::new()).resolve()?
+            }
+            other => other,
+        };
+        let ResolverState::Requests(next_state, _beacons) = first else {
             panic!("expected Requests from Init step");
         };
         match next_state.process_responses(HashMap::new()).resolve()? {
@@ -3004,6 +3451,9 @@ mod tests {
             ResolverState::Requests(..) => panic!("expected Resolved with no signals"),
             ResolverState::BlockRequests(..) => {
                 panic!("unexpected block request: no signal was fed, so no update applied")
+            }
+            ResolverState::ContentRequests(..) => {
+                panic!("unexpected content request: no signal was fed, so no update is missing")
             }
         }
     }
@@ -3140,7 +3590,7 @@ mod tests {
                     )
                     .unwrap_or_else(|e| panic!("{ctx}: {e} (replayed at tip {})", f.tip_height));
                 }
-                result.document_metadata.confirmations
+                Some(result.document_metadata.confirmations)
             }
         }
     }
@@ -3490,7 +3940,13 @@ mod tests {
                     fixture.as_ref(),
                     ERROR_CODE_DIVERGENCES,
                     &mut causes,
-                );
+                )
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} {case_dir}: a positive outcome reports its confirmations",
+                        vector.id
+                    )
+                });
                 confirmations_exact(resolved, *confirmations)
                     .unwrap_or_else(|e| panic!("{} {case_dir}: {e}", vector.id));
                 checked.push((case_dir, *confirmations));
@@ -5124,9 +5580,7 @@ mod tests {
     /// unit tests give a synthetic signal when which beacon announced it does
     /// not matter, only that a declared one did.
     fn first_beacon_address(resolver: &Resolver) -> Address {
-        resolver.contemporary_doc.fields.service[0]
-            .address()
-            .clone()
+        resolver.doc().fields.service[0].address().clone()
     }
 
     /// An unconfirmed announcement is skipped even when the sidecar holds the
@@ -5144,8 +5598,7 @@ mod tests {
         // status. The fixture's transaction spends from the first beacon of
         // the regtest k1 qgpakaw4 document `resolver_with` builds, and is
         // served under that beacon.
-        let mut resolver =
-            after_first_round(resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)));
+        let mut resolver = after_first_round(resolver_with(SidecarData::default(), TEST_CHAIN_TIP));
         let json: serde_json::Value = serde_json::from_str(UNCONFIRMED_FIXTURE).unwrap();
         let first_tx = json["SingletonBeacon"][0].clone();
         let beacon = first_beacon_address(&resolver).to_string();
@@ -5252,7 +5705,7 @@ mod tests {
 
         // Empty sidecar → the announced hash is not present in the lookup table, so
         // the unconfirmed tx is not a signal we are waiting on.
-        let resolver = after_first_round(resolver_with(SidecarData::default(), None));
+        let resolver = after_first_round(resolver_with(SidecarData::default(), TEST_CHAIN_TIP));
         let transactions = fixture_txs_under_first_beacon(&resolver, json);
 
         let signals = resolver
@@ -5275,8 +5728,7 @@ mod tests {
     /// is still extracted.
     #[test]
     fn malformed_op_return_tail_is_rejected_as_signal() {
-        let resolver =
-            after_first_round(resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP)));
+        let resolver = after_first_round(resolver_with(SidecarData::default(), TEST_CHAIN_TIP));
 
         // Well-formed signal (6a 20 <32B>) — must still be extracted.
         let good_signal = Sha256Hash::from([0x11u8; 32]);
@@ -5335,7 +5787,7 @@ mod tests {
     /// the RESOLVE-NN FSM tests below. The document is the in-repository copy
     /// of that vendor file at `19f8d424`, so this never skips: an absent copy
     /// is a failure.
-    fn resolver_with(sidecar: SidecarData, chain_tip_height: Option<u32>) -> Resolver {
+    fn resolver_with(sidecar: SidecarData, chain_tip_height: u32) -> Resolver {
         let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
         let did_document = resolve_output["didDocument"].to_string();
         let initial_document = InitialDocument::from_json_string(&did_document)
@@ -5343,7 +5795,7 @@ mod tests {
 
         let resolution_options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            chain_tip_height,
+            chain_tip_height: Some(chain_tip_height),
             ..test_options()
         };
         Resolver::new(initial_document, resolution_options).expect("the options are valid")
@@ -5533,7 +5985,7 @@ mod tests {
             initial,
             ResolutionOptions {
                 esplora_url: Some("http://esplora.test/api/".to_string()),
-                ..Default::default()
+                ..test_options()
             },
         )
         .expect("a trailing slash is tolerated");
@@ -5557,7 +6009,7 @@ mod tests {
             initial,
             ResolutionOptions {
                 esplora_url: Some("HTTPS://esplora.test/api".to_string()),
-                ..Default::default()
+                ..test_options()
             },
         )
         .expect("an upper-case https scheme is accepted");
@@ -5780,7 +6232,7 @@ mod tests {
     /// Spec: did-btcr2/src/operations/resolve.md:51-60 (return signature).
     #[test]
     fn resolve_returns_the_resolution_triple() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
 
         // Structural: destructuring the triple is a compile-time guarantee;
@@ -5793,8 +6245,87 @@ mod tests {
         assert_eq!(document.fields.id.encode(), QGPAKAW4_DID);
         assert_eq!(document_metadata.version_id, NonZeroU64::MIN);
         assert!(!document_metadata.deactivated);
-        // No chain tip supplied → confirmations is None (fail-closed).
-        assert_eq!(document_metadata.confirmations, None);
+        // The tip is required, so confirmations is always present; no update
+        // applied → 0.
+        assert_eq!(document_metadata.confirmations, 0);
+    }
+
+    /// The regtest k1 qgpakaw4 initial document `resolver_with` builds over,
+    /// for the tests of what `Resolver::new` refuses.
+    fn qgpakaw4_initial_document() -> InitialDocument {
+        let resolve_output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
+        InitialDocument::from_json_string(&resolve_output["didDocument"].to_string())
+            .expect("regtest k1 qgpakaw4 resolved didDocument parses")
+    }
+
+    /// A resolution without a chain tip is refused as `INVALID_OPTIONS` before
+    /// any request: every confirmation count is measured against the tip, and
+    /// `confirmations` is REQUIRED in `didDocumentMetadata`.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:57.
+    #[test]
+    fn a_resolution_without_a_chain_tip_is_invalid_options() {
+        let err = Resolver::new(
+            qgpakaw4_initial_document(),
+            ResolutionOptions {
+                chain_tip_height: None,
+                ..test_options()
+            },
+        )
+        .expect_err("a resolution without a chain tip must be refused");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.contains("chain_tip_height is required"),
+            "the detail names the missing option: {detail}"
+        );
+    }
+
+    /// With neither `esplora_url` nor a chain tip, the refusal names
+    /// `esplora_url`: it is checked first.
+    #[test]
+    fn the_esplora_url_is_checked_before_the_chain_tip() {
+        let err = Resolver::new(
+            qgpakaw4_initial_document(),
+            ResolutionOptions {
+                esplora_url: None,
+                chain_tip_height: None,
+                ..test_options()
+            },
+        )
+        .expect_err("a resolution without esplora_url or a chain tip must be refused");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.starts_with("esplora_url is required"),
+            "the esplora_url refusal comes first: {detail}"
+        );
+    }
+
+    /// With `versionId` and `versionTime` both set and no chain tip, the
+    /// refusal names the version conflict: it is checked before the tip.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:25.
+    #[test]
+    fn the_version_conflict_is_checked_before_the_chain_tip() {
+        let version_time = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+            .expect("a valid RFC 3339 time")
+            .with_timezone(&Utc);
+        let err = Resolver::new(
+            qgpakaw4_initial_document(),
+            ResolutionOptions {
+                version_id: Some(NonZeroU64::MIN),
+                version_time: Some(version_time),
+                chain_tip_height: None,
+                ..test_options()
+            },
+        )
+        .expect_err("a version conflict must be refused");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "versionId and versionTime are mutually exclusive; supply at most one"
+        );
     }
 
     /// A never-updated DID resolved with a chain tip reports `confirmations:
@@ -5804,9 +6335,9 @@ mod tests {
     /// starts at `0`; `confirmations` is REQUIRED in `didDocumentMetadata`).
     #[test]
     fn genesis_resolve_with_a_tip_reports_zero_confirmations() {
-        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
-        assert_eq!(result.document_metadata.confirmations, Some(0));
+        assert_eq!(result.document_metadata.confirmations, 0);
         let json =
             serde_json::to_string(&result.document_metadata).expect("document metadata serializes");
         assert!(
@@ -5824,7 +6355,7 @@ mod tests {
     /// Spec: did-btcr2/src/data-structures.md:402 (versionId is ASCII string).
     #[test]
     fn metadata_version_id_is_an_ascii_string() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
         let json =
             serde_json::to_string(&result.document_metadata).expect("document metadata serializes");
@@ -5838,7 +6369,7 @@ mod tests {
     /// `confirmations(tip, height)` in its three regimes: below the tip,
     /// at the tip, above the tip.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:143.
+    /// Spec: did-btcr2/src/operations/resolve.md:145.
     #[test]
     fn confirmations_count_from_the_tip_and_zero_above_it() {
         assert_eq!(confirmations(100, 90), 11);
@@ -5852,7 +6383,7 @@ mod tests {
     /// skipped as not yet part of the settled history: the walk resolves the
     /// genesis document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:143.
+    /// Spec: did-btcr2/src/operations/resolve.md:145.
     #[test]
     fn a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -5881,13 +6412,13 @@ mod tests {
             NonZeroU64::MIN,
             "the signal above the tip is not applied"
         );
-        assert_eq!(result.document_metadata.confirmations, Some(0));
+        assert_eq!(result.document_metadata.confirmations, 0);
     }
 
     /// `confirmations == tip - current_block_height + 1` for a block at or
     /// below the tip (tip > h, tip == h), `0` for a block above the tip
-    /// (not yet visible to the caller), `0` when the tip is known but nothing
-    /// applied, and `None` without a tip. This exercises only `terminal_state`'s formatting
+    /// (not yet visible to the caller), and `0` when nothing applied. This
+    /// exercises only `terminal_state`'s formatting
     /// of `current_block_height`, which is unchanged; the *accounting* of that
     /// height (most-recently-applied unique update, not a running min across
     /// distinct updates) is driven end-to-end by
@@ -5899,46 +6430,28 @@ mod tests {
     fn metadata_confirmations_count_zero_for_a_block_above_the_tip() {
         // terminal_state computes confirmations from chain_tip_height +
         // current_block_height. Drive the field directly to cover the three
-        // arithmetic regimes plus the no-tip case.
-        let mut resolver = resolver_with(SidecarData::default(), Some(100));
+        // arithmetic regimes plus the no-update case.
+        let mut resolver = resolver_with(SidecarData::default(), 100);
 
         // tip > h: 100 - 90 + 1 = 11.
         resolver.current_block_height = Some(90);
         assert_eq!(
             resolver.terminal_state().document_metadata.confirmations,
-            Some(11)
+            11
         );
 
         // tip == h: 100 - 100 + 1 = 1.
         resolver.current_block_height = Some(100);
-        assert_eq!(
-            resolver.terminal_state().document_metadata.confirmations,
-            Some(1)
-        );
+        assert_eq!(resolver.terminal_state().document_metadata.confirmations, 1);
 
         // tip < h: the block is above the caller's tip and counts zero.
         resolver.current_block_height = Some(150);
-        assert_eq!(
-            resolver.terminal_state().document_metadata.confirmations,
-            Some(0)
-        );
+        assert_eq!(resolver.terminal_state().document_metadata.confirmations, 0);
 
-        // Tip known, no applied update → confirmations 0: the spec's starting
-        // value, and REQUIRED in the metadata, so it is emitted rather than
-        // omitted.
+        // No applied update → confirmations 0: the spec's starting value, and
+        // REQUIRED in the metadata, so it is emitted rather than omitted.
         resolver.current_block_height = None;
-        assert_eq!(
-            resolver.terminal_state().document_metadata.confirmations,
-            Some(0)
-        );
-
-        // No chain tip → confirmations None even with an applied height.
-        let mut no_tip = resolver_with(SidecarData::default(), None);
-        no_tip.current_block_height = Some(90);
-        assert_eq!(
-            no_tip.terminal_state().document_metadata.confirmations,
-            None
-        );
+        assert_eq!(resolver.terminal_state().document_metadata.confirmations, 0);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -6299,6 +6812,9 @@ mod tests {
                 ResolverState::Requests(next, _requests) => {
                     state = next.process_responses(HashMap::new()).resolve()?;
                 }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next.process_content(HashMap::new()).resolve()?;
+                }
                 ResolverState::BlockRequests(..) => {
                     panic!("the resolver asked for a block it was already given")
                 }
@@ -6396,6 +6912,9 @@ mod tests {
             }
             other @ ResolverState::BlockRequests(..) => {
                 panic!("a duplicate announcement must not ask for its block, got {other:?}")
+            }
+            ResolverState::ContentRequests(..) => {
+                panic!("the duplicate announces an update the sidecar holds, so nothing is missing")
             }
         };
         assert_eq!(result.document_metadata.version_id.get(), 2);
@@ -6715,6 +7234,16 @@ mod tests {
                     };
                     continue;
                 }
+                ResolverState::ContentRequests(next_state, _hashes) => {
+                    // A capture holds no content store: every requested hash
+                    // is answered not available, and the round is not a
+                    // beacon round, so it is not logged.
+                    state = match next_state.process_content(HashMap::new()).resolve() {
+                        Ok(state) => state,
+                        Err(e) => return (Err(e), rounds),
+                    };
+                    continue;
+                }
             };
 
             if rounds.len() >= max_rounds {
@@ -6803,6 +7332,9 @@ mod tests {
                 ResolverState::Resolved(result) => break Ok(result),
                 ResolverState::Requests(next, _requests) => {
                     state = next.process_responses(HashMap::new()).resolve()?;
+                }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    state = next.process_content(HashMap::new()).resolve()?;
                 }
                 ResolverState::BlockRequests(..) => {
                     panic!("unexpected block request: no update in this test carries proof.expires")
@@ -6895,6 +7427,12 @@ mod tests {
                         answers.insert(hash, mediantime);
                     }
                     match next.process_block_times(answers).resolve() {
+                        Ok(state) => state,
+                        Err(e) => return (Err(e), requested),
+                    }
+                }
+                ResolverState::ContentRequests(next, _hashes) => {
+                    match next.process_content(HashMap::new()).resolve() {
                         Ok(state) => state,
                         Err(e) => return (Err(e), requested),
                     }
@@ -7515,8 +8053,7 @@ mod tests {
             );
             if expected_version == 2 {
                 assert_eq!(
-                    result.document_metadata.confirmations,
-                    Some(1),
+                    result.document_metadata.confirmations, 1,
                     "the applied signal sits in the tip block"
                 );
             }
@@ -7527,10 +8064,7 @@ mod tests {
     /// `minConf` confirmations. A transaction still in the mempool has none,
     /// so at `minConf` 1 it is skipped and the walk ends at version 1, while
     /// the same signal confirmed at the tip is applied. An unconfirmed signal
-    /// is skipped (`Status::Unconfirmed`) before the chain tip or its height
-    /// is read, so the tip matters only for the confirmed half: without it
-    /// that case would stop at `MissingChainTip` (see
-    /// `confirmed_signal_without_chain_tip_is_a_driver_error`).
+    /// is skipped before its confirmations are counted.
     #[test]
     fn an_unconfirmed_signal_at_the_tip_is_not_processed_at_min_conf_one() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -7571,48 +8105,40 @@ mod tests {
         }
     }
 
-    /// A confirmed signal met with no chain tip is a driver precondition
-    /// naming the transaction and its height — not an apply, not a skip: the
-    /// gate cannot be evaluated and the resolver does not guess. It is an
-    /// `INTERNAL_ERROR`, never a statement about the DID, and its source is
-    /// the typed [`DriverError`], reachable through `driver_error()` and
-    /// through `source()` alike; the wire detail carries the driver error's
-    /// message after the category.
+    /// A history keyed by an address the round did not request is a driver
+    /// precondition naming that address — not a history the resolver reads.
+    /// It is an `INTERNAL_ERROR`, never a statement about the DID, and its
+    /// source is the typed [`DriverError`], reachable through
+    /// `driver_error()` and through `source()` alike; the wire detail carries
+    /// the driver error's message after the category.
     #[test]
     fn a_driver_precondition_is_an_internal_error_with_a_typed_cause() {
-        let (initial, update1, _update2) = chained_two_updates();
-        let tx = confirmed_signal_tx(
-            update1.json_document_hash(),
-            100,
-            1_700_000_000,
-            0xc7,
-            &chain_first_beacon(&initial),
-        );
-        let expected_txid = tx.txid;
-        let sidecar = SidecarData::new(None, vec![update1], None, None);
-        let options = ResolutionOptions {
-            sidecar_data: Some(sidecar),
-            chain_tip_height: None,
-            ..test_options()
+        let (initial, _update1, _update2) = chained_two_updates();
+        let resolver = Resolver::new(initial, test_options()).expect("the options are valid");
+        let ResolverState::Requests(next, _beacons) = resolver
+            .resolve()
+            .expect("the first step requests beacon histories")
+        else {
+            panic!("expected Requests from the Init step");
         };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
 
-        let err = try_drive_to_resolved(resolver, vec![tx])
-            .expect_err("a confirmed signal with no tip to count against must not resolve");
+        let err = next
+            .process_responses(HashMap::from([("tb1qunrequested".to_string(), Vec::new())]))
+            .resolve()
+            .expect_err("a history the round did not request must not be read");
         assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
         let driver = match err.driver_error() {
-            Some(driver @ DriverError::MissingChainTip { txid, block_height }) => {
-                assert_eq!(*txid, expected_txid);
-                assert_eq!(*block_height, 100);
+            Some(driver @ DriverError::UnrequestedBeaconHistory { address }) => {
+                assert_eq!(address, "tb1qunrequested");
                 driver
             }
-            other => panic!("expected MissingChainTip, got {other:?} from {err:?}"),
+            other => panic!("expected UnrequestedBeaconHistory, got {other:?} from {err:?}"),
         };
         let source = std::error::Error::source(&err).expect("a driver precondition has a source");
         assert!(
             matches!(
                 source.downcast_ref::<DriverError>(),
-                Some(DriverError::MissingChainTip { .. })
+                Some(DriverError::UnrequestedBeaconHistory { .. })
             ),
             "the source is the typed driver error: {source:?}"
         );
@@ -7622,8 +8148,8 @@ mod tests {
             "the wire detail is the category followed by the driver error's message"
         );
         assert!(
-            !err.to_string().contains(&expected_txid.to_string()),
-            "Display is the own detail only; the txid is in the source: {err}"
+            !err.to_string().contains("tb1qunrequested"),
+            "Display is the own detail only; the address is in the source: {err}"
         );
     }
 
@@ -7640,16 +8166,6 @@ mod tests {
                 format!(
                     "mediantime of block {} was requested but not supplied",
                     block_hash_of(0xaa)
-                ),
-            ),
-            (
-                DriverError::MissingChainTip {
-                    txid,
-                    block_height: 7,
-                },
-                format!(
-                    "beacon signal {txid} confirmed at height 7 was met with no chain tip \
-                     supplied, so its confirmations cannot be counted against minConf"
                 ),
             ),
             (
@@ -7671,6 +8187,16 @@ mod tests {
                      spends from the beacon cannot be decided"
                 ),
             ),
+            (
+                DriverError::UnrequestedContent {
+                    hash: Sha256Hash::from([0x11; 32]),
+                },
+                format!(
+                    "content for hash {} was supplied, but the resolver did not request that \
+                     hash in this round",
+                    "11".repeat(32)
+                ),
+            ),
         ];
         for (driver, message) in cases {
             assert_eq!(driver.to_string(), message);
@@ -7682,29 +8208,6 @@ mod tests {
                 "{err:?}"
             );
         }
-    }
-
-    /// With no chain tip a walk that meets no confirmed signal still resolves
-    /// (the genesis document, `confirmations: None`): the tip is required to
-    /// count a signal, not to start.
-    #[test]
-    fn no_signals_resolve_without_a_chain_tip() {
-        let (initial, update1, _update2) = chained_two_updates();
-        let pending = unconfirmed_signal_tx(
-            update1.json_document_hash(),
-            0xc8,
-            &chain_first_beacon(&initial),
-        );
-        let sidecar = SidecarData::new(None, vec![update1], None, None);
-        let options = ResolutionOptions {
-            sidecar_data: Some(sidecar),
-            chain_tip_height: None,
-            ..test_options()
-        };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = drive_to_resolved(resolver, vec![pending]);
-        assert_eq!(u64::from(result.document_metadata.version_id), 1);
-        assert_eq!(result.document_metadata.confirmations, None);
     }
 
     /// `confirmations` derives from the MOST-RECENTLY-APPLIED unique
@@ -7748,8 +8251,7 @@ mod tests {
             "both updates apply -> version 3"
         );
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(101),
+            result.document_metadata.confirmations, 101,
             "confirmations must derive from the most-recently-applied update's height (200), \
              not the running min (100)"
         );
@@ -7806,8 +8308,7 @@ mod tests {
             "the single update applies -> version 2"
         );
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(201),
+            result.document_metadata.confirmations, 201,
             "confirmations must derive from the lowest-height (first-applied) announcement (100), \
              not raised by the later higher-height duplicate (200)"
         );
@@ -7909,7 +8410,7 @@ mod tests {
     /// `test-suite/` submodule, so there is nothing to skip on.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md — "Process Next Update"
-    /// steps 1, 2, 3 and 5 (resolve.md:180-194).
+    /// steps 1, 2, 3 and 5 (resolve.md:182-196).
     /// The resolver still resolves at steps 1 and 5, while since
     /// did-btcr2#391 the spec copies the state into `requested_state` there
     /// and processes the rest of the history.
@@ -8028,11 +8529,9 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(
-                f.tip_height
-                    .saturating_sub(latest.block_height)
-                    .saturating_add(1)
-            ),
+            f.tip_height
+                .saturating_sub(latest.block_height)
+                .saturating_add(1),
             "{id}: confirmations must derive from the MOST-RECENTLY-APPLIED update's block \
              ({} at tip {}), not the first applied update's block and not the tip",
             latest.block_height,
@@ -8239,7 +8738,7 @@ mod tests {
     /// The chain is read from the fixture, so this test covers whichever chain
     /// the scenario was last minted on.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:220 (Confirm Duplicate Update,
+    /// Spec: did-btcr2/src/operations/resolve.md:222 (Confirm Duplicate Update,
     /// `LATE_PUBLISHING` when the hashes differ).
     #[test]
     fn minted_fork_raises_late_publishing() {
@@ -8370,13 +8869,13 @@ mod tests {
     #[test]
     fn metadata_deactivated_follows_the_document() {
         // Un-deactivated initial document → metadata.deactivated == false.
-        let resolver = resolver_with(SidecarData::default(), None);
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let result = resolve_with_no_signals(resolver);
         assert!(!result.document_metadata.deactivated);
 
         // A deactivated contemporary document → metadata.deactivated == true.
-        let mut resolver = resolver_with(SidecarData::default(), None);
-        resolver.contemporary_doc.fields.deactivated = true;
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        resolver.doc_mut().fields.deactivated = true;
         assert!(resolver.terminal_state().document_metadata.deactivated);
     }
 
@@ -8388,9 +8887,9 @@ mod tests {
     /// every request under the key its own path names is accepted.
     #[test]
     fn singleton_history_request_and_round_address_are_one_string() {
-        let resolver = resolver_with(SidecarData::default(), Some(TEST_CHAIN_TIP));
+        let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
         let declared: Vec<String> = resolver
-            .contemporary_doc
+            .doc()
             .fields
             .service
             .iter()
@@ -8430,7 +8929,7 @@ mod tests {
     /// short-circuits — no further beacon signals mutate the document. The
     /// terminal state reflects `deactivated: true`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" step 2 (resolve.md:184-187)
+    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" step 2 (resolve.md:186-189)
     /// (if current_document.deactivated, resolve current_document as didDocument).
     #[test]
     fn deactivated_document_short_circuits_the_walk() {
@@ -8439,8 +8938,8 @@ mod tests {
         // Driven with one scan round of empty histories, it resolves after
         // that round and preserves version_id == 1 (no further update is
         // applied past the short-circuit point).
-        let mut resolver = resolver_with(SidecarData::default(), None);
-        resolver.contemporary_doc.fields.deactivated = true;
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        resolver.doc_mut().fields.deactivated = true;
         let version_before = resolver.current_version_id;
 
         let result = resolve_with_no_signals(resolver);
@@ -8466,7 +8965,7 @@ mod tests {
         let sidecar = SidecarData::from_json_value(value).expect("sidecar deserializes");
         assert!(sidecar.update_lookup_table.is_empty());
 
-        let resolver = resolver_with(sidecar, None);
+        let mut resolver = resolver_with(sidecar, TEST_CHAIN_TIP);
 
         // Synthesize a beacon signal whose hash is absent from the (empty) table.
         let missing_hash = Sha256Hash::from([7u8; 32]);
@@ -8481,7 +8980,7 @@ mod tests {
         };
 
         let err = resolver
-            .process_beacon_signals(vec![signal])
+            .process_beacon_signals(vec![signal], HashMap::new())
             .expect_err("missing update must error");
 
         match err {
@@ -8501,7 +9000,7 @@ mod tests {
     /// instead of panicking — no remote DoS.
     #[test]
     fn cas_signal_returns_unsupported() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
 
         let signal = NextSignal {
             beacon_type: BeaconType::Cas,
@@ -8514,7 +9013,7 @@ mod tests {
         };
 
         let err = resolver
-            .process_beacon_signals(vec![signal])
+            .process_beacon_signals(vec![signal], HashMap::new())
             .expect_err("CAS beacon must error, not panic");
         assert!(
             err.code() == ErrorCode::UnsupportedBeacon,
@@ -8526,7 +9025,7 @@ mod tests {
     /// the typed `ErrorCode::UnsupportedBeacon` instead of panicking.
     #[test]
     fn smt_signal_returns_unsupported() {
-        let resolver = resolver_with(SidecarData::default(), None);
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
 
         let signal = NextSignal {
             beacon_type: BeaconType::SparseMerkleTree,
@@ -8539,7 +9038,7 @@ mod tests {
         };
 
         let err = resolver
-            .process_beacon_signals(vec![signal])
+            .process_beacon_signals(vec![signal], HashMap::new())
             .expect_err("SMT beacon must error, not panic");
         assert!(
             err.code() == ErrorCode::UnsupportedBeacon,
@@ -8562,7 +9061,7 @@ mod tests {
                 version_id,
                 ..test_options()
             });
-            resolver.contemporary_doc.fields.service.head.ty = ty;
+            resolver.doc_mut().fields.service.head.ty = ty;
 
             let err = resolver
                 .resolve()
@@ -8778,7 +9277,7 @@ mod tests {
     /// `versionId=1` over an empty history resolves the genesis document after
     /// exactly one round, the genesis beacon set.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:180-183.
+    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -8804,7 +9303,7 @@ mod tests {
     /// `expires`: the versionId stop is taken before the mediantime prefetch,
     /// so no block is requested (the fixture holds none; a request panics).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:180-183.
+    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -8830,7 +9329,7 @@ mod tests {
     /// (Find Beacon Signals) before Process Next Update step 2 resolves the
     /// deactivated document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:184.
+    /// Spec: did-btcr2/src/operations/resolve.md:186.
     #[test]
     fn a_deactivating_update_that_adds_a_beacon_scans_it_before_resolving() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
@@ -8911,7 +9410,7 @@ mod tests {
     /// `versionId=2` where v2 adds a beacon: the added beacon is scanned before
     /// Process Next Update step 1 returns version 2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:180-183.
+    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -9037,15 +9536,10 @@ mod tests {
     /// built.
     #[test]
     fn a_document_with_more_beacons_than_the_cap_fails_before_any_request() {
-        let mut resolver = resolver_with(SidecarData::default(), None);
-        let head = resolver.contemporary_doc.fields.service.head.clone();
-        while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS + 1 {
-            resolver
-                .contemporary_doc
-                .fields
-                .service
-                .tail
-                .push(head.clone());
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        let head = resolver.doc().fields.service.head.clone();
+        while resolver.doc().fields.service.len() < MAX_BEACONS + 1 {
+            resolver.doc_mut().fields.service.tail.push(head.clone());
         }
 
         let result = resolver.resolve().map(|_| ());
@@ -9055,15 +9549,10 @@ mod tests {
     /// A document declaring exactly [`MAX_BEACONS`] beacons is scanned.
     #[test]
     fn a_document_at_the_beacon_cap_is_scanned() {
-        let mut resolver = resolver_with(SidecarData::default(), None);
-        let head = resolver.contemporary_doc.fields.service.head.clone();
-        while resolver.contemporary_doc.fields.service.len() < MAX_BEACONS {
-            resolver
-                .contemporary_doc
-                .fields
-                .service
-                .tail
-                .push(head.clone());
+        let mut resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
+        let head = resolver.doc().fields.service.head.clone();
+        while resolver.doc().fields.service.len() < MAX_BEACONS {
+            resolver.doc_mut().fields.service.tail.push(head.clone());
         }
 
         match resolver.resolve() {
@@ -9174,7 +9663,7 @@ mod tests {
     /// scanned, then Process Next Update step 2 runs before the first tuple is
     /// taken, so the known v2 waiting in the pool is never applied.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:184.
+    /// Spec: did-btcr2/src/operations/resolve.md:186.
     #[test]
     fn a_deactivated_genesis_document_stops_before_applying_any_update() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -9192,7 +9681,7 @@ mod tests {
             ..test_options()
         };
         let mut resolver = Resolver::new(initial, options).expect("the options are valid");
-        resolver.contemporary_doc.fields.deactivated = true;
+        resolver.doc_mut().fields.deactivated = true;
 
         let (result, rounds) = drive_capture_rounds(resolver, &fixture, "test/deactivated-genesis");
         let result = result.expect("a deactivated genesis document resolves");
@@ -9214,7 +9703,7 @@ mod tests {
     /// the versionId stop at its entry, before the mediantime prefetch, so no
     /// block is requested (the fixture holds no block body; a request panics).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:180-183.
+    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -9553,7 +10042,7 @@ mod tests {
     /// `confirmations` derive from the applied v2's block.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138) and "Apply `update`" (resolve.md:237).
+    /// (resolve.md:140) and "Apply `update`" (resolve.md:239).
     #[test]
     fn a_lower_duplicate_on_the_added_beacon_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9596,7 +10085,7 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block; the lower announcement \
              on the added beacon is never found"
         );
@@ -9650,7 +10139,7 @@ mod tests {
     /// cannot rewrite the history before H.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138).
+    /// (resolve.md:140).
     #[test]
     fn a_conflicting_announcement_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9684,7 +10173,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert_eq!(
@@ -9700,7 +10189,7 @@ mod tests {
     /// the version gap raises no LATE_PUBLISHING.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138).
+    /// (resolve.md:140).
     #[test]
     fn a_version_gap_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, update_v4) = chained_rotation_then_two_more();
@@ -9724,7 +10213,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert_eq!(
@@ -9740,7 +10229,7 @@ mod tests {
     /// the absent update raises no MISSING_UPDATE_DATA.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138, :159).
+    /// (resolve.md:140, :161).
     #[test]
     fn an_unknown_hash_below_the_current_height_is_not_missing_update_data() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9764,7 +10253,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert_eq!(
@@ -9779,7 +10268,7 @@ mod tests {
     /// `current_block_height` keeps it, so v3 applies.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138).
+    /// (resolve.md:140).
     #[test]
     fn a_later_update_at_the_introducing_height_is_found_and_applied() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9803,7 +10292,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 3);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from v3's block"
         );
         assert_eq!(
@@ -9819,7 +10308,7 @@ mod tests {
     /// Confirm Duplicate Update, and raises LATE_PUBLISHING.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138) and Confirm Duplicate Update (resolve.md:220).
+    /// (resolve.md:140) and Confirm Duplicate Update (resolve.md:222).
     #[test]
     fn a_conflicting_announcement_at_the_introducing_height_is_late_publishing() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -9917,7 +10406,7 @@ mod tests {
     /// block, not v2's.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138) and "Apply `update`" (resolve.md:237).
+    /// (resolve.md:140) and "Apply `update`" (resolve.md:239).
     #[test]
     fn a_signal_below_a_later_introducing_height_is_not_found() {
         let (initial, update_v2, v3_adds_e) = chained_rotation_then_second_rotation();
@@ -9990,7 +10479,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 3);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 300 + 1),
+            TEST_CHAIN_TIP - 300 + 1,
             "confirmations derive from v3's block"
         );
         assert_eq!(
@@ -10013,8 +10502,8 @@ mod tests {
     /// it is not scanned again at the lower height.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md state (resolve.md:34), "Find
-    /// Beacon Signals" (resolve.md:133, :138) and "Apply `update`"
-    /// (resolve.md:237).
+    /// Beacon Signals" (resolve.md:135, :140) and "Apply `update`"
+    /// (resolve.md:239).
     #[test]
     fn a_parked_update_below_the_introducing_height_still_applies() {
         let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
@@ -10059,7 +10548,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 3);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 100 + 1),
+            TEST_CHAIN_TIP - 100 + 1,
             "confirmations derive from v3's block"
         );
         assert_eq!(
@@ -10072,11 +10561,10 @@ mod tests {
     /// Find Beacon Signals drops a transaction whose block height is below
     /// `current_block_height`, keeps one at that height, and reads whatever
     /// the height currently is. A transaction that is not found raises
-    /// nothing: the height condition is checked before the chain tip, so a
-    /// missing tip is reported only for a transaction that is found.
+    /// nothing.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:138, :143).
+    /// (resolve.md:140, :145).
     #[test]
     fn find_next_signals_skips_transactions_below_the_current_block_height() {
         let (_initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -10126,44 +10614,6 @@ mod tests {
             .find_next_signals(histories())
             .expect("height 300: nothing is found, nothing is raised");
         assert!(signals.is_empty(), "both transactions are below 300");
-
-        resolver.chain_tip_height = None;
-        resolver.current_block_height = Some(200);
-        let below = HashMap::from([(
-            addresses[0].clone(),
-            vec![confirmed_signal_tx(
-                update_v2.json_document_hash(),
-                199,
-                1_700_000_000,
-                0x62,
-                &addresses[0],
-            )],
-        )]);
-        let signals = resolver
-            .find_next_signals(below)
-            .expect("a transaction below the height is not found, so no tip is needed");
-        assert!(signals.is_empty());
-
-        let at = HashMap::from([(
-            addresses[0].clone(),
-            vec![confirmed_signal_tx(
-                update_v3.json_document_hash(),
-                200,
-                1_700_000_100,
-                0x63,
-                &addresses[0],
-            )],
-        )]);
-        let err = resolver
-            .find_next_signals(at)
-            .expect_err("a found transaction still needs the chain tip");
-        assert!(
-            matches!(
-                err.driver_error(),
-                Some(DriverError::MissingChainTip { .. })
-            ),
-            "expected MissingChainTip, got {err:?}"
-        );
     }
 
     /// The sidecar lookup table is keyed by each sidecar update's recomputed
@@ -10175,7 +10625,7 @@ mod tests {
     /// wrong update. The matching update resolves as usual.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:157-160), sidecar arm.
+    /// (resolve.md:159-162), sidecar arm.
     #[test]
     fn a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -10564,7 +11014,7 @@ mod tests {
     /// choice of txids: under the old two-field key the tie fell to
     /// collection order (A before B, so the benign update first).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:188.
+    /// Spec: did-btcr2/src/operations/resolve.md:190.
     #[test]
     fn a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order() {
         let (initial, benign_v2, _benign_v3) = chained_two_updates();
@@ -10691,7 +11141,7 @@ mod tests {
     /// have advanced a document that rotated away from it.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:189).
+    /// (resolve.md:191).
     #[test]
     fn a_signal_from_a_removed_beacon_is_ignored() {
         let (initial, update_v2, update_v3, _update_v4) = chained_replacement_then_two_more();
@@ -10733,7 +11183,7 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from v2's block; the ignored tuple set nothing"
         );
         assert_eq!(
@@ -10755,7 +11205,7 @@ mod tests {
     /// filter on beacon presence), and no beacon round follows.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:189) before step 5 (resolve.md:190-194).
+    /// (resolve.md:191) before step 5 (resolve.md:192-196).
     #[test]
     fn an_ignored_tuple_does_not_stop_a_version_time_walk() {
         let (initial, update_v2, update_v3) = chained_removal_then_one_more();
@@ -10810,7 +11260,7 @@ mod tests {
         );
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from v2's block"
         );
         assert_eq!(rounds.len(), 2, "rounds: {rounds:?}");
@@ -10836,7 +11286,7 @@ mod tests {
     /// `pending_signals`.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:189) before step 6 (resolve.md:195).
+    /// (resolve.md:191) before step 6 (resolve.md:197).
     #[test]
     fn a_removed_beacons_version_gap_is_ignored_not_late_publishing() {
         let (initial, update_v2, _update_v3, update_v4) = chained_replacement_then_two_more();
@@ -10899,8 +11349,8 @@ mod tests {
     /// Parked path: v2' is parked behind D's empty round.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:189) before step 6 and Confirm Duplicate Update
-    /// (resolve.md:214).
+    /// (resolve.md:191) before step 6 and Confirm Duplicate Update
+    /// (resolve.md:216).
     #[test]
     fn a_removed_beacons_conflicting_announcement_never_reaches_confirm_duplicate() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_replacement_then_two_more();
@@ -10949,7 +11399,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the applied v2's block"
         );
         assert!(
@@ -11012,7 +11462,7 @@ mod tests {
     /// Signal: its unknown bytes do not raise MISSING_UPDATE_DATA, and the
     /// real announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11051,41 +11501,9 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the real announcement"
         );
-    }
-
-    /// A transaction that does not spend from the beacon is dropped before the
-    /// chain tip is consulted, so a resolve without a chain tip over a history
-    /// holding only a third-party payment reports no missing tip: there is no
-    /// Beacon Signal whose confirmations would need it.
-    ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
-    #[test]
-    fn a_third_party_payment_is_ignored_without_consulting_the_chain_tip() {
-        let (initial, _update_v2, _update_v3) = chained_two_updates();
-        let beacon = chain_first_beacon(&initial);
-        let payment = payment_to_beacon_tx(
-            &beacon,
-            [0x5b; 32],
-            210,
-            1_700_000_010,
-            0xf2,
-            THIRD_PARTY_ADDRESS,
-        );
-
-        let options = ResolutionOptions {
-            chain_tip_height: None,
-            ..test_options()
-        };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
-        let result = try_drive_with_history(resolver, |_| {
-            HashMap::from([(beacon.clone(), vec![payment])])
-        })
-        .expect("no Beacon Signal, so no chain tip is needed");
-
-        assert_eq!(u64::from(result.document_metadata.version_id), 1);
     }
 
     /// The single-batch driver refuses to serve a transaction under a beacon
@@ -11119,7 +11537,7 @@ mod tests {
     /// Beacon Signal, so it is not the announcement the update is applied
     /// from, and confirmations count from the real announcement's block.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_third_party_copy_of_a_known_announcement_does_not_set_confirmations() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11154,7 +11572,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the real announcement at 200, not the copy at 150"
         );
     }
@@ -11164,7 +11582,7 @@ mod tests {
     /// signal of the beacon it spends from, not of this one. Served only
     /// under the first beacon, it announces nothing.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11246,7 +11664,7 @@ mod tests {
     /// signal-shaped transaction whose only input is a coinbase input is not
     /// a Beacon Signal, and its missing prevout is not a driver error.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_coinbase_input_does_not_make_a_beacon_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11271,7 +11689,7 @@ mod tests {
     /// holds an update, so the resolver refuses the history and names the
     /// transaction.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error() {
         let (initial, _update_v2, _update_v3) = chained_two_updates();
@@ -11318,7 +11736,7 @@ mod tests {
     /// A missing prevout does not matter once another supplied prevout shows
     /// the transaction spends from the beacon: it is a signal and applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11341,7 +11759,7 @@ mod tests {
     /// locked to the beacon is a payment to it, not a signal: skipped, not an
     /// error.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn a_signal_shaped_payment_with_every_prevout_supplied_is_skipped() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11362,7 +11780,7 @@ mod tests {
     /// driver that strips them from such an entry does not fail the
     /// resolution, and the real announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136-137.
+    /// Spec: did-btcr2/src/operations/resolve.md:138-139.
     #[test]
     fn a_non_signal_history_entry_without_prevouts_is_not_an_error() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11391,7 +11809,7 @@ mod tests {
     /// with its beacon prevout left out is skipped too, and the settled
     /// announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136 (spends from the beacon)
+    /// Spec: did-btcr2/src/operations/resolve.md:138 (spends from the beacon)
     /// and "Find Beacon Signals" (unconfirmed transactions and those below
     /// `minConf` are not processed).
     #[test]
@@ -11441,7 +11859,7 @@ mod tests {
     /// first applies, the second reaches the duplicate check with the same
     /// hash and passes. One update, confirmations from that transaction.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:136.
+    /// Spec: did-btcr2/src/operations/resolve.md:138.
     #[test]
     fn one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -11475,7 +11893,7 @@ mod tests {
         assert_eq!(u64::from(result.document_metadata.version_id), 2);
         assert_eq!(
             result.document_metadata.confirmations,
-            Some(TEST_CHAIN_TIP - 200 + 1),
+            TEST_CHAIN_TIP - 200 + 1,
             "confirmations derive from the shared transaction's block"
         );
         assert_eq!(rounds.len(), 1, "both beacons are scanned in one round");
@@ -11767,7 +12185,7 @@ mod tests {
     /// raises INVALID_DID_UPDATE for a `targetVersionId` below 2, before any
     /// proof is verified.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:206-207, 218.
+    /// Spec: did-btcr2/src/operations/resolve.md:208-209, 220.
     #[test]
     fn an_announced_update_targeting_version_one_is_an_invalid_update() {
         let (did, initial) = chain_initial_document();
@@ -11807,7 +12225,7 @@ mod tests {
     /// skipped, never indexed into, and the walk resolves the genesis
     /// document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:137.
+    /// Spec: did-btcr2/src/operations/resolve.md:139.
     #[test]
     fn a_beacon_transaction_with_no_outputs_is_not_a_signal() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -11831,7 +12249,7 @@ mod tests {
     /// Beacon Signal. The script is parsed with `instructions()`, which does
     /// not enforce minimal pushes. The specification does not decide whether
     /// a non-minimal push is Signal Bytes (terminology.md "Signal Bytes",
-    /// resolve.md:137), so a spec answer may flip this test.
+    /// resolve.md:139), so a spec answer may flip this test.
     #[test]
     fn a_non_minimal_32_byte_push_is_accepted_as_a_signal() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -11863,7 +12281,7 @@ mod tests {
     /// known update; both are skipped and the walk resolves the genesis
     /// document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:137.
+    /// Spec: did-btcr2/src/operations/resolve.md:139.
     #[test]
     fn op_return_pushes_of_31_or_33_bytes_are_not_signals() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -11889,8 +12307,7 @@ mod tests {
                 .expect("wrong-length pushes are skipped, not an error");
         assert_eq!(u64::from(result.document_metadata.version_id), 1);
         assert_eq!(
-            result.document_metadata.confirmations,
-            Some(0),
+            result.document_metadata.confirmations, 0,
             "no announcement was taken"
         );
     }
@@ -11954,5 +12371,572 @@ mod tests {
             }
             other => panic!("expected InvalidOptions, got {other:?}"),
         }
+    }
+
+    /// Drive a resolver to its terminal state, serving `txs` as the history
+    /// of the first beacon the first round requests and every later beacon
+    /// round empty, and answering every content round from `content` (only
+    /// the hashes the round requested; a requested hash `content` lacks is
+    /// left out, i.e. not available). Returns the content rounds seen. A
+    /// block request is a test failure.
+    fn drive_answering_content(
+        resolver: Resolver,
+        txs: Vec<Transaction>,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let mut rounds = Vec::new();
+        let mut first_round = Some(txs);
+        let mut state = match resolver.resolve() {
+            Ok(state) => state,
+            Err(e) => return (Err(e), rounds),
+        };
+        loop {
+            let next = match state {
+                ResolverState::Resolved(result) => return (Ok(result), rounds),
+                ResolverState::Requests(next, requests) => {
+                    let histories = match first_round.take() {
+                        Some(txs) => history_under_first_request(&requests, txs),
+                        None => HashMap::new(),
+                    };
+                    next.process_responses(histories)
+                }
+                ResolverState::ContentRequests(next, hashes) => {
+                    let answer = hashes
+                        .iter()
+                        .filter_map(|hash| content.get(hash).map(|bytes| (*hash, bytes.clone())))
+                        .collect();
+                    rounds.push(hashes);
+                    next.process_content(answer)
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
+                }
+            };
+            state = match next.resolve() {
+                Ok(state) => state,
+                Err(e) => return (Err(e), rounds),
+            };
+        }
+    }
+
+    /// A resolver over `initial` with no sidecar updates.
+    fn resolver_without_updates(initial: InitialDocument) -> Resolver {
+        Resolver::new(initial, test_options()).expect("the options are valid")
+    }
+
+    /// A Singleton Beacon Signal whose update the sidecar does not hold is
+    /// asked for by its `update_hash`: the first Find Beacon Signals step
+    /// returns a content round naming exactly that hash (resolve.md:159-161).
+    #[test]
+    fn an_update_the_sidecar_lacks_is_requested_by_hash() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xc1, &chain_first_beacon(&initial));
+
+        let resolver = resolver_without_updates(initial.clone());
+        let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let histories = history_under_first_request(&requests, vec![tx.clone()]);
+        match next.process_responses(histories).resolve() {
+            Ok(ResolverState::ContentRequests(_, hashes)) => assert_eq!(hashes, vec![h2]),
+            other => panic!("expected a content round for v2, got {other:?}"),
+        }
+
+        let (_result, rounds) =
+            drive_answering_content(resolver_without_updates(initial), vec![tx], &HashMap::new());
+        assert_eq!(rounds, vec![vec![h2]], "one content round, naming v2");
+    }
+
+    /// Sidecar first (resolve.md:160): an update the sidecar holds is never
+    /// asked for.
+    #[test]
+    fn the_sidecar_is_consulted_before_the_caller() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            v2.json_document_hash(),
+            100,
+            1_700_000_000,
+            0xc2,
+            &chain_first_beacon(&initial),
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        assert!(rounds.is_empty(), "no content round: {rounds:?}");
+        let result = result.expect("the sidecar's v2 applies");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// A requested update the caller leaves out of its answer is not
+    /// available: MISSING_UPDATE_DATA naming its hash (resolve.md:161).
+    #[test]
+    fn an_update_answered_not_available_is_missing_update_data() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xc3, &chain_first_beacon(&initial));
+
+        let (result, rounds) =
+            drive_answering_content(resolver_without_updates(initial), vec![tx], &HashMap::new());
+        assert_eq!(rounds, vec![vec![h2]]);
+        let err = result.expect_err("an update not available fails resolution");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h2.as_bytes()))
+        );
+    }
+
+    /// One pass's missing updates are asked for in ONE round, distinct and
+    /// sorted by their bytes, whatever order the history lists them in. The
+    /// error for an update not available still names the first one the
+    /// history announces: the round's order and the error's order are
+    /// separate. The history lists the larger hash first, so a resolver that
+    /// raised in the round's order would name the smaller one.
+    #[test]
+    fn missing_updates_are_requested_once_per_pass_in_byte_order() {
+        let (initial, v2, v3) = chained_two_updates();
+        let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
+        let (smaller, larger) = if h2.as_bytes() < h3.as_bytes() {
+            (h2, h3)
+        } else {
+            (h3, h2)
+        };
+        let beacon = chain_first_beacon(&initial);
+        let history = vec![
+            confirmed_signal_tx(larger, 100, 1_700_000_000, 0xc4, &beacon),
+            confirmed_signal_tx(smaller, 110, 1_700_000_100, 0xc5, &beacon),
+            confirmed_signal_tx(larger, 120, 1_700_000_200, 0xc6, &beacon),
+        ];
+
+        let (result, rounds) =
+            drive_answering_content(resolver_without_updates(initial), history, &HashMap::new());
+        assert_eq!(
+            rounds.len(),
+            1,
+            "one content round for the pass: {rounds:?}"
+        );
+        assert_eq!(
+            rounds[0],
+            vec![smaller, larger],
+            "distinct, ascending by bytes"
+        );
+        assert!(rounds[0][0].as_bytes() < rounds[0][1].as_bytes());
+
+        let err = result.expect_err("neither update is available");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData);
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(larger.as_bytes())),
+            "the error names the update the history announces first"
+        );
+    }
+
+    /// The JCS bytes of `update`: what a content store holds under its
+    /// `update_hash`.
+    fn jcs_bytes(update: &Update) -> Vec<u8> {
+        crate::jcs::canonicalize(&update.json)
+            .expect("a signed update canonicalizes")
+            .into_bytes()
+    }
+
+    /// The SHA-256 of `bytes`: the hash a content store keys them under.
+    fn sha256_of(bytes: &[u8]) -> Sha256Hash {
+        Sha256Hash::from(<[u8; 32]>::from(sha2::Sha256::digest(bytes)))
+    }
+
+    /// Resolve over `chained_two_updates`'s initial document with an empty
+    /// sidecar and one signal announcing `hash`, answering the content round
+    /// with `bytes` under `hash`.
+    fn answer_one_signal(
+        hash: Sha256Hash,
+        bytes: Vec<u8>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let (initial, _v2, _v3) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            hash,
+            100,
+            1_700_000_000,
+            0xe1,
+            &chain_first_beacon(&initial),
+        );
+        drive_answering_content(
+            resolver_without_updates(initial),
+            vec![tx],
+            &HashMap::from([(hash, bytes)]),
+        )
+    }
+
+    /// Answer a signal announcing the SHA-256 of `bytes` with `bytes`, so
+    /// the raw hash check passes and what follows is judged, and return the
+    /// error.
+    fn judged_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+        let hash = sha256_of(bytes);
+        let (result, rounds) = answer_one_signal(hash, bytes.to_vec());
+        assert_eq!(rounds, vec![vec![hash]]);
+        (hash, result.expect_err("the supplied content is refused"))
+    }
+
+    /// An `INVALID_SIGNAL_DATA` whose detail names the requested hash and
+    /// contains `phrase`, which only one raise site writes.
+    fn assert_invalid_signal_data(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
+        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+        let detail = err.detail();
+        assert!(
+            detail.starts_with(&format!("update_hash={}: ", hex::encode(hash.as_bytes()))),
+            "the detail names the requested hash: {detail}"
+        );
+        assert!(detail.contains(phrase), "expected {phrase:?} in: {detail}");
+    }
+
+    /// An update the caller supplies resolves exactly as the same update in
+    /// the sidecar does.
+    #[test]
+    fn an_answered_update_resolves_like_a_sidecar_one() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xe2, &chain_first_beacon(&initial));
+
+        let (answered, rounds) = drive_answering_content(
+            resolver_without_updates(initial.clone()),
+            vec![tx.clone()],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]]);
+        let answered = answered.expect("the answered v2 applies");
+        assert_eq!(answered.document_metadata.version_id.get(), 2);
+
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let (from_sidecar, _) = drive_answering_content(resolver, vec![tx], &HashMap::new());
+        let from_sidecar = from_sidecar.expect("the sidecar's v2 applies");
+        assert_eq!(answered.document, from_sidecar.document);
+        assert_eq!(
+            serde_json::to_value(&answered.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&from_sidecar.document_metadata).expect("metadata serializes"),
+        );
+    }
+
+    /// Bytes whose SHA-256 is not the requested hash are not the content and
+    /// are not used (update-data-distribution.md:50): the update is not
+    /// available.
+    #[test]
+    fn content_whose_raw_hash_differs_is_not_used() {
+        let (_initial, v2, v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let (result, _rounds) = answer_one_signal(h2, jcs_bytes(&v3));
+        let err = result.expect_err("another update's bytes are not v2");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!("update_hash={}", hex::encode(h2.as_bytes()))
+        );
+    }
+
+    /// The raw hash is checked before the size: an oversized blob that is
+    /// not the content is not available, not a resource limit.
+    #[test]
+    fn an_oversized_answer_that_is_not_the_content_is_not_available() {
+        let (_initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let (result, _rounds) = answer_one_signal(h2, vec![b' '; MAX_DOCUMENT_BYTES + 1]);
+        let err = result.expect_err("the blob is not v2");
+        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
+    }
+
+    /// The content itself past the document bound is refused before it is
+    /// parsed, as a limit of this resolver, keeping the breach as its cause.
+    #[test]
+    fn an_answered_update_over_the_document_bound_is_resource_limit_exceeded() {
+        let bytes = vec![b' '; MAX_DOCUMENT_BYTES + 1];
+        let (hash, err) = judged_content_error(&bytes);
+        assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            format!(
+                "update_hash={}: the supplied content is {} bytes; this resolver accepts at most {MAX_DOCUMENT_BYTES}",
+                hex::encode(hash.as_bytes()),
+                MAX_DOCUMENT_BYTES + 1
+            )
+        );
+        let breach = crate::error::assert_keeps_cause::<LimitBreach>(&err);
+        assert_eq!(
+            *breach,
+            LimitBreach::Size {
+                limit: MAX_DOCUMENT_BYTES
+            }
+        );
+    }
+
+    /// Supplied content that is not JSON cannot have the signal's JSON
+    /// Document Hash (resolve.md:162).
+    #[test]
+    fn an_answered_update_that_is_not_json_is_invalid_signal_data() {
+        let (hash, err) = judged_content_error(b"not json");
+        assert_invalid_signal_data(hash, &err, "is not JSON");
+    }
+
+    /// A repeated member name is named at its pointer before the parse keeps
+    /// only the last value.
+    #[test]
+    fn an_answered_update_repeating_a_member_name_is_invalid_signal_data() {
+        let (hash, err) = judged_content_error(br#"{"a":1,"a":2}"#);
+        assert_invalid_signal_data(hash, &err, "more than once");
+        assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
+    }
+
+    /// A number no IEEE 754 double holds exactly is not I-JSON. The integer
+    /// fits a `u64`, so it is refused the same way with or without
+    /// serde_json's `arbitrary_precision`.
+    #[test]
+    fn an_answered_update_that_is_not_i_json_is_invalid_signal_data() {
+        let (hash, err) = judged_content_error(br#"{"a":9007199254740993}"#);
+        assert_invalid_signal_data(hash, &err, "is not I-JSON");
+    }
+
+    /// The update's own JSON, pretty-printed: the raw hash matches the bytes,
+    /// but their JSON Document Hash is v2's, not the announced hash.
+    #[test]
+    fn an_answered_update_not_in_jcs_form_is_invalid_signal_data() {
+        let (_initial, v2, _v3) = chained_two_updates();
+        let pretty = serde_json::to_vec_pretty(&v2.json).expect("the update serializes");
+        let (hash, err) = judged_content_error(&pretty);
+        assert_invalid_signal_data(hash, &err, "JSON Document Hash of the supplied content");
+        assert!(
+            err.detail()
+                .ends_with(&hex::encode(v2.json_document_hash().as_bytes())),
+            "names the JSON Document Hash: {err:?}"
+        );
+    }
+
+    /// Content whose hashes both match but which is not a BTCR2 Signed Update
+    /// is judged like any update (resolve.md:248).
+    #[test]
+    fn an_answered_document_that_is_not_a_signed_update_is_invalid_did_update() {
+        let (_hash, err) = judged_content_error(br#"{"a":1}"#);
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+    }
+
+    /// Drive a resolver to its terminal state, serving each requested
+    /// address the history `histories` holds for it (an address it lacks is
+    /// an empty history) and answering every content round from `content`
+    /// (only the requested hashes). Returns the content rounds seen. A block
+    /// request is a test failure.
+    fn drive_histories_answering_content(
+        resolver: Resolver,
+        mut histories: HashMap<String, Vec<Transaction>>,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        let mut rounds = Vec::new();
+        let mut state = match resolver.resolve() {
+            Ok(state) => state,
+            Err(e) => return (Err(e), rounds),
+        };
+        loop {
+            let next = match state {
+                ResolverState::Resolved(result) => return (Ok(result), rounds),
+                ResolverState::Requests(next, requests) => {
+                    let served = requests
+                        .values()
+                        .flatten()
+                        .map(|req| {
+                            let address = address_from_txs_uri(req.uri()).to_string();
+                            let txs = histories.remove(&address).unwrap_or_default();
+                            (address, txs)
+                        })
+                        .collect();
+                    next.process_responses(served)
+                }
+                ResolverState::ContentRequests(next, hashes) => {
+                    let answer = hashes
+                        .iter()
+                        .filter_map(|hash| content.get(hash).map(|bytes| (*hash, bytes.clone())))
+                        .collect();
+                    rounds.push(hashes);
+                    next.process_content(answer)
+                }
+                ResolverState::BlockRequests(..) => {
+                    panic!("unexpected block request: no update in this test carries proof.expires")
+                }
+            };
+            state = match next.resolve() {
+                Ok(state) => state,
+                Err(e) => return (Err(e), rounds),
+            };
+        }
+    }
+
+    /// An answered update joins the lookup table: v2 is announced from a
+    /// genesis beacon and again from the beacon v2 adds, and only the first
+    /// pass asks for it.
+    #[test]
+    fn answered_content_is_not_requested_twice() {
+        let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
+        let addresses = chain_beacon_addresses(&initial);
+        let h2 = update_v2.json_document_hash();
+        let histories = HashMap::from([
+            (
+                addresses[0].clone(),
+                vec![confirmed_signal_tx(
+                    h2,
+                    200,
+                    1_700_000_000,
+                    0xe3,
+                    &addresses[0],
+                )],
+            ),
+            (
+                ROTATED_BEACON_ADDRESS.to_string(),
+                vec![confirmed_signal_tx(
+                    h2,
+                    250,
+                    1_700_000_050,
+                    0xe4,
+                    ROTATED_BEACON_ADDRESS,
+                )],
+            ),
+        ]);
+
+        let (result, rounds) = drive_histories_answering_content(
+            resolver_without_updates(initial),
+            histories,
+            &HashMap::from([(h2, jcs_bytes(&update_v2))]),
+        );
+        let result = result.expect("v2 applies and its repeat is a duplicate");
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert_eq!(
+            rounds,
+            vec![vec![h2]],
+            "the added beacon's pass finds v2 in the table and asks for nothing"
+        );
+    }
+
+    /// v2 (from a genesis beacon) adds a beacon, so v4 (also from a genesis
+    /// beacon) is parked while the added beacon is scanned. That beacon
+    /// announces v3, which the sidecar lacks: the content round arrives with
+    /// v4 parked, and once v3 is answered both apply in order.
+    #[test]
+    fn a_content_round_mid_batch_keeps_the_parked_tuples() {
+        let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
+        let addresses = chain_beacon_addresses(&initial);
+        let h3 = update_v3.json_document_hash();
+        let histories = HashMap::from([
+            (
+                addresses[0].clone(),
+                vec![
+                    confirmed_signal_tx(
+                        update_v4.json_document_hash(),
+                        400,
+                        1_700_000_200,
+                        0xe5,
+                        &addresses[0],
+                    ),
+                    confirmed_signal_tx(
+                        update_v2.json_document_hash(),
+                        200,
+                        1_700_000_000,
+                        0xe6,
+                        &addresses[0],
+                    ),
+                ],
+            ),
+            (
+                ROTATED_BEACON_ADDRESS.to_string(),
+                vec![confirmed_signal_tx(
+                    h3,
+                    300,
+                    1_700_000_100,
+                    0xe7,
+                    ROTATED_BEACON_ADDRESS,
+                )],
+            ),
+        ]);
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(
+                None,
+                vec![update_v2, update_v4],
+                None,
+                None,
+            )),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) = drive_histories_answering_content(
+            resolver,
+            histories,
+            &HashMap::from([(h3, jcs_bytes(&update_v3))]),
+        );
+        assert_eq!(rounds, vec![vec![h3]], "only v3 is asked for");
+        let result = result.expect("the parked v4 applies after the answered v3");
+        assert_eq!(result.document_metadata.version_id.get(), 4);
+    }
+
+    /// Content keyed by a hash the round did not request is refused as a
+    /// driver error before any answered byte is read, even next to a valid
+    /// answer to the requested hash. Of two such keys the smaller by bytes
+    /// is reported, whatever the map's order.
+    #[test]
+    fn content_the_round_did_not_request_is_a_driver_error() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let h2 = v2.json_document_hash();
+        let tx = confirmed_signal_tx(h2, 100, 1_700_000_000, 0xe8, &chain_first_beacon(&initial));
+        let smaller = Sha256Hash::from([0x11; 32]);
+        let larger = Sha256Hash::from([0x22; 32]);
+
+        let (result, rounds) = drive_answering_content(
+            resolver_without_updates(initial.clone()),
+            vec![tx.clone()],
+            &HashMap::from([(h2, jcs_bytes(&v2))]),
+        );
+        assert_eq!(rounds, vec![vec![h2]]);
+        assert_eq!(
+            result
+                .expect("the requested answer alone applies")
+                .document_metadata
+                .version_id
+                .get(),
+            2,
+            "the same answer without the extra keys resolves"
+        );
+
+        let resolver = resolver_without_updates(initial);
+        let ResolverState::Requests(next, requests) = resolver.resolve().expect("Init step") else {
+            panic!("expected Requests from Init step");
+        };
+        let histories = history_under_first_request(&requests, vec![tx]);
+        let Ok(ResolverState::ContentRequests(next, hashes)) =
+            next.process_responses(histories).resolve()
+        else {
+            panic!("expected a content round for v2");
+        };
+        assert_eq!(hashes, vec![h2]);
+        let err = next
+            .process_content(HashMap::from([
+                (h2, jcs_bytes(&v2)),
+                (larger, b"{}".to_vec()),
+                (smaller, b"{}".to_vec()),
+            ]))
+            .resolve()
+            .expect_err("content the round did not request must not be read");
+        assert_eq!(err.code(), ErrorCode::InternalError, "{err:?}");
+        let driver = match err.driver_error() {
+            Some(driver @ DriverError::UnrequestedContent { hash }) => {
+                assert_eq!(*hash, smaller, "the smaller unrequested hash is reported");
+                driver
+            }
+            other => panic!("expected UnrequestedContent, got {other:?} from {err:?}"),
+        };
+        assert_eq!(
+            err.problem_details()["detail"],
+            format!("the driver did not follow the resolver's request protocol: {driver}"),
+        );
     }
 }
