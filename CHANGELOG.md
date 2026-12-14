@@ -342,6 +342,29 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   what it cannot (make the resolver accept an update the controller did not
   sign, substitute content), and what it learns (the DIDs resolved); the
   client's hosted defaults are third parties.
+- `did-btcr2`: the `smt` module: `SmtProof`, an SMT Proof parsed from its
+  JSON (`from_json_value`), which keeps that JSON and the bytes each base64url
+  member decodes to (`id`, `nonce`, `update_id`, `collapsed`, `hashes`;
+  lengths are left to verification), and its error `SmtProofError`
+  (re-exported from the crate root, non-exhaustive: not an object, a missing
+  or non-string member, `hashes` not an array or holding a non-string, not
+  base64url without padding, and an `id` whose only fault is non-zero pad
+  bits, which a resolver ignores rather than refuses). It carries no
+  specification code. The base64url decoder is now one function shared by
+  every hash reader and the proof.
+- `did-btcr2`: `SmtProof::verify(&Did)`, SMT Proof Verification as the
+  specification defines it (hashed-zero cache computed once, the leaf index
+  `hash(did)`, the walk from the leaf to the root with collapsed levels, the
+  four leaf values), and its error `SmtVerifyError` (re-exported,
+  non-exhaustive): an `updateId`, `collapsed` or `hashes` entry that is not 32
+  bytes, entries plus collapsed levels not 256, an entry equal to that level's
+  empty-subtree hash, or a computed root that is not the proof's `id`.
+- `did-btcr2`: a `test-support` cargo feature, off by default, test-only and
+  outside semver: it compiles the hidden `test_support` module (shared test
+  trees, builders and fixture helpers) for the workspace members' tests, which
+  turn it on only from `[dev-dependencies]`; a unit test fails when a normal or
+  build dependency, a member feature or a feature of the crate (the default
+  included) turns it on.
 
 ### Changed
 
@@ -873,6 +896,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2-resolver-http`: an Esplora answer over the client's bound answers
   500 `INTERNAL_ERROR` "the Bitcoin backend returned a response larger than
   this resolver reads" (was "the resolver failed internally").
+- docs.rs builds the crate with default features (no longer `all-features`),
+  so test-only items never appear in its documentation.
 
 ### Deprecated
 

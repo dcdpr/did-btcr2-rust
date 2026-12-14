@@ -75,6 +75,7 @@ pub mod json;
 pub mod key;
 pub mod limits;
 pub mod resolver;
+pub mod smt;
 pub mod verification;
 
 mod canonical_hash;
@@ -93,6 +94,10 @@ mod test_signing;
 #[cfg(test)]
 mod test_vectors;
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
+
 // Re-exports of key components
 pub use aggregate::{CasAnnouncement, CasAnnouncementError};
 pub use beacon::{
@@ -103,4 +108,5 @@ pub use document::{
     Document, DocumentMetadata, ResolutionMetadata, ResolutionOptions, ResolutionResult,
 };
 pub use key::{KeyPair, PublicKey, SecretKey};
+pub use smt::{SmtProof, SmtProofError, SmtVerifyError};
 pub use update::{PatchShapeError, UPDATE_CONTEXT, Update};
