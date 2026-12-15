@@ -434,7 +434,9 @@ impl Args {
         "                                path and with no credential, query or\n",
         "                                fragment. None by default. Name an IPFS\n",
         "                                gateway, which other resolvers can read.\n",
-        "    --sidecar <file>            Path to a sidecar data JSON file.\n",
+        "    --sidecar <file>            Path to a sidecar data JSON file. Required\n",
+        "                                for a DID with an SMT beacon signal: its SMT\n",
+        "                                Proofs come only from the sidecar.\n",
         "    --min-conf <n>              Confirmations a beacon signal needs before it\n",
         "                                is processed (default 6; must be at least 1).\n",
         "\n",
@@ -3611,154 +3613,6 @@ mod tests {
         let _ = std::fs::remove_file(&sc_path);
     }
 
-    /// A service id that names a CAS or SMT beacon passes selection, and the
-    /// client refuses it: the refusal comes before any funding request or
-    /// broadcast, names the service id and the beacon type, and prints no
-    /// `Code:` line. An address type whose only beacon is a CAS or SMT beacon
-    /// selects it, and the client refuses it the same way.
-    ///
-    /// The test composes `select_beacon`, `Client::build_update_tx`, the
-    /// conversion into `CliRunError` and `render_error`, because
-    /// `execute_write` resolves the DID first and the resolver does not yet
-    /// resolve a document with an SMT service. A CAS beacon resolves, so
-    /// `cli_beacon_onto_a_cas_beacon_is_refused_through_execute_write` drives
-    /// that refusal through `execute_write` itself. The `?` at both
-    /// `build_update_tx` call sites in `execute_write` is exercised by the
-    /// dry-run tests.
-    #[test]
-    fn cli_beacon_onto_a_non_singleton_beacon_is_refused() {
-        let post_count = Rc::new(Cell::new(0usize));
-        let utxo_count = Rc::new(Cell::new(0usize));
-        let transport =
-            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
-        let client = Client::new("http://fake".to_string(), transport);
-        let sk = test_secret_key();
-        let pk = sk.public_key(&secp256k1::Secp256k1::new());
-
-        let doc = client
-            .create(&pk, did_btcr2::identifier::Network::Mutinynet)
-            .expect("create succeeds");
-        let did: did_btcr2::identifier::Did = doc.as_ref()["id"]
-            .as_str()
-            .expect("document has a string id")
-            .parse()
-            .expect("document id parses as a Did");
-        let vm_id = format!("{}#initialKey", did.encode());
-        let retyped = |position: usize, beacon_type: &str| {
-            let mut json = doc.as_ref().clone();
-            json["service"][position]["type"] = serde_json::json!(beacon_type);
-            did_btcr2::Document::from_json_value(json)
-                .expect("the document with a retyped beacon parses")
-        };
-
-        let full_p2tr = format!("{}#initialP2TR", did.encode());
-        let rows = [
-            (1, "#initialP2WPKH", "CASBeacon"),
-            (2, full_p2tr.as_str(), "SMTBeacon"),
-            (0, "#initialP2PKH", "CASBeacon"),
-        ];
-        for (position, value, beacon_type) in rows {
-            let edited = retyped(position, beacon_type);
-            let beacon = select_beacon(&edited, Some(value))
-                .unwrap_or_else(|e| panic!("--beacon {value} names a service: {e:?}"));
-            let listed = edited
-                .beacons()
-                .nth(position)
-                .expect("the document has three beacons");
-            assert_eq!(beacon.id(), listed.id(), "--beacon {value}");
-            let id = beacon.id().to_string();
-            let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
-                "op": "add",
-                "path": "/alsoKnownAs",
-                "value": ["https://example.com/alias"]
-            }]))
-            .expect("a JSON Patch");
-            let signed = edited
-                .construct_signed_update(
-                    patch,
-                    NonZeroU64::new(2).expect("2 is non-zero"),
-                    &vm_id,
-                    test_update_sk(),
-                )
-                .expect("the update is signed");
-
-            let err = client
-                .build_update_tx(&edited, signed, beacon.id(), Fee::Absolute(1_000), None, sk)
-                .map_err(CliRunError::from)
-                .expect_err("a beacon that is not a Singleton beacon is refused");
-            match &err {
-                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
-                    id: refused_id,
-                    beacon_type: refused_type,
-                }) => {
-                    assert_eq!(refused_id, &id);
-                    assert_eq!(refused_type.to_string(), beacon_type);
-                }
-                other => panic!("expected UnsupportedBeacon for {value}, got {other:?}"),
-            }
-
-            let printed = render_error(&err);
-            assert!(printed.starts_with("Error: "), "{printed}");
-            assert!(printed.contains(&id), "{printed}");
-            assert!(printed.contains(beacon_type), "{printed}");
-            assert!(
-                printed.contains("only SingletonBeacon announcements are supported"),
-                "{printed}"
-            );
-            assert_eq!(
-                caused_by_lines(&printed),
-                err.sources().skip(1).count(),
-                "{printed}"
-            );
-            assert!(!printed.contains("Code:"), "{printed}");
-        }
-
-        for beacon_type in ["CASBeacon", "SMTBeacon"] {
-            let edited = retyped(2, beacon_type);
-            let beacon = select_beacon(&edited, Some("P2TR")).unwrap_or_else(|e| {
-                panic!("--beacon P2TR selects the {beacon_type} P2TR service: {e:?}")
-            });
-            let listed = edited
-                .beacons()
-                .nth(2)
-                .expect("the document has three beacons");
-            assert_eq!(beacon.id(), listed.id(), "--beacon P2TR, {beacon_type}");
-            let patch: did_btcr2_client::Patch = serde_json::from_value(serde_json::json!([{
-                "op": "add",
-                "path": "/alsoKnownAs",
-                "value": ["https://example.com/alias"]
-            }]))
-            .expect("a JSON Patch");
-            let signed = edited
-                .construct_signed_update(
-                    patch,
-                    NonZeroU64::new(2).expect("2 is non-zero"),
-                    &vm_id,
-                    test_update_sk(),
-                )
-                .expect("the update is signed");
-
-            let err = client
-                .build_update_tx(&edited, signed, beacon.id(), Fee::Absolute(1_000), None, sk)
-                .map_err(CliRunError::from)
-                .expect_err("a P2TR beacon that is not a Singleton beacon is refused");
-            match &err {
-                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
-                    id: refused_id,
-                    beacon_type: refused_type,
-                }) => {
-                    assert_eq!(refused_id, &listed.id().to_string());
-                    assert_eq!(refused_type.to_string(), beacon_type);
-                }
-                other => panic!("expected UnsupportedBeacon for P2TR {beacon_type}, got {other:?}"),
-            }
-        }
-
-        drop(client);
-        assert_eq!(utxo_count.get(), 0, "no funding request before the refusal");
-        assert_eq!(post_count.get(), 0, "no broadcast before the refusal");
-    }
-
     /// The test key's regtest P2PKH and P2WPKH addresses. Signing uses the
     /// compressed key, so they are derived from its 33-byte serialization.
     fn test_key_regtest_addresses() -> (esploda::bitcoin::Address, esploda::bitcoin::Address) {
@@ -3770,6 +3624,15 @@ mod tests {
         let p2wpkh = esploda::bitcoin::Address::p2wpkh(&key, network)
             .expect("a compressed key has a P2WPKH address");
         (p2pkh, p2wpkh)
+    }
+
+    /// The test key's regtest P2TR address: the key-path output of its x-only
+    /// key, with no script tree.
+    fn test_key_regtest_p2tr() -> esploda::bitcoin::Address {
+        let secp = secp256k1::Secp256k1::new();
+        let keypair = secp256k1::KeyPair::from_secret_key(&secp, &test_secret_key());
+        let (xonly, _parity) = keypair.x_only_public_key();
+        esploda::bitcoin::Address::p2tr(&secp, xonly, None, esploda::bitcoin::Network::Regtest)
     }
 
     /// An x1 regtest DID created offline: its genesis document carries the
@@ -4031,68 +3894,124 @@ mod tests {
         );
     }
 
-    /// `--beacon` naming a CAS beacon of a DID that resolves is refused by
-    /// the client through `execute_write`, for an update dry run and for a
-    /// deactivation: the error names the service id and `CASBeacon`, prints
-    /// no `Code:` line, and comes before any funding request or broadcast.
-    /// The DID's Singleton beacon is not chosen in its place.
-    #[test]
-    fn cli_beacon_onto_a_cas_beacon_is_refused_through_execute_write() {
-        let post_count = Rc::new(Cell::new(0usize));
-        let utxo_count = Rc::new(Cell::new(0usize));
-        let transport =
-            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
-        let client = Client::new("http://fake".to_string(), transport);
-
-        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
-        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
-            &client,
-            &[("SingletonBeacon", &p2pkh), ("CASBeacon", &p2wpkh)],
-            "cas-beacon",
-        );
-
-        let update = execute_write(
-            &client,
-            x1_write_params(
-                &did,
-                &sidecar_path,
-                Some(patch_path.clone()),
-                Some("#service-1"),
-                true,
-            ),
-            || unreachable!("the refusal comes before the confirm"),
-        );
-        let deactivate = execute_write(
-            &client,
-            x1_write_params(&did, &sidecar_path, None, Some("#service-1"), false),
-            || unreachable!("the refusal comes before the confirm"),
-        );
-        let counters = (utxo_count.get(), post_count.get());
-
-        let _ = std::fs::remove_file(&sidecar_path);
-        let _ = std::fs::remove_file(&patch_path);
-        drop(client);
-
-        let id = format!("{}#service-1", did.encode());
-        for (label, result) in [("update --dry-run", update), ("deactivate", deactivate)] {
-            let err = result.expect_err("a CAS beacon cannot carry the announcement");
-            match &err {
-                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
-                    id: refused_id,
-                    beacon_type,
-                }) => {
-                    assert_eq!(refused_id, &id, "{label}");
-                    assert_eq!(beacon_type.to_string(), "CASBeacon", "{label}");
-                }
-                other => panic!("{label}: expected UnsupportedBeacon, got {other:?}"),
+    /// Asserts that `result` is the client's refusal of the CAS or SMT beacon
+    /// `id` of type `beacon_type`: the error names the service id and the
+    /// type, says announcing on such a beacon needs an Aggregation Service,
+    /// prints one `Caused by:` line per source and no `Code:` line. `row`
+    /// names the row in a failure.
+    fn assert_refused_as_unsupported_beacon(
+        result: Result<(), CliRunError>,
+        id: &str,
+        beacon_type: &str,
+        row: &str,
+    ) {
+        let err = result.expect_err("a CAS or SMT beacon cannot carry the announcement");
+        match &err {
+            CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
+                id: refused_id,
+                beacon_type: refused_type,
+            }) => {
+                assert_eq!(refused_id, id, "{row}");
+                assert_eq!(refused_type.to_string(), beacon_type, "{row}");
             }
-            let printed = render_error(&err);
-            assert!(printed.starts_with("Error: "), "{label}: {printed}");
-            assert!(printed.contains(&id), "{label}: {printed}");
-            assert!(printed.contains("CASBeacon"), "{label}: {printed}");
-            assert!(!printed.contains("Code:"), "{label}: {printed}");
+            other => panic!("{row}: expected UnsupportedBeacon, got {other:?}"),
         }
-        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
+        let printed = render_error(&err);
+        assert!(printed.starts_with("Error: "), "{row}: {printed}");
+        assert!(printed.contains(id), "{row}: {printed}");
+        assert!(printed.contains(beacon_type), "{row}: {printed}");
+        assert!(
+            printed.contains("only SingletonBeacon announcements are supported"),
+            "{row}: {printed}"
+        );
+        assert!(printed.contains("Aggregation Service"), "{row}: {printed}");
+        assert_eq!(
+            caused_by_lines(&printed),
+            err.sources().skip(1).count(),
+            "{row}: {printed}"
+        );
+        assert!(!printed.contains("Code:"), "{row}: {printed}");
+    }
+
+    /// `--beacon` naming a CAS or SMT beacon of a DID that resolves, by its
+    /// service id or by the full DID URL, is refused by the client through
+    /// `execute_write`, for an update dry run and for a deactivation, whether
+    /// that beacon is the DID's second service or its first: the error names
+    /// the service id and the beacon type, says announcing on such a beacon
+    /// needs an Aggregation Service, prints no `Code:` line, and comes before
+    /// any funding request or broadcast. The DID's Singleton beacon is not
+    /// chosen in its place.
+    #[test]
+    fn cli_beacon_onto_a_cas_or_smt_beacon_is_refused_through_execute_write() {
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        for beacon_type in ["CASBeacon", "SMTBeacon"] {
+            let post_count = Rc::new(Cell::new(0usize));
+            let utxo_count = Rc::new(Cell::new(0usize));
+            let transport =
+                FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+            let client = Client::new("http://fake".to_string(), transport);
+
+            // The refused beacon as the DID's second service, then as its
+            // first with the Singleton beacon second.
+            let rows = [
+                (
+                    1,
+                    [("SingletonBeacon", &p2pkh), (beacon_type, &p2wpkh)],
+                    format!("{beacon_type}-second"),
+                ),
+                (
+                    0,
+                    [(beacon_type, &p2pkh), ("SingletonBeacon", &p2wpkh)],
+                    format!("{beacon_type}-first"),
+                ),
+            ];
+            let mut results = Vec::new();
+            for (position, beacons, tag) in rows {
+                let (did, sidecar_path, patch_path) =
+                    x1_did_with_typed_beacons(&client, &beacons, &tag);
+                let id = format!("{}#service-{position}", did.encode());
+                let short = format!("#service-{position}");
+                for requested in [short.as_str(), id.as_str()] {
+                    let update = execute_write(
+                        &client,
+                        x1_write_params(
+                            &did,
+                            &sidecar_path,
+                            Some(patch_path.clone()),
+                            Some(requested),
+                            true,
+                        ),
+                        || unreachable!("the refusal comes before the confirm"),
+                    );
+                    results.push((id.clone(), requested.to_owned(), "update --dry-run", update));
+                    let deactivate = execute_write(
+                        &client,
+                        x1_write_params(&did, &sidecar_path, None, Some(requested), false),
+                        || unreachable!("the refusal comes before the confirm"),
+                    );
+                    results.push((id.clone(), requested.to_owned(), "deactivate", deactivate));
+                }
+                let _ = std::fs::remove_file(&sidecar_path);
+                let _ = std::fs::remove_file(&patch_path);
+            }
+            let counters = (utxo_count.get(), post_count.get());
+            drop(client);
+
+            assert_eq!(results.len(), 8, "{beacon_type}");
+            for (id, requested, label, result) in results {
+                assert_refused_as_unsupported_beacon(
+                    result,
+                    &id,
+                    beacon_type,
+                    &format!("{beacon_type} {requested} {label}"),
+                );
+            }
+            assert_eq!(
+                counters,
+                (0, 0),
+                "{beacon_type}: no funding request and no broadcast"
+            );
+        }
     }
 
     /// A regtest P2WPKH address of a key other than [`test_secret_key`].
@@ -4120,75 +4039,81 @@ mod tests {
             .expect("the resolved document parses")
     }
 
-    /// `--beacon P2WPKH`, and the omitted flag, on a DID whose only P2WPKH
-    /// beacon is a CAS beacon select it, and the client refuses it through
-    /// `execute_write` for an update dry run and for a deactivation: the
-    /// error names the service id and `CASBeacon`, and comes before any
-    /// funding request or broadcast. The DID's P2PKH Singleton beacon is not
-    /// chosen in its place.
+    /// An address type whose only beacon is a CAS or SMT beacon selects it,
+    /// and the client refuses it through `execute_write` for an update dry
+    /// run and for a deactivation: `--beacon P2WPKH` and the omitted flag on
+    /// a DID whose P2WPKH beacon is the CAS or SMT beacon, and `--beacon P2TR`
+    /// on a DID whose P2TR beacon is. The error names the service id and the
+    /// beacon type, and comes before any funding request or broadcast; the
+    /// DID's P2PKH Singleton beacon is not chosen in its place.
     #[test]
-    fn cli_beacon_by_address_type_onto_a_cas_beacon_is_refused_through_execute_write() {
-        let post_count = Rc::new(Cell::new(0usize));
-        let utxo_count = Rc::new(Cell::new(0usize));
-        let transport =
-            FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
-        let client = Client::new("http://fake".to_string(), transport);
-
+    fn cli_beacon_by_address_type_onto_a_cas_or_smt_beacon_is_refused_through_execute_write() {
         let (p2pkh, p2wpkh) = test_key_regtest_addresses();
-        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
-            &client,
-            &[("SingletonBeacon", &p2pkh), ("CASBeacon", &p2wpkh)],
-            "cas-by-type",
-        );
+        let p2tr = test_key_regtest_p2tr();
+        for beacon_type in ["CASBeacon", "SMTBeacon"] {
+            let post_count = Rc::new(Cell::new(0usize));
+            let utxo_count = Rc::new(Cell::new(0usize));
+            let transport =
+                FakeTransport::with_utxo_counter(Rc::clone(&post_count), Rc::clone(&utxo_count));
+            let client = Client::new("http://fake".to_string(), transport);
 
-        let mut results = Vec::new();
-        for beacon in [None, Some("P2WPKH")] {
-            let update = execute_write(
-                &client,
-                x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), beacon, true),
-                || unreachable!("the refusal comes before the confirm"),
-            );
-            results.push((beacon, "update --dry-run", update));
-            let deactivate = execute_write(
-                &client,
-                x1_write_params(&did, &sidecar_path, None, beacon, false),
-                || unreachable!("the refusal comes before the confirm"),
-            );
-            results.push((beacon, "deactivate", deactivate));
-        }
-        let counters = (utxo_count.get(), post_count.get());
-
-        let _ = std::fs::remove_file(&sidecar_path);
-        let _ = std::fs::remove_file(&patch_path);
-        drop(client);
-
-        let id = format!("{}#service-1", did.encode());
-        assert_eq!(results.len(), 4);
-        for (beacon, label, result) in results {
-            let err = result.expect_err("a CAS beacon cannot carry the announcement");
-            match &err {
-                CliRunError::Client(did_btcr2_client::Error::UnsupportedBeacon {
-                    id: refused_id,
-                    beacon_type,
-                }) => {
-                    assert_eq!(refused_id, &id, "{beacon:?} {label}");
-                    assert_eq!(beacon_type.to_string(), "CASBeacon", "{beacon:?} {label}");
+            let rows: [(&esploda::bitcoin::Address, &[Option<&str>], String); 2] = [
+                (
+                    &p2wpkh,
+                    &[None, Some("P2WPKH")],
+                    format!("{beacon_type}-p2wpkh"),
+                ),
+                (&p2tr, &[Some("P2TR")], format!("{beacon_type}-p2tr")),
+            ];
+            let mut results = Vec::new();
+            for (address, requests, tag) in rows {
+                let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+                    &client,
+                    &[("SingletonBeacon", &p2pkh), (beacon_type, address)],
+                    &tag,
+                );
+                let id = format!("{}#service-1", did.encode());
+                for &beacon in requests {
+                    let update = execute_write(
+                        &client,
+                        x1_write_params(
+                            &did,
+                            &sidecar_path,
+                            Some(patch_path.clone()),
+                            beacon,
+                            true,
+                        ),
+                        || unreachable!("the refusal comes before the confirm"),
+                    );
+                    results.push((id.clone(), beacon, "update --dry-run", update));
+                    let deactivate = execute_write(
+                        &client,
+                        x1_write_params(&did, &sidecar_path, None, beacon, false),
+                        || unreachable!("the refusal comes before the confirm"),
+                    );
+                    results.push((id.clone(), beacon, "deactivate", deactivate));
                 }
-                other => panic!("{beacon:?} {label}: expected UnsupportedBeacon, got {other:?}"),
+                let _ = std::fs::remove_file(&sidecar_path);
+                let _ = std::fs::remove_file(&patch_path);
             }
-            let printed = render_error(&err);
-            assert!(
-                printed.starts_with("Error: "),
-                "{beacon:?} {label}: {printed}"
+            let counters = (utxo_count.get(), post_count.get());
+            drop(client);
+
+            assert_eq!(results.len(), 6, "{beacon_type}");
+            for (id, beacon, label, result) in results {
+                assert_refused_as_unsupported_beacon(
+                    result,
+                    &id,
+                    beacon_type,
+                    &format!("{beacon_type} {beacon:?} {label}"),
+                );
+            }
+            assert_eq!(
+                counters,
+                (0, 0),
+                "{beacon_type}: no funding request and no broadcast"
             );
-            assert!(printed.contains(&id), "{beacon:?} {label}: {printed}");
-            assert!(
-                printed.contains("only SingletonBeacon announcements are supported"),
-                "{beacon:?} {label}: {printed}"
-            );
-            assert!(!printed.contains("Code:"), "{beacon:?} {label}: {printed}");
         }
-        assert_eq!(counters, (0, 0), "no funding request and no broadcast");
     }
 
     /// A Singleton beacon of the requested address type wins over a CAS
@@ -7401,6 +7326,158 @@ mod tests {
             .expect("the merged sidecar resolves, with no LATE_PUBLISHING");
         let _ = std::fs::remove_file(&out);
         assert_eq!(resolved.document_metadata.version_id.get(), 3);
+    }
+
+    /// A confirmed SMT Beacon signal spent from `beacon` and committing to
+    /// `root` in its last output, as the fake Esplora serves it: one input,
+    /// one `OP_RETURN <root>` output.
+    fn smt_signal_tx(
+        beacon: &esploda::bitcoin::Address,
+        root: [u8; 32],
+        height: u32,
+    ) -> serde_json::Value {
+        use esploda::bitcoin::blockdata::opcodes::all::OP_RETURN;
+        use esploda::bitcoin::blockdata::script::{Builder, PushBytesBuf};
+        use esploda::bitcoin::hashes::Hash as _;
+        use esploda::bitcoin::{
+            OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
+            absolute::LockTime,
+        };
+        let mut payload = PushBytesBuf::new();
+        payload
+            .extend_from_slice(&root)
+            .expect("32 bytes fit one push");
+        let tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                // Never a funding UTXO the fake hands out: those are
+                // `format!("{n:064x}")`.
+                previous_output: OutPoint {
+                    txid: Txid::from_byte_array([0x5a; 32]),
+                    vout: 0,
+                },
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::new(),
+            }],
+            output: vec![TxOut {
+                value: 0,
+                script_pubkey: Builder::new()
+                    .push_opcode(OP_RETURN)
+                    .push_slice(&payload)
+                    .into_script(),
+            }],
+        };
+        esplora_tx_from_bitcoin(&tx, beacon, height, 1_700_000_000)
+    }
+
+    /// An update of a DID with an SMT beacon signal in its history writes a
+    /// `--sidecar-out` file that keeps the input sidecar's SMT Proofs, and
+    /// that file resolves to the new version. Without the proofs the same
+    /// file fails `MISSING_UPDATE_DATA`: every SMT Beacon signal needs its
+    /// proof in the sidecar, also one that announces nothing for the DID
+    /// (did-btcr2/src/operations/resolve.md:175).
+    #[test]
+    fn sidecar_out_keeps_the_smt_proofs_of_the_input_sidecar() {
+        let (transport, state) = GrowingTransport::new();
+        let client = Client::new("http://fake".to_string(), transport);
+        let (p2pkh, p2wpkh) = test_key_regtest_addresses();
+        // The Singleton beacon sits on P2WPKH, the address type the default
+        // `--beacon` selects; on P2PKH the SMT beacon would be selected and
+        // refused.
+        let (did, sidecar_path, patch_path) = x1_did_with_typed_beacons(
+            &client,
+            &[("SMTBeacon", &p2pkh), ("SingletonBeacon", &p2wpkh)],
+            "smt-sidecar-out",
+        );
+
+        // A one-leaf tree whose leaf has a nonce and no `updateId`: the
+        // signal announces no update for the DID.
+        let mut tree = did_btcr2::test_support::smt::Tree::new();
+        tree.insert(&did, Some([0x6e; 32].as_slice()), None);
+        state
+            .served_txs
+            .borrow_mut()
+            .push(smt_signal_tx(&p2pkh, tree.root(), 90));
+
+        let mut input: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&sidecar_path).expect("the created sidecar reads"),
+        )
+        .expect("the created sidecar is JSON");
+        input["smtProofs"] = serde_json::json!([tree.proof(&did)]);
+        std::fs::write(
+            &sidecar_path,
+            serde_json::to_vec(&input).expect("the sidecar serializes"),
+        )
+        .expect("write the sidecar with its SMT Proof");
+
+        /// Removes the file at its path when dropped, on a panic too.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let out_guard = RemoveOnDrop(unique_temp_path("smt-sidecar-out-written"));
+        let out = &out_guard.0;
+        let result = execute_write(
+            &client,
+            WriteParams {
+                sidecar_out: Some(out.clone()),
+                ..x1_write_params(&did, &sidecar_path, Some(patch_path.clone()), None, false)
+            },
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&patch_path);
+        result.expect("the update broadcasts and writes the merged sidecar");
+        assert_eq!(state.post_tx_calls.get(), 1, "the update is broadcast once");
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(out).expect("the merged sidecar is written"))
+                .expect("the merged sidecar is JSON");
+        assert_eq!(written["smtProofs"], input["smtProofs"]);
+        assert_eq!(written["genesisDocument"], input["genesisDocument"]);
+        assert_eq!(written["updates"].as_array().map(Vec::len), Some(1));
+
+        let resolved = client
+            .resolve(
+                &did,
+                load_sidecar(Some(out.clone()), None).expect("the written sidecar loads"),
+            )
+            .expect("the written sidecar resolves");
+        assert_eq!(resolved.document_metadata.version_id.get(), 2);
+
+        let mut stripped = written.clone();
+        stripped
+            .as_object_mut()
+            .expect("the merged sidecar is an object")
+            .remove("smtProofs");
+        let stripped_path = temp_file(
+            "smt-sidecar-out-stripped",
+            &serde_json::to_vec(&stripped).expect("the stripped sidecar serializes"),
+        );
+        let loaded = load_sidecar(Some(stripped_path.clone()), None);
+        let _ = std::fs::remove_file(&stripped_path);
+        let err = client
+            .resolve(&did, loaded.expect("the stripped sidecar loads"))
+            .expect_err("no SMT Proof for the signal");
+        assert_eq!(
+            did_btcr2_client::spec_code_in_chain(&err),
+            Some(ErrorCode::MissingUpdateData),
+            "{err:?}"
+        );
+        let did_btcr2_client::Error::Btcr2(core) = &err else {
+            panic!("expected a core error, got {err:?}");
+        };
+        assert_eq!(
+            core.detail(),
+            format!(
+                "smt_root={}: no SMT Proof in the sidecar has this id",
+                hex::encode(tree.root())
+            )
+        );
     }
 
     #[test]

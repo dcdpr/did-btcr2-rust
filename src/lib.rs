@@ -10,12 +10,19 @@
 //!
 //! The resolver follows **Singleton**, **CAS** and **SMT** beacons (a CAS
 //! Announcement found in the sidecar or asked of the caller by its hash; an
-//! SMT Proof found in the sidecar by its root and verified for the DID). A
-//! document declaring one Beacon Address under two beacon types is refused as
-//! `UNSUPPORTED_BEACON`, because the specification does not say which type
-//! reads that address's signals. Canonicalization is JCS (JSON
-//! Canonicalization Scheme) with SHA-256, and update proofs use the BIP340
-//! Schnorr Data Integrity cryptosuite.
+//! SMT Proof found in the sidecar by its root and verified for the DID).
+//! Every SMT Beacon signal needs its SMT Proof in the sidecar (`smtProofs`),
+//! also a signal that announces nothing for the DID: no endpoint serves
+//! proofs, so a signal whose proof the sidecar lacks fails the resolution
+//! with `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:175).
+//! Announcing is narrower: the `did-btcr2-client` facade announces updates
+//! only on Singleton beacons, because announcing on a CAS or SMT beacon needs
+//! an Aggregation Service (did-btcr2/src/terminology.md:26-30), which it does
+//! not implement. A document declaring one Beacon Address under two beacon
+//! types is refused as `UNSUPPORTED_BEACON`, because the specification does
+//! not say which type reads that address's signals. Canonicalization is JCS
+//! (JSON Canonicalization Scheme) with SHA-256, and update proofs use the
+//! BIP340 Schnorr Data Integrity cryptosuite.
 //!
 //! Key entry points: [`Document`] for DID documents, [`identifier::Did`] for
 //! parsed identifiers, and [`Resolver`](resolver::Resolver) for resolution.
@@ -55,6 +62,24 @@
 //! not match is not used (did-btcr2/src/update-data-distribution.md:50).
 //! Withheld content fails the resolution with `NOT_FOUND` (a genesis
 //! document) or `MISSING_UPDATE_DATA` (an update or a CAS Announcement).
+//!
+//! An SMT Beacon signal is read only through the SMT Proof the sidecar
+//! carries for its root: no endpoint serves proofs
+//! (did-btcr2/src/operations/resolve.md:175). Whoever supplies the sidecar
+//! can withhold that proof, which fails the resolution with
+//! `MISSING_UPDATE_DATA`, also for a signal that announces nothing for the
+//! DID. Until the tagged leaf values of did-btcr2#410 land, it can also
+//! rewrite a proof whose leaf has a `nonce`, or no `updateId`, as one whose
+//! bare `updateId` is that leaf value (did-btcr2/src/algorithms.md:183-188).
+//! The rewrite verifies for the same root and DID, but no valid update has
+//! its hash: the leaf value's preimage is public (the proof's own fields, or
+//! 64 zero bytes for an empty leaf) and is not a signed update. On its own
+//! the rewrite fails the resolution with `MISSING_UPDATE_DATA` when no source
+//! answers, and with `INVALID_DID_UPDATE` when one serves that preimage.
+//! Beside the original proof, this resolver refuses the pair as
+//! `INVALID_SIGNAL_DATA`; the spec does not say which of two proofs for one
+//! root wins (did-btcr2#410). Neither can make the resolver return another
+//! document.
 //!
 //! Both endpoints learn which DIDs a caller resolves. The Esplora endpoint
 //! sees every beacon address queried and the CAS endpoint every hash

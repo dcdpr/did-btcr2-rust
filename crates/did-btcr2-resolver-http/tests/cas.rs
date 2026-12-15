@@ -1,14 +1,15 @@
-//! The binding's CAS endpoint, end to end: `handle` runs in-process over a
-//! real `ClientResolver`, and only Esplora and the IPFS gateways are loopback
-//! fakes on 127.0.0.1 (no test contacts a real one).
+//! The binding's CAS endpoint and its SMT sidecar path, end to end: `handle`
+//! runs in-process over a real `ClientResolver`, and only Esplora and the IPFS
+//! gateways are loopback fakes on 127.0.0.1 (no test contacts a real one).
 //!
 //! These rows live apart from `conformance.rs`, which answers through a
 //! scripted `Resolve` with no port, thread or network, so a CAS row there
 //! would prove nothing; and apart from `post.rs`, whose tests `guard.rs`
 //! lists. The POST rows here are those that need a real resolver (a DID
-//! delivered through CAS), while `post.rs` keeps the POST rules a scripted
-//! resolver can answer. They are binding rules, not rows of the W3C suite,
-//! which `guard.rs` scans `conformance.rs` and `schema.rs` for.
+//! delivered through CAS, or an SMT-beacon DID whose SMT Proofs the body's
+//! sidecar carries), while `post.rs` keeps the POST rules a scripted resolver
+//! can answer. They are binding rules, not rows of the W3C suite, which
+//! `guard.rs` scans `conformance.rs` and `schema.rs` for.
 
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
@@ -19,7 +20,7 @@ use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::{Did, DidComponents, DidVersion, IdType, Network};
 use did_btcr2_client::UreqTransport;
 use did_btcr2_resolver_http::{ClientResolver, Request, Response, handle};
-use serde_json::Value;
+use serde_json::{Value, json};
 use upstream::{
     Reply, Upstream, asked_cids, chain_fixture, cids_in, fake_esplora, fake_gateway, fixture_did,
 };
@@ -539,4 +540,136 @@ fn a_post_whose_gateway_lacks_the_cas_announcement_answers_missing_update_data()
             "{shown:?}: the gateway was asked for the announcement"
         );
     }
+}
+
+/// A POST whose sidecar carries the genesis document, the update and the SMT
+/// Proof resolves the SMT-beacon DID with no gateway configured.
+#[test]
+fn a_post_with_a_sidecar_complete_smt_beacon_did_resolves_with_no_gateway() {
+    let id = upstream::SMT_SIDECAR_COMPLETE_ID;
+    let Some(output) =
+        upstream::test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = upstream::vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let resolver = resolver(&[("regtest", &esplora)], &[]);
+    let payload = serde_json::to_vec(&json!({"sidecar": sidecar})).expect("the body serializes");
+
+    let resp = handle(&post_full(&fixture_did(&fixture), &payload), &resolver);
+
+    assert_eq!(resp.status, 200, "{id}: {}", body_text(&resp));
+    let b = body(&resp);
+    upstream::assert_matches_resolve_output(
+        id,
+        &b["didDocument"],
+        &b["didDocumentMetadata"],
+        &output,
+    );
+}
+
+/// A POST whose sidecar carries only the SMT Proof: the genesis document and
+/// the update come from the regtest gateway, asked for exactly those two.
+#[test]
+fn a_post_with_smt_proofs_resolves_an_smt_beacon_did_through_its_network_gateway() {
+    let id = upstream::SMT_CAS_DELIVERED_IDS[0];
+    let Some(output) =
+        upstream::test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = upstream::vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+    let payload = serde_json::to_vec(&json!({"sidecar": sidecar})).expect("the body serializes");
+
+    let resp = handle(&post_full(&fixture_did(&fixture), &payload), &resolver);
+
+    assert_eq!(resp.status, 200, "{id}: {}", body_text(&resp));
+    let b = body(&resp);
+    upstream::assert_matches_resolve_output(
+        id,
+        &b["didDocument"],
+        &b["didDocumentMetadata"],
+        &output,
+    );
+    assert_eq!(
+        asked_cids(&gateway),
+        upstream::smt_cids_by_role(&fixture, &sidecar),
+        "{id}"
+    );
+}
+
+/// An SMT Proof that does not verify for the DID answers 400 with
+/// `INVALID_SIGNAL_DATA`, the status of the `INVALID_OPTIONS` code it refines.
+#[test]
+fn a_post_whose_smt_proof_does_not_verify_answers_400_invalid_signal_data() {
+    let id = upstream::SMT_INVALID_PROOF_ID;
+    let Some(output) =
+        upstream::test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = upstream::vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    assert_eq!(
+        output["didResolutionMetadata"]["error"],
+        ErrorCode::InvalidSignalData.name()
+    );
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let resolver = resolver(&[("regtest", &esplora)], &[]);
+    let payload = serde_json::to_vec(&json!({"sidecar": sidecar})).expect("the body serializes");
+
+    let resp = handle(&post_full(&fixture_did(&fixture), &payload), &resolver);
+
+    assert_eq!(resp.status, 400, "{}", body_text(&resp));
+    assert_eq!(
+        resp.status,
+        did_btcr2_resolver_http::status_for(ErrorCode::InvalidSignalData)
+    );
+    assert_eq!(error_type(&resp), ErrorCode::InvalidSignalData.type_uri());
+    assert!(
+        error_detail(&resp).contains("the SMT Proof for this root does not verify for"),
+        "{}",
+        body_text(&resp)
+    );
+}
+
+/// A GET carries no sidecar, so no SMT Proof: once the gateway has served the
+/// genesis document, the SMT Beacon signal fails `MISSING_UPDATE_DATA` (400),
+/// and no content is asked for it (did-btcr2/src/operations/resolve.md:175).
+#[test]
+fn a_get_for_an_smt_beacon_did_answers_400_missing_update_data() {
+    let fixture = chain_fixture("regtest", "x1", upstream::SMT_CAS_DELIVERED_IDS[0]);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 400, "{}", body_text(&resp));
+    assert_eq!(
+        resp.status,
+        did_btcr2_resolver_http::status_for(ErrorCode::MissingUpdateData)
+    );
+    assert_eq!(error_type(&resp), ErrorCode::MissingUpdateData.type_uri());
+    assert!(
+        error_detail(&resp).contains("no SMT Proof in the sidecar has this id"),
+        "{}",
+        body_text(&resp)
+    );
+    assert_eq!(
+        asked_cids(&gateway),
+        BTreeSet::from([upstream::genesis_cid(&fixture)])
+    );
 }

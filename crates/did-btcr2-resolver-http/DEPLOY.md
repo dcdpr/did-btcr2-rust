@@ -143,15 +143,15 @@ Exactly this, and nothing more:
   `versionId` and `minConf` are accepted as a JSON number or as a string of decimal digits
   (`"2"`), `versionTime` as a string, `noCache` as a boolean; `Accept` stays in the header — so
   a caller can hand the resolver the off-chain update payload a Singleton beacon leaves off the
-  chain. The `Content-Type` must be absent, `application/json` or any `*/*+json`, else a
-  bodiless `415` decided on the headers before any body byte is read — a refused media type is
-  `415` whatever its size. The body of a `POST` that passes is read to at most 1 MiB (fixed;
-  past it a bodiless `413`); a body on a `GET` is not read. A query string on a `POST` is a
-  `400 INVALID_OPTIONS`. Every other method on the resolver path answers `405` with
-  `Allow: GET, POST`. The binary's limit bounds honest bodies only: the shell library drains a
-  `Content-Length` remainder the client never sent with one allocation sized by the declaration
-  and sets no socket read timeout, so the host bounds the declared length (a header matcher —
-  Caddy's `request_body max_size` does not check it) and the body read time in Caddy (§6)
+  chain, and the SMT Proofs an SMT beacon signal needs. The `Content-Type` must be absent,
+  `application/json` or any `*/*+json`, else a bodiless `415` decided on the headers before any body
+  byte is read — a refused media type is `415` whatever its size. The body of a `POST` that passes
+  is read to at most 1 MiB (fixed; past it a bodiless `413`); a body on a `GET` is not read. A query
+  string on a `POST` is a `400 INVALID_OPTIONS`. Every other method on the resolver path answers
+  `405` with `Allow: GET, POST`. The binary's limit bounds honest bodies only: the shell library
+  drains a `Content-Length` remainder the client never sent with one allocation sized by the
+  declaration and sets no socket read timeout, so the host bounds the declared length (a header
+  matcher — Caddy's `request_body max_size` does not check it) and the body read time in Caddy (§6)
   before a request reaches the binary. See §10.
 - **Resource limits:** what one request can make the resolver spend is bounded, and every bound
   fails with a typed answer rather than a slow one.
@@ -683,7 +683,10 @@ does; the resolution options of a `POST` live in the body only.
 an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal →
 `400 MISSING_UPDATE_DATA`, because did-btcr2#393 declares that it refines `INVALID_OPTIONS`; an update
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
-`INVALID_DID_DOCUMENT` (also 500). Both type URIs are kept verbatim under `https://btcr2.dev/`.
+`INVALID_DID_DOCUMENT` (also 500); an SMT Proof missing for an SMT Beacon signal →
+`400 MISSING_UPDATE_DATA`; an SMT Proof that does not verify for the DID, or two for one root that
+announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`. The
+three did:btcr2 type URIs are kept verbatim under `https://btcr2.dev/`.
 DID Resolution's HTTP(S) binding table does not list these types, and since `w3c/did-resolution`
 #358 (merged as `a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to
 choose; this binding sends the status of the DID Resolution error each type refines

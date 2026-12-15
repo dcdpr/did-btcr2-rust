@@ -31,3 +31,6 @@ esploda = "0.2"
 # A loopback fake Esplora and IPFS gateway for the tests of the built binary;
 # already locked through the HTTP binding.
 tiny_http = "0.12"
+# The core's SMT test tree, which mints the SMT Proof of the --sidecar-out test
+# for a DID with an SMT beacon signal.
+did-btcr2 = { path = "../..", features = ["test-support"] }

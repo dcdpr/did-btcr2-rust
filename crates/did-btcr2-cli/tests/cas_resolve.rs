@@ -1,10 +1,11 @@
-//! The built `did-btcr2` binary resolving a DID whose genesis document and
-//! updates are delivered through content-addressed storage, with no
-//! `--sidecar`: `--ipfs-gateway` names where to fetch them. Every upstream is a
-//! loopback server on `127.0.0.1` (a fake Esplora serving the chain fixture, a
-//! fake IPFS gateway serving the CAS fixture objects), and the binary runs with
-//! the proxy variables removed from its environment, so no request goes to a
-//! real gateway or Esplora, or to a proxy.
+//! The built `did-btcr2` binary resolving x1 DIDs whose data arrives through
+//! content-addressed storage or a `--sidecar` file: `--ipfs-gateway` names
+//! where to fetch content the sidecar lacks, and an SMT-beacon DID's SMT Proofs
+//! come only from `--sidecar`. Every upstream is a loopback server on
+//! `127.0.0.1` (a fake Esplora serving the chain fixture, a fake IPFS gateway
+//! serving the CAS fixture objects), and the binary runs with the proxy
+//! variables removed from its environment, so no request goes to a real
+//! gateway or Esplora, or to a proxy.
 
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
@@ -14,9 +15,11 @@ use std::process::Output;
 
 use did_btcr2::error::ErrorCode;
 use upstream::{
-    CAS_BEACON_IDS, PROXY_VARS, Reply, Upstream, announcement_cid, asked_cids,
+    CAS_BEACON_IDS, PROXY_VARS, Reply, SMT_CAS_DELIVERED_IDS, SMT_INVALID_PROOF_ID,
+    SMT_SIDECAR_COMPLETE_ID, Scratch, Upstream, announcement_cid, asked_cids,
     assert_matches_resolve_output, cas_cids_by_role, chain_fixture, fake_esplora, fake_gateway,
-    fake_gateway_without, fixture_did, loopback_command, test_suite_json_or_skip,
+    fake_gateway_without, fixture_did, loopback_command, smt_cids_by_role, test_suite_json_or_skip,
+    vector_sidecar_or_skip,
 };
 
 /// The regtest chain fixture of a DID whose genesis document and two updates
@@ -35,7 +38,7 @@ fn did_btcr2(args: &[&str]) -> Output {
         .unwrap_or_else(|e| panic!("run did-btcr2 {args:?}: {e}"))
 }
 
-/// `resolve <did> --esplora-url <esplora>`, plus `extra`; never a sidecar.
+/// `resolve <did> --esplora-url <esplora>`, plus `extra` (`--sidecar`, `--ipfs-gateway`).
 fn resolve(did: &str, esplora: &Upstream, extra: &[&str]) -> Output {
     let esplora_url = esplora.base_url();
     let mut args = vec!["resolve", did, "--esplora-url", &esplora_url];
@@ -45,6 +48,15 @@ fn resolve(did: &str, esplora: &Upstream, extra: &[&str]) -> Output {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("the binary writes UTF-8")
+}
+
+/// Write `sidecar` into `scratch` as `sidecar.json` and return its path, for
+/// `--sidecar`: the binary reads the sidecar from a file.
+fn sidecar_file(scratch: &Scratch, sidecar: &serde_json::Value) -> String {
+    let path = scratch.path().join("sidecar.json");
+    let bytes = serde_json::to_vec(sidecar).expect("the sidecar serializes");
+    std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    path.to_str().expect("a UTF-8 temporary path").to_string()
 }
 
 #[test]
@@ -232,6 +244,128 @@ fn resolve_of_a_cas_beacon_did_whose_announcement_the_gateway_lacks_prints_missi
         "{stderr}"
     );
     assert!(asked_cids(&gateway).contains(&announcement));
+}
+
+/// The sidecar carries the genesis document, the update and the SMT Proof, so
+/// the binary resolves the DID with no `--ipfs-gateway`.
+#[test]
+fn resolve_prints_a_sidecar_complete_smt_beacon_did_with_no_gateway() {
+    let id = SMT_SIDECAR_COMPLETE_ID;
+    let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let scratch = Scratch::new("resolve_prints_a_sidecar_complete_smt_beacon_did_with_no_gateway");
+    let file = sidecar_file(&scratch, &sidecar);
+
+    let out = resolve(&fixture_did(&fixture), &esplora, &["--sidecar", &file]);
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{id}: exit {:?}; stderr: {stderr}",
+        out.status.code()
+    );
+    let printed: serde_json::Value = serde_json::from_str(&stdout).expect("stdout is JSON");
+    assert_matches_resolve_output(
+        id,
+        &printed["didDocument"],
+        &printed["didDocumentMetadata"],
+        &output,
+    );
+}
+
+/// The sidecar carries only the SMT Proof; the genesis document and the update
+/// come from the gateway, which is asked for exactly those two.
+#[test]
+fn resolve_fetches_an_smt_beacon_did_through_the_gateway_from_a_sidecar_of_smt_proofs() {
+    let id = SMT_CAS_DELIVERED_IDS[0];
+    let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let gateway = fake_gateway("regtest");
+    let gateway_url = gateway.base_url();
+    let scratch = Scratch::new(
+        "resolve_fetches_an_smt_beacon_did_through_the_gateway_from_a_sidecar_of_smt_proofs",
+    );
+    let file = sidecar_file(&scratch, &sidecar);
+
+    let out = resolve(
+        &fixture_did(&fixture),
+        &esplora,
+        &["--sidecar", &file, "--ipfs-gateway", &gateway_url],
+    );
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{id}: exit {:?}; stderr: {stderr}",
+        out.status.code()
+    );
+    let printed: serde_json::Value = serde_json::from_str(&stdout).expect("stdout is JSON");
+    assert_matches_resolve_output(
+        id,
+        &printed["didDocument"],
+        &printed["didDocumentMetadata"],
+        &output,
+    );
+    assert_eq!(
+        asked_cids(&gateway),
+        smt_cids_by_role(&fixture, &sidecar),
+        "{id}"
+    );
+}
+
+/// An SMT Proof that does not verify for the DID: the binary exits with
+/// `INVALID_SIGNAL_DATA` on stderr and prints nothing on stdout.
+#[test]
+fn resolve_of_an_smt_beacon_did_whose_proof_does_not_verify_prints_invalid_signal_data() {
+    let id = SMT_INVALID_PROOF_ID;
+    let Some(output) = test_suite_json_or_skip(&format!("regtest/x1/{id}/resolve/output.json"))
+    else {
+        return;
+    };
+    let Some(sidecar) = vector_sidecar_or_skip("regtest", id) else {
+        return;
+    };
+    assert_eq!(
+        output["didResolutionMetadata"]["error"],
+        ErrorCode::InvalidSignalData.name()
+    );
+    let fixture = chain_fixture("regtest", "x1", id);
+    let esplora = fake_esplora(&fixture);
+    let scratch = Scratch::new(
+        "resolve_of_an_smt_beacon_did_whose_proof_does_not_verify_prints_invalid_signal_data",
+    );
+    let file = sidecar_file(&scratch, &sidecar);
+
+    let out = resolve(&fixture_did(&fixture), &esplora, &["--sidecar", &file]);
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "stdout: {stdout}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.ends_with(&format!(
+            "  Code: {}\n",
+            ErrorCode::InvalidSignalData.name()
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("the SMT Proof for this root does not verify for"),
+        "{stderr}"
+    );
 }
 
 /// A gateway URL carrying a credential is refused while the arguments are
