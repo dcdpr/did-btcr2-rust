@@ -49,9 +49,9 @@ of free disk for the unpacked regtest chain.
    objects from the Polar export (no Docker) and fetches the mutinynet, signet
    and testnet4 objects from the test suite's gateway. Once the store is
    committed it is only re-run when the suite's sets change.
-1. **Part 1** — stand the Polar chain up and capture the **42** drivable
+1. **Part 1** — stand the Polar chain up and capture the **52** drivable
    regtest sets. Leave the stack **running**.
-2. **Part 2** — capture the **42** drivable sets on each of mutinynet, signet
+2. **Part 2** — capture the **52** drivable sets on each of mutinynet, signet
    and testnet4, mutinynet first. Independent of Polar, so it can run before
    Part 1 or while the stack comes up.
 3. **Part 3** — mint the scenarios. As written it is the first rung, on the
@@ -109,14 +109,25 @@ it. Wait a few minutes and re-run the same command; the capture is idempotent.
 Fills `fixtures/cas/<network>/<cid>` with the objects the test-suite sets fetch
 by hash: the genesis documents of sets whose DID is an `x1` with no sidecar
 document, the updates no sidecar carries, and the CAS Announcements no sidecar
-carries. Each file holds the object's exact bytes, with no extension, under its
-CIDv1 (raw codec, sha2-256) in multibase base32. The bytes are never
-re-serialized, so `.gitattributes` marks the store `-text`.
+carries. The SMT-beacon sets 11a and 11b read their genesis document and update
+from CAS and need no CAS Announcement: an SMT signal's bytes are the tree's root,
+and its proof travels in the sidecar. Each file holds the object's exact bytes,
+with no extension, under its CIDv1 (raw codec, sha2-256) in multibase base32.
+The bytes are never re-serialized, so `.gitattributes` marks the store `-text`.
 
 Which objects are needed is derived from the vector files alone, the same way
-for both commands: **14 per network, 56 in all**. A block or a gateway answer
+for both commands: **18 per network, 72 in all**. A block or a gateway answer
 nobody needs is not copied, a needed object that cannot be found fails the
 run, and a test keeps the committed store equal to the needed set.
+
+The derivation reads each `signals.json` entry's beacon type from the set's
+genesis document (`other.json` or the sidecar), and stops the run before any
+object is read on a set it cannot read:
+
+| Refusal | What it means |
+|---|---|
+| `… signals.json is unusable: entry N …` (another DID's beacon, a cohort on a Singleton Beacon, a CAS or SMT entry without `cohort`, a service type that is no beacon type, an update that does not hash to a Singleton signal, an SMT entry naming another update than its SMT Proof announces) | A malformed set. Report it upstream. |
+| `entry N is a cohort signal on beacon …, which no genesis document of the set declares — this tool …` | Not a defect in the set: an update may add a CAS or SMT Beacon, and this tool does not read the beacons updates add (nor a `k1` set's, whose genesis declares only Singleton Beacons). Capturing such a set needs the tool extended to read the beacon's type from the updates; do not report the set upstream. Until then, the network's derivation stops on it. |
 
 Nothing here needs Docker or a key. You need `unzip` and HTTPS access to the
 gateway.
@@ -137,9 +148,8 @@ rm -rf /tmp/btcr2-cas-blocks
 
 `cas-import` hashes every regular file and never trusts its name. It prints one
 line per needed object and then the files it skipped, all `not needed`: the
-blocks of the SMT sets, which no test reads yet; the 4-byte empty directory
-node; and the flatfs bookkeeping files `SHARDING`, `_README` and
-`diskUsage.cache`. Expected: **14 written**, 8 files skipped.
+4-byte empty directory node and the flatfs bookkeeping files `SHARDING`,
+`_README` and `diskUsage.cache`. Expected: **18 written**, 4 files skipped.
 
 ### 2. mutinynet, signet and testnet4, from the gateway
 
@@ -162,7 +172,7 @@ cargo run -q -p chain-capture -- cas-fetch --network signet --gateway https://ip
 cargo run -q -p chain-capture -- cas-fetch --network testnet4 --gateway https://ipfs.jintek.co
 ```
 
-Expected: **14 written** per network. A gateway URL that is not an absolute
+Expected: **18 written** per network. A gateway URL that is not an absolute
 `http` or `https` URL, that carries a userinfo component, a query string or a
 fragment, or whose path ends in `/ipfs`, is refused while the arguments are
 parsed, before the session line and any request: an argument error naming
@@ -185,7 +195,7 @@ failure is reported against its CID:
 
 The write is atomic (`<cid>.tmp`, then a rename) and idempotent. Every refusal
 writes nothing for that object; the run goes on with the others and then fails
-with `N of 14 needed CAS objects were not captured`.
+with `N of 18 needed CAS objects were not captured`.
 
 | Refusal | What it means |
 |---|---|
@@ -204,7 +214,7 @@ with `N of 14 needed CAS objects were not captured`.
 ### 4. Check what landed
 
 ```sh
-find fixtures/cas -type f | wc -l   # 56
+find fixtures/cas -type f | wc -l   # 72
 git status --short fixtures/cas/
 ```
 
@@ -215,7 +225,7 @@ and `git status` shows no modification.
 
 ## Part 1 — regtest sets
 
-Captures the 42 drivable regtest sets, each at `recordedTip` 601. The
+Captures the 52 drivable regtest sets, each at `recordedTip` 601. The
 expected outcome is the set's own `resolve/output.json`; the scenario name is
 the one in `test-suite/regtest/README.md`.
 
@@ -230,6 +240,10 @@ the one in `test-suite/regtest/README.md`.
 | 09b-x1-cas-update-announcement-paired | `regtest/x1/qfmlfxut` | versionId 2, confirmations ≥ 319 |
 | 10a-x1-sidecar-update-cas-announcement | `regtest/x1/qgxluz9h` | versionId 2, confirmations ≥ 319 |
 | 10b-x1-sidecar-update-cas-announcement-paired | `regtest/x1/qtxu0aj9` | versionId 2, confirmations ≥ 319 |
+| 11a-x1-cas-update-smt-proof | `regtest/x1/qfgm2swr` | versionId 2, confirmations ≥ 17 |
+| 11b-x1-cas-update-smt-proof-paired | `regtest/x1/qfzppzx5` | versionId 2, confirmations ≥ 17 |
+| 12a-x1-sidecar-update-smt-proof | `regtest/x1/qfwwah7z` | versionId 2, confirmations ≥ 17 |
+| 12b-x1-sidecar-update-smt-proof-paired | `regtest/x1/qf9ruh87` | versionId 2, confirmations ≥ 17 |
 | 13-k1-update-p2wpkh | `regtest/k1/qgpseq0v` | versionId 2, confirmations ≥ 319 |
 | 14-k1-update-p2tr | `regtest/k1/qgpw4847` | versionId 2, confirmations ≥ 319 |
 | 15-x1-beacon-rotation | `regtest/x1/qfaqdrxu` | versionId 3, confirmations ≥ 297 |
@@ -242,6 +256,9 @@ the one in `test-suite/regtest/README.md`.
 | 22-x1-three-updates-resolution-options | `regtest/x1/qg4zny9h` | versionId 4, confirmations ≥ 276 |
 | 23-k1-duplicate-signal | `regtest/k1/qgp0enf0` | versionId 3, confirmations ≥ 297 |
 | 24-k1-removed-beacon-signal | `regtest/k1/qgpz0cp4` | versionId 2, confirmations ≥ 319 |
+| 25a-x1-smt-update-no-nonce | `regtest/x1/qfqxmcf0` | versionId 2, confirmations ≥ 17 |
+| 25b-x1-smt-nonce-no-update | `regtest/x1/qtcszm9j` | versionId 1, confirmations 0 |
+| 25c-x1-smt-empty-index | `regtest/x1/q2tyuy6t` | versionId 1, confirmations 0 |
 | 26-k1-signal-below-current-height | `regtest/k1/qgpqx326` | versionId 2, confirmations ≥ 15 |
 | n05-x1-missing-update-data | `regtest/x1/qfuuz6h4` | error `MISSING_UPDATE_DATA` |
 | n10-k1-invalid-update-context-member | `regtest/k1/qgp040ju` | error `INVALID_DID_UPDATE` |
@@ -263,13 +280,22 @@ the one in `test-suite/regtest/README.md`.
 | n26-k1-invalid-update-expires-before-mediantime | `regtest/k1/qgp33y4v` | error `INVALID_DID_UPDATE` |
 | n27-k1-invalid-update-expires-before-created | `regtest/k1/qgpp9e44` | error `INVALID_DID_UPDATE` |
 | n28-k1-late-publishing | `regtest/k1/qgpepnx0` | error `LATE_PUBLISHING_ERROR` |
+| n29-x1-smt-proof-hash | `regtest/x1/qgncuznq` | error `INVALID_SIGNAL_DATA` |
+| n30-x1-smt-proof-root-id | `regtest/x1/qf0zm452` | error `MISSING_UPDATE_DATA` |
+| n31-x1-smt-proof-withheld | `regtest/x1/qttq27ml` | error `MISSING_UPDATE_DATA` |
 
-The 20 sets that expect an error are captured too. For those the gate proves
+The 23 sets that expect an error are captured too. For those the gate proves
 that the chain makes the resolve fail with a specification error, and the
 fixture records exactly what the resolver asked for on the way to that failure;
 which code is right is asserted by the conformance harness on the run that
-follows. Of the regenerated regtest sets, only the ones with SMT beacons and
-the ones with no beacon signal at all are not captured (see Part 5).
+follows. Of the regenerated regtest sets, only the ones with no beacon signal
+at all are not captured (see Part 5).
+
+Ten of the sets use a Sparse Merkle Tree beacon: 11a, 11b, 12a, 12b, 25a, 25b,
+25c, n29, n30 and n31. An SMT signal's bytes are the tree's root, and the set's
+proof travels in its sidecar. 11a and 11b read their genesis document and
+update from `fixtures/cas/regtest/`, so Part 0 comes first; the other eight
+carry theirs in the sidecar.
 
 ### 1. Unpack the Polar export OUTSIDE the repository
 
@@ -423,7 +449,7 @@ for that vector, and the other rows are unaffected.
 git status --short fixtures/chain/
 ```
 
-42 new files, for a fresh full capture. If any row failed, fix it and re-run
+52 new files, for a fresh full capture. If any row failed, fix it and re-run
 the whole capture: it is idempotent, and re-capturing a set that already
 succeeded rewrites an equivalent file.
 
@@ -433,6 +459,22 @@ own with `--vector <network>/<k1|x1>/<id>`, for example
 fixture of the network, and each rewritten file differs in its `captured_at`
 even where nothing else changed. `git status --short fixtures/chain/` then shows
 the new files (`??`) and no modified one (`M`).
+
+**Adding the SMT sets to a tree that already has captures.** Capture the ten
+SMT-beacon sets one `--vector` at a time, for the same reason. Run Part 0 first:
+11a and 11b read their genesis document and update from `fixtures/cas/regtest/`,
+and a set that needs the store fails before any request when it cannot be
+opened.
+
+```sh
+for id in qfgm2swr qfzppzx5 qfwwah7z qf9ruh87 qfqxmcf0 qtcszm9j q2tyuy6t qgncuznq qf0zm452 qttq27ml; do
+  cargo run -q -p chain-capture -- \
+    capture --network regtest --esplora-url http://localhost:3000 --vector "regtest/x1/$id"
+done
+git status --short fixtures/chain/
+```
+
+Expected: ten new files under `fixtures/chain/regtest/x1/` and no `M` line.
 
 ### 8. Leave the stack running
 
@@ -519,9 +561,9 @@ On a fresh unpack this cannot happen; on a copy that was mined on, unpack fresh.
 
 ## Part 2 — mutinynet, signet and testnet4 sets (live chains)
 
-Captures the 42 drivable sets on each public network. Each network's sets are
+Captures the 52 drivable sets on each public network. Each network's sets are
 listed in `DRIVABLE_VECTORS` in `src/targets.rs` and described in that
-network's `README.md` in the test suite; the scenarios are the same 42 as in
+network's `README.md` in the test suite; the scenarios are the same 52 as in
 Part 1, minted again on each chain. The CAS sets among them read their content
 from `fixtures/cas/<network>/` (Part 0), never from a gateway.
 
@@ -549,6 +591,26 @@ new set with `--vector`, as in Part 1 §7, mutinynet first:
 cargo run -q -p chain-capture -- capture --network mutinynet --vector mutinynet/x1/q5kssq8u
 ```
 
+The ten SMT-beacon sets of each network (11a, 11b, 12a, 12b, 25a, 25b, 25c,
+n29, n30 and n31, as in Part 1) are added to a tree that already has captures
+the same way, one network after another. Run Part 0 first: 11a and 11b read
+their genesis document and update from `fixtures/cas/<network>/`.
+
+```sh
+for id in q4as9ul0 q4zfcvh0 q53st3h5 q5cegwvp q5x8n94l qh2etls9 qhwkcy3u qhyt2nkm qk66z56a qklrxhg4; do
+  cargo run -q -p chain-capture -- capture --network mutinynet --vector "mutinynet/x1/$id"
+done
+for id in q8sxjrau q8wpt5qu q9pspvd9 q9wkxze8 qxqfmajn qxrwycar qxsfdgg9 qxvg5h46 qy0glluz qyuvshka; do
+  cargo run -q -p chain-capture -- capture --network signet --vector "signet/x1/$id"
+done
+for id in q3kwecw9 q3wj7wpq qj0ku5u9 qj7t8rsc qn7jezzt qs3ep4v7 qsjx2r7d qsk6l540 qsp4ahzq qsvhmpzp; do
+  cargo run -q -p chain-capture -- capture --network testnet4 --vector "testnet4/x1/$id"
+done
+git status --short fixtures/chain/
+```
+
+Expected: thirty new files, ten under each network's `x1/`, and no `M` line.
+
 ### 2. The pinned tips
 
 Every capture is pinned to its set's `recordedTip`. On signet (323394) and
@@ -573,7 +635,7 @@ suite's sets' chain data cannot.
 git status --short fixtures/chain/
 ```
 
-168 new files now, for a fresh full capture: 42 under each of `fixtures/chain/regtest/`,
+208 new files now, for a fresh full capture: 52 under each of `fixtures/chain/regtest/`,
 `fixtures/chain/mutinynet/`, `fixtures/chain/signet/` and
 `fixtures/chain/testnet4/`.
 
@@ -856,7 +918,7 @@ rm -rf /tmp/btcr2-polar
 
 ### What lands in the tree
 
-**170** fixture files under `fixtures/chain/` — 168 test-suite captures (42 on
+**210** fixture files under `fixtures/chain/` — 208 test-suite captures (52 on
 each of regtest, mutinynet, signet and testnet4) and two minted — each
 pretty-printed, so a re-capture produces a reviewable line-oriented diff rather
 than one enormous line.
@@ -865,7 +927,7 @@ Nothing else from a session is committed: not the unpacked Polar directory, not
 the key files, not the state files.
 
 ```sh
-find fixtures/chain -name '*.json' | wc -l   # 170
+find fixtures/chain -name '*.json' | wc -l   # 210
 git status --short                           # only fixtures/chain/ paths
 ```
 
@@ -975,8 +1037,9 @@ Every refusal writes nothing for the set.
 | An announcement (a transaction that spends from a captured beacon address and whose last output is `OP_RETURN` plus 32 bytes) is confirmed above `recordedTip`, or is unconfirmed. | The beacon has seen activity since the set was recorded, so the chain no longer matches the record. Report it upstream; there is nothing to retry. |
 | An announcement differs from `signals.json`: an entry with no announcement on chain, an announcement with no entry, a disagreeing height, block hash or signal bytes, or an entry naming an address its transaction does not spend from. | Check that `--network`, the endpoint and the suite checkout are the ones the set was recorded on, then re-run. If they are, report the set upstream. |
 | `signals.json` repeats an `update` without `duplicate: true` on the later entry, records one `txid` in two entries, or records an entry whose `blockHeight` is above its `recordedTip`. | A malformed set. Report it upstream. |
-| The set declares an SMT beacon, in `other.json` or the sidecar's genesis document; every member of an SMT cohort does. | This tool does not capture SMT sets yet. Skip the set. |
 | The CAS fixture store of the network cannot be opened, for a set that needs content from CAS. | Capture the network's CAS objects first (Part 0), then re-run. |
+| `the set expects an error, but the CAS fixture store lacks …` | The store holds only what sets expecting a resolved document read, so the resolve would fail at the missing content instead of at the set's own error. If the set withholds that content on purpose (as n05 withholds its update), add it to `WITHHELD_CAS_SETS` in `src/targets.rs`. Otherwise the store and its exact-set test have to be extended to hold content only negative sets read; until then, skip the set. |
+| `cannot derive the CAS objects the captured sets need`, caused by a set's `signals.json`. | The session derives what each set it captures reads from CAS, so one such set stops the whole session; the cause names it. Read the cause as in Part 0's derivation table: an `is unusable` set is malformed (report it upstream), while a cohort beacon no genesis document declares is a limitation of this tool, not of the set. Capture the other sets with `--vector` meanwhile. |
 | The main `resolve/input.json` sets `versionId`, `versionTime` or `minConf` under `resolutionOptions`. | The capture resolves the main pair with only its sidecar and the recorded tip, while the conformance harness honours those options, so the two would check different resolves. This tool does not yet capture a main resolve carrying those options; that is a limitation of the tool, not a defect in the set. Capturing it needs the tool extended to resolve with the input's options; until then, skip the set. |
 | The set's `resolve/output.json` states a version past genesis whose update `signals.json` does not announce, or states more `confirmations` than its record gives at `recordedTip` (more than `0`, for a set that resolves to its genesis version). Checked from the set's files when it is loaded, before any request. | A set inconsistent with its own record. Report it upstream. |
 | The resolve outcome does not match (see above). | Either the chain no longer carries what the set was recorded against, or the resolver disagrees with the set. Establish which before re-running. |

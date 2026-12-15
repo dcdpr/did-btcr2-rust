@@ -228,7 +228,7 @@ try:
     },
     ConformanceRow {
         id: "x.md:row-c",
-        status: Status::DeferredAggregation,
+        status: Status::DeferredProducerSide,
     },
 ];
 """)

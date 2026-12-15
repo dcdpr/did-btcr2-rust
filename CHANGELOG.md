@@ -50,24 +50,37 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   test-suite sets need into `fixtures/cas/<network>/<cid>`, from a directory of
   raw blocks or from a gateway the operator names, each object checked against
   its CID and its JCS form before it is written.
-- `fixtures/cas/`: the 14 CAS objects of each network's test-suite sets
-  (regtest from the Polar export's blockstore, mutinynet, signet and testnet4
-  from the test suite's gateway), shipped in the package and marked `-text` so
-  no checkout rewrites the hashed bytes. A chain-capture test keeps the store
+- `fixtures/cas/`: the 18 CAS objects of each network's test-suite sets, the
+  SMT-beacon sets 11a and 11b among their users (regtest from the Polar
+  export's blockstore, mutinynet, signet and testnet4 from the test suite's
+  gateway), shipped in the package and marked `-text` so no checkout rewrites
+  the hashed bytes. A chain-capture test keeps the store
   equal to the objects the sets need, and a core test equal to the objects the
   driven vectors request.
 - The test suite's CAS-delivered and CAS-beacon vectors (scenarios 05, 06, 08,
   09a/b, 10a/b and 20 on regtest, mutinynet, signet and testnet4) are driven:
   the vector harness answers the resolver's content rounds from
   `fixtures/cas/`, checking each object against its CID when it loads the
-  store. Only the sets with an SMT beacon are skipped.
+  store. The SMT-beacon vectors (11a/b, 12a/b, 25a–c and n29–n31 on the four
+  networks) are driven too, from their chain snapshots, 11a/b's genesis
+  document and update from the CAS store; the negatives assert the crate's
+  own cause text. Every test-suite set's resolve row is driven.
 - `chain-capture capture` captures the CAS-delivered and CAS-beacon sets: the
   capture gate resolves them with content read from `fixtures/cas/<network>/`
-  through the client's content source, opened only when a set of the session
-  needs it, and never records that content in a chain fixture. Only sets with
-  an SMT beacon stay refused.
-- `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis on each
-  of regtest, mutinynet, signet and testnet4, captured one set at a time.
+  through the client's content source, and never records that content in a
+  chain fixture. What a set would read from CAS on its success path is derived
+  for each set the session captures, negatives included, so a negative set
+  whose derivation names CAS objects opens the store without its objects
+  joining the store's exact-set check, and a malformed set the session does
+  not capture no longer stops it. A negative set must find those objects in the
+  store, or be listed as withholding them on purpose (scenario n05); otherwise
+  the session is refused before any request, rather than record a failure at
+  the missing content. The sets that
+  announce through an SMT Beacon are captured the same way, the capture's
+  resolve reading the SMT Proofs from their sidecar's `smtProofs`.
+- `fixtures/chain/`: chain snapshots of the seven CAS sets past genesis and of
+  the ten SMT-beacon sets (scenarios 11a/b, 12a/b, 25a/b/c and n29 to n31) on
+  each of regtest, mutinynet, signet and testnet4, captured one set at a time.
 - `tools/conformance-mutations/`: a mutation kit that re-runs the evidence
   behind `CONFORMANCE.md`. For each Covered or Partial row it breaks the
   requirement in a copy of the crate and records which cited tests go red. It
@@ -399,8 +412,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   DeferredAggregation), `resolve.md:update-hash-compared-to-signal` and
   `data-structures.md:sidecar-maps-dids-to-update-hashes` are Covered, each
   citing unit tests and the driven CAS vectors;
-  `beacons.md:resolvers-support-beacon-types` is Partial until SMT Beacons
-  resolve.
+  `beacons.md:resolvers-support-beacon-types` is Covered.
+- `CONFORMANCE.md`: the resolver-side SMT rows (SMT Proof Verification, the
+  optimized-SMT decoding rule, the SMT Proof member rows, one SMT Proof per SMT
+  signal, and ignoring a proof whose `id` has non-zero pad bits) are Covered,
+  each citing unit tests, the driven SMT vectors and mutations run on the
+  current tree. `data-structures.md:cas-announcement-hashes-base64url` is
+  renamed `data-structures.md:smt-proof-hashes-base64url` after its section.
+  The DeferredAggregation status is renamed DeferredProducerSide: it holds
+  the producer side, aggregation participants, the aggregation service and a
+  producer of stored content (`update-data-distribution.md:ipfs-chunking`).
 - `did-btcr2`: hashes are computed over the RFC 8785 canonical form
   (`serde_jcs` 0.2, up from 0.1): object members sort by UTF-16 code units,
   not by escaped UTF-8 bytes, and every number, integers included, is written

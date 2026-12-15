@@ -28,12 +28,13 @@
 //! use, and the capture refuses it naming its CID.
 
 use crate::targets::{self, SUITE_NETWORK_DIRS, TargetError};
+use did_btcr2::beacon::BeaconType;
 use did_btcr2::cid::Cid;
 use did_btcr2::document::{InitialDocument, IntermediateDocument};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::{Did, IdType, Network, Sha256Hash};
 use did_btcr2::limits::{MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
-use did_btcr2::{CasAnnouncement, CasAnnouncementError, Update};
+use did_btcr2::{CasAnnouncement, CasAnnouncementError, SmtProof, SmtProofError, Update};
 use did_btcr2_client::{
     BtcTransport, GatewayFetchError, GatewayUrlError, IpfsGateway, TransportError,
 };
@@ -47,13 +48,6 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
-
-/// The `type` of a service that defines an SMT Beacon
-/// (did-btcr2/src/beacons.md:66).
-///
-/// A set whose genesis document declares one is skipped: SMT sets are not
-/// captured, so no test reads their objects yet.
-const SMT_BEACON_TYPE: &str = "SMTBeacon";
 
 /// The repository's CAS fixture store, `did-btcr2-rust/fixtures/cas`.
 ///
@@ -362,7 +356,7 @@ pub enum CasError {
 
 /// The network a store directory names, refusing anything but the four test
 /// suite network directories: the name becomes a path segment.
-fn suite_network(network_dir: &str) -> Result<Network, CasError> {
+pub(crate) fn suite_network(network_dir: &str) -> Result<Network, CasError> {
     if !SUITE_NETWORK_DIRS.contains(&network_dir) {
         return Err(CasError::UnknownNetwork(network_dir.to_string()));
     }
@@ -378,8 +372,9 @@ fn cid_of(bytes: &[u8]) -> Cid {
 /// the CID's text (the store's file name), so iteration is in file-name order.
 ///
 /// A set contributes only if it expects a resolved document (no
-/// `didResolutionMetadata.error`) and its genesis document, in `other.json` or
-/// the sidecar, declares no [`SMT_BEACON_TYPE`] service. Such a set needs:
+/// `didResolutionMetadata.error`): a set expecting an error leaves its objects
+/// out of the store ([`objects_for`] derives them for the capture). Any other
+/// set needs:
 ///
 /// - its genesis document, when its DID is external (`x1`) and the sidecar
 ///   carries none; the CID is the DID's genesis bytes;
@@ -387,9 +382,30 @@ fn cid_of(bytes: &[u8]) -> Cid {
 ///   update's JSON Document Hash, the update; the CID is the signal bytes, which
 ///   must be the JSON Document Hash of the update file the entry names;
 /// - for each cohort signal, the update the entry names unless the sidecar
-///   carries it, and the CAS Announcement (CID: the signal bytes) unless a
-///   sidecar `casUpdates` entry hashes to them. The announcement records, for
-///   the set's DID, the update hash its entry must hold.
+///   carries it, and, when the entry's beacon is a [`BeaconType::Cas`], the CAS
+///   Announcement (CID: the signal bytes) unless a sidecar `casUpdates` entry
+///   hashes to them. The announcement records, for the set's DID, the update
+///   hash its entry must hold. A [`BeaconType::SparseMerkleTree`] entry needs no
+///   announcement: its signal bytes are the tree's root, and its proof travels
+///   in the sidecar. The update it names must be the one the sidecar's SMT
+///   Proofs under that root announce for the set's DID, and it names none when
+///   they announce none (a set expecting an error is not held to this).
+///
+/// Every entry is classified by its `beaconId`, which must be a DID URL of the
+/// set's own DID. Its beacon type is the `type` of the genesis service whose
+/// `id` fragment is the entry's `beaconId` fragment, in either genesis copy
+/// (`other.json` or the sidecar); the copies name the DID by the placeholder
+/// `did:btcr2:_`, so only the fragment is compared there, and the copies that
+/// declare it must agree. An entry carries `cohort` exactly when its beacon is
+/// a CAS or SMT Beacon. An entry without `cohort` on a beacon no genesis
+/// service declares is a Singleton signal: an update may add a Singleton
+/// Beacon, or remove the one a signal the resolver then ignores is on. An
+/// entry on another DID's beacon, a cohort entry on a Singleton Beacon, a CAS
+/// or SMT entry without `cohort`, and an entry on a service whose `type` is no
+/// beacon type make a malformed set. A cohort entry on a beacon no genesis
+/// service declares is refused as [`TargetError::UnclassifiedBeacon`]: an
+/// update may add a CAS or SMT Beacon, and this derivation does not read the
+/// updates' services, so the set may be valid.
 ///
 /// One object needed by several sets is one entry with every set as a user.
 pub fn needed_objects(
@@ -403,12 +419,45 @@ pub fn needed_objects(
         for short in set_dirs(&kind_dir, &format!("{network_dir}/{kind}"))? {
             let id = format!("{network_dir}/{kind}/{short}");
             let set_dir = suite_root.join(&id);
-            for object in set_needs(&set_dir, &id, network)? {
+            if expects_error(&set_dir, &id)? {
+                continue;
+            }
+            for object in set_needs(&set_dir, &id, network, false)? {
                 merge(&mut needed, object, &id, &set_dir)?;
             }
         }
     }
     Ok(needed)
+}
+
+/// What the set `id` under `suite_root` would read from CAS on its success
+/// path, whatever its expected outcome: the objects [`needed_objects`] would
+/// derive for it if it expected a resolved document, each with `id` as its
+/// only user. The derivation has no notion of where a failing resolve stops,
+/// so for a set expecting an error this is an upper bound on what it reads:
+/// a set that fails before a content round reads none of it.
+///
+/// The capture reads it for each set it captures, so a negative set whose
+/// derivation names objects opens the store without its objects joining the
+/// store's exact set. Call it for one set at a time, never over a whole
+/// network with the negatives: a set whose DID does not parse carries no
+/// `signals.json`, is never a capture target, and is refused here.
+pub fn objects_for(
+    suite_root: &Path,
+    network_dir: &str,
+    id: &str,
+) -> Result<Vec<NeededObject>, CasError> {
+    let network = suite_network(network_dir)?;
+    let set_dir = suite_root.join(id);
+    let negative = expects_error(&set_dir, id)?;
+    set_needs(&set_dir, id, network, negative)
+}
+
+/// Whether the set expects its resolve to fail: `resolve/output.json` carries a
+/// `didResolutionMetadata.error`.
+fn expects_error(set_dir: &Path, id: &str) -> Result<bool, CasError> {
+    let output = targets::read_json(id, &set_dir.join("resolve/output.json"))?;
+    Ok(!output["didResolutionMetadata"]["error"].is_null())
 }
 
 /// The set directories under one `k1`/`x1` directory, sorted; none when it does
@@ -479,12 +528,15 @@ fn merge(
     Ok(())
 }
 
-/// What one set needs, unmerged.
-fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObject>, CasError> {
-    let output = targets::read_json(id, &set_dir.join("resolve/output.json"))?;
-    if !output["didResolutionMetadata"]["error"].is_null() {
-        return Ok(Vec::new());
-    }
+/// What one set needs, unmerged, whatever its expected outcome. `negative`
+/// says the set expects an error; its SMT entries are then not held to their
+/// SMT Proofs, whose faults may be what the set tests.
+fn set_needs(
+    set_dir: &Path,
+    id: &str,
+    network: Network,
+    negative: bool,
+) -> Result<Vec<NeededObject>, CasError> {
     let input_path = set_dir.join("resolve/input.json");
     let input = targets::read_json(id, &input_path)?;
     let sidecar = &input["resolutionOptions"]["sidecar"];
@@ -494,16 +546,18 @@ fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObj
     } else {
         Value::Null
     };
-    for genesis in [&other["genesisDocument"], &sidecar["genesisDocument"]] {
-        let smt = genesis["service"].as_array().is_some_and(|services| {
-            services
-                .iter()
-                .any(|service| service["type"].as_str() == Some(SMT_BEACON_TYPE))
-        });
-        if smt {
-            return Ok(Vec::new());
-        }
-    }
+    // Every genesis service of both copies, as (id fragment, raw `type`). The
+    // copies are compared, never merged, so two that disagree on a beacon are
+    // seen.
+    let services: Vec<(&str, &Value)> = [&other["genesisDocument"], &sidecar["genesisDocument"]]
+        .into_iter()
+        .filter_map(|genesis| genesis["service"].as_array())
+        .flatten()
+        .filter_map(|service| {
+            let (_, fragment) = service["id"].as_str()?.rsplit_once('#')?;
+            Some((fragment, &service["type"]))
+        })
+        .collect();
 
     let did_text = input["did"]
         .as_str()
@@ -513,6 +567,7 @@ fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObj
         did: did_text.to_string(),
         source,
     })?;
+    let did_encoded = did.encode().to_string();
     if did.components().network() != network {
         return Err(targets::malformed(
             id,
@@ -546,7 +601,7 @@ fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObj
         needs.push(one(
             Cid::from(genesis_bytes),
             Role::Genesis {
-                did: did.encode().to_string(),
+                did: did_encoded.clone(),
             },
         ));
     }
@@ -581,38 +636,146 @@ fn set_needs(set_dir: &Path, id: &str, network: Network) -> Result<Vec<NeededObj
             .map(|step| update_file_hash(set_dir, id, &signals_path, step))
             .transpose()?;
 
-        if entry["cohort"].is_null() {
-            let update_hash = update_hash.ok_or_else(|| {
-                bad(format!(
-                    "entry {index} is a Singleton signal that names no update"
-                ))
-            })?;
-            if sidecar_updates.contains(&signal_bytes) {
-                continue;
-            }
-            if update_hash != signal_bytes {
+        let beacon_id = entry["beaconId"]
+            .as_str()
+            .ok_or_else(|| bad(format!("entry {index} has no `beaconId` string")))?;
+        // A genesis copy names its own DID by the placeholder `did:btcr2:_`
+        // (did-btcr2/src/data-structures.md, "Genesis Document"), so its
+        // services are matched on the fragment alone; the entry's own DID part
+        // must be the set's DID, or a cohort-mate's beacon would be read as the
+        // set's.
+        let fragment = match beacon_id.rsplit_once('#') {
+            Some((beacon_did, fragment)) if beacon_did == did_encoded => fragment,
+            _ => {
                 return Err(bad(format!(
-                    "entry {index} signals {}, but the update it names hashes to {}",
-                    hex::encode(signal_bytes.as_bytes()),
-                    hex::encode(update_hash.as_bytes())
+                    "entry {index} names beacon `{beacon_id}`, which is not a service of the set's DID"
                 ))
                 .into());
             }
-            needs.push(one(Cid::from(signal_bytes), Role::Update));
-        } else {
-            if let Some(update_hash) = update_hash
-                && !sidecar_updates.contains(&update_hash)
-            {
-                needs.push(one(Cid::from(update_hash), Role::Update));
-            }
-            if !sidecar_announcements.contains(&signal_bytes) {
-                let mut announcement = one(Cid::from(signal_bytes), Role::Announcement);
-                if let Some(update_hash) = update_hash {
-                    announcement
-                        .update_for
-                        .insert(did.encode().to_string(), update_hash);
+        };
+        let mut types = services
+            .iter()
+            .filter(|(service, _)| *service == fragment)
+            .map(|(_, ty)| *ty);
+        let declared = types.next();
+        if let Some(ty) = declared
+            && types.any(|other| other != ty)
+        {
+            return Err(bad(format!(
+                "entry {index} names beacon `{beacon_id}`, which the genesis documents declare with different types"
+            ))
+            .into());
+        }
+        let cohort = !entry["cohort"].is_null();
+        let beacon_type = match declared {
+            // No genesis service: an update added the beacon, or removed it
+            // and the resolver never reads the signal. A Singleton signal is
+            // held to its update by its own bytes below.
+            None if !cohort => BeaconType::Singleton,
+            // A cohort beacon an update adds is valid, and its type is in the
+            // update, not the genesis: refused as unclassified, not malformed.
+            // A k1 set carries no genesis copy (its generated genesis declares
+            // only Singleton Beacons), so a k1 cohort entry lands here too.
+            None => {
+                return Err(TargetError::UnclassifiedBeacon {
+                    vector: id.to_string(),
+                    path: signals_path.display().to_string(),
+                    index,
+                    beacon_id: beacon_id.to_string(),
                 }
-                needs.push(announcement);
+                .into());
+            }
+            Some(Value::Null) => {
+                return Err(bad(format!(
+                    "entry {index} names beacon `{beacon_id}`, whose genesis service has no `type`"
+                ))
+                .into());
+            }
+            Some(Value::String(ty)) => match ty.parse::<BeaconType>() {
+                Ok(BeaconType::Singleton) if cohort => {
+                    return Err(bad(format!(
+                            "entry {index} names beacon `{beacon_id}` of type `{ty}`, which carries no cohort signal"
+                        ))
+                        .into());
+                }
+                Ok(BeaconType::Cas | BeaconType::SparseMerkleTree) if !cohort => {
+                    return Err(bad(format!(
+                            "entry {index} names beacon `{beacon_id}` of type `{ty}`, but carries no `cohort`"
+                        ))
+                        .into());
+                }
+                Ok(beacon_type) => beacon_type,
+                Err(_) => {
+                    return Err(bad(format!(
+                            "entry {index} names beacon `{beacon_id}` of type `{ty}`, which is not a beacon type"
+                        ))
+                        .into());
+                }
+            },
+            // DID Core lets a service `type` be a set of strings, but a beacon
+            // type is one string (did-btcr2/src/beacons.md, Table 1), and the
+            // core refuses a set naming a beacon type: such a service is never
+            // a beacon. The raw JSON is shown.
+            Some(ty) => {
+                return Err(bad(format!(
+                    "entry {index} names beacon `{beacon_id}` of type `{ty}`, which is not a string, so not a beacon type"
+                ))
+                .into());
+            }
+        };
+
+        let cas_update = update_hash.filter(|hash| !sidecar_updates.contains(hash));
+        match beacon_type {
+            BeaconType::Singleton => {
+                let update_hash = update_hash.ok_or_else(|| {
+                    bad(format!(
+                        "entry {index} is a Singleton signal that names no update"
+                    ))
+                })?;
+                if sidecar_updates.contains(&signal_bytes) {
+                    continue;
+                }
+                if update_hash != signal_bytes {
+                    return Err(bad(format!(
+                        "entry {index} signals {}, but the update it names hashes to {}",
+                        hex::encode(signal_bytes.as_bytes()),
+                        hex::encode(update_hash.as_bytes())
+                    ))
+                    .into());
+                }
+                needs.push(one(Cid::from(signal_bytes), Role::Update));
+            }
+            // The signal bytes of an SMT Beacon are the tree's root
+            // (did-btcr2/src/operations/resolve.md:173-177), and its proof
+            // travels only in the sidecar: only the update can come from CAS.
+            // The resolver fetches the update the proof's `updateId` names
+            // (resolve.md:177), so a positive set's entry must name that
+            // update, and name none when the proof announces none.
+            BeaconType::SparseMerkleTree => {
+                if !negative {
+                    let announced = smt_announcement(sidecar, signal_bytes, &did)
+                        .map_err(|detail| bad(format!("entry {index} {detail}")))?;
+                    if let Some(detail) = smt_disagreement(update_hash, announced) {
+                        return Err(bad(format!("entry {index} {detail}")).into());
+                    }
+                }
+                if let Some(update_hash) = cas_update {
+                    needs.push(one(Cid::from(update_hash), Role::Update));
+                }
+            }
+            BeaconType::Cas => {
+                if let Some(update_hash) = cas_update {
+                    needs.push(one(Cid::from(update_hash), Role::Update));
+                }
+                if !sidecar_announcements.contains(&signal_bytes) {
+                    let mut announcement = one(Cid::from(signal_bytes), Role::Announcement);
+                    if let Some(update_hash) = update_hash {
+                        announcement
+                            .update_for
+                            .insert(did_encoded.clone(), update_hash);
+                    }
+                    needs.push(announcement);
+                }
             }
         }
     }
@@ -653,6 +816,82 @@ fn sidecar_hashes(
             })
         })
         .collect()
+}
+
+/// What the sidecar's SMT Proofs under `root` announce for `did`, by the
+/// resolver's rule (did-btcr2/src/operations/resolve.md:175-177): the decoded
+/// `updateId` of the proofs whose decoded `id` is `root` and that verify for
+/// `did`, or `None` when they carry none.
+///
+/// The error is the rest of a sentence that begins with the entry, such as
+/// "has no sidecar SMT Proof …": no proof under the root verifies, verifying
+/// proofs announce different things, or a proof does not parse (which refuses
+/// the whole sidecar in the resolver). A proof whose `id` has non-zero pad bits
+/// is skipped, as the resolver ignores it (resolve.md:82).
+fn smt_announcement(
+    sidecar: &Value,
+    root: Sha256Hash,
+    did: &Did,
+) -> Result<Option<Sha256Hash>, String> {
+    let proofs = match &sidecar["smtProofs"] {
+        Value::Null => &[][..],
+        Value::Array(items) => items.as_slice(),
+        other => {
+            return Err(format!(
+                "reads a sidecar `smtProofs` that is `{other}`, not an array"
+            ));
+        }
+    };
+    let mut announced: Option<Option<Sha256Hash>> = None;
+    for (n, item) in proofs.iter().enumerate() {
+        let proof = match SmtProof::from_json_value(item.clone()) {
+            Ok(proof) => proof,
+            Err(SmtProofError::IdNonZeroPadBits) => continue,
+            Err(e) => {
+                return Err(format!(
+                    "reads sidecar SMT Proof {n}, which does not parse: {e}"
+                ));
+            }
+        };
+        if proof.id() != root.as_bytes().as_slice() {
+            continue;
+        }
+        let Ok(this) = proof.verify(did) else {
+            continue;
+        };
+        match announced {
+            None => announced = Some(this),
+            Some(earlier) if earlier != this => {
+                return Err(
+                    "has sidecar SMT Proofs under its root that verify for the set's DID and announce different updates"
+                        .to_string(),
+                );
+            }
+            Some(_) => {}
+        }
+    }
+    announced.ok_or_else(|| {
+        "has no sidecar SMT Proof under its root that verifies for the set's DID".to_string()
+    })
+}
+
+/// How an SMT entry's update (`named`, the JSON Document Hash of the update
+/// file the entry names) disagrees with what its SMT Proof announces, as the
+/// rest of a sentence that begins with the entry; `None` when they agree.
+fn smt_disagreement(named: Option<Sha256Hash>, announced: Option<Sha256Hash>) -> Option<String> {
+    match (named, announced) {
+        (Some(named), Some(announced)) if named != announced => Some(format!(
+            "names an update that hashes to {}, but its SMT Proof announces {}",
+            hex::encode(named.as_bytes()),
+            hex::encode(announced.as_bytes())
+        )),
+        (Some(_), None) => Some("names an update, but its SMT Proof announces none".to_string()),
+        (None, Some(announced)) => Some(format!(
+            "names no update, but its SMT Proof announces {}",
+            hex::encode(announced.as_bytes())
+        )),
+        _ => None,
+    }
 }
 
 /// The JSON Document Hash of the signed update of update step `step`:
@@ -1127,10 +1366,10 @@ mod tests {
             .to_string()
     }
 
-    /// Per network: the role, the CID and the users of three objects, each
+    /// Per network: the role, the CID and the users of four objects, each
     /// derived by hand from the vector file named beside it.
     #[allow(clippy::type_complexity)]
-    const SPOT_CHECKS: [(&str, [(&str, &str, &[&str]); 3]); 4] = [
+    const SPOT_CHECKS: [(&str, [(&str, &str, &[&str]); 4]); 4] = [
         (
             "regtest",
             [
@@ -1151,6 +1390,12 @@ mod tests {
                     "update",
                     "bafkreibef4o76p54mzqr5aeqsjnls5ft6bfbyzx57sybi4drintnlikuoq",
                     &["regtest/x1/qfgeftze"],
+                ),
+                // test-suite/regtest/x1/qfgm2swr/update/output.json (cohort smt-11)
+                (
+                    "update",
+                    "bafkreicgzg33mzkrwwlbrbywvccfyqlsbkz6qhstfla5gktizjhvjlqg64",
+                    &["regtest/x1/qfgm2swr"],
                 ),
             ],
         ),
@@ -1175,6 +1420,12 @@ mod tests {
                     "bafkreih6a4iemse3nvixnb6kur4ynzqrt7j7zwu4z3kaednq4gockrrg34",
                     &["mutinynet/k1/q5pj0t23"],
                 ),
+                // test-suite/mutinynet/x1/q4as9ul0/update/output.json (cohort smt-11)
+                (
+                    "update",
+                    "bafkreidfcqye6xmy6osbprw3xn7iaftc6ymdlncnpqdd4fzuk522jf52c4",
+                    &["mutinynet/x1/q4as9ul0"],
+                ),
             ],
         ),
         (
@@ -1197,6 +1448,12 @@ mod tests {
                     "update",
                     "bafkreidgcgxqzzlguls6mahucl3lsgqbbv6dbiio7napqfsncl7kqdoofu",
                     &["signet/x1/qxtpqesc"],
+                ),
+                // test-suite/signet/x1/q9wkxze8/update/output.json (cohort smt-11)
+                (
+                    "update",
+                    "bafkreif6irytitkxbjzxqp4bbixkpk42lb6hvwmu2a5dmprovlou7i5m3y",
+                    &["signet/x1/q9wkxze8"],
                 ),
             ],
         ),
@@ -1221,6 +1478,12 @@ mod tests {
                     "bafkreia2jsvfmycu2mpd3udfaxvk75wrvxt65g33c4k27st42qqfkeo5aa",
                     &["testnet4/x1/qjdupajy"],
                 ),
+                // test-suite/testnet4/x1/qsvhmpzp/update/output.json (cohort smt-11)
+                (
+                    "update",
+                    "bafkreig6q3r7rxq4bymg6dtsalru5jhabjmwkgk5rx3dmioqg3kz6c2wk4",
+                    &["testnet4/x1/qsvhmpzp"],
+                ),
             ],
         ),
     ];
@@ -1234,14 +1497,14 @@ mod tests {
     }
 
     #[test]
-    fn each_network_needs_fourteen_cas_objects() {
+    fn each_network_needs_eighteen_cas_objects() {
         if !test_suite_present() {
             return;
         }
         let root = test_suite_root();
         for (network, spots) in SPOT_CHECKS {
             let needed = needed_objects(&root, network).expect("the sets derive a needed set");
-            assert_eq!(needed.len(), 14, "{network}: {:?}", needed.keys());
+            assert_eq!(needed.len(), 18, "{network}: {:?}", needed.keys());
             let count = |name: &str| {
                 needed
                     .values()
@@ -1250,7 +1513,7 @@ mod tests {
             };
             assert_eq!(
                 (count("genesis"), count("announcement"), count("update")),
-                (5, 1, 8),
+                (7, 1, 10),
                 "{network}"
             );
 
@@ -1261,7 +1524,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 scenarios,
-                ["05", "06", "08", "09a", "09b", "20"]
+                ["05", "06", "08", "09a", "09b", "11a", "11b", "20"]
                     .into_iter()
                     .map(String::from)
                     .collect(),
@@ -1320,6 +1583,13 @@ mod tests {
             assert!(
                 matches!(
                     needed_objects(scratch.path(), network),
+                    Err(CasError::UnknownNetwork(ref n)) if n == network
+                ),
+                "{network}"
+            );
+            assert!(
+                matches!(
+                    objects_for(scratch.path(), network, "regtest/k1/qany"),
                     Err(CasError::UnknownNetwork(ref n)) if n == network
                 ),
                 "{network}"
@@ -1780,6 +2050,8 @@ mod tests {
             let out = scratch.path().join("out");
             std::fs::create_dir_all(&blocks).expect("block directory");
             let needed = needed_objects(&root, network).expect("the needed set");
+            assert!(!needed.is_empty(), "{network}: the sets need objects");
+            let total = needed.len();
             let mut objects: Vec<&NeededObject> = needed.values().collect();
             let held_back = objects.pop().expect("a needed object");
             for (index, object) in objects.iter().enumerate() {
@@ -1808,10 +2080,7 @@ mod tests {
             assert!(
                 matches!(
                     error,
-                    CasError::Incomplete {
-                        failed: 1,
-                        total: 14
-                    }
+                    CasError::Incomplete { failed: 1, total: t } if t == total
                 ),
                 "{network}: {error:?}"
             );
@@ -1824,12 +2093,12 @@ mod tests {
                 .iter()
                 .filter(|o| matches!(o.outcome, Ok(WriteOutcome::Written)))
                 .count();
-            assert_eq!((report.objects.len(), written), (14, 1), "{network}");
+            assert_eq!((report.objects.len(), written), (total, 1), "{network}");
             assert_eq!(
                 std::fs::read_dir(out.join(network))
                     .expect("the store directory")
                     .count(),
-                14,
+                total,
                 "{network}"
             );
         }
@@ -2037,6 +2306,7 @@ mod tests {
         }
         let root = test_suite_root();
         let needed = needed_objects(&root, "regtest").expect("the needed set");
+        assert!(!needed.is_empty(), "the regtest sets need objects");
         for url in ["https://gw.example/", "https://gw.example//"] {
             let scratch = Scratch::new("fetch-slash");
             let gateway = FakeGateway::default();
@@ -2045,8 +2315,8 @@ mod tests {
             }
             let report = fetch_objects(&root, "regtest", url, gateway.clone(), scratch.path())
                 .expect("every object is served");
-            assert_eq!(report.objects.len(), 14, "{url}");
-            assert_eq!(gateway.seen().len(), 14, "{url}");
+            assert_eq!(report.objects.len(), needed.len(), "{url}");
+            assert_eq!(gateway.seen().len(), needed.len(), "{url}");
             assert!(
                 gateway
                     .seen()
@@ -2057,7 +2327,7 @@ mod tests {
             );
             assert_eq!(
                 gateway.accepts(),
-                vec![Some("application/vnd.ipld.raw".to_string()); 14],
+                vec![Some("application/vnd.ipld.raw".to_string()); needed.len()],
                 "{url}"
             );
         }
@@ -2389,6 +2659,879 @@ mod tests {
                 "{network}: every file of the store is an object"
             );
         }
+    }
+
+    /// A set expecting an error derives what it reads from CAS through
+    /// `objects_for`, and contributes nothing to `needed_objects`; the same set
+    /// expecting a resolved document contributes the same object.
+    #[test]
+    fn needed_objects_leaves_out_a_negative_set_objects_for_derives() {
+        use crate::targets::tests::{
+            error_output, positive_output, scratch_suite, write_cas_cohort_set,
+        };
+        let suite = scratch_suite("negative-needs");
+        let id = "regtest/k1/qcasneg";
+        write_cas_cohort_set(&suite, id, error_output("INVALID_DID_UPDATE"));
+        let announcement = Cid::from(Sha256Hash::from([0x7c; 32]));
+
+        let objects = objects_for(&suite, "regtest", id).expect("the negative set derives");
+        assert_eq!(
+            objects,
+            vec![NeededObject {
+                cid: announcement,
+                role: Role::Announcement,
+                users: vec![id.to_string()],
+                update_for: BTreeMap::new(),
+            }]
+        );
+        let needed = needed_objects(&suite, "regtest").expect("the scratch suite derives");
+        assert!(
+            needed
+                .values()
+                .all(|object| !object.users.iter().any(|user| user == id)),
+            "the negative set joins no exact-set entry: {needed:?}"
+        );
+
+        let positive = "regtest/k1/qcaspos";
+        write_cas_cohort_set(&suite, positive, positive_output());
+        let needed = needed_objects(&suite, "regtest").expect("the scratch suite derives");
+        let users: Vec<&str> = needed
+            .get(&announcement.to_string())
+            .map(|object| object.users.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(users, vec![positive], "only the positive set is a user");
+
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// Every drivable set, the negatives included, derives what it reads from
+    /// CAS: a whole-network capture derives each target, so one that cannot
+    /// would stop it.
+    #[test]
+    fn every_drivable_set_derives_its_cas_objects() {
+        if !test_suite_present() {
+            return;
+        }
+        let root = test_suite_root();
+        assert!(
+            !targets::DRIVABLE_VECTORS.is_empty(),
+            "the allow-list names sets"
+        );
+        let mut failures = Vec::new();
+        let mut negatives = 0;
+        for id in targets::DRIVABLE_VECTORS {
+            let network = id.split('/').next().expect("an id has a network segment");
+            if let Err(error) = objects_for(&root, network, id) {
+                let chain: Vec<String> = error.sources().map(|e| e.to_string()).collect();
+                failures.push(format!("{id}: {}", chain.join(": ")));
+            }
+            let target = targets::load(id).expect("a drivable set loads");
+            if matches!(target.expected, targets::ExpectedOutcome::Error { .. }) {
+                negatives += 1;
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "sets whose CAS objects do not derive:\n{}",
+            failures.join("\n")
+        );
+        assert!(negatives > 0, "the drivable sets include negatives");
+    }
+
+    /// Write a set under `root/id` whose one cohort entry (cohort `smt-11`) names
+    /// the beacon `fragment` of the set's DID and update `update`. `other` and
+    /// `sidecar_genesis` are the genesis documents of `other.json` and the
+    /// sidecar, each left out when `None`.
+    fn write_cohort_member_set(
+        root: &Path,
+        id: &str,
+        fragment: &str,
+        update: Option<u64>,
+        other: Option<Value>,
+        sidecar_genesis: Option<Value>,
+    ) {
+        use crate::targets::tests::{REGTEST_DID, entry, positive_output, write_set};
+        let mut member = entry(update, 0xd1, 300, 0x5e, 310);
+        member["cohort"] = serde_json::json!({ "id": "smt-11", "members": ["a", "b"] });
+        member["beaconId"] = serde_json::json!(format!("{REGTEST_DID}#{fragment}"));
+        let mut sidecar = serde_json::json!({});
+        if let Some(genesis) = sidecar_genesis {
+            sidecar["genesisDocument"] = genesis;
+        }
+        write_set(
+            root,
+            id,
+            Some(serde_json::json!([member])),
+            Some(sidecar),
+            positive_output(),
+            other.map(|genesis| serde_json::json!({ "genesisDocument": genesis })),
+        );
+    }
+
+    /// A signed update in the repository, the core's golden update, so a
+    /// scratch set needs no test-suite checkout for one.
+    fn golden_update() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../fixtures/spec-form/golden-signed-update.json"
+        ))
+        .expect("the golden update is JSON")
+    }
+
+    /// Write the golden update into the scratch set `root/id` as its update 1
+    /// and return its JSON Document Hash.
+    fn write_golden_update(root: &Path, id: &str) -> Sha256Hash {
+        let target = root.join(id).join("update");
+        std::fs::create_dir_all(&target).expect("the update directory is creatable");
+        let output = serde_json::json!({ "signedUpdate": golden_update() });
+        std::fs::write(
+            target.join("output.json"),
+            serde_json::to_vec(&output).expect("JSON"),
+        )
+        .expect("the update file is writable");
+        Update::from_json_value(golden_update())
+            .expect("the golden update parses")
+            .json_document_hash()
+    }
+
+    /// Give the scratch set `root/id` a sidecar SMT Proof of its DID's leaf in
+    /// a one-leaf tree, announcing `update` (a leaf with only a nonce when
+    /// `None`), and make its first `signals.json` entry carry that tree's root.
+    fn prove_smt_entry(root: &Path, id: &str, update: Option<Sha256Hash>) {
+        use did_btcr2::test_support::smt::Tree;
+        let did = Did::from_str(crate::targets::tests::REGTEST_DID).expect("the scratch DID");
+        let mut tree = Tree::new();
+        match update {
+            Some(hash) => tree.insert(&did, None, Some(hash.as_bytes().as_slice())),
+            None => tree.insert(&did, Some([0x6e; 32].as_slice()), None),
+        }
+        let edit = |file: &str, change: &dyn Fn(&mut Value)| {
+            let path = root.join(id).join(file);
+            let mut value: Value =
+                serde_json::from_slice(&std::fs::read(&path).expect("the set file")).expect("JSON");
+            change(&mut value);
+            std::fs::write(&path, serde_json::to_vec(&value).expect("JSON")).expect("write");
+        };
+        edit("resolve/input.json", &|input| {
+            input["resolutionOptions"]["sidecar"]["smtProofs"] =
+                serde_json::json!([tree.proof(&did)]);
+        });
+        edit("signals.json", &|signals| {
+            signals[0]["signalBytes"] = serde_json::json!(hex::encode(tree.root()));
+        });
+    }
+
+    /// Asserts that `result` is the malformed-set refusal of `id`'s
+    /// `signals.json` under `root` with `detail`, in one plain line.
+    fn assert_malformed_entry(
+        result: Result<Vec<NeededObject>, CasError>,
+        root: &Path,
+        id: &str,
+        detail: &str,
+    ) {
+        let error = result.expect_err("the set is malformed");
+        let CasError::Vector(inner @ TargetError::MalformedFixture { .. }) = &error else {
+            panic!("not a malformed set: {error:?}");
+        };
+        let path = root.join(id).join("signals.json");
+        crate::assert_plain_line(
+            &inner.to_string(),
+            &format!("{id}: {} is unusable: {detail}", path.display()),
+        );
+    }
+
+    #[test]
+    fn an_smt_cohort_entry_needs_its_update_and_no_announcement() {
+        use crate::targets::tests::scratch_suite;
+        let suite = scratch_suite("smt-update");
+        let id = "regtest/k1/qsmtupd";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            Some(1),
+            Some(crate::targets::tests::genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        let hash = write_golden_update(&suite, id);
+        prove_smt_entry(&suite, id, Some(hash));
+        let update = NeededObject {
+            cid: Cid::from(hash),
+            role: Role::Update,
+            users: vec![id.to_string()],
+            update_for: BTreeMap::new(),
+        };
+        assert_eq!(
+            objects_for(&suite, "regtest", id).expect("the set derives"),
+            vec![update.clone()]
+        );
+        let needed = needed_objects(&suite, "regtest").expect("the scratch suite derives");
+        assert_eq!(needed.into_values().collect::<Vec<_>>(), vec![update]);
+
+        // The same entry on a CAS Beacon also needs the CAS Announcement its
+        // signal bytes name.
+        let cas = "regtest/k1/qcasupd";
+        write_cohort_member_set(
+            &suite,
+            cas,
+            "b",
+            Some(1),
+            Some(crate::targets::tests::genesis_with_beacon("CASBeacon")),
+            None,
+        );
+        write_golden_update(&suite, cas);
+        let roles: Vec<Role> = objects_for(&suite, "regtest", cas)
+            .expect("the set derives")
+            .into_iter()
+            .map(|object| object.role)
+            .collect();
+        assert_eq!(roles, vec![Role::Update, Role::Announcement]);
+
+        // An update the sidecar carries is not read from CAS.
+        let input_path = suite.join(id).join("resolve/input.json");
+        let mut input: Value =
+            serde_json::from_slice(&std::fs::read(&input_path).expect("input")).expect("JSON");
+        input["resolutionOptions"]["sidecar"]["updates"] = serde_json::json!([golden_update()]);
+        std::fs::write(&input_path, serde_json::to_vec(&input).expect("JSON")).expect("write");
+        assert_eq!(
+            objects_for(&suite, "regtest", id).expect("the set derives"),
+            vec![]
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+
+        if !test_suite_present() {
+            return;
+        }
+        // test-suite/regtest/x1/qfgm2swr (cohort smt-11) carries neither its
+        // genesis document nor its update in the sidecar.
+        let real = "regtest/x1/qfgm2swr";
+        let cids: Vec<(String, &str)> = objects_for(&test_suite_root(), "regtest", real)
+            .expect("the set derives")
+            .iter()
+            .map(|object| (object.cid.to_string(), role_name(&object.role)))
+            .collect();
+        assert_eq!(
+            cids,
+            vec![
+                (
+                    "bafkreicrwva4hant374hfaoxxk2rab2wbiaxlvrjqi3upq6sruljguezdm".to_string(),
+                    "genesis"
+                ),
+                (
+                    "bafkreicgzg33mzkrwwlbrbywvccfyqlsbkz6qhstfla5gktizjhvjlqg64".to_string(),
+                    "update"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_smt_cohort_entry_naming_no_update_needs_nothing() {
+        use crate::targets::tests::{genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("smt-none");
+        let id = "regtest/k1/qsmtnone";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            None,
+            Some(genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        prove_smt_entry(&suite, id, None);
+        assert_eq!(
+            objects_for(&suite, "regtest", id).expect("the set derives"),
+            vec![]
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+
+        if !test_suite_present() {
+            return;
+        }
+        // test-suite/regtest/x1/qtcszm9j and q2tyuy6t resolve to version 1.
+        for real in ["regtest/x1/qtcszm9j", "regtest/x1/q2tyuy6t"] {
+            assert_eq!(
+                objects_for(&test_suite_root(), "regtest", real).expect("the set derives"),
+                vec![],
+                "{real}"
+            );
+        }
+    }
+
+    /// A positive set's SMT entry is held to what its SMT Proof announces: the
+    /// update it names, none when the proof announces none, and a proof under
+    /// its root at all. A set expecting an error is not held to it.
+    #[test]
+    fn an_smt_entry_must_name_the_update_its_proof_announces() {
+        use crate::targets::tests::{error_output, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("smt-announces");
+        let smt_set = |id: &str, update: Option<u64>| {
+            write_cohort_member_set(
+                &suite,
+                id,
+                "b",
+                update,
+                Some(genesis_with_beacon("SMTBeacon")),
+                None,
+            );
+        };
+        let other = Sha256Hash::from([0x0d; 32]);
+
+        // The entry names the golden update; the proof announces another.
+        let wrong = "regtest/k1/qsmtwrong";
+        smt_set(wrong, Some(1));
+        let named = write_golden_update(&suite, wrong);
+        prove_smt_entry(&suite, wrong, Some(other));
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", wrong),
+            &suite,
+            wrong,
+            &format!(
+                "entry 0 names an update that hashes to {}, but its SMT Proof announces {}",
+                hex::encode(named.as_bytes()),
+                hex::encode(other.as_bytes())
+            ),
+        );
+        assert!(
+            needed_objects(&suite, "regtest").is_err(),
+            "the exact set refuses it too"
+        );
+        std::fs::remove_dir_all(suite.join(wrong)).expect("the scratch set is removable");
+
+        // The entry names no update; the proof announces one.
+        let unnamed = "regtest/k1/qsmtunnamed";
+        smt_set(unnamed, None);
+        prove_smt_entry(&suite, unnamed, Some(other));
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", unnamed),
+            &suite,
+            unnamed,
+            &format!(
+                "entry 0 names no update, but its SMT Proof announces {}",
+                hex::encode(other.as_bytes())
+            ),
+        );
+        std::fs::remove_dir_all(suite.join(unnamed)).expect("the scratch set is removable");
+
+        // The entry names an update; the proof announces none.
+        let extra = "regtest/k1/qsmtextra";
+        smt_set(extra, Some(1));
+        write_golden_update(&suite, extra);
+        prove_smt_entry(&suite, extra, None);
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", extra),
+            &suite,
+            extra,
+            "entry 0 names an update, but its SMT Proof announces none",
+        );
+        std::fs::remove_dir_all(suite.join(extra)).expect("the scratch set is removable");
+
+        // No proof under the entry's root: the sidecar carries none.
+        let unproven = "regtest/k1/qsmtunproven";
+        smt_set(unproven, None);
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", unproven),
+            &suite,
+            unproven,
+            "entry 0 has no sidecar SMT Proof under its root that verifies for the set's DID",
+        );
+        // A proof under another root does not count.
+        prove_smt_entry(&suite, unproven, None);
+        let signals_path = suite.join(unproven).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]["signalBytes"] = serde_json::json!("5e".repeat(32));
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", unproven),
+            &suite,
+            unproven,
+            "entry 0 has no sidecar SMT Proof under its root that verifies for the set's DID",
+        );
+        std::fs::remove_dir_all(suite.join(unproven)).expect("the scratch set is removable");
+
+        // Expecting an error, the same disagreement derives: the fault may be
+        // what the set tests.
+        let negative = "regtest/k1/qsmtnegative";
+        write_cohort_member_set(
+            &suite,
+            negative,
+            "b",
+            Some(1),
+            Some(genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        let output = suite.join(negative).join("resolve/output.json");
+        std::fs::write(
+            &output,
+            serde_json::to_vec(&error_output("INVALID_SIGNAL_DATA")).expect("JSON"),
+        )
+        .expect("write");
+        let named = write_golden_update(&suite, negative);
+        prove_smt_entry(&suite, negative, Some(other));
+        assert_eq!(
+            objects_for(&suite, "regtest", negative).expect("a negative set is not held to it"),
+            vec![NeededObject {
+                cid: Cid::from(named),
+                role: Role::Update,
+                users: vec![negative.to_string()],
+                update_for: BTreeMap::new(),
+            }]
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    #[test]
+    fn a_beacon_declared_in_both_genesis_copies_has_one_type() {
+        use crate::targets::tests::{genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("both-copies");
+        let smt = "regtest/k1/qsmtboth";
+        write_cohort_member_set(
+            &suite,
+            smt,
+            "b",
+            None,
+            Some(genesis_with_beacon("SMTBeacon")),
+            Some(genesis_with_beacon("SMTBeacon")),
+        );
+        prove_smt_entry(&suite, smt, None);
+        assert_eq!(
+            objects_for(&suite, "regtest", smt).expect("the copies agree"),
+            vec![],
+            "an SMT entry needs no announcement"
+        );
+
+        let cas = "regtest/k1/qcasboth";
+        write_cohort_member_set(
+            &suite,
+            cas,
+            "b",
+            None,
+            Some(genesis_with_beacon("CASBeacon")),
+            Some(genesis_with_beacon("CASBeacon")),
+        );
+        let roles: Vec<Role> = objects_for(&suite, "regtest", cas)
+            .expect("the copies agree")
+            .into_iter()
+            .map(|object| object.role)
+            .collect();
+        assert_eq!(roles, vec![Role::Announcement]);
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    #[test]
+    fn genesis_copies_that_disagree_on_a_beacon_type_are_malformed() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("disagree");
+        let id = "regtest/k1/qdisagree";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            None,
+            Some(genesis_with_beacon("SMTBeacon")),
+            Some(genesis_with_beacon("CASBeacon")),
+        );
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", id),
+            &suite,
+            id,
+            &format!(
+                "entry 0 names beacon `{REGTEST_DID}#b`, which the genesis documents declare with different types"
+            ),
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// Asserts that `result` refuses entry 0 of `id`'s `signals.json` under
+    /// `root`, naming `beacon_id`, as a beacon this tool does not classify, in
+    /// one plain line.
+    fn assert_unclassified_entry(
+        result: Result<Vec<NeededObject>, CasError>,
+        root: &Path,
+        id: &str,
+        beacon_id: &str,
+    ) {
+        let error = result.expect_err("the beacon is not classified");
+        let CasError::Vector(inner @ TargetError::UnclassifiedBeacon { .. }) = &error else {
+            panic!("not an unclassified beacon: {error:?}");
+        };
+        let path = root.join(id).join("signals.json");
+        crate::assert_plain_line(
+            &inner.to_string(),
+            &format!(
+                "{id}: {}: entry 0 is a cohort signal on beacon `{beacon_id}`, which no genesis \
+                 document of the set declares — this tool reads a cohort beacon's type from the \
+                 genesis document only (other.json or the sidecar) and does not classify a \
+                 beacon an update adds, so it cannot derive what the set reads from CAS; the set \
+                 itself may be valid",
+                path.display()
+            ),
+        );
+    }
+
+    /// A cohort entry on a beacon no genesis copy declares, such as one an
+    /// update adds, is refused as a beacon this tool does not classify, not as
+    /// a malformed set; so is a k1 cohort entry, whose genesis declares only
+    /// Singleton Beacons. The whole network's derivation stops on it.
+    #[test]
+    fn a_cohort_entry_on_a_beacon_no_genesis_declares_is_unclassified() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("no-beacon");
+        let unknown = "regtest/k1/qnobeacon";
+        write_cohort_member_set(
+            &suite,
+            unknown,
+            "zz",
+            None,
+            Some(genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        assert_unclassified_entry(
+            objects_for(&suite, "regtest", unknown),
+            &suite,
+            unknown,
+            &format!("{REGTEST_DID}#zz"),
+        );
+        assert!(
+            matches!(
+                needed_objects(&suite, "regtest"),
+                Err(CasError::Vector(TargetError::UnclassifiedBeacon { .. }))
+            ),
+            "the exact set stops on it too"
+        );
+        std::fs::remove_dir_all(suite.join(unknown)).expect("the scratch set is removable");
+
+        // No genesis copy at all, as in a k1 set.
+        let bare = "regtest/k1/qnogenesis";
+        write_cohort_member_set(&suite, bare, "b", None, None, None);
+        assert_unclassified_entry(
+            objects_for(&suite, "regtest", bare),
+            &suite,
+            bare,
+            &format!("{REGTEST_DID}#b"),
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    #[test]
+    fn a_cohort_entry_with_no_beacon_id_is_malformed() {
+        use crate::targets::tests::{genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("no-beacon-id");
+        // An entry with no `beaconId`.
+        let no_id = "regtest/k1/qnobeaconid";
+        write_cohort_member_set(
+            &suite,
+            no_id,
+            "b",
+            None,
+            Some(genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        let signals_path = suite.join(no_id).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]
+            .as_object_mut()
+            .expect("an entry object")
+            .remove("beaconId");
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", no_id),
+            &suite,
+            no_id,
+            "entry 0 has no `beaconId` string",
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// A cohort entry naming a beacon of another DID is refused, although the
+    /// set's genesis declares a beacon with the same fragment; so is a
+    /// `beaconId` with no fragment. The set's own DID URL derives.
+    #[test]
+    fn a_cohort_entry_on_another_dids_beacon_is_malformed() {
+        use crate::targets::tests::{genesis_with_beacon, scratch_suite};
+        use did_btcr2::test_support::smt::external_did;
+        let suite = scratch_suite("other-did");
+        let id = "regtest/k1/qotherdid";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            None,
+            Some(genesis_with_beacon("CASBeacon")),
+            None,
+        );
+        assert!(
+            objects_for(&suite, "regtest", id).is_ok(),
+            "the set's own beacon derives"
+        );
+        let signals_path = suite.join(id).join("signals.json");
+        let name_beacon = |beacon_id: &str| {
+            let mut signals: Value =
+                serde_json::from_slice(&std::fs::read(&signals_path).expect("signals"))
+                    .expect("JSON");
+            signals[0]["beaconId"] = serde_json::json!(beacon_id);
+            std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON"))
+                .expect("write");
+        };
+        for beacon_id in [
+            format!("{}#b", external_did(7).encode()),
+            crate::targets::tests::REGTEST_DID.to_string(),
+        ] {
+            name_beacon(&beacon_id);
+            assert_malformed_entry(
+                objects_for(&suite, "regtest", id),
+                &suite,
+                id,
+                &format!(
+                    "entry 0 names beacon `{beacon_id}`, which is not a service of the set's DID"
+                ),
+            );
+            assert!(
+                needed_objects(&suite, "regtest").is_err(),
+                "the exact set refuses `{beacon_id}` too"
+            );
+        }
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    #[test]
+    fn a_cohort_entry_on_a_singleton_beacon_is_malformed() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("singleton-cohort");
+        let id = "regtest/k1/qsingleton";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "a",
+            None,
+            Some(genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", id),
+            &suite,
+            id,
+            &format!(
+                "entry 0 names beacon `{REGTEST_DID}#a` of type `SingletonBeacon`, which carries no cohort signal"
+            ),
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// Write a set under `root/id` whose one entry, with no `cohort`, names the
+    /// beacon `fragment` of the set's DID and the golden update as update 1,
+    /// signalling that update's hash; `other` is the genesis document of
+    /// `other.json`. Returns the update's hash.
+    fn write_singleton_set(
+        root: &Path,
+        id: &str,
+        fragment: &str,
+        other: Option<Value>,
+    ) -> Sha256Hash {
+        use crate::targets::tests::{REGTEST_DID, entry, positive_output, write_set};
+        let mut single = entry(Some(1), 0xd2, 300, 0x5e, 310);
+        single["beaconId"] = serde_json::json!(format!("{REGTEST_DID}#{fragment}"));
+        write_set(
+            root,
+            id,
+            Some(serde_json::json!([single])),
+            Some(serde_json::json!({})),
+            positive_output(),
+            other.map(|genesis| serde_json::json!({ "genesisDocument": genesis })),
+        );
+        let hash = write_golden_update(root, id);
+        let signals_path = root.join(id).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]["signalBytes"] = serde_json::json!(hex::encode(hash.as_bytes()));
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        hash
+    }
+
+    /// An entry without `cohort` is classified by its beacon like a cohort
+    /// entry: on a CAS or SMT Beacon it is refused for the missing cohort, not
+    /// for its signal bytes. On a Singleton Beacon, or on a beacon no genesis
+    /// service declares (one an update adds), it is a Singleton signal.
+    #[test]
+    fn an_entry_without_a_cohort_is_classified_by_its_beacon() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("no-cohort");
+        for kind in ["SMTBeacon", "CASBeacon"] {
+            let id = "regtest/k1/qnocohort";
+            write_singleton_set(&suite, id, "b", Some(genesis_with_beacon(kind)));
+            assert_malformed_entry(
+                objects_for(&suite, "regtest", id),
+                &suite,
+                id,
+                &format!(
+                    "entry 0 names beacon `{REGTEST_DID}#b` of type `{kind}`, but carries no `cohort`"
+                ),
+            );
+            std::fs::remove_dir_all(suite.join(id)).expect("the scratch set is removable");
+        }
+
+        for (fragment, why) in [
+            ("a", "a genesis Singleton Beacon"),
+            ("added", "no genesis beacon"),
+        ] {
+            let id = "regtest/k1/qsingle";
+            let hash =
+                write_singleton_set(&suite, id, fragment, Some(genesis_with_beacon("SMTBeacon")));
+            assert_eq!(
+                objects_for(&suite, "regtest", id).expect("a Singleton signal derives"),
+                vec![NeededObject {
+                    cid: Cid::from(hash),
+                    role: Role::Update,
+                    users: vec![id.to_string()],
+                    update_for: BTreeMap::new(),
+                }],
+                "{why}"
+            );
+            std::fs::remove_dir_all(suite.join(id)).expect("the scratch set is removable");
+        }
+
+        // Without `beaconId`, an entry without `cohort` cannot be classified.
+        let id = "regtest/k1/qnobeaconid";
+        write_singleton_set(&suite, id, "a", None);
+        let signals_path = suite.join(id).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]
+            .as_object_mut()
+            .expect("an entry object")
+            .remove("beaconId");
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", id),
+            &suite,
+            id,
+            "entry 0 has no `beaconId` string",
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    #[test]
+    fn an_entry_on_an_unknown_beacon_type_is_malformed() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("unknown-type");
+        // Without `cohort`, too.
+        let single = "regtest/k1/qmadeupsingle";
+        write_singleton_set(
+            &suite,
+            single,
+            "b",
+            Some(genesis_with_beacon("MadeUpBeacon")),
+        );
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", single),
+            &suite,
+            single,
+            &format!(
+                "entry 0 names beacon `{REGTEST_DID}#b` of type `MadeUpBeacon`, which is not a beacon type"
+            ),
+        );
+
+        let id = "regtest/k1/qmadeup";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            None,
+            Some(genesis_with_beacon("MadeUpBeacon")),
+            None,
+        );
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", id),
+            &suite,
+            id,
+            &format!(
+                "entry 0 names beacon `{REGTEST_DID}#b` of type `MadeUpBeacon`, which is not a beacon type"
+            ),
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+    }
+
+    /// A genesis service whose `type` is not a string is refused with the
+    /// `type` as written: a set of strings (which DID Core allows, and a
+    /// beacon type never is), another JSON value, or none at all. The same
+    /// entry on a string-typed Singleton Beacon derives its update.
+    #[test]
+    fn an_entry_on_a_service_whose_type_is_not_a_string_is_malformed() {
+        use crate::targets::tests::{REGTEST_DID, genesis_with_beacon, scratch_suite};
+        let suite = scratch_suite("non-string-type");
+        let with_type = |ty: Value| {
+            let mut genesis = genesis_with_beacon("SingletonBeacon");
+            genesis["service"][1]["type"] = ty;
+            genesis
+        };
+
+        let id = "regtest/k1/qstringtype";
+        let hash = write_singleton_set(
+            &suite,
+            id,
+            "b",
+            Some(with_type(serde_json::json!("SingletonBeacon"))),
+        );
+        assert_eq!(
+            objects_for(&suite, "regtest", id).expect("a Singleton signal derives"),
+            vec![NeededObject {
+                cid: Cid::from(hash),
+                role: Role::Update,
+                users: vec![id.to_string()],
+                update_for: BTreeMap::new(),
+            }]
+        );
+
+        // A cohort entry on a set naming a beacon type, and a Singleton signal
+        // on a set naming none or on a number.
+        let cases = [
+            (
+                "regtest/k1/qsettypecohort",
+                serde_json::json!(["SMTBeacon"]),
+                r#"["SMTBeacon"]"#,
+                true,
+            ),
+            (
+                "regtest/k1/qsettypesingle",
+                serde_json::json!(["LinkedDomains", "Website"]),
+                r#"["LinkedDomains","Website"]"#,
+                false,
+            ),
+            ("regtest/k1/qnumbertype", serde_json::json!(7), "7", false),
+        ];
+        for (id, ty, shown, cohort) in cases {
+            let genesis = with_type(ty);
+            if cohort {
+                write_cohort_member_set(&suite, id, "b", None, Some(genesis), None);
+            } else {
+                write_singleton_set(&suite, id, "b", Some(genesis));
+            }
+            assert_malformed_entry(
+                objects_for(&suite, "regtest", id),
+                &suite,
+                id,
+                &format!(
+                    "entry 0 names beacon `{REGTEST_DID}#b` of type `{shown}`, which is not a string, so not a beacon type"
+                ),
+            );
+        }
+
+        // A service with no `type`.
+        let untyped = "regtest/k1/quntyped";
+        let mut genesis = genesis_with_beacon("SMTBeacon");
+        genesis["service"][1]
+            .as_object_mut()
+            .expect("a service object")
+            .remove("type");
+        write_cohort_member_set(&suite, untyped, "b", None, Some(genesis), None);
+        assert_malformed_entry(
+            objects_for(&suite, "regtest", untyped),
+            &suite,
+            untyped,
+            &format!("entry 0 names beacon `{REGTEST_DID}#b`, whose genesis service has no `type`"),
+        );
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
     }
 
     #[test]

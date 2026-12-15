@@ -144,9 +144,10 @@ pub enum CaptureError {
         drivable: String,
     },
 
-    /// The CAS objects the session's sets need could not be derived from the
-    /// suite tree, so whether the session needs the CAS fixture store is
-    /// unknown.
+    /// The CAS objects a captured set reads could not be derived from the
+    /// suite tree (or the network is no suite network), so whether the session
+    /// needs the CAS fixture store is unknown. Sets the session does not
+    /// capture are not read.
     #[error("cannot derive the CAS objects the captured sets need")]
     NeededObjects(#[source] cas::CasError),
 
@@ -161,6 +162,22 @@ pub enum CaptureError {
         /// The store's own refusal.
         #[source]
         source: DirectoryStoreError,
+    },
+
+    /// A set expecting an error would read CAS objects the store lacks, and
+    /// is not listed as withholding them on purpose. The store holds only
+    /// what sets expecting a resolved document read, so the resolve would
+    /// fail at the missing content, and the gate, which accepts any
+    /// specification error for such a set, would record that failure instead
+    /// of the set's own.
+    #[error(
+        "{vector}: the set expects an error, but the CAS fixture store lacks {missing}, which its resolve would read on its success path — the store holds only what sets expecting a resolved document read, so the capture would record a failure at the missing content rather than the set's own error; the set is refused (a set that withholds this content on purpose belongs in WITHHELD_CAS_SETS)"
+    )]
+    NegativeSetContentMissing {
+        /// The set.
+        vector: String,
+        /// The CIDs the store lacks, comma-separated.
+        missing: String,
     },
 
     /// At least one target in the session failed.
@@ -660,37 +677,75 @@ fn pretty(value: &Value) -> String {
 /// client's content source: the same bytes the replay in the core crate's tests
 /// reads. No gateway is involved, and no content enters a chain fixture.
 ///
-/// Which objects a set needs is derived from the suite tree
-/// ([`cas::needed_objects`]). The store is opened only when one of `targets`
-/// is among their users, so a `--test-suite-root` or `--out` capture of a set
-/// with no CAS content runs on a network that has no `fixtures/cas/<network>/`.
-/// [`DirectoryContentSource::open`] itself stays strict: a set that does need
-/// content fails here, as [`CaptureError::ContentStore`], when the store cannot
-/// be opened, before any request goes out.
+/// What each of `targets` would read from CAS on its success path is derived
+/// from the suite tree, one set at a time ([`cas::objects_for`]), negatives
+/// included: a set expecting an error whose derivation names objects opens the
+/// store, without its objects joining the store's exact set
+/// ([`cas::needed_objects`]). A set that is not among `targets` is never read,
+/// so a fault in it does not stop the session; a fault in a target does, as
+/// [`CaptureError::NeededObjects`].
+///
+/// The exact set holds only what sets expecting a resolved document read, so
+/// the store cannot serve content only a set expecting an error reads. Such a
+/// set would fail at the missing content, and the gate, which accepts any
+/// specification error for it, would record that failure in place of the
+/// set's own. A set expecting an error must therefore find every object it
+/// derives in the store, unless [`targets::WITHHELD_CAS_SETS`] lists it as
+/// withholding content on purpose; otherwise it is refused, before any
+/// request, as [`CaptureError::NegativeSetContentMissing`].
+///
+/// The store is opened only when a target's derivation names CAS objects, so a
+/// `--test-suite-root` or `--out` capture of a set with no CAS content runs on
+/// a network that has no `fixtures/cas/<network>/`. [`DirectoryContentSource::open`]
+/// itself stays strict: a set whose derivation names content fails here, as
+/// [`CaptureError::ContentStore`], when the store cannot be opened, before any
+/// request goes out. That includes a set expecting an error whose resolve
+/// would fail before it reads any content: the derivation does not model
+/// where a failing resolve stops.
 pub fn content_for_session(
     suite_root: &Path,
     cas_root: &Path,
     network_dir: &str,
     targets: &[VectorTarget],
 ) -> Result<Option<DirectoryContentSource>, CaptureError> {
-    let needed =
-        cas::needed_objects(suite_root, network_dir).map_err(CaptureError::NeededObjects)?;
-    let used = needed.values().any(|object| {
-        object
-            .users
-            .iter()
-            .any(|user| targets.iter().any(|target| target.id == *user))
-    });
+    cas::suite_network(network_dir).map_err(CaptureError::NeededObjects)?;
+    let mut used = false;
+    // The sets expecting an error that must find their objects in the store.
+    let mut held_to_the_store = Vec::new();
+    for target in targets {
+        let objects = cas::objects_for(suite_root, network_dir, &target.id)
+            .map_err(CaptureError::NeededObjects)?;
+        used |= !objects.is_empty();
+        if matches!(target.expected, ExpectedOutcome::Error { .. })
+            && !objects.is_empty()
+            && !targets::WITHHELD_CAS_SETS.contains(&target.id.as_str())
+        {
+            held_to_the_store.push((&target.id, objects));
+        }
+    }
     if !used {
         return Ok(None);
     }
     let dir = cas_root.join(network_dir);
-    DirectoryContentSource::open(&dir)
-        .map(Some)
-        .map_err(|source| CaptureError::ContentStore {
+    let store =
+        DirectoryContentSource::open(&dir).map_err(|source| CaptureError::ContentStore {
             dir: dir.display().to_string(),
             source,
-        })
+        })?;
+    for (vector, objects) in held_to_the_store {
+        let missing: Vec<String> = objects
+            .iter()
+            .filter(|object| !store.cids().any(|cid| *cid == object.cid))
+            .map(|object| object.cid.to_string())
+            .collect();
+        if !missing.is_empty() {
+            return Err(CaptureError::NegativeSetContentMissing {
+                vector: vector.clone(),
+                missing: missing.join(", "),
+            });
+        }
+    }
+    Ok(Some(store))
 }
 
 /// Run a capture session: every drivable vector on `network_dir`, or the single
@@ -1115,13 +1170,8 @@ mod tests {
         let suite = targets::test_suite_root();
         // test-suite/regtest/k1/qgp040ju: its update travels in the sidecar.
         let id = "regtest/k1/qgp040ju";
-        let needed = cas::needed_objects(&suite, "regtest").expect("the regtest needs derive");
-        assert!(
-            needed
-                .values()
-                .all(|object| !object.users.iter().any(|user| user == id)),
-            "{id} needs no CAS object"
-        );
+        let objects = cas::objects_for(&suite, "regtest", id).expect("the set's needs derive");
+        assert!(objects.is_empty(), "{id} needs no CAS object: {objects:?}");
         let target = targets::load(id).expect("a drivable set loads");
         let cas_root = scratch_root("no-content-cas");
 
@@ -1139,11 +1189,11 @@ mod tests {
     }
 
     /// A set that needs CAS content fails when its network's store cannot be
-    /// opened. The check needs no transport, and `run` makes it before the
-    /// first capture, so no request goes out. With the committed store, the
-    /// store opened serves every object the set needs.
+    /// opened. With the committed store, the store opened serves every object
+    /// the set needs. `content_for_session` takes no transport; that `run`
+    /// calls it before the first capture is not observed here.
     #[test]
-    fn a_cas_set_without_its_store_is_refused_before_any_request() {
+    fn a_cas_set_without_its_store_is_refused() {
         use did_btcr2_client::ContentSource as _;
         if !targets::test_suite_present() {
             return;
@@ -1194,6 +1244,64 @@ mod tests {
         }
     }
 
+    /// An SMT-beacon set whose genesis document and update come from CAS is
+    /// refused without its store, like a CAS-beacon set; the committed store
+    /// serves both objects.
+    #[test]
+    fn an_smt_set_reading_cas_without_its_store_is_refused() {
+        use did_btcr2_client::ContentSource as _;
+        if !targets::test_suite_present() {
+            return;
+        }
+        let suite = targets::test_suite_root();
+        // test-suite/regtest/x1/qfgm2swr (cohort smt-11): the sidecar carries
+        // its SMT proof, but neither its genesis document nor its update.
+        let id = "regtest/x1/qfgm2swr";
+        let target = targets::load(id).expect("an SMT cohort set loads");
+        let cas_root = scratch_root("missing-cas-smt");
+
+        let error =
+            content_for_session(&suite, &cas_root, "regtest", std::slice::from_ref(&target))
+                .expect_err("an SMT set reading CAS without its store is refused");
+        let CaptureError::ContentStore { dir, source } = &error else {
+            panic!("expected CaptureError::ContentStore, got {error:?}");
+        };
+        assert_eq!(*dir, cas_root.join("regtest").display().to_string());
+        assert!(
+            matches!(source, DirectoryStoreError::Unreadable { .. }),
+            "{source:?}"
+        );
+        assert!(
+            !cas_root.join("regtest").exists(),
+            "the refusal creates no store"
+        );
+        std::fs::remove_dir_all(&cas_root).expect("the scratch CAS root is removable");
+
+        let store = content_for_session(&suite, &cas::cas_root(), "regtest", &[target])
+            .expect("the committed store opens")
+            .expect("an SMT set reading CAS needs the store");
+        let wanted = cas::objects_for(&suite, "regtest", id).expect("the set derives");
+        let roles: Vec<&cas::Role> = wanted.iter().map(|object| &object.role).collect();
+        assert!(
+            matches!(
+                roles.as_slice(),
+                [cas::Role::Genesis { .. }, cas::Role::Update]
+            ),
+            "{id}: {roles:?}"
+        );
+        for object in &wanted {
+            assert!(
+                store
+                    .fetch(&object.cid)
+                    .expect("an open store never fails")
+                    .is_some(),
+                "{id}: the store holds {} ({})",
+                object.cid,
+                object.role
+            );
+        }
+    }
+
     /// A network the needed-object derivation refuses is reported as that,
     /// with the derivation's refusal as the source.
     #[test]
@@ -1209,6 +1317,237 @@ mod tests {
             "{error:?}"
         );
         std::fs::remove_dir_all(&root).expect("the scratch root is removable");
+    }
+
+    /// A negative set whose derivation names CAS objects opens the store,
+    /// and the object it reads stays out of the store's exact set.
+    #[test]
+    fn a_negative_set_that_reads_cas_opens_the_store() {
+        use did_btcr2_client::ContentSource as _;
+        if !targets::test_suite_present() {
+            return;
+        }
+        let suite = targets::test_suite_root();
+        // test-suite/regtest/x1/qfuuz6h4/resolve/output.json expects
+        // MISSING_UPDATE_DATA, "Signed update not found in CAS": its one
+        // Singleton signal names an update the sidecar does not carry, and the
+        // update is withheld from CAS.
+        let id = "regtest/x1/qfuuz6h4";
+        let target = targets::load(id).expect("a drivable negative set loads");
+        assert!(
+            matches!(
+                target.expected,
+                targets::ExpectedOutcome::Error { ref code } if code == "MISSING_UPDATE_DATA"
+            ),
+            "{:?}",
+            target.expected
+        );
+
+        let objects = cas::objects_for(&suite, "regtest", id).expect("the set's needs derive");
+        let [update] = objects.as_slice() else {
+            panic!("{id} reads one object from CAS: {objects:?}");
+        };
+        assert_eq!(update.role, cas::Role::Update);
+        assert_eq!(update.users, vec![id.to_string()]);
+        let needed = cas::needed_objects(&suite, "regtest").expect("the regtest needs derive");
+        assert!(
+            needed
+                .values()
+                .all(|object| !object.users.iter().any(|user| user == id)),
+            "a negative set joins no exact-set entry"
+        );
+        assert!(
+            !needed.contains_key(&update.cid.to_string()),
+            "the withheld update is not in the exact set"
+        );
+
+        let store = content_for_session(&suite, &cas::cas_root(), "regtest", &[target])
+            .expect("the committed store opens")
+            .expect("a negative set reading CAS opens the store");
+        assert_eq!(
+            store.fetch(&update.cid).expect("an open store never fails"),
+            None,
+            "the update is withheld from CAS, so the store answers not available"
+        );
+    }
+
+    /// A negative set that needs CAS content to reach its error is refused
+    /// when the store lacks that content, naming the set and the CID, rather
+    /// than captured failing at the missing content; with the content in the
+    /// store, the session serves it. The exact-set derivation leaves the set
+    /// out either way. No vector of the suite is such a set, so a scratch suite
+    /// holds one.
+    #[test]
+    fn a_negative_set_whose_cas_content_the_store_lacks_is_refused() {
+        use crate::targets::tests::{error_output, scratch_suite, write_cas_cohort_set};
+        use did_btcr2::cid::Cid;
+        use did_btcr2_client::ContentSource as _;
+        use sha2::{Digest as _, Sha256};
+        let suite = scratch_suite("negative-cas");
+        let id = "regtest/k1/qcasneg";
+        write_cas_cohort_set(&suite, id, error_output("INVALID_DID_UPDATE"));
+        // Point the cohort entry at bytes the store can hold: a store file is
+        // checked against its CID only, so any bytes do.
+        let announcement = br#"{"announcement":"scratch"}"#.to_vec();
+        let digest: [u8; 32] = Sha256::digest(&announcement).into();
+        let signals_path = suite.join(id).join("signals.json");
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).expect("signals")).expect("JSON");
+        signals[0]["signalBytes"] = json!(hex::encode(digest));
+        std::fs::write(&signals_path, serde_json::to_vec(&signals).expect("JSON")).expect("write");
+        let cid = Cid::from(Sha256Hash::from(digest));
+        let target = targets::load_in(&suite, id).expect("the scratch negative loads");
+        assert!(
+            matches!(target.expected, targets::ExpectedOutcome::Error { .. }),
+            "{:?}",
+            target.expected
+        );
+        assert!(!targets::WITHHELD_CAS_SETS.contains(&id), "not withheld");
+
+        let cas_root = scratch_root("negative-cas-store");
+        let error =
+            content_for_session(&suite, &cas_root, "regtest", std::slice::from_ref(&target))
+                .expect_err("the set needs a store the CAS root lacks");
+        assert!(
+            matches!(error, CaptureError::ContentStore { .. }),
+            "{error:?}"
+        );
+
+        let store_dir = cas_root.join("regtest");
+        std::fs::create_dir_all(&store_dir).expect("the store dir is creatable");
+        let error =
+            content_for_session(&suite, &cas_root, "regtest", std::slice::from_ref(&target))
+                .expect_err("the empty store lacks the announcement");
+        let CaptureError::NegativeSetContentMissing { vector, missing } = &error else {
+            panic!("expected CaptureError::NegativeSetContentMissing, got {error:?}");
+        };
+        assert_eq!(vector, id);
+        assert_eq!(*missing, cid.to_string());
+
+        std::fs::write(store_dir.join(cid.to_string()), &announcement).expect("the object");
+        let store = content_for_session(&suite, &cas_root, "regtest", &[target])
+            .expect("the store holds what the set reads")
+            .expect("a negative set reading CAS opens the store");
+        assert_eq!(
+            store.fetch(&cid).expect("an open store never fails"),
+            Some(announcement),
+            "the session serves the announcement the set reads"
+        );
+        let needed = cas::needed_objects(&suite, "regtest").expect("the scratch needs derive");
+        assert!(
+            needed.is_empty(),
+            "the negative set joins no exact set: {needed:?}"
+        );
+
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+        std::fs::remove_dir_all(&cas_root).expect("the scratch CAS root is removable");
+    }
+
+    /// Every set listed as withholding CAS content is a drivable set expecting
+    /// an error that derives objects, and the committed store lacks one of
+    /// them; and every drivable set expecting an error that the committed
+    /// store cannot serve is listed. Without the list the n05 sets are refused.
+    #[test]
+    fn the_withheld_list_is_the_negative_sets_the_store_cannot_serve() {
+        if !targets::test_suite_present() {
+            return;
+        }
+        let suite = targets::test_suite_root();
+        let mut unserved = Vec::new();
+        for id in targets::DRIVABLE_VECTORS {
+            let network = id.split('/').next().expect("a network segment");
+            let target = targets::load(id).expect("a drivable set loads");
+            if !matches!(target.expected, targets::ExpectedOutcome::Error { .. }) {
+                assert!(
+                    !targets::WITHHELD_CAS_SETS.contains(id),
+                    "{id} expects a resolved document"
+                );
+                continue;
+            }
+            let objects = cas::objects_for(&suite, network, id).expect("the set derives");
+            let store = DirectoryContentSource::open(&cas::cas_root().join(network))
+                .expect("the committed store opens");
+            if objects
+                .iter()
+                .any(|object| !store.cids().any(|cid| *cid == object.cid))
+            {
+                unserved.push(*id);
+            }
+        }
+        assert_eq!(unserved, targets::WITHHELD_CAS_SETS);
+
+        let target = targets::load(targets::WITHHELD_CAS_SETS[0]).expect("an n05 set loads");
+        assert!(
+            content_for_session(&suite, &cas::cas_root(), "regtest", &[target]).is_ok(),
+            "a listed set opens the store"
+        );
+    }
+
+    /// A malformed set the session does not capture is never read, so the
+    /// session runs; captured, the same set is refused, naming it.
+    #[test]
+    fn a_malformed_set_outside_the_session_does_not_abort_it() {
+        use crate::targets::tests::{
+            entry, positive_output, scratch_suite, write_cas_cohort_set, write_set,
+        };
+        let suite = scratch_suite("malformed-outside");
+        let good = "regtest/k1/qgood";
+        let bad = "regtest/k1/qbad";
+        // At genesis: its cohort's CAS Announcement carries no update for it,
+        // but the resolve still reads the announcement.
+        let mut at_genesis = positive_output();
+        at_genesis["didDocumentMetadata"]["versionId"] = json!("1");
+        at_genesis["didDocumentMetadata"]["confirmations"] = json!(0);
+        write_cas_cohort_set(&suite, good, at_genesis);
+        // Names update 1, and the set holds no update/01/output.json.
+        write_set(
+            &suite,
+            bad,
+            Some(json!([entry(Some(1), 0xb2, 300, 0x22, 310)])),
+            Some(json!({})),
+            positive_output(),
+            None,
+        );
+        let good_target = targets::load_in(&suite, good).expect("the good set loads");
+        let bad_target =
+            targets::load_in(&suite, bad).expect("the loader does not read update files");
+        // The exact-set derivation reads every set of the network, so the
+        // malformed one stops it.
+        assert!(
+            matches!(
+                cas::needed_objects(&suite, "regtest"),
+                Err(cas::CasError::Vector(TargetError::MalformedFixture { ref vector, .. }))
+                    if vector == bad
+            ),
+            "the exact-set derivation reads the malformed set"
+        );
+
+        let cas_root = scratch_root("malformed-outside-store");
+        std::fs::create_dir_all(cas_root.join("regtest")).expect("the store dir is creatable");
+        let content = content_for_session(&suite, &cas_root, "regtest", &[good_target])
+            .expect("a session that does not capture the malformed set runs");
+        assert!(content.is_some(), "the good set needs its CAS Announcement");
+
+        let error = content_for_session(&suite, &cas_root, "regtest", &[bad_target])
+            .expect_err("a captured malformed set is refused");
+        let CaptureError::NeededObjects(cas::CasError::Vector(TargetError::MalformedFixture {
+            vector,
+            detail,
+            ..
+        })) = &error
+        else {
+            panic!("expected NeededObjects over a malformed fixture, got {error:?}");
+        };
+        assert_eq!(vector, bad);
+        assert!(detail.contains("update 1"), "{detail}");
+        let chain: Vec<String> = error.sources().map(ToString::to_string).collect();
+        assert!(
+            chain.iter().any(|message| message.contains(bad)),
+            "the message chain names the malformed set: {chain:?}"
+        );
+
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
+        std::fs::remove_dir_all(&cas_root).expect("the scratch CAS root is removable");
     }
 
     #[test]
@@ -1509,6 +1848,7 @@ mod tests {
                 CaptureError::NoTargets { .. } => "NoTargets",
                 CaptureError::NeededObjects(_) => "NeededObjects",
                 CaptureError::ContentStore { .. } => "ContentStore",
+                CaptureError::NegativeSetContentMissing { .. } => "NegativeSetContentMissing",
                 CaptureError::SessionIncomplete { .. } => "SessionIncomplete",
             }
         }
@@ -1620,6 +1960,18 @@ mod tests {
                  first (RUNBOOK Part 0)",
             ),
             (
+                CaptureError::NegativeSetContentMissing {
+                    vector: vector(),
+                    missing: "bafkreiaaa, bafkreibbb".to_string(),
+                },
+                "regtest/k1/x: the set expects an error, but the CAS fixture store lacks \
+                 bafkreiaaa, bafkreibbb, which its resolve would read on its success path — the \
+                 store holds only what sets expecting a resolved document read, so the capture \
+                 would record a failure at the missing content rather than the set's own error; \
+                 the set is refused (a set that withholds this content on purpose belongs in \
+                 WITHHELD_CAS_SETS)",
+            ),
+            (
                 CaptureError::SessionIncomplete {
                     failed: 1,
                     total: 2,
@@ -1631,7 +1983,7 @@ mod tests {
 
         let names: std::collections::BTreeSet<&str> =
             samples.iter().map(|(e, _)| variant_name(e)).collect();
-        assert_eq!(names.len(), 14, "one sample per variant: {names:?}");
+        assert_eq!(names.len(), 15, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
         }

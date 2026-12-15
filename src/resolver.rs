@@ -3681,9 +3681,9 @@ mod tests {
     /// `observed` is filled after the drive, and `reconcile_driven` compares it
     /// with the ledger's expectation for `AssertionKind::Resolve`. The rows that
     /// are NOT driven are enumerated by the vector ledger as
-    /// skipped-with-reason (`CasDelivery`, `SmtDelivery`,
-    /// `UnsupportedBeaconType`, `ExpectedError`); its summary table is the place to read the
-    /// coverage story, not a narrative in this comment.
+    /// skipped-with-reason (only a hand-written `SKIP_OVERRIDES` entry skips a
+    /// resolve row); its summary table is the place to read the coverage story,
+    /// not a narrative in this comment.
     ///
     /// Observation-dependent metadata is whitelisted: `deactivated` is asserted
     /// BY VALUE against the vector's stated flag on a driven row; `updated` and
@@ -16253,6 +16253,36 @@ mod tests {
         assert_eq!(rounds, vec![vec![h2]], "one content round, naming v2");
         let result = result.expect("the update the SMT Proof names applies");
         assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An update an SMT Proof's `updateId` names is hashed with the JSON
+    /// Document Hashing algorithm and compared to that hash
+    /// (did-btcr2/src/operations/resolve.md:159-162, :177). Content whose raw
+    /// SHA-256 is the named hash but which is not in JCS form has another
+    /// JSON Document Hash, so it is `INVALID_DID_UPDATE`.
+    #[test]
+    fn an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let pretty = serde_json::to_vec_pretty(&v2.json).expect("the update serializes");
+        let raw = sha256_of(&pretty);
+        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(raw.as_bytes()));
+        let sidecar = SidecarData::new(None, vec![], None, Some(vec![tree.smt_proof(&did)]));
+
+        let (result, rounds) = drive_beacon_signals(
+            initial,
+            Some(sidecar),
+            &[(0, BeaconType::SparseMerkleTree)],
+            &[(0, tree.root_hash(), 100)],
+            &HashMap::from([(raw, pretty)]),
+        );
+        assert_eq!(
+            rounds,
+            vec![vec![raw]],
+            "one content round, naming the raw hash"
+        );
+        let err = result.expect_err("the supplied update is refused");
+        assert_invalid_did_update(raw, &err, "JSON Document Hash of the supplied content");
     }
 
     /// The `MISSING_UPDATE_DATA` detail for an SMT root no sidecar proof has
