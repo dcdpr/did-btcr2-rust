@@ -1023,18 +1023,38 @@ impl DocumentMetadata {
 /// `Deserialize` to that parser: each element is deserialized as a raw
 /// [`Value`] and then handed to `Update::from_json_value`. A serde error
 /// carries only a message, so a refusal is rendered with its cause chain:
-/// the parser's own detail names no reason.
+/// the parser's own detail names no reason. The message starts with the
+/// 0-based index of the failing entry (`updates entry 2: …`), because
+/// serde_json's position points at the end of the array, not at the entry.
 fn deserialize_updates<'de, D>(deserializer: D) -> Result<Vec<Update>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let raw: Vec<Value> = Vec::deserialize(deserializer)?;
     raw.into_iter()
-        .map(|value| {
-            Update::from_json_value(value)
-                .map_err(|e| serde::de::Error::custom(e.rendered_detail()))
+        .enumerate()
+        .map(|(index, value)| {
+            Update::from_json_value(value).map_err(|e| {
+                serde::de::Error::custom(format_args!(
+                    "updates entry {index}: {}",
+                    e.rendered_detail()
+                ))
+            })
         })
         .collect()
+}
+
+/// The detail of a sidecar refused for an `updates` entry nested past the
+/// document depth bound: `updates entry {index}: …`, as a malformed entry is
+/// named ([`deserialize_updates`]), when the scan found which entry holds the
+/// breach.
+fn sidecar_update_too_deep(entry: Option<usize>) -> String {
+    match entry {
+        Some(index) => {
+            format!("updates entry {index}: the update nests past the document depth bound")
+        }
+        None => "a sidecar update nests past the document depth bound".to_string(),
+    }
 }
 
 /// Serde adapter for [`SidecarData::cas_updates`].
@@ -1043,8 +1063,10 @@ where
 /// rather than a `Deserialize` derive, so this bridges serde's `Deserialize`
 /// to that parser: the member is deserialized as an optional array of raw
 /// [`Value`]s, each handed to the parser. A refusal becomes a serde error
-/// carrying the parser's message, so the whole sidecar is refused. `null`
-/// reads as an absent member.
+/// carrying the parser's message, so the whole sidecar is refused. The
+/// message starts with the 0-based index of the failing entry
+/// (`casUpdates entry 2: …`), because serde_json's position points at the
+/// end of the array, not at the entry. `null` reads as an absent member.
 fn deserialize_cas_updates<'de, D>(
     deserializer: D,
 ) -> Result<Option<Vec<CasAnnouncement>>, D::Error>
@@ -1055,7 +1077,12 @@ where
     raw.map(|entries| {
         entries
             .into_iter()
-            .map(|value| CasAnnouncement::from_json_value(value).map_err(serde::de::Error::custom))
+            .enumerate()
+            .map(|(index, value)| {
+                CasAnnouncement::from_json_value(value).map_err(|e| {
+                    serde::de::Error::custom(format_args!("casUpdates entry {index}: {e}"))
+                })
+            })
             .collect()
     })
     .transpose()
@@ -1092,7 +1119,13 @@ impl AsRef<Value> for SmtProofEntry {
 /// non-zero pad bits is kept as its JSON and ignored
 /// (did-btcr2/src/operations/resolve.md:82); any other refusal becomes a
 /// serde error carrying the parser's message, so the whole sidecar is
-/// refused. `null` reads as an absent member.
+/// refused. The message starts with the 0-based index of the failing entry
+/// (`smtProofs entry 2: …`), counting ignored entries, because serde_json's
+/// position points at the end of the array, not at the entry; a controller
+/// keeps every SMT Proof for the DID's life
+/// (did-btcr2/src/data-structures.md:276), so a sidecar can hold many. An
+/// ignored proof is not an error and gets no index. `null` reads as an
+/// absent member.
 fn deserialize_smt_proofs<'de, D>(deserializer: D) -> Result<Option<Vec<SmtProofEntry>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1101,11 +1134,16 @@ where
     raw.map(|entries| {
         entries
             .into_iter()
-            .map(|value| match SmtProof::from_json_value(value.clone()) {
-                Ok(proof) => Ok(SmtProofEntry::Parsed(proof)),
-                Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),
-                Err(e) => Err(serde::de::Error::custom(e)),
-            })
+            .enumerate()
+            .map(
+                |(index, value)| match SmtProof::from_json_value(value.clone()) {
+                    Ok(proof) => Ok(SmtProofEntry::Parsed(proof)),
+                    Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),
+                    Err(e) => Err(serde::de::Error::custom(format_args!(
+                        "smtProofs entry {index}: {e}"
+                    ))),
+                },
+            )
             .collect()
     })
     .transpose()
@@ -1425,7 +1463,8 @@ impl SidecarData {
     /// members: it is reported with the code of the member it sits under
     /// (`genesisDocument`: [`ErrorCode::InvalidDidDocument`]; `updates`:
     /// [`ErrorCode::InvalidDidUpdate`], the code an applied update that deep
-    /// gets; anywhere else: [`ErrorCode::InvalidOptions`]). Text nested past
+    /// gets, with the detail naming the entry, `updates entry 2: …`; anywhere
+    /// else: [`ErrorCode::InvalidOptions`]). Text nested past
     /// serde_json's own limit cannot be parsed to find its other faults, so
     /// the same order holds at every depth. A sidecar fault together with a
     /// too-deep `genesisDocument` is therefore
@@ -1462,9 +1501,9 @@ impl SidecarData {
                     "the sidecar genesis document nests past the document depth bound",
                 )
             } else if breach.is_under(&["updates"]) {
-                Btcr2Error::invalid_did_update(
-                    "a sidecar update nests past the document depth bound",
-                )
+                Btcr2Error::invalid_did_update(sidecar_update_too_deep(
+                    breach.element().filter(|_| breach.members().len() == 1),
+                ))
             } else {
                 Btcr2Error::invalid_options("the sidecar nests past the document depth bound")
             };
@@ -5543,37 +5582,56 @@ pub(crate) mod tests {
 
     /// A sidecar update the update parser refuses fails the sidecar parse
     /// with the parser's reason in the cause chain, not only the sidecar's
-    /// own detail: a serde error carries a message alone, so the update
-    /// refusal's chain is rendered into serde_json's error, which is the
-    /// sidecar refusal's source.
+    /// own detail, through the text and the value entry points alike: a serde
+    /// error carries a message alone, so the update refusal's chain is
+    /// rendered into serde_json's error, which is the sidecar refusal's
+    /// source. Every case that is not refused is reported, not only the
+    /// first.
     #[test]
     fn sidecar_update_refusal_keeps_its_reason() {
         let raw = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
         let valid: Value = serde_json::from_str(raw).expect("fixture is valid JSON");
         SidecarData::from_json_value(valid.clone()).expect("the fixture parses");
+        let updates = &valid["updates"];
 
-        let mut array_operation = valid.clone();
-        array_operation["updates"][1]["patch"] = json!([["remove", "/x"]]);
-        let mut inexact = valid;
-        inexact["updates"][1]["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
+        let mut array_operation = updates.clone();
+        array_operation[1]["patch"] = json!([["remove", "/x"]]);
+        let mut inexact = updates.clone();
+        inexact[1]["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
 
-        for (label, sidecar, reason) in [
+        let cases = [
+            ("updates is not an array", json!({}), None),
+            (
+                "an entry that is not an object",
+                json!([1]),
+                Some((
+                    0,
+                    "the update is invalid: a member of the update is missing or malformed: object key `sourceHash` does not exist",
+                )),
+            ),
             (
                 "array-form operation",
                 array_operation,
-                "the update is invalid: the update's JSON Patch operation at index 0 is not a JSON object",
+                Some((
+                    1,
+                    "the update is invalid: the update's JSON Patch operation at index 0 is not a JSON object",
+                )),
             ),
             (
                 "integer above 2^53",
                 inexact,
-                "the update is invalid: the update is not I-JSON: the integer 9007199254740993",
+                Some((
+                    1,
+                    "the update is invalid: the update is not I-JSON: the integer 9007199254740993",
+                )),
             ),
-        ] {
-            let message = SidecarData::from_json_value(sidecar)
-                .expect_err(label)
-                .rendered_detail();
-            assert!(message.contains(reason), "{label}: {message}");
-        }
+        ];
+        let failures = sidecar_array_faults("updates", ErrorCode::InvalidOptions, cases);
+        assert!(
+            failures.is_empty(),
+            "malformed updates not refused as INVALID_OPTIONS:\n{}",
+            failures.join("\n")
+        );
     }
 
     /// A sidecar with a populated `casUpdates` and `smtProofs`: the CAS
@@ -5626,7 +5684,7 @@ pub(crate) mod tests {
             );
             let rendered = err.rendered_detail();
             assert!(
-                rendered.contains(r#"the SMT Proof has no "id" member"#),
+                rendered.contains(r#"smtProofs entry 0: the SMT Proof has no "id" member"#),
                 "{entry}: {rendered}"
             );
         }
@@ -5651,6 +5709,54 @@ pub(crate) mod tests {
         });
         let other = json!({ OTHER_CAS_DID: Sha256Hash::from([7u8; 32]) });
         (vector, other)
+    }
+
+    /// One case of a sidecar fault table: its name, the value of the sidecar
+    /// member, and the 0-based index of the failing entry with the reason
+    /// its refusal must carry (`None` where serde words the refusal).
+    type SidecarFault<R> = (&'static str, Value, Option<(usize, R)>);
+
+    /// Run each `(name, value, reason)` case as the sidecar `{ member: value }`
+    /// through the text and the value entry points, and return one line per
+    /// case and entry point that is not refused with `code` and the sidecar's
+    /// own detail, or whose rendered detail lacks `{member} entry {index}: `
+    /// followed by the reason, where `reason` is `Some((index, reason))` with
+    /// the 0-based position of the failing entry (`None` where serde words
+    /// the refusal). Asserts nothing, so the calling test names the code it
+    /// expects and reports every failing case at once.
+    fn sidecar_array_faults<R: AsRef<str>>(
+        member: &str,
+        code: ErrorCode,
+        cases: impl IntoIterator<Item = SidecarFault<R>>,
+    ) -> Vec<String> {
+        let mut failures: Vec<String> = Vec::new();
+        for (name, value, reason) in cases {
+            let sidecar = json!({ member: value });
+            for (entry, result) in [
+                ("text", SidecarData::from_json_str(&sidecar.to_string())),
+                ("value", SidecarData::from_json_value(sidecar.clone())),
+            ] {
+                match result {
+                    Ok(_) => failures.push(format!("{name} ({entry}): parsed")),
+                    Err(err)
+                        if err.code() != code
+                            || err.detail() != "the sidecar does not parse as sidecar data"
+                            || reason.as_ref().is_some_and(|(index, r)| {
+                                !err.rendered_detail()
+                                    .contains(&format!("{member} entry {index}: {}", r.as_ref()))
+                            }) =>
+                    {
+                        failures.push(format!(
+                            "{name} ({entry}): {:?}: {}",
+                            err.code(),
+                            err.rendered_detail()
+                        ))
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        failures
     }
 
     /// Each `casUpdates` entry is keyed in `cas_lookup_table` by its JSON
@@ -5684,7 +5790,8 @@ pub(crate) mod tests {
     /// (did-btcr2/src/data-structures.md:274-275). Any fault refuses the whole
     /// sidecar as `INVALID_OPTIONS`, through the text and the value entry
     /// points alike, even when the bad entry is another DID's; the
-    /// announcement's own reason stays in the rendered detail.
+    /// announcement's own reason stays in the rendered detail. Every case that
+    /// is not refused is reported, not only the first.
     #[test]
     fn every_cas_updates_fault_refuses_the_sidecar_as_invalid_options() {
         use base64::Engine as _;
@@ -5694,66 +5801,70 @@ pub(crate) mod tests {
         let pad_bits = format!("{}B", "A".repeat(42));
         let short = URL_SAFE_NO_PAD.encode([0u8; 31]);
         let did = CAS_VECTOR_DID;
+        let (vector, _) = two_cas_announcements();
         let cases = [
             ("not an array", json!({}), None),
             (
                 "an entry that is not an object",
                 json!([1]),
-                Some("the CAS Announcement is not a JSON object".to_string()),
+                Some((0, "the CAS Announcement is not a JSON object".to_string())),
             ),
             (
                 "a value that is not a string",
                 json!([{ did: 1 }]),
-                Some(format!(
-                    "the CAS Announcement's value for {did:?} is not a string"
+                Some((
+                    0,
+                    format!("the CAS Announcement's value for {did:?} is not a string"),
                 )),
             ),
             (
                 "a padded value",
                 json!([{ did: padded }]),
-                Some(format!(
-                    "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
+                Some((
+                    0,
+                    format!(
+                        "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
+                    ),
                 )),
             ),
             (
                 "non-zero pad bits",
                 json!([{ did: pad_bits }]),
-                Some(format!(
-                    "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
+                Some((
+                    0,
+                    format!(
+                        "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
+                    ),
                 )),
             ),
             (
                 "31 bytes",
                 json!([{ did: short }]),
-                Some(format!(
-                    "the CAS Announcement's value for {did:?} decodes to 31 bytes, not 32"
+                Some((
+                    0,
+                    format!("the CAS Announcement's value for {did:?} decodes to 31 bytes, not 32"),
                 )),
             ),
             (
                 "an entry for another DID",
                 json!([{ did: good, OTHER_CAS_DID: 42 }]),
-                Some(format!(
-                    "the CAS Announcement's value for {OTHER_CAS_DID:?} is not a string"
+                Some((
+                    0,
+                    format!("the CAS Announcement's value for {OTHER_CAS_DID:?} is not a string"),
                 )),
             ),
+            (
+                "a malformed announcement after a well-formed one",
+                json!([vector, 1]),
+                Some((1, "the CAS Announcement is not a JSON object".to_string())),
+            ),
         ];
-        for (label, cas_updates, reason) in cases {
-            let sidecar = json!({ "casUpdates": cas_updates });
-            let from_text = SidecarData::from_json_str(&sidecar.to_string()).expect_err(label);
-            let from_value = SidecarData::from_json_value(sidecar).expect_err(label);
-            for (entry, err) in [("text", from_text), ("value", from_value)] {
-                assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label} ({entry})");
-                assert_eq!(
-                    err.detail(),
-                    "the sidecar does not parse as sidecar data",
-                    "{label} ({entry})"
-                );
-                if let Some(reason) = &reason {
-                    let rendered = err.rendered_detail();
-                    assert!(rendered.contains(reason), "{label} ({entry}): {rendered}");
-                }
-            }
-        }
+        let failures = sidecar_array_faults("casUpdates", ErrorCode::InvalidOptions, cases);
+        assert!(
+            failures.is_empty(),
+            "malformed casUpdates not refused as INVALID_OPTIONS:\n{}",
+            failures.join("\n")
+        );
     }
 
     /// A member name repeated inside a `casUpdates` entry is refused before
@@ -5819,9 +5930,9 @@ pub(crate) mod tests {
     /// The JSON of an honest SMT Proof for the DID of `seed`, in a cohort
     /// tree of its own: a different `seed` gives a different root.
     fn honest_smt_proof(seed: u8) -> (crate::test_support::smt::Tree, Value) {
-        use crate::test_support::smt::{Tree, external_did};
+        use crate::test_support::smt::{HONEST_UPDATE_ID, external_did, honest_cohort};
         let did = external_did(seed);
-        let tree = Tree::cohort(&did, Some(&[0x0a; 32]), Some(&[0x0b; 32]));
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
         let proof = tree.proof(&did);
         (tree, proof)
     }
@@ -5848,6 +5959,7 @@ pub(crate) mod tests {
     /// that is not refused is reported, not only the first.
     #[test]
     fn every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options() {
+        use crate::test_support::smt::with_pad_bit_id;
         use base64::Engine as _;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let (_, honest) = honest_smt_proof(0x01);
@@ -5857,114 +5969,114 @@ pub(crate) mod tests {
         let pad_bits = format!("{}B", "A".repeat(42));
         let with =
             |member: &str, value: Option<Value>| smt_proof_with(honest.clone(), member, value);
-        // (name, smtProofs value, reason the rendered detail must contain; None where serde words it)
-        let cases: [(&str, Value, Option<&str>); 17] = [
+        // (name, smtProofs value, failing entry and the reason the rendered detail must contain; None where serde words it)
+        let cases: [SidecarFault<&str>; 18] = [
             ("smtProofs is not an array", json!({}), None),
             (
                 "an entry that is not an object",
                 json!([1]),
-                Some("the SMT Proof is not a JSON object"),
+                Some((0, "the SMT Proof is not a JSON object")),
             ),
             (
                 "no id",
                 json!([with("id", None)]),
-                Some(r#"the SMT Proof has no "id" member"#),
+                Some((0, r#"the SMT Proof has no "id" member"#)),
             ),
             (
                 "no collapsed",
                 json!([with("collapsed", None)]),
-                Some(r#"the SMT Proof has no "collapsed" member"#),
+                Some((0, r#"the SMT Proof has no "collapsed" member"#)),
             ),
             (
                 "no hashes",
                 json!([with("hashes", None)]),
-                Some(r#"the SMT Proof has no "hashes" member"#),
+                Some((0, r#"the SMT Proof has no "hashes" member"#)),
             ),
             (
                 "an id that is not a string",
                 json!([with("id", Some(json!(1)))]),
-                Some(r#"the SMT Proof's value for "id" is not a string"#),
+                Some((0, r#"the SMT Proof's value for "id" is not a string"#)),
             ),
             (
                 "a null nonce",
                 json!([with("nonce", Some(Value::Null))]),
-                Some(r#"the SMT Proof's value for "nonce" is not a string"#),
+                Some((0, r#"the SMT Proof's value for "nonce" is not a string"#)),
             ),
             (
                 "an updateId that is a number",
                 json!([with("updateId", Some(json!(7)))]),
-                Some(r#"the SMT Proof's value for "updateId" is not a string"#),
+                Some((0, r#"the SMT Proof's value for "updateId" is not a string"#)),
             ),
             (
                 "a collapsed that is not a string",
                 json!([with("collapsed", Some(json!([])))]),
-                Some(r#"the SMT Proof's value for "collapsed" is not a string"#),
+                Some((
+                    0,
+                    r#"the SMT Proof's value for "collapsed" is not a string"#,
+                )),
             ),
             (
                 "a padded id",
                 json!([with("id", Some(json!(padded)))]),
-                Some(r#"the SMT Proof's value for "id" is not base64url without padding"#),
+                Some((
+                    0,
+                    r#"the SMT Proof's value for "id" is not base64url without padding"#,
+                )),
             ),
             (
                 "a nonce with a symbol outside the alphabet",
                 json!([with("nonce", Some(json!(outside_alphabet)))]),
-                Some(r#"the SMT Proof's value for "nonce" is not base64url without padding"#),
+                Some((
+                    0,
+                    r#"the SMT Proof's value for "nonce" is not base64url without padding"#,
+                )),
             ),
             (
                 "an updateId with non-zero pad bits",
                 json!([with("updateId", Some(json!(pad_bits)))]),
-                Some(r#"the SMT Proof's value for "updateId" is not base64url without padding"#),
+                Some((
+                    0,
+                    r#"the SMT Proof's value for "updateId" is not base64url without padding"#,
+                )),
             ),
             (
                 "a padded collapsed",
                 json!([with("collapsed", Some(json!(padded)))]),
-                Some(r#"the SMT Proof's value for "collapsed" is not base64url without padding"#),
+                Some((
+                    0,
+                    r#"the SMT Proof's value for "collapsed" is not base64url without padding"#,
+                )),
             ),
             (
                 "hashes that is not an array",
                 json!([with("hashes", Some(json!(good)))]),
-                Some(r#"the SMT Proof's value for "hashes" is not an array"#),
+                Some((0, r#"the SMT Proof's value for "hashes" is not an array"#)),
             ),
             (
                 "a hashes entry that is not a string",
                 json!([with("hashes", Some(json!([good, 1])))]),
-                Some("the SMT Proof's hashes entry 1 is not a string"),
+                Some((0, "the SMT Proof's hashes entry 1 is not a string")),
             ),
             (
                 "a padded hashes entry",
                 json!([with("hashes", Some(json!([padded, good])))]),
-                Some("the SMT Proof's hashes entry 0 is not base64url without padding"),
+                Some((
+                    0,
+                    "the SMT Proof's hashes entry 0 is not base64url without padding",
+                )),
             ),
             (
                 "a malformed proof after a well-formed one",
-                json!([honest, 1]),
-                Some("the SMT Proof is not a JSON object"),
+                json!([honest.clone(), 1]),
+                Some((1, "the SMT Proof is not a JSON object")),
+            ),
+            (
+                "a malformed proof after one ignored for non-zero pad bits",
+                json!([with_pad_bit_id(honest.clone()), 1]),
+                Some((1, "the SMT Proof is not a JSON object")),
             ),
         ];
-        let mut failures: Vec<String> = Vec::new();
-        for (name, smt_proofs, reason) in cases {
-            let sidecar = json!({ "smtProofs": smt_proofs });
-            for (entry, result) in [
-                ("text", SidecarData::from_json_str(&sidecar.to_string())),
-                ("value", SidecarData::from_json_value(sidecar.clone())),
-            ] {
-                match result {
-                    Ok(_) => failures.push(format!("{name} ({entry}): parsed")),
-                    Err(err)
-                        if err.code() != ErrorCode::InvalidOptions
-                            || err.detail() != "the sidecar does not parse as sidecar data"
-                            || reason.is_some_and(|r| !err.rendered_detail().contains(r)) =>
-                    {
-                        failures.push(format!(
-                            "{name} ({entry}): {:?}: {}",
-                            err.code(),
-                            err.rendered_detail()
-                        ))
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
+        let failures = sidecar_array_faults("smtProofs", ErrorCode::InvalidOptions, cases);
         assert!(
             failures.is_empty(),
             "malformed SMT Proofs not refused as INVALID_OPTIONS:\n{}",
@@ -6273,7 +6385,11 @@ pub(crate) mod tests {
 
     const SIDECAR_GENESIS_TOO_DEEP: &str =
         "the sidecar genesis document nests past the document depth bound";
-    const SIDECAR_UPDATE_TOO_DEEP: &str = "a sidecar update nests past the document depth bound";
+    /// The detail of a sidecar refused for `updates` entry `index` nested
+    /// past the document depth bound.
+    fn sidecar_update_too_deep_at(index: usize) -> String {
+        format!("updates entry {index}: the update nests past the document depth bound")
+    }
     const SIDECAR_TOO_DEEP: &str = "the sidecar nests past the document depth bound";
 
     /// A sidecar `genesisDocument` nested past the sidecar envelope is
@@ -6303,7 +6419,7 @@ pub(crate) mod tests {
             assert_sidecar_depth_refusal(
                 &sidecar_with_update_at_depth(depth),
                 ErrorCode::InvalidDidUpdate,
-                SIDECAR_UPDATE_TOO_DEEP,
+                &sidecar_update_too_deep_at(0),
                 &format!("update replacing the root at depth {depth}"),
             );
         }
@@ -6385,7 +6501,7 @@ pub(crate) mod tests {
         assert_slice_depth_refusal(
             &deep_update,
             ErrorCode::InvalidDidUpdate,
-            SIDECAR_UPDATE_TOO_DEEP,
+            &sidecar_update_too_deep_at(0),
             "deep update with an invalid byte inside",
         );
         let deep_elsewhere = nested_bytes(br#"{"other":"#, 200, &invalid, b"}");
@@ -6461,7 +6577,7 @@ pub(crate) mod tests {
         assert_sidecar_depth_refusal(
             &escaped_updates,
             ErrorCode::InvalidDidUpdate,
-            SIDECAR_UPDATE_TOO_DEEP,
+            &sidecar_update_too_deep_at(0),
             "escaped updates",
         );
     }
@@ -6522,10 +6638,51 @@ pub(crate) mod tests {
             assert_sidecar_depth_refusal(
                 &text,
                 ErrorCode::InvalidDidUpdate,
-                SIDECAR_UPDATE_TOO_DEEP,
+                &sidecar_update_too_deep_at(1),
                 label,
             );
         }
+    }
+
+    /// The depth refusal names the `updates` entry that nests too deep, as a
+    /// malformed entry is named, counting entries the way the array does
+    /// (commas inside an earlier entry or a string do not count), through
+    /// both text entry points. When the scan cannot tell which entry it is
+    /// (`updates` is an object whose member name does not unescape), the
+    /// refusal names none.
+    #[test]
+    fn a_sidecar_update_past_the_bound_is_named_by_its_entry() {
+        let clean = serde_json::to_string(&fixture_update()).expect("serializes");
+        let deep = nested_objects_text(70);
+        for (text, index) in [
+            (format!(r#"{{"updates":[{clean},{clean},{deep}]}}"#), 2),
+            (format!(r#"{{"updates":["a,b",{deep},{clean}]}}"#), 1),
+            (
+                format!(r#"{{"casUpdates":[1,2,3],"updates":[{clean},{deep}]}}"#),
+                1,
+            ),
+        ] {
+            let expected = sidecar_update_too_deep_at(index);
+            assert_sidecar_depth_refusal(&text, ErrorCode::InvalidDidUpdate, &expected, &text);
+            assert_slice_depth_refusal(
+                text.as_bytes(),
+                ErrorCode::InvalidDidUpdate,
+                &expected,
+                &text,
+            );
+        }
+
+        let unnamed = format!(r#"{{"updates":{{"\ud800":[{deep}]}}}}"#);
+        assert!(
+            unnamed.contains(char::from(92)),
+            "the member name is escaped"
+        );
+        assert_sidecar_depth_refusal(
+            &unnamed,
+            ErrorCode::InvalidDidUpdate,
+            "a sidecar update nests past the document depth bound",
+            "an updates object whose member name does not unescape",
+        );
     }
 
     /// Sidecar text that is malformed and too deep: when the openers pass the
@@ -6544,7 +6701,7 @@ pub(crate) mod tests {
             (
                 format!(r#"{{"updates":[{}"#, "{".repeat(100)),
                 ErrorCode::InvalidDidUpdate,
-                SIDECAR_UPDATE_TOO_DEEP,
+                sidecar_update_too_deep_at(0).as_str(),
             ),
             (
                 format!(r#"{{"x":nul,"smtProofs":{openers}"#),

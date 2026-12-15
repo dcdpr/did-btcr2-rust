@@ -343,7 +343,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   every Esplora endpoint).
 - `limits::text_depth_breach`, `TextDepthBreach`, `PATCH_TEXT_EXTRA_DEPTH`,
   `UPDATE_TEXT_EXTRA_DEPTH` and `SIDECAR_TEXT_EXTRA_DEPTH`: a byte-level
-  nesting scan run before parsing caller text.
+  nesting scan run before parsing caller text. `TextDepthBreach` reports the
+  member names above the breach and, through `element`, which element of the
+  first array on that path holds it.
 - `SidecarData::from_json_slice`: read sidecar data from bytes; the nesting
   scan runs before the UTF-8 check, so text nested past the document bound
   gets the depth code even when it is not UTF-8.
@@ -391,6 +393,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
+  `smtProofs` entry names that entry, counted from 0, before its reason in the
+  refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json
+  reports only the end of the array. Sidecar text refused because an `updates`
+  entry nests past the document depth bound, which the nesting scan decides
+  before the parse, names the entry in its detail (`updates entry 2: the update
+  nests past the document depth bound`); so does the HTTP binding for a `POST`
+  body's sidecar. An SMT Proof ignored for non-zero pad bits in its `id` is
+  still not an error.
 - `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: the crate and
   `Resolver` documentation, `README.md`, the CLI's README and `resolve` help,
   and the HTTP binding's crate documentation and `DEPLOY.md` say SMT beacons
@@ -1236,3 +1247,27 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   prints it, for value and path flags alike (a file whose name starts with `-`
   is given as `./-name`); an unknown single-dash argument longer than `-x`
   (`-pS3cret`) is refused without being named.
+- `chain-capture`: an endpoint URL (`--esplora-url`, `--bitcoind-url`,
+  `cas-fetch --gateway`) with an `@` or a `?` anywhere is refused while
+  parsing, so a password holding `/` or `#`, which ends the authority before
+  its `@`, is no longer printed in the session line or recorded in a fixture
+  (the refusal says the `@` is after the host rather than calling it a userinfo
+  component; a `?` there was already refused as a query string); `--network`
+  (in every subcommand), `--vector` and `--scenario` are refused while parsing
+  when they carry a userinfo component, a query string or an `@` anywhere,
+  since no network, vector id or scenario holds one (`regtest/user:pass@host`
+  passed the old check). Only a scheme at the start of a value is stripped
+  before it is screened: a value with no scheme and a `://` later in it, in a
+  query string or after a credential, passed every screen and was printed
+  (`--esplora-url 'u:s3cret@host/api?k=a://b'`,
+  `--scenario 'clean?token=s3cret&r=a://b'`, and `cas-fetch --out` likewise).
+  The session line and the credential-file refusals report
+  `--bitcoind-auth-file` without its value, and the session line and the
+  unusable-key refusal no longer name `--key-file` (`--key-file names an
+  unusable secret key file: …`), so a credential or the minting key typed
+  where its path belongs is never printed; a parsed command's `Debug` shows
+  those two paths and `--bitcoind-auth` as `<set>` or `<unset>`. Path values
+  (`--suite-root`, `--out` outside `cas-fetch`, `--blocks`, `--key-file`,
+  `--state-file`) are still refused only when they start with `-`: a file name
+  may hold `@` or `?`, and a secret typed in place of a path has no shape a
+  screen could tell from one.

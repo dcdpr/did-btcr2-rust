@@ -47,7 +47,7 @@ mod validate;
 
 use crate::pace::{PacePolicy, PaceState, PacedTransport, SystemClock};
 use crate::secret::Secret;
-use crate::targets::TargetError;
+use crate::targets::CredentialPart;
 use did_btcr2_client::{UreqTransport, ipfs_gateway_base_url};
 use error_iter::ErrorIter as _;
 use onlyargs::{CliError, traits::*};
@@ -60,7 +60,10 @@ use std::rc::Rc;
 
 /// Subcommands. `capture` reads a chain into fixtures; `mint` writes a scenario
 /// onto a chain. Each variant is one match arm in [`run`].
-#[derive(Debug)]
+///
+/// `Debug` is written by hand: it reports `bitcoind_auth`,
+/// `bitcoind_auth_file` and `key_file` as `<set>` or `<unset>`, never their
+/// values (see the impl).
 enum Command {
     /// Record beacon-address transaction bodies and the chain tip into fixtures.
     Capture {
@@ -141,6 +144,90 @@ enum Command {
     },
 }
 
+/// Whether a field is set, shown by `Debug` as `<set>` or `<unset>` in place
+/// of a value it must not show.
+struct Presence(bool);
+
+impl std::fmt::Debug for Presence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0 { "<set>" } else { "<unset>" })
+    }
+}
+
+/// Every field but three is shown as derived `Debug` would show it. The inline
+/// node credential is a credential, and the credential file and the key file
+/// are paths where an operator may type the secret itself, so those three are
+/// reported by presence: a `{:?}` in a test, a log line or an `expect` never
+/// prints them. Each arm destructures every field, so a new one needs a
+/// decision here.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Capture {
+                network,
+                esplora_url,
+                vector,
+                suite_root,
+                out,
+            } => f
+                .debug_struct("Capture")
+                .field("network", network)
+                .field("esplora_url", esplora_url)
+                .field("vector", vector)
+                .field("suite_root", suite_root)
+                .field("out", out)
+                .finish(),
+            Self::Mint {
+                scenario,
+                network,
+                esplora_url,
+                bitcoind_url,
+                bitcoind_auth,
+                bitcoind_auth_file,
+                key_file: _,
+                state_file,
+                fee,
+                yes,
+            } => f
+                .debug_struct("Mint")
+                .field("scenario", scenario)
+                .field("network", network)
+                .field("esplora_url", esplora_url)
+                .field("bitcoind_url", bitcoind_url)
+                .field("bitcoind_auth", &Presence(bitcoind_auth.is_some()))
+                .field(
+                    "bitcoind_auth_file",
+                    &Presence(bitcoind_auth_file.is_some()),
+                )
+                .field("key_file", &Presence(true))
+                .field("state_file", state_file)
+                .field("fee", fee)
+                .field("yes", yes)
+                .finish(),
+            Self::CasImport {
+                network,
+                blocks,
+                out,
+            } => f
+                .debug_struct("CasImport")
+                .field("network", network)
+                .field("blocks", blocks)
+                .field("out", out)
+                .finish(),
+            Self::CasFetch {
+                network,
+                gateway,
+                out,
+            } => f
+                .debug_struct("CasFetch")
+                .field("network", network)
+                .field("gateway", gateway)
+                .field("out", out)
+                .finish(),
+        }
+    }
+}
+
 /// Parsed command-line arguments. Options are subcommand-scoped; there are no
 /// global config flags.
 #[derive(Debug)]
@@ -216,19 +303,20 @@ enum CaptureRunError {
     #[error("--suite-root captures one set; pass --vector <network>/<k1|x1>/<id>")]
     SuiteRootWithoutVector,
 
-    /// A value the session report prints carries a userinfo component or a
-    /// query string (a `cas-fetch` value, or an endpoint URL of `capture` or
-    /// `mint`). It is refused while parsing, before the report would print it;
-    /// the value is not echoed.
+    /// A text value the session report prints carries a credential (an
+    /// endpoint URL, a `--network`, `--vector` or `--scenario` value, or a
+    /// `cas-fetch --out` path). It is refused while parsing, before the report
+    /// would print it; the value is not echoed. Only a scheme at the start of
+    /// the value is skipped before it is screened, so a `://` later in it
+    /// hides nothing.
     #[error(
         "{flag} carries {part}: the session report prints the value, so a credential in it would be published"
     )]
     CredentialInValue {
         /// The flag whose value was refused.
         flag: String,
-        /// Which part carries the credential: `a userinfo component` or `a
-        /// query string`.
-        part: &'static str,
+        /// Which part carries the credential.
+        part: CredentialPart,
     },
 
     /// A `--gateway` value the client's IPFS gateway URL rule refuses. The
@@ -282,32 +370,26 @@ enum CaptureRunError {
     #[error("the CAS object capture failed")]
     Cas(#[from] cas::CasError),
 
-    /// The node credential was named twice, inline and in a file.
+    /// The node credential was named twice, inline and in a file. Names the
+    /// flags only: an operator may type the credential where the path belongs.
     #[error(
-        "--bitcoind-auth and --bitcoind-auth-file both name a credential ({path}) — pass one. Prefer the file: a value passed as an argument is readable in /proc/<pid>/cmdline by any user for the life of the process, lands in shell history, and appears in `ps`"
+        "--bitcoind-auth and --bitcoind-auth-file both name a credential — pass one. Prefer the file: a value passed as an argument is readable in /proc/<pid>/cmdline by any user for the life of the process, lands in shell history, and appears in `ps`"
     )]
-    AmbiguousBitcoindAuth {
-        /// The credential file that was also named.
-        path: String,
-    },
+    AmbiguousBitcoindAuth,
 
-    /// The credential file could not be read. Names the path, never a byte of
-    /// what it holds.
-    #[error("{path}: --bitcoind-auth-file could not be read")]
+    /// The credential file could not be read. Names the flag, never the path
+    /// (an operator may type the credential where the path belongs) nor a byte
+    /// of what the file holds.
+    #[error("--bitcoind-auth-file could not be read")]
     CredentialFileUnreadable {
-        /// The file that was named.
-        path: String,
-        /// Why it could not be read.
+        /// Why it could not be read; an I/O error's text does not hold the path.
         #[source]
         source: std::io::Error,
     },
 
-    /// The credential file held nothing usable.
-    #[error("{path}: --bitcoind-auth-file is empty — it must hold `user:password`")]
-    CredentialFileEmpty {
-        /// The file that was named.
-        path: String,
-    },
+    /// The credential file held nothing usable. Names the flag, never the path.
+    #[error("--bitcoind-auth-file names an empty file — it must hold `user:password`")]
+    CredentialFileEmpty,
 }
 
 /// The help text, as a value rather than a side effect, so a test can assert
@@ -334,7 +416,7 @@ const HELP_TEXT: &str = concat!(
     "                                times, so the chain is never implied.\n",
     "    --esplora-url <url>         Esplora base URL (no trailing slash). Required\n",
     "                                for a chain with no public endpoint (regtest).\n",
-    "                                A URL with userinfo or a query is refused.\n",
+    "                                A URL with an `@` or a query is refused.\n",
     "    --vector <id>               Capture one vector (e.g. regtest/k1/qgph7nre)\n",
     "                                instead of every drivable one.\n",
     "    --suite-root <dir>          Read the set named by --vector (required with\n",
@@ -348,10 +430,10 @@ const HELP_TEXT: &str = concat!(
     "    --scenario <name>           REQUIRED. clean | poisoned.\n",
     "    --network <net>             REQUIRED. Same values as capture; no default.\n",
     "    --esplora-url <url>         Esplora base URL (no trailing slash). A URL\n",
-    "                                with userinfo or a query is refused.\n",
+    "                                with an `@` or a query is refused.\n",
     "    --bitcoind-url <url>        bitcoind JSON-RPC endpoint. Required on a chain\n",
     "                                the tool must mine on (regtest). A URL with\n",
-    "                                userinfo or a query is refused: the credential\n",
+    "                                an `@` or a query is refused: the credential\n",
     "                                goes in --bitcoind-auth-file.\n",
     "    --bitcoind-auth-file <file> File holding `user:password` for that endpoint.\n",
     "                                PREFERRED over --bitcoind-auth.\n",
@@ -384,8 +466,8 @@ const HELP_TEXT: &str = concat!(
     "    --gateway <url>             REQUIRED. Gateway base URL; each object is read\n",
     "                                from <url>/ipfs/<cid>?format=raw.\n",
     "                                No gateway is built in. The URL must be\n",
-    "                                absolute http or https, with no userinfo,\n",
-    "                                query or fragment, and a path not ending in\n",
+    "                                absolute http or https, with no `@`, query\n",
+    "                                or fragment, and a path not ending in\n",
     "                                /ipfs; any other is refused.\n",
     "    --out <dir>                 Write objects under <dir> instead of\n",
     "                                fixtures/cas/.\n",
@@ -547,8 +629,18 @@ fn refuse_dash_led(flag: &str, value: &std::ffi::OsStr) -> Result<(), CaptureRun
 
 /// A path flag's value. A missing value is `CliError::MissingValue`; a value
 /// that starts with `-` is refused by [`refuse_dash_led`], since the flag was
-/// most likely given without its value and [`describe`] prints every path. A
+/// most likely given without its value and [`describe`] prints most paths. A
 /// file whose name starts with `-` is given as `./-name`.
+///
+/// No credential screen runs on a path. A file name may hold `@` or `?`, and a
+/// secret typed where a path belongs has no shape a screen could tell from a
+/// file name (a bare password, a hex key beside a file named in hex). The two
+/// flags that name a secret's file, `--bitcoind-auth-file` and `--key-file`,
+/// are therefore never printed instead. `cas-fetch --out` alone also passes
+/// the value screen ([`parse_cas_fetch`]): it has refused a userinfo or a
+/// query since `cas-fetch` screened every value it read, an output root needs
+/// neither, and dropping the refusal would loosen what the flag accepts. The
+/// other output and input paths keep the dash-led screen only.
 fn screened_path(flag: &str, value: Option<OsString>) -> Result<PathBuf, CaptureRunError> {
     if let Some(text) = &value {
         refuse_dash_led(flag, text)?;
@@ -572,10 +664,12 @@ fn require_network(network: Option<String>) -> Result<String, CliError> {
 
 /// Parse the `capture` subcommand.
 ///
-/// `run` prints [`describe`] right after parsing, and that line names the
-/// Esplora endpoint, so an `--esplora-url` carrying a userinfo component or a
-/// query string is refused while parsing ([`screened_text`]), naming the flag
-/// and the part, never the value.
+/// `run` prints [`describe`] right after parsing, so each text value is
+/// screened for a credential while parsing, naming the flag and the part,
+/// never the value: `--esplora-url` through [`screened_endpoint`] (any `@`,
+/// or a query string), `--network` and `--vector` through
+/// [`screened_name`]. The path values `--suite-root` and `--out` get the
+/// dash-led screen only ([`screened_path`]).
 fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut network: Option<String> = None;
     let mut esplora_url: Option<String> = None;
@@ -584,9 +678,11 @@ fn parse_capture(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     let mut out: Option<PathBuf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--esplora-url") => esplora_url = Some(screened_text(p, sub_args.next())?),
-            Some(p @ "--vector") => vector = Some(screened_value(p, sub_args.next())?),
+            Some(p @ "--network") => network = Some(screened_name(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => {
+                esplora_url = Some(screened_endpoint(p, sub_args.next())?);
+            }
+            Some(p @ "--vector") => vector = Some(screened_name(p, sub_args.next())?),
             Some(p @ "--suite-root") => set_once(&mut suite_root, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
             // `chain-capture capture --help` is what an operator reaches for; the
@@ -639,7 +735,9 @@ fn store_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), Captu
 /// Parse the `cas-import` subcommand.
 ///
 /// A repeated flag is refused, `--network` included: the last one winning
-/// would capture another network's objects without a word.
+/// would capture another network's objects without a word. `--network` is
+/// read through [`screened_name`]; the paths `--blocks` and `--out` get the
+/// dash-led screen only ([`screened_path`]).
 fn parse_cas_import(
     mut sub_args: impl Iterator<Item = OsString>,
 ) -> Result<Command, CaptureRunError> {
@@ -649,7 +747,7 @@ fn parse_cas_import(
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => {
-                store_once(&mut network, p, screened_value(p, sub_args.next())?)?;
+                store_once(&mut network, p, screened_name(p, sub_args.next())?)?;
             }
             Some(p @ "--blocks") => set_once(&mut blocks, p, sub_args.next())?,
             Some(p @ "--out") => set_once(&mut out, p, sub_args.next())?,
@@ -666,39 +764,53 @@ fn parse_cas_import(
     })
 }
 
-/// Refuse a value the session report prints that carries a credential (a
-/// userinfo component or a query string), naming the flag and the part, never
-/// the value.
-fn refuse_credential(flag: &str, value: &str) -> Result<(), CaptureRunError> {
-    if let Err(TargetError::CredentialInEndpoint { part }) =
-        targets::reject_credential_in_endpoint(value)
-    {
-        return Err(CaptureRunError::CredentialInValue {
-            flag: flag.to_string(),
-            part,
-        });
-    }
-    Ok(())
+/// Run `screen` on a text value the session report prints and refuse a
+/// credential it finds, naming the flag and the part, never the value. The
+/// screens are [`targets::reject_credential_in_value`],
+/// [`targets::reject_credential_in_endpoint`] and
+/// [`targets::reject_credential_in_name`]; each fails only with the
+/// [`CredentialPart`] it found, so every failure is a refusal.
+fn refuse_credential(
+    flag: &str,
+    value: &str,
+    screen: fn(&str) -> Result<(), CredentialPart>,
+) -> Result<(), CaptureRunError> {
+    screen(value).map_err(|part| CaptureRunError::CredentialInValue {
+        flag: flag.to_string(),
+        part,
+    })
 }
 
-/// A text value the session report prints: a [`screened_value`] that is also
-/// free of a credential, since only text can be screened for one.
-fn screened_text(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+/// A name value the session report prints (`--network`, `--vector`,
+/// `--scenario`): a [`screened_value`] refused for a credential, including any
+/// `@` ([`targets::reject_credential_in_name`]), naming the flag and the part,
+/// never the value.
+fn screened_name(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
     let text = screened_value(flag, value)?;
-    refuse_credential(flag, &text)?;
+    refuse_credential(flag, &text, targets::reject_credential_in_name)?;
     Ok(text)
 }
 
-/// A `cas-fetch` gateway: a [`screened_text`] value, returned as given once it
-/// also passes the client's IPFS gateway URL rule.
+/// An endpoint URL the session report prints: a [`screened_value`] refused
+/// for any `@` as well as a userinfo or a query
+/// ([`targets::reject_credential_in_endpoint`]), naming the flag and the
+/// part, never the value.
+fn screened_endpoint(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
+    let text = screened_value(flag, value)?;
+    refuse_credential(flag, &text, targets::reject_credential_in_endpoint)?;
+    Ok(text)
+}
+
+/// A `cas-fetch` gateway: a [`screened_endpoint`] value, returned as given
+/// once it also passes the client's IPFS gateway URL rule.
 ///
 /// The fetch applies the same rule, but `run` prints the gateway in its
 /// session report first, so a URL the rule refuses would be printed and then
 /// refused. The refusal names the flag, with the rule's reason as its source,
-/// which never holds the URL. The credential screen runs first, so a userinfo
-/// component or a query string is refused with its own wording.
+/// which never holds the URL. The credential screen runs first, so any `@`,
+/// or a query string, is refused with its own wording.
 fn screened_gateway(flag: &str, value: Option<OsString>) -> Result<String, CaptureRunError> {
-    let text = screened_text(flag, value)?;
+    let text = screened_endpoint(flag, value)?;
     ipfs_gateway_base_url(&text).map_err(|source| CaptureRunError::GatewayRefused {
         flag: flag.to_string(),
         source,
@@ -711,8 +823,11 @@ fn screened_gateway(flag: &str, value: Option<OsString>) -> Result<String, Captu
 /// Every value is checked for a credential as soon as it is read: `run`
 /// prints [`describe`] right after parsing, and that line names the network,
 /// the gateway and the output root, so a check any later would print the
-/// credential first (an unknown network is also named in its refusal). A
-/// refusal names the flag and the part, never the value. For the same reason
+/// credential first (an unknown network is also named in its refusal).
+/// `--network` is refused for any `@` ([`screened_name`]), and `--out` gets
+/// the value screen ([`targets::reject_credential_in_value`]: a userinfo or a
+/// query), so an output path may hold an `@`. A refusal names the flag and
+/// the part, never the value. For the same reason
 /// the `--gateway` value must also pass the client's IPFS gateway URL rule
 /// ([`ipfs_gateway_base_url`]) while it is parsed; a refusal names the flag,
 /// with the rule's reason as its source, never the value. A `--network` or
@@ -730,18 +845,19 @@ fn parse_cas_fetch(
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => {
-                store_once(&mut network, p, screened_text(p, sub_args.next())?)?;
+                store_once(&mut network, p, screened_name(p, sub_args.next())?)?;
             }
             Some(p @ "--gateway") => {
                 store_once(&mut gateway, p, screened_gateway(p, sub_args.next())?)?;
             }
             Some(p @ "--out") => {
-                let value = sub_args.next();
-                if let Some(path) = &value {
-                    refuse_dash_led(p, path)?;
-                    refuse_credential(p, &path.to_string_lossy())?;
-                }
-                set_once(&mut out, p, value)?;
+                let path = screened_path(p, sub_args.next())?;
+                refuse_credential(
+                    p,
+                    &path.to_string_lossy(),
+                    targets::reject_credential_in_value,
+                )?;
+                store_once(&mut out, p, path)?;
             }
             Some("--help") | Some("-h") => Args::help(),
             _ => return Err(unknown_argument(arg)),
@@ -779,12 +895,15 @@ fn fee_value(flag: &str, value: Option<OsString>) -> Result<u64, CaptureRunError
 
 /// Parse the `mint` subcommand.
 ///
-/// `run` prints [`describe`] right after parsing, and that line names both
-/// endpoints, so an `--esplora-url` or `--bitcoind-url` carrying a userinfo
-/// component or a query string is refused while parsing ([`screened_text`]),
-/// naming the flag and the part, never the value. `--bitcoind-url` needs no
-/// userinfo: the node credential comes from `--bitcoind-auth-file` or
-/// `--bitcoind-auth`.
+/// `run` prints [`describe`] right after parsing, so each text value is
+/// screened for a credential while parsing, naming the flag and the part,
+/// never the value: `--esplora-url` and `--bitcoind-url` through
+/// [`screened_endpoint`] (any `@`, or a query string), `--scenario` and
+/// `--network` through [`screened_name`]. The paths `--key-file` and
+/// `--state-file` get the dash-led screen only ([`screened_path`]), and
+/// [`describe`] does not print `--key-file`, where the minting key itself may
+/// be typed. `--bitcoind-url` needs no userinfo: the node credential comes
+/// from `--bitcoind-auth-file` or `--bitcoind-auth`.
 fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, CaptureRunError> {
     let mut scenario: Option<String> = None;
     let mut network: Option<String> = None;
@@ -798,10 +917,14 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
     let mut yes = false;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
-            Some(p @ "--scenario") => scenario = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--network") => network = Some(screened_value(p, sub_args.next())?),
-            Some(p @ "--esplora-url") => esplora_url = Some(screened_text(p, sub_args.next())?),
-            Some(p @ "--bitcoind-url") => bitcoind_url = Some(screened_text(p, sub_args.next())?),
+            Some(p @ "--scenario") => scenario = Some(screened_name(p, sub_args.next())?),
+            Some(p @ "--network") => network = Some(screened_name(p, sub_args.next())?),
+            Some(p @ "--esplora-url") => {
+                esplora_url = Some(screened_endpoint(p, sub_args.next())?);
+            }
+            Some(p @ "--bitcoind-url") => {
+                bitcoind_url = Some(screened_endpoint(p, sub_args.next())?);
+            }
             Some(p @ "--bitcoind-auth") => {
                 bitcoind_auth = Some(screened_value(p, sub_args.next())?);
             }
@@ -839,7 +962,11 @@ fn parse_mint(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command, C
 ///
 /// `--bitcoind-auth` is reported as present/absent and NEVER echoed: the
 /// credential belongs in an `Authorization` header, not in this tool's output or
-/// in anything it persists.
+/// in anything it persists. `--bitcoind-auth-file` is reported as present, not
+/// named, since an operator may type the credential where its path belongs;
+/// `--key-file` is not named either, for the same reason (the minting key
+/// pasted in place of its path), and being required it has no presence to
+/// report.
 fn describe(command: &Command) -> String {
     match command {
         Command::Capture {
@@ -867,27 +994,24 @@ fn describe(command: &Command) -> String {
             bitcoind_url,
             bitcoind_auth,
             bitcoind_auth_file,
-            key_file,
+            key_file: _,
             state_file,
             fee,
             yes,
         } => format!(
             "mint (scenario={scenario}, network={network}, esplora-url={}, \
-             bitcoind-url={}, bitcoind-auth={}, bitcoind-auth-file={}, key-file={}, \
-             state-file={}, fee={fee}, yes={yes})",
+             bitcoind-url={}, bitcoind-auth={}, state-file={}, fee={fee}, \
+             yes={yes})",
             esplora_url.as_deref().unwrap_or("<default>"),
             bitcoind_url.as_deref().unwrap_or("<unset>"),
-            // Presence only, from EITHER source, and never the value. A path is
-            // not a credential, so the file is named; what is in it is not.
+            // Presence only, from EITHER source, and never the value. The file
+            // is not named either: an operator may type the credential where
+            // the path belongs.
             match (bitcoind_auth.is_some(), bitcoind_auth_file.is_some()) {
                 (true, _) => "<set on the command line>",
                 (false, true) => "<set from file>",
                 (false, false) => "<unset>",
             },
-            bitcoind_auth_file
-                .as_ref()
-                .map_or_else(|| "<unset>".to_string(), |path| path.display().to_string()),
-            key_file.display(),
             state_file.display(),
         ),
         Command::CasImport {
@@ -940,20 +1064,14 @@ fn resolve_bitcoind_auth(
         return Ok(inline.as_deref().map(Secret::from_exposed));
     };
     if inline.is_some() {
-        return Err(CaptureRunError::AmbiguousBitcoindAuth {
-            path: path.display().to_string(),
-        });
+        return Err(CaptureRunError::AmbiguousBitcoindAuth);
     }
-    // The path is reported on failure; not one byte of the contents is.
-    let secret =
-        Secret::from_file(&path).map_err(|source| CaptureRunError::CredentialFileUnreadable {
-            path: path.display().to_string(),
-            source,
-        })?;
+    // Neither the path nor a byte of the contents is reported: an operator may
+    // type the credential where the path belongs.
+    let secret = Secret::from_file(&path)
+        .map_err(|source| CaptureRunError::CredentialFileUnreadable { source })?;
     if secret.is_empty() {
-        return Err(CaptureRunError::CredentialFileEmpty {
-            path: path.display().to_string(),
-        });
+        return Err(CaptureRunError::CredentialFileEmpty);
     }
     Ok(Some(secret))
 }
@@ -1179,9 +1297,9 @@ mod tests {
                 CaptureRunError::Capture(_) => "Capture",
                 CaptureRunError::Mint(_) => "Mint",
                 CaptureRunError::Cas(_) => "Cas",
-                CaptureRunError::AmbiguousBitcoindAuth { .. } => "AmbiguousBitcoindAuth",
+                CaptureRunError::AmbiguousBitcoindAuth => "AmbiguousBitcoindAuth",
                 CaptureRunError::CredentialFileUnreadable { .. } => "CredentialFileUnreadable",
-                CaptureRunError::CredentialFileEmpty { .. } => "CredentialFileEmpty",
+                CaptureRunError::CredentialFileEmpty => "CredentialFileEmpty",
             }
         }
 
@@ -1234,10 +1352,26 @@ mod tests {
             (
                 CaptureRunError::CredentialInValue {
                     flag: "--gateway".to_string(),
-                    part: "a userinfo component",
+                    part: CredentialPart::Userinfo,
                 },
                 "--gateway carries a userinfo component: the session report prints the value, \
                  so a credential in it would be published",
+            ),
+            (
+                CaptureRunError::CredentialInValue {
+                    flag: "--esplora-url".to_string(),
+                    part: CredentialPart::AtAfterHost,
+                },
+                "--esplora-url carries an `@` after the host: the session report prints the \
+                 value, so a credential in it would be published",
+            ),
+            (
+                CaptureRunError::CredentialInValue {
+                    flag: "--vector".to_string(),
+                    part: CredentialPart::AtInName,
+                },
+                "--vector carries an `@`: the session report prints the value, so a credential \
+                 in it would be published",
             ),
             (
                 CaptureRunError::GatewayRefused {
@@ -1287,26 +1421,21 @@ mod tests {
                 "the CAS object capture failed",
             ),
             (
-                CaptureRunError::AmbiguousBitcoindAuth {
-                    path: "/tmp/k".to_string(),
-                },
-                "--bitcoind-auth and --bitcoind-auth-file both name a credential (/tmp/k) — pass \
-                 one. Prefer the file: a value passed as an argument is readable in \
+                CaptureRunError::AmbiguousBitcoindAuth,
+                "--bitcoind-auth and --bitcoind-auth-file both name a credential — pass one. \
+                 Prefer the file: a value passed as an argument is readable in \
                  /proc/<pid>/cmdline by any user for the life of the process, lands in shell \
                  history, and appears in `ps`",
             ),
             (
                 CaptureRunError::CredentialFileUnreadable {
-                    path: "/tmp/k".to_string(),
                     source: std::io::Error::other("gone"),
                 },
-                "/tmp/k: --bitcoind-auth-file could not be read",
+                "--bitcoind-auth-file could not be read",
             ),
             (
-                CaptureRunError::CredentialFileEmpty {
-                    path: "/tmp/k".to_string(),
-                },
-                "/tmp/k: --bitcoind-auth-file is empty — it must hold `user:password`",
+                CaptureRunError::CredentialFileEmpty,
+                "--bitcoind-auth-file names an empty file — it must hold `user:password`",
             ),
         ];
 
@@ -1640,7 +1769,7 @@ mod tests {
     }
 
     /// A path flag given without its value would take the next argument as
-    /// its path, and the session line prints every path. A value that starts
+    /// its path, and the session line prints most paths. A value that starts
     /// with `-` is refused naming only the flag, read on the raw bytes, so a
     /// value that is not UTF-8 is refused the same way.
     #[cfg(unix)]
@@ -1777,14 +1906,42 @@ mod tests {
         assert_eq!(out, Some(PathBuf::from("./-out")));
     }
 
+    /// A screen fails only with the part it found, and `refuse_credential`
+    /// turns every such failure into a refusal naming the flag and that part;
+    /// a value the screen passes is kept.
+    #[test]
+    fn refuse_credential_refuses_every_part_a_screen_names() {
+        let screen: fn(&str) -> Result<(), CredentialPart> = |value| match value {
+            "userinfo" => Err(CredentialPart::Userinfo),
+            "query" => Err(CredentialPart::Query),
+            "after-host" => Err(CredentialPart::AtAfterHost),
+            "in-name" => Err(CredentialPart::AtInName),
+            _ => Ok(()),
+        };
+        for (value, part) in [
+            ("userinfo", CredentialPart::Userinfo),
+            ("query", CredentialPart::Query),
+            ("after-host", CredentialPart::AtAfterHost),
+            ("in-name", CredentialPart::AtInName),
+        ] {
+            let error = refuse_credential("--flag", value, screen).expect_err("refused");
+            assert!(
+                matches!(error, CaptureRunError::CredentialInValue { ref flag, part: p }
+                    if flag == "--flag" && p == part),
+                "{value}: {error:?}"
+            );
+        }
+        assert!(refuse_credential("--flag", "plain", screen).is_ok());
+    }
+
     /// `run` prints the session line right after parsing, and it names the
     /// endpoints. `capture` and `mint` refuse an endpoint URL with a userinfo
     /// component or a query string while parsing, naming the flag and the
     /// part, never the value.
     #[test]
     fn capture_and_mint_refuse_a_credential_in_an_endpoint_url() {
-        const USERINFO: &str = "a userinfo component";
-        const QUERY: &str = "a query string";
+        const USERINFO: CredentialPart = CredentialPart::Userinfo;
+        const QUERY: CredentialPart = CredentialPart::Query;
         for (args, flag, part) in [
             (
                 &[
@@ -1836,8 +1993,64 @@ mod tests {
                 "--bitcoind-url",
                 QUERY,
             ),
+            // No scheme, and a `://` after the credential: only a leading
+            // scheme is stripped, so the whole value is screened.
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url",
+                    "u:s3cret@host.example/api?r=a://b",
+                ][..],
+                "--esplora-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--esplora-url",
+                    "host.example/api?apikey=s3cret&cb=https://x",
+                ][..],
+                "--esplora-url",
+                QUERY,
+            ),
+            (
+                &["mint", "--esplora-url", "u:s3cret@host.example/api?r=a://b"][..],
+                "--esplora-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "mint",
+                    "--esplora-url",
+                    "host.example/api?apikey=s3cret&cb=https://x",
+                ][..],
+                "--esplora-url",
+                QUERY,
+            ),
+            (
+                &[
+                    "mint",
+                    "--bitcoind-url",
+                    "u:s3cret@host.example/api?r=a://b",
+                ][..],
+                "--bitcoind-url",
+                USERINFO,
+            ),
+            (
+                &[
+                    "mint",
+                    "--bitcoind-url",
+                    "host.example/api?apikey=s3cret&cb=https://x",
+                ][..],
+                "--bitcoind-url",
+                QUERY,
+            ),
         ] {
-            let (error, printed) = refusal(args, &["u:p", "secret", "host.example"]);
+            let (error, printed) = refusal(args, &["u:p", "secret", "s3cret", "host.example"]);
             assert!(
                 matches!(
                     error,
@@ -1854,6 +2067,162 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// A password holding `/` or `#` ends the RFC 3986 authority before its
+    /// `@`, so the URL has no userinfo component, yet the session line would
+    /// print the password. Every endpoint flag refuses any `@` after the
+    /// scheme, naming the part as RFC 3986 reads the URL; a `?` in the
+    /// password starts a query, and is refused as one.
+    #[test]
+    fn an_endpoint_password_with_a_slash_hash_or_question_mark_is_refused_naming_only_the_flag() {
+        const QUERY: CredentialPart = CredentialPart::Query;
+        for (prefix, flag, scheme_and_user, host_and_path) in [
+            (
+                &["capture", "--network", "regtest", "--esplora-url"][..],
+                "--esplora-url",
+                "https://user:",
+                "@host.example/api",
+            ),
+            (
+                &["mint", "--esplora-url"][..],
+                "--esplora-url",
+                "https://user:",
+                "@host.example/api",
+            ),
+            (
+                &["mint", "--bitcoind-url"][..],
+                "--bitcoind-url",
+                "http://rpc:",
+                "@host.example:18443",
+            ),
+            (
+                &["cas-fetch", "--network", "signet", "--gateway"][..],
+                "--gateway",
+                "https://user:",
+                "@ipfs.example",
+            ),
+        ] {
+            for (password, part) in [
+                ("s3cr/et", CredentialPart::AtAfterHost),
+                ("s3cr#et", CredentialPart::AtAfterHost),
+                ("s3cr?et", QUERY),
+            ] {
+                let url = format!("{scheme_and_user}{password}{host_and_path}");
+                let mut args = prefix.to_vec();
+                args.push(&url);
+                let (error, printed) = refusal(&args, &["s3cr", "host.example", "ipfs.example"]);
+                assert!(
+                    matches!(
+                        error,
+                        CaptureRunError::CredentialInValue { flag: ref f, part: p }
+                            if f == flag && p == part
+                    ),
+                    "{args:?}: {error:?}"
+                );
+                assert_eq!(
+                    printed,
+                    format!(
+                        "Error: {flag} carries {part}: the session report prints the value, so \
+                         a credential in it would be published\n"
+                    ),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    /// `run` prints the network, the vector and the scenario in its session
+    /// line, so each is screened for a credential while parsing, in every
+    /// subcommand, naming the flag and the part, never the value. The value
+    /// screen ends a value's authority at its first `/`, so
+    /// `regtest/u:s3cret@host.example` would pass it; a name value never holds
+    /// an `@`, so any `@` is refused.
+    #[test]
+    fn capture_mint_and_cas_import_screen_network_vector_and_scenario_for_a_credential() {
+        for (prefix, flag) in [
+            (&["capture", "--network"][..], "--network"),
+            (
+                &["capture", "--network", "regtest", "--vector"][..],
+                "--vector",
+            ),
+            (&["cas-import", "--network"][..], "--network"),
+            (&["mint", "--scenario"][..], "--scenario"),
+            (
+                &["mint", "--scenario", "clean", "--network"][..],
+                "--network",
+            ),
+        ] {
+            for (value, part) in [
+                ("regtest/u:s3cret@host.example", CredentialPart::AtInName),
+                ("u:s3cret@host.example", CredentialPart::Userinfo),
+                ("regtest?token=s3cret", CredentialPart::Query),
+                // A `://` after the credential is not a leading scheme's.
+                ("regtest?token=s3cret&r=a://b", CredentialPart::Query),
+                ("clean?token=s3cret&r=a://b", CredentialPart::Query),
+                (
+                    "u:s3cret@host.example/api?r=a://b",
+                    CredentialPart::Userinfo,
+                ),
+            ] {
+                let mut args = prefix.to_vec();
+                args.push(value);
+                let (error, printed) = refusal(&args, &["s3cret", "host.example"]);
+                assert!(
+                    matches!(
+                        error,
+                        CaptureRunError::CredentialInValue { flag: ref f, part: p }
+                            if f == flag && p == part
+                    ),
+                    "{args:?}: {error:?}"
+                );
+                assert_eq!(
+                    printed,
+                    format!(
+                        "Error: {flag} carries {part}: the session report prints the value, so \
+                         a credential in it would be published\n"
+                    ),
+                    "{args:?}"
+                );
+            }
+        }
+
+        // A name value holding `/` and no `@` still parses.
+        let parsed = Args::parse(args_from_strings(&[
+            "capture",
+            "--network",
+            "regtest",
+            "--vector",
+            "regtest/k1/qgph7nre",
+        ]))
+        .expect("a vector id parses");
+        assert!(
+            matches!(
+                parsed.command,
+                Command::Capture { vector: Some(ref v), .. } if v == "regtest/k1/qgph7nre"
+            ),
+            "{parsed:?}"
+        );
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "k",
+            "--state-file",
+            "s",
+        ]))
+        .expect("a plain scenario and network parse");
+        assert!(
+            matches!(
+                parsed.command,
+                Command::Mint { ref scenario, ref network, .. }
+                    if scenario == "clean" && network == "regtest"
+            ),
+            "{parsed:?}"
+        );
     }
 
     /// The subcommand and its arguments may follow a leading `--`; a `--`
@@ -1885,10 +2254,12 @@ mod tests {
     fn the_help_text_states_which_endpoint_urls_are_refused() {
         let joined = HELP_TEXT.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
-            joined
-                .matches("with userinfo or a query is refused")
-                .count(),
+            joined.matches("with an `@` or a query is refused").count(),
             3,
+            "{HELP_TEXT}"
+        );
+        assert!(
+            joined.contains("with no `@`, query or fragment"),
             "{HELP_TEXT}"
         );
         assert!(
@@ -2259,10 +2630,10 @@ mod tests {
     #[test]
     fn a_gateway_carrying_a_credential_is_refused_while_parsing_without_echoing_it() {
         for (url, part, secret) in [
-            ("https://u:p@ipfs.example", "a userinfo component", "u:p"),
+            ("https://u:p@ipfs.example", CredentialPart::Userinfo, "u:p"),
             (
                 "https://ipfs.example/?token=s3cret",
-                "a query string",
+                CredentialPart::Query,
                 "s3cret",
             ),
         ] {
@@ -2275,7 +2646,7 @@ mod tests {
                     if flag == "--gateway" && p == part),
                 "{error:?}"
             );
-            assert!(printed.contains(part), "{printed}");
+            assert!(printed.contains(&part.to_string()), "{printed}");
         }
 
         // An argument the parser does not know is named by its flag part
@@ -2388,22 +2759,47 @@ mod tests {
             (
                 "--network",
                 "https://u:p@gw.example",
-                "a userinfo component",
+                CredentialPart::Userinfo,
                 "u:p",
             ),
             (
                 "--network",
                 "signet?token=s3cret",
-                "a query string",
+                CredentialPart::Query,
+                "s3cret",
+            ),
+            (
+                "--network",
+                "signet/u:s3cret@host.example",
+                CredentialPart::AtInName,
                 "s3cret",
             ),
             (
                 "--out",
                 "https://u:p@gw.example",
-                "a userinfo component",
+                CredentialPart::Userinfo,
                 "u:p",
             ),
-            ("--out", "/o?token=s3cret", "a query string", "s3cret"),
+            ("--out", "/o?token=s3cret", CredentialPart::Query, "s3cret"),
+            // A `://` after the credential is not a leading scheme's.
+            (
+                "--network",
+                "signet?token=s3cret&r=a://b",
+                CredentialPart::Query,
+                "s3cret",
+            ),
+            (
+                "--out",
+                "out?token=s3cret&r=a://b",
+                CredentialPart::Query,
+                "s3cret",
+            ),
+            (
+                "--out",
+                "u:s3cret@host.example/o?r=a://b",
+                CredentialPart::Userinfo,
+                "s3cret",
+            ),
         ] {
             let mut args = vec![
                 "--network",
@@ -2443,6 +2839,25 @@ mod tests {
         .expect("a plain output root parses");
         assert!(
             matches!(parsed, Command::CasFetch { out: Some(ref o), .. } if o == &PathBuf::from("/data/fixtures/cas"))
+        );
+
+        // An output root is a local path, where an `@` is legitimate: only the
+        // endpoint URLs refuse any `@`.
+        let parsed = parse_cas_fetch(
+            args_from_strings(&[
+                "--network",
+                "signet",
+                "--gateway",
+                "https://ipfs.example",
+                "--out",
+                "/data/u@corp/fixtures",
+            ])
+            .into_iter(),
+        )
+        .expect("an output root holding an `@` parses");
+        assert!(
+            matches!(parsed, Command::CasFetch { out: Some(ref o), .. } if o == &PathBuf::from("/data/u@corp/fixtures")),
+            "{parsed:?}"
         );
     }
 
@@ -2484,7 +2899,7 @@ mod tests {
         out.extend([OsString::from("--out"), raw()]);
         let error = parse_cas_fetch(out.into_iter()).expect_err("a credential in the path");
         assert!(
-            matches!(error, CaptureRunError::CredentialInValue { ref flag, part: "a userinfo component" }
+            matches!(error, CaptureRunError::CredentialInValue { ref flag, part: CredentialPart::Userinfo }
                 if flag == "--out"),
             "{error:?}"
         );
@@ -2745,8 +3160,183 @@ mod tests {
             described.contains("bitcoind-auth=<set from file>"),
             "the summary says the credential came from a file: {described}"
         );
+        assert!(
+            !described.contains("rpc.auth") && !described.contains("bitcoind-auth-file="),
+            "the credential file is reported as present, never named: {described}"
+        );
 
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
+    }
+
+    #[test]
+    fn a_credential_typed_as_the_auth_file_path_is_never_described_or_echoed() {
+        // A bare password has no `:`, so no shape check on the path could tell
+        // it from a file name; the path is simply never printed.
+        for value in ["rpcuser:hunter2", "hunter2bare-pw"] {
+            assert!(
+                !std::path::Path::new(value).exists(),
+                "{value} must not exist in the working directory, or it is read"
+            );
+            let parsed = Args::parse(args_from_strings(&[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--key-file",
+                "k.hex",
+                "--state-file",
+                "s.json",
+                "--bitcoind-auth-file",
+                value,
+            ]))
+            .expect("a path is not inspected while parsing");
+            let described = describe(&parsed.command);
+            assert!(
+                !described.contains("rpcuser") && !described.contains("hunter2"),
+                "{value}: the credential must never be described: {described}"
+            );
+            assert!(
+                described.contains("bitcoind-auth=<set from file>"),
+                "{value}: presence is still reported: {described}"
+            );
+
+            let error = resolve_bitcoind_auth(None, Some(PathBuf::from(value)))
+                .expect_err("no file by that name exists");
+            assert!(
+                matches!(error, CaptureRunError::CredentialFileUnreadable { .. }),
+                "{value}: got {error:?}"
+            );
+            let printed = render(&error);
+            let debug = format!("{error:?}");
+            assert!(!printed.contains("hunter2"), "{value}: {printed}");
+            assert!(!debug.contains("hunter2"), "{value}: {debug}");
+        }
+    }
+
+    /// `Debug` on a parsed command reports the inline node credential, the
+    /// credential file and the key file by presence only, so a `{:?}` never
+    /// prints a secret typed into any of them; every other field shows as
+    /// derived `Debug` would show it.
+    #[test]
+    fn a_parsed_command_debugs_without_its_secrets() {
+        const PASTED_KEY: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--bitcoind-auth",
+            "rpcuser:hunter2",
+            "--bitcoind-auth-file",
+            "authfile-s3cret",
+            "--key-file",
+            PASTED_KEY,
+            "--state-file",
+            "s.json",
+        ]))
+        .expect("both credential sources parse; their ambiguity is refused later");
+        let debug = format!("{parsed:?}");
+        assert_eq!(
+            debug,
+            format!(
+                "Args {{ command: Mint {{ scenario: \"clean\", network: \"regtest\", \
+                 esplora_url: None, bitcoind_url: None, bitcoind_auth: <set>, \
+                 bitcoind_auth_file: <set>, key_file: <set>, state_file: \"s.json\", \
+                 fee: {DEFAULT_FEE_SATS}, yes: false }} }}"
+            )
+        );
+        for secret in ["rpcuser", "hunter2", "s3cret", &PASTED_KEY[..16]] {
+            assert!(!debug.contains(secret), "{secret}: {debug}");
+            assert!(
+                !format!("{:#?}", parsed.command).contains(secret),
+                "{secret}"
+            );
+        }
+
+        let parsed = Args::parse(args_from_strings(&[
+            "mint",
+            "--scenario",
+            "clean",
+            "--network",
+            "regtest",
+            "--key-file",
+            "k.hex",
+            "--state-file",
+            "s.json",
+        ]))
+        .expect("a mint command parses");
+        let debug = format!("{:?}", parsed.command);
+        assert!(
+            debug.contains("bitcoind_auth: <unset>, bitcoind_auth_file: <unset>, key_file: <set>"),
+            "{debug}"
+        );
+
+        for (args, expected) in [
+            (
+                &[
+                    "capture",
+                    "--network",
+                    "regtest",
+                    "--vector",
+                    "regtest/k1/x",
+                ][..],
+                "Capture { network: \"regtest\", esplora_url: None, vector: \
+                 Some(\"regtest/k1/x\"), suite_root: None, out: None }",
+            ),
+            (
+                &["cas-import", "--network", "regtest", "--blocks", "b"][..],
+                "CasImport { network: \"regtest\", blocks: \"b\", out: None }",
+            ),
+            (
+                &[
+                    "cas-fetch",
+                    "--network",
+                    "signet",
+                    "--gateway",
+                    "https://ipfs.example",
+                ][..],
+                "CasFetch { network: \"signet\", gateway: \"https://ipfs.example\", out: None }",
+            ),
+        ] {
+            let parsed = Args::parse(args_from_strings(args)).expect("the command parses");
+            assert_eq!(format!("{:?}", parsed.command), expected);
+        }
+    }
+
+    /// An operator may paste the minting key where `--key-file`'s path
+    /// belongs. The session line does not name the key file, whatever its
+    /// value, and still names the state file.
+    #[test]
+    fn the_key_file_path_is_never_described() {
+        const PASTED_KEY: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
+        for value in [PASTED_KEY, "keys/clean.hex"] {
+            let parsed = Args::parse(args_from_strings(&[
+                "mint",
+                "--scenario",
+                "clean",
+                "--network",
+                "regtest",
+                "--key-file",
+                value,
+                "--state-file",
+                "s.json",
+            ]))
+            .expect("a path is not inspected while parsing");
+            assert!(
+                matches!(&parsed.command, Command::Mint { key_file, .. } if key_file == &PathBuf::from(value)),
+                "{value}: the path is kept for the session"
+            );
+            let described = describe(&parsed.command);
+            assert_eq!(
+                described,
+                "mint (scenario=clean, network=regtest, esplora-url=<default>, \
+                 bitcoind-url=<unset>, bitcoind-auth=<unset>, state-file=s.json, fee=1000, \
+                 yes=false)",
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -2757,22 +3347,23 @@ mod tests {
 
         let error = resolve_bitcoind_auth(Some(CREDENTIAL.to_string()), Some(path.clone()))
             .expect_err("two credentials is an ambiguity, not a preference");
-        match &error {
-            CaptureRunError::AmbiguousBitcoindAuth { path: named } => {
-                assert!(named.ends_with("rpc.auth"), "{named}");
-            }
-            other => panic!("expected AmbiguousBitcoindAuth, got {other:?}"),
-        }
         assert!(
-            !error.to_string().contains(CREDENTIAL),
-            "not even the ambiguity report echoes it: {error}"
+            matches!(error, CaptureRunError::AmbiguousBitcoindAuth),
+            "expected AmbiguousBitcoindAuth, got {error:?}"
         );
+        // Names the flags only: neither the file nor either credential.
+        let printed = render(&error);
+        let debug = format!("{error:?}");
+        for leaked in ["rpc.auth", CREDENTIAL] {
+            assert!(!printed.contains(leaked), "{leaked}: {printed}");
+            assert!(!debug.contains(leaked), "{leaked}: {debug}");
+        }
 
         std::fs::remove_dir_all(&dir).expect("scratch directory is removable");
     }
 
     #[test]
-    fn an_unusable_credential_file_names_the_path_and_never_its_contents() {
+    fn an_unusable_credential_file_is_refused_naming_only_the_flag() {
         let dir = scratch_dir("auth-bad");
         let empty = dir.join("empty.auth");
         std::fs::write(&empty, "   \n").expect("the file is writable");
@@ -2780,10 +3371,16 @@ mod tests {
         let error = resolve_bitcoind_auth(None, Some(empty.clone()))
             .expect_err("an empty credential file is not a credential");
         assert!(
-            matches!(error, CaptureRunError::CredentialFileEmpty { .. }),
+            matches!(error, CaptureRunError::CredentialFileEmpty),
             "got {error:?}"
         );
-        assert!(error.to_string().contains("empty.auth"), "{error}");
+        let printed = render(&error);
+        assert!(
+            printed.starts_with("Error: --bitcoind-auth-file "),
+            "{printed}"
+        );
+        assert!(!printed.contains("empty.auth"), "{printed}");
+        assert!(!format!("{error:?}").contains("empty.auth"), "{error:?}");
 
         let absent = dir.join("absent.auth");
         let error = resolve_bitcoind_auth(None, Some(absent.clone()))
@@ -2792,7 +3389,18 @@ mod tests {
             matches!(error, CaptureRunError::CredentialFileUnreadable { .. }),
             "got {error:?}"
         );
-        assert!(error.to_string().contains("absent.auth"), "{error}");
+        assert_eq!(error.to_string(), "--bitcoind-auth-file could not be read");
+        let printed = render(&error);
+        assert!(
+            printed.starts_with("Error: --bitcoind-auth-file "),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("  Caused by: "),
+            "the I/O cause is kept as the source: {printed}"
+        );
+        assert!(!printed.contains("absent.auth"), "{printed}");
+        assert!(!format!("{error:?}").contains("absent.auth"), "{error:?}");
 
         // With neither source, there is no credential and no failure: a chain
         // that mines itself needs none.

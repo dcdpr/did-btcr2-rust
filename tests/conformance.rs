@@ -2750,11 +2750,11 @@ fn render_matrix() -> String {
          names, are refused before the text is parsed (a `Value` keeps only the last one): in a\n\
          signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text\n\
          and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read\n\
-         through `SidecarData::from_json_str` (`INVALID_DID_DOCUMENT` inside its\n\
-         `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and\n\
+         through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_DID_DOCUMENT` inside\n\
+         its `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and\n\
          chain-capture run the same check on the text they read; inside an HTTP sidecar, a repeat\n\
          under `genesisDocument` is `INVALID_DID_DOCUMENT` and any other is `INVALID_OPTIONS`, and\n\
-         the CLI reads `--sidecar` through `SidecarData::from_json_str`.\n\n",
+         the CLI reads `--sidecar` through `SidecarData::from_json_slice`.\n\n",
     );
 
     // What the matrix checks about itself.

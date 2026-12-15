@@ -441,17 +441,56 @@ pub enum TargetError {
         source: did_btcr2_client::Error,
     },
 
-    /// The Esplora base URL carries something that must not be recorded.
+    /// The `--esplora-url` base URL [`endpoint`] would record carries
+    /// something that must not be recorded.
     ///
     /// Names the FLAG and the part that is unusable, never the URL: the whole
-    /// point is that the value may be a credential.
+    /// point is that the value may be a credential. Only [`endpoint`] returns
+    /// it; the parse-time screens return a bare [`CredentialPart`], which
+    /// `main.rs` names under the flag it screened.
     #[error(
         "--esplora-url carries {part}, and every capture and minting session records its base URL verbatim into a fixture this repository commits and into the state file beside it — so a credential in the endpoint would be published. Pass the base URL alone (scheme, host, port and path) and supply the credential another way, such as a local proxy that adds it"
     )]
     CredentialInEndpoint {
-        /// Which part is unusable: `a userinfo component` or `a query string`.
-        part: &'static str,
+        /// Which part is unusable, as [`reject_credential_in_endpoint`]
+        /// names it.
+        part: CredentialPart,
     },
+}
+
+/// The part of a text value a credential screen refuses, named in the
+/// refusal in place of the value.
+///
+/// The screens ([`reject_credential_in_value`], [`reject_credential_in_name`],
+/// [`reject_credential_in_endpoint`]) return nothing else, so a caller that
+/// maps their error onto its own refusal has no other case to let through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CredentialPart {
+    /// An `@` inside the RFC 3986 authority.
+    Userinfo,
+    /// A `?`, which starts an RFC 3986 query.
+    Query,
+    /// An `@` outside an endpoint URL's authority.
+    ///
+    /// A password holding `/`, `?` or `#` ends the RFC 3986 authority before
+    /// its `@` (RFC 3986 §3.2), so the URL has no userinfo component and its
+    /// host is the user name, yet the password is in the text.
+    AtAfterHost,
+    /// An `@` in a name value (a network, a vector id, a scenario), which has
+    /// no host, so [`CredentialPart::AtAfterHost`]'s wording would misname
+    /// it.
+    AtInName,
+}
+
+impl std::fmt::Display for CredentialPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Userinfo => "a userinfo component",
+            Self::Query => "a query string",
+            Self::AtAfterHost => "an `@` after the host",
+            Self::AtInName => "an `@`",
+        })
+    }
 }
 
 /// Absolute path of the nested `test-suite/` submodule.
@@ -561,12 +600,75 @@ fn check_vector_id(id: &str) -> Result<(), TargetError> {
 /// would echo the URL, credential included.
 pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, TargetError> {
     if let Some(url) = &override_url {
-        reject_credential_in_endpoint(url)?;
+        reject_credential_in_endpoint(url)
+            .map_err(|part| TargetError::CredentialInEndpoint { part })?;
     }
     resolve_base_url(Some(network), override_url).map_err(|source| TargetError::Endpoint {
         network: network.to_string(),
         source,
     })
+}
+
+/// The text after a value's leading scheme and its `://`, or the whole value
+/// when it does not start with one.
+///
+/// Only a scheme as RFC 3986 §3.1 spells it is stripped: a letter, then
+/// letters, digits, `+`, `-` and `.`. A `://` anywhere else, such as inside a
+/// query string (`host/api?cb=https://x`) or after a credential
+/// (`u:s3cret@host/api?r=a://b`), is not a scheme's, so the screens read the
+/// whole value: the text before such a `://` holds the `@` or the `?`.
+fn after_scheme(url: &str) -> &str {
+    match url.split_once("://") {
+        Some((scheme, rest)) if is_scheme(scheme) => rest,
+        _ => url,
+    }
+}
+
+/// Whether `text` is an RFC 3986 §3.1 scheme:
+/// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`. A scheme never holds an `@`
+/// or a `?`.
+fn is_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Screen a text value the session report prints for a credential the way a
+/// URL carries one: a userinfo component (an `@` inside the RFC 3986
+/// authority) or a query string (a `?` after it). Since a scheme holds no
+/// `?`, any `?` in the value is refused.
+pub(crate) fn reject_credential_in_value(value: &str) -> Result<(), CredentialPart> {
+    // Hand-parsed rather than through a URI type: only two components matter,
+    // and the check must not depend on a parser accepting the whole URL — an
+    // endpoint this rejected for being unparseable would be one an operator
+    // could not diagnose from the message, which names no part of the value.
+    let after_scheme = after_scheme(value);
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    if after_scheme[..authority_end].contains('@') {
+        return Err(CredentialPart::Userinfo);
+    }
+    if after_scheme[authority_end..].contains('?') {
+        return Err(CredentialPart::Query);
+    }
+    Ok(())
+}
+
+/// Refuse a name value the session report prints (a network, a vector id, a
+/// scenario) that carries a credential.
+///
+/// The value screen ([`reject_credential_in_value`]) runs first, so a userinfo
+/// component or a query string (any `?`) is named as such; then any `@`
+/// anywhere in the value is refused ([`CredentialPart::AtInName`]). A name value has no
+/// host, and none ever holds an `@`; the value screen's authority ends at the
+/// first `/`, so `regtest/u:s3cret@host` would pass it.
+pub(crate) fn reject_credential_in_name(value: &str) -> Result<(), CredentialPart> {
+    reject_credential_in_value(value)?;
+    if value.contains('@') {
+        return Err(CredentialPart::AtInName);
+    }
+    Ok(())
 }
 
 /// Refuse a base URL that carries a credential.
@@ -584,24 +686,16 @@ pub fn endpoint(network: &str, override_url: Option<String>) -> Result<String, T
 /// here, before a single request goes out, rather than at the write: a capture
 /// taken against an endpoint whose URL could not be recorded anyway is a session
 /// spent for nothing.
-pub(crate) fn reject_credential_in_endpoint(url: &str) -> Result<(), TargetError> {
-    // Hand-parsed rather than through a URI type: only two components matter,
-    // and the check must not depend on a parser accepting the whole URL — an
-    // endpoint this rejected for being unparseable would be one an operator
-    // could not diagnose from the message, which names no part of the value.
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    if after_scheme[..authority_end].contains('@') {
-        return Err(TargetError::CredentialInEndpoint {
-            part: "a userinfo component",
-        });
-    }
-    if after_scheme[authority_end..].contains('?') {
-        return Err(TargetError::CredentialInEndpoint {
-            part: "a query string",
-        });
+///
+/// No Esplora, bitcoind or gateway base URL needs an `@` anywhere, so any `@`
+/// in the value is refused, not only one inside the authority: a password
+/// holding `/`, `?` or `#` ends the authority before its `@`. The part is
+/// named as RFC 3986 reads the URL ([`reject_credential_in_value`] first, then
+/// [`CredentialPart::AtAfterHost`]).
+pub(crate) fn reject_credential_in_endpoint(url: &str) -> Result<(), CredentialPart> {
+    reject_credential_in_value(url)?;
+    if url.contains('@') {
+        return Err(CredentialPart::AtAfterHost);
     }
     Ok(())
 }
@@ -1287,6 +1381,7 @@ fn confirmations(vector: &str, path: &Path, value: &Value) -> Result<Option<u64>
 pub(crate) mod tests {
     use super::*;
     use crate::test_addresses::BEACON_REGTEST;
+    use crate::upstream::{SMT_CAS_DELIVERED_IDS, SMT_WITHHELD_PROOF_ID};
     use std::collections::BTreeSet;
 
     /// With `BTCR2_REQUIRE_TEST_SUITE` set, an empty submodule fails here by
@@ -1743,9 +1838,9 @@ pub(crate) mod tests {
         if !test_suite_present() {
             return;
         }
-        // test-suite/regtest/x1/qfgm2swr/signals.json: an SMT cohort member
-        // whose genesis document and update are served from CAS.
-        let smt = "regtest/x1/qfgm2swr";
+        // The 11a set's signals.json: an SMT cohort member whose genesis
+        // document and update are served from CAS.
+        let smt = &format!("regtest/x1/{}", SMT_CAS_DELIVERED_IDS[0]);
         let target = load(smt).expect("an SMT cohort set is a capture target");
         assert_eq!(target.expected_version_id(), 2);
         assert_eq!(target.signals.entries.len(), 1, "{smt}: one announcement");
@@ -1829,9 +1924,10 @@ pub(crate) mod tests {
         if !test_suite_present() {
             return;
         }
-        // test-suite/regtest/x1/qttq27ml: the SMT Proof for the cohort's root
-        // is withheld from the sidecar.
-        let target = load("regtest/x1/qttq27ml").expect("a drivable SMT negative set loads");
+        // Set n31: the SMT Proof for the cohort's root is withheld from the
+        // sidecar.
+        let target = load(&format!("regtest/x1/{SMT_WITHHELD_PROOF_ID}"))
+            .expect("a drivable SMT negative set loads");
         assert_eq!(
             target.expected,
             ExpectedOutcome::Error {
@@ -2069,6 +2165,15 @@ pub(crate) mod tests {
             ("https://token@esplora.example/api", "userinfo"),
             ("https://esplora.example/api?apikey=abc123", "query"),
             ("http://u:p@localhost:3000", "userinfo"),
+            // A password holding `/` or `#` ends the RFC 3986 authority before
+            // its `@`, so the URL has no userinfo, yet the password is in it.
+            ("https://user:tok/en@esplora.example/api", "after the host"),
+            ("https://user:tok#en@esplora.example/api", "after the host"),
+            ("https://user:tok?en@esplora.example/api", "query"),
+            // No scheme, and a `://` after the credential: the whole value is
+            // screened, since only a leading scheme is stripped.
+            ("u:s3cret@host.example/api?r=a://b", "userinfo"),
+            ("host.example/api?apikey=s3cret&cb=https://x", "query"),
         ] {
             let error = endpoint("regtest", Some(url.to_string()))
                 .expect_err("an endpoint carrying a credential must not be recorded");
@@ -2083,8 +2188,11 @@ pub(crate) mod tests {
             );
             assert!(
                 !message.contains("token")
+                    && !message.contains("tok")
                     && !message.contains("abc123")
-                    && !message.contains("esplora.example"),
+                    && !message.contains("s3cret")
+                    && !message.contains("esplora.example")
+                    && !message.contains("host.example"),
                 "the refusal must not echo the value it is refusing: {message}"
             );
         }
@@ -2098,6 +2206,111 @@ pub(crate) mod tests {
         ] {
             endpoint("regtest", Some(url.to_string()))
                 .unwrap_or_else(|e| panic!("`{url}` is a plain base URL and must resolve: {e}"));
+        }
+    }
+
+    /// Only a leading RFC 3986 scheme is stripped before the screens read a
+    /// value, so a `://` inside a query string or after a credential cannot
+    /// move the screened text past the credential: any `?` is refused by
+    /// every screen, and any `@` by the endpoint and name screens, wherever a
+    /// `://` sits.
+    #[test]
+    fn the_screens_strip_only_a_leading_scheme() {
+        for (value, rest) in [
+            ("https://host.example/api", "host.example/api"),
+            ("git+ssh://host.example", "host.example"),
+            ("a.b-c://x", "x"),
+            (
+                "u:s3cret@host.example/api?r=a://b",
+                "u:s3cret@host.example/api?r=a://b",
+            ),
+            (
+                "host.example/api?apikey=s3cret&cb=https://x",
+                "host.example/api?apikey=s3cret&cb=https://x",
+            ),
+            (
+                "regtest?token=s3cret&r=a://b",
+                "regtest?token=s3cret&r=a://b",
+            ),
+            ("1http://x", "1http://x"),
+            ("://x", "://x"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(after_scheme(value), rest, "`{value}`");
+        }
+
+        for value in [
+            "regtest?token=s3cret&r=a://b",
+            "host.example/api?apikey=s3cret&cb=https://x",
+            "https://host.example/api?k=a://b",
+            "x?y://z",
+            "?://",
+        ] {
+            for (screen, name) in [
+                (reject_credential_in_value as fn(&str) -> _, "value"),
+                (reject_credential_in_name, "name"),
+                (reject_credential_in_endpoint, "endpoint"),
+            ] {
+                assert_eq!(
+                    screen(value),
+                    Err(CredentialPart::Query),
+                    "{name} `{value}`"
+                );
+            }
+        }
+
+        for (value, endpoint_part, name_part) in [
+            (
+                "u:s3cret@host.example/api?r=a://b",
+                CredentialPart::Userinfo,
+                CredentialPart::Userinfo,
+            ),
+            (
+                "host.example/p@x://y",
+                CredentialPart::AtAfterHost,
+                CredentialPart::AtInName,
+            ),
+            (
+                "https://host.example/p@x://y",
+                CredentialPart::AtAfterHost,
+                CredentialPart::AtInName,
+            ),
+        ] {
+            for (screen, part, name) in [
+                (
+                    reject_credential_in_endpoint as fn(&str) -> _,
+                    endpoint_part,
+                    "endpoint",
+                ),
+                (reject_credential_in_name, name_part, "name"),
+            ] {
+                assert_eq!(screen(value), Err(part), "{name} `{value}`");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_value_carrying_an_at_anywhere_is_refused() {
+        // The value screen ends a value's authority at its first `/`, so
+        // `regtest/u:s3cret@host.example` passes it; a name value never holds
+        // an `@`, so any `@` is refused.
+        for (value, part) in [
+            ("regtest/u:s3cret@host.example", CredentialPart::AtInName),
+            ("u:s3cret@host.example", CredentialPart::Userinfo),
+            ("regtest?token=s3cret", CredentialPart::Query),
+            // A `://` after the credential is not a leading scheme's.
+            ("regtest?token=s3cret&r=a://b", CredentialPart::Query),
+            ("clean?token=s3cret&r=a://b", CredentialPart::Query),
+            (
+                "regtest/u:s3cret@host.example/r=a://b",
+                CredentialPart::AtInName,
+            ),
+            ("u:s3cret@host.example/r=a://b", CredentialPart::Userinfo),
+        ] {
+            assert_eq!(reject_credential_in_name(value), Err(part), "`{value}`");
+        }
+        for value in ["regtest", "signet", "clean", "regtest/k1/qgph7nre"] {
+            assert!(reject_credential_in_name(value).is_ok(), "`{value}`");
         }
     }
 
@@ -3217,7 +3430,17 @@ pub(crate) mod tests {
             ),
             (
                 TargetError::CredentialInEndpoint {
-                    part: "a query string",
+                    part: CredentialPart::Userinfo,
+                },
+                "--esplora-url carries a userinfo component, and every capture and minting \
+                 session records its base URL verbatim into a fixture this repository commits \
+                 and into the state file beside it — so a credential in the endpoint would be \
+                 published. Pass the base URL alone (scheme, host, port and path) and supply the \
+                 credential another way, such as a local proxy that adds it",
+            ),
+            (
+                TargetError::CredentialInEndpoint {
+                    part: CredentialPart::Query,
                 },
                 "--esplora-url carries a query string, and every capture and minting session \
                  records its base URL verbatim into a fixture this repository commits and into \
@@ -3225,12 +3448,47 @@ pub(crate) mod tests {
                  Pass the base URL alone (scheme, host, port and path) and supply the credential \
                  another way, such as a local proxy that adds it",
             ),
+            (
+                TargetError::CredentialInEndpoint {
+                    part: CredentialPart::AtAfterHost,
+                },
+                "--esplora-url carries an `@` after the host, and every capture and minting \
+                 session records its base URL verbatim into a fixture this repository commits \
+                 and into the state file beside it — so a credential in the endpoint would be \
+                 published. Pass the base URL alone (scheme, host, port and path) and supply the \
+                 credential another way, such as a local proxy that adds it",
+            ),
         ];
 
         let names: BTreeSet<&str> = samples.iter().map(|(e, _)| variant_name(e)).collect();
         assert_eq!(names.len(), 14, "one sample per variant: {names:?}");
         for (error, expected) in &samples {
             crate::assert_plain_line(&error.to_string(), expected);
+        }
+    }
+
+    /// Each part a credential screen names renders as the phrase a refusal
+    /// puts after "carries", and none quotes a value.
+    #[test]
+    fn every_credential_part_renders_its_phrase() {
+        fn variant_name(part: CredentialPart) -> &'static str {
+            match part {
+                CredentialPart::Userinfo => "Userinfo",
+                CredentialPart::Query => "Query",
+                CredentialPart::AtAfterHost => "AtAfterHost",
+                CredentialPart::AtInName => "AtInName",
+            }
+        }
+        let samples = [
+            (CredentialPart::Userinfo, "a userinfo component"),
+            (CredentialPart::Query, "a query string"),
+            (CredentialPart::AtAfterHost, "an `@` after the host"),
+            (CredentialPart::AtInName, "an `@`"),
+        ];
+        let names: BTreeSet<&str> = samples.iter().map(|(p, _)| variant_name(*p)).collect();
+        assert_eq!(names.len(), 4, "one sample per variant: {names:?}");
+        for (part, expected) in samples {
+            crate::assert_plain_line(&part.to_string(), expected);
         }
     }
 }

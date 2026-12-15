@@ -1407,15 +1407,16 @@ fn execute_write<T: BtcTransport, C: ContentSource>(
         Some(path) => {
             let patch_bytes = std::fs::read(path)?;
             // The patch array and one operation object sit around an
-            // operation's value, and a value is never deeper than the
-            // patched document it lands in, so no patch the document bound
-            // accepts is refused here. Past serde_json's own nesting limit
-            // (127) the file would fail as JSON with no code, while at 65-127
-            // levels the patched-document bound refuses it as
-            // `INVALID_DID_UPDATE`; the scan gives that code at any depth, and
-            // before any other check of the text. It reads the raw bytes,
-            // before the UTF-8 check, so a deep file that is also not UTF-8
-            // gets the depth code too.
+            // operation's value, so the scan bounds the patch text as a whole,
+            // as the core bounds update text: a value that lands in the
+            // document is never deeper than it, and a `test` value or an unused
+            // member nested past the bound is refused here too. Past
+            // serde_json's own nesting limit (127) the file would fail as JSON
+            // with no code, while at 65-127 levels the patched-document bound
+            // refuses it as `INVALID_DID_UPDATE`; the scan gives that code at
+            // any depth, and before any other check of the text. It reads the
+            // raw bytes, before the UTF-8 check, so a deep file that is also
+            // not UTF-8 gets the depth code too.
             if did_btcr2::limits::text_depth_breach(
                 &patch_bytes,
                 did_btcr2::limits::PATCH_TEXT_EXTRA_DEPTH,
@@ -6085,8 +6086,9 @@ mod tests {
         matches!(err, CliRunError::Client(did_btcr2_client::Error::Btcr2(e)) if matcher(e))
     }
 
-    /// A `--sidecar` file is read through the core's `SidecarData::from_json_str`
-    /// (RFC 8785 §3.1: a parsed value keeps only the last of repeated names). A
+    /// A `--sidecar` file is read through the core's
+    /// `SidecarData::from_json_slice`, which refuses repeated member names (RFC
+    /// 8785 §3.1: a parsed value keeps only the last of repeated names). A
     /// repeat inside `genesisDocument` is committed document content,
     /// `INVALID_DID_DOCUMENT`; anywhere else the sidecar is a malformed
     /// resolution option, `INVALID_OPTIONS`. The printed error names the pointer

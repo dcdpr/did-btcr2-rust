@@ -179,6 +179,7 @@ pub const SIDECAR_TEXT_EXTRA_DEPTH: usize = UPDATE_TEXT_EXTRA_DEPTH + 2;
 #[non_exhaustive]
 pub struct TextDepthBreach {
     members: Vec<String>,
+    element: Option<usize>,
 }
 
 impl TextDepthBreach {
@@ -187,6 +188,20 @@ impl TextDepthBreach {
     /// (or at the breach). Empty when the root is an array.
     pub fn members(&self) -> &[String] {
         &self.members
+    }
+
+    /// The 0-based position, in the first array on the path, of the element
+    /// holding the breaching container: the array is the value of the last of
+    /// [`TextDepthBreach::members`], or the root when they are empty. `None`
+    /// when no array is open above the breaching container (the breach is
+    /// the first array itself, or every container above it is an object), or
+    /// when a member name above it could not be read, so the members do not
+    /// reach the array.
+    ///
+    /// For sidecar text whose breach sits under `updates`, this is the index
+    /// of the update entry that nests too deep.
+    pub fn element(&self) -> Option<usize> {
+        self.element
     }
 
     /// Whether the breach sits under the member path `path`, e.g.
@@ -273,6 +288,9 @@ pub fn text_depth_breach(text: &[u8], extra: usize) -> Option<TextDepthBreach> {
     let mut in_string = false;
     let mut escaped = false;
     let mut key_start: Option<usize> = None;
+    // The position of the element being scanned in the first array on the
+    // path, while that array (at depth `recorded.len() + 1`) is open.
+    let mut element: Option<usize> = None;
 
     for (offset, &byte) in text.iter().enumerate() {
         if in_string {
@@ -291,7 +309,9 @@ pub fn text_depth_breach(text: &[u8], extra: usize) -> Option<TextDepthBreach> {
         // Gating rule: a member name, `:` and `,` count only directly inside
         // the innermost recorded object (`depth == recorded.len()`). Inside an
         // array, or any container below it that is not recorded, they belong
-        // to something else and are ignored.
+        // to something else and are ignored, except a `,` directly inside the
+        // first array on the path (`depth == recorded.len() + 1`), which
+        // counts that array's elements.
         let in_recorded_object = depth == recorded.len();
         match byte {
             b'"' => {
@@ -303,18 +323,23 @@ pub fn text_depth_breach(text: &[u8], extra: usize) -> Option<TextDepthBreach> {
             b'{' | b'[' => {
                 depth = depth.saturating_add(1);
                 if depth > bound {
-                    return Some(TextDepthBreach {
-                        members: member_path(text, &recorded),
-                    });
+                    let members = member_path(text, &recorded);
+                    let element = element.filter(|_| members.len() == recorded.len());
+                    return Some(TextDepthBreach { members, element });
                 }
                 // An object directly inside the innermost recorded object (or
                 // the root object) is recorded; an array, or anything opened
                 // below one, is not, so recording stops at the first array.
-                if byte == b'{' && depth == recorded.len() + 1 {
-                    recorded.push(ScannedObject {
-                        expects_key: true,
-                        key: None,
-                    });
+                if depth == recorded.len() + 1 {
+                    if byte == b'{' {
+                        recorded.push(ScannedObject {
+                            expects_key: true,
+                            key: None,
+                        });
+                    } else {
+                        // The first array on the path: its first element.
+                        element = Some(0);
+                    }
                 }
             }
             b'}' | b']' => {
@@ -322,6 +347,11 @@ pub fn text_depth_breach(text: &[u8], extra: usize) -> Option<TextDepthBreach> {
                 // The closed levels go, so a closed sibling object never
                 // leaves a stale member name on the path.
                 recorded.truncate(depth);
+                // Back in a recorded object (or outside the root): the first
+                // array on the path, if one was open, is closed.
+                if depth <= recorded.len() {
+                    element = None;
+                }
             }
             b':' if in_recorded_object => {
                 if let Some(object) = recorded.last_mut() {
@@ -332,6 +362,12 @@ pub fn text_depth_breach(text: &[u8], extra: usize) -> Option<TextDepthBreach> {
                 if let Some(object) = recorded.last_mut() {
                     object.expects_key = true;
                     object.key = None;
+                }
+            }
+            // Directly inside the first array on the path: the next element.
+            b',' if depth == recorded.len() + 1 => {
+                if let Some(index) = element.as_mut() {
+                    *index = index.saturating_add(1);
                 }
             }
             _ => {}
@@ -987,5 +1023,75 @@ mod tests {
         assert!(nested.is_under(&["sidecar", "genesisDocument"]));
         assert!(!nested.is_under(&["sidecar", "updates"]));
         assert!(!nested.is_under(&["genesisDocument"]));
+    }
+
+    /// The breach reports which element of the first array on its path holds
+    /// it, counting only that array's own commas: not one inside a string or
+    /// inside an element, nor one of an array closed before it. No array above
+    /// the breach, the first array itself breaching, or a member name above
+    /// it that cannot be read, reports none.
+    #[test]
+    fn a_breach_reports_the_element_of_the_first_array_holding_it() {
+        let deep = array_text(70);
+        let breach = |text: &str| {
+            text_depth_breach(text.as_bytes(), 0)
+                .unwrap_or_else(|| panic!("past the bound: {text}"))
+        };
+        // (text before the deep value, text after it, the members, the element)
+        for (before, after, members, element) in [
+            (r#"{"updates":"#, "}", vec!["updates"], Some(0)),
+            (r#"{"updates":[1,"x","#, "]}", vec!["updates"], Some(2)),
+            (r#"{"updates":["a,b,c","#, "]}", vec!["updates"], Some(1)),
+            (
+                r#"{"updates":[[1,2,3],{"a":1,"b":2},"#,
+                "]}",
+                vec!["updates"],
+                Some(2),
+            ),
+            (r#"{"updates":[{"x":["#, "]}]}", vec!["updates"], Some(0)),
+            (
+                r#"{"a":[1,2,3],"updates":["#,
+                "]}",
+                vec!["updates"],
+                Some(0),
+            ),
+            (
+                r#"{"sidecar":{"updates":[{},{},"#,
+                "]}}",
+                vec!["sidecar", "updates"],
+                Some(2),
+            ),
+            ("[1,2,", "]", vec![], Some(2)),
+            // Only objects above the breaching array: it is the first array.
+            (
+                r#"{"genesisDocument":"#,
+                "}",
+                vec!["genesisDocument"],
+                Some(0),
+            ),
+            // A member name that does not unescape (a lone surrogate) stops
+            // the members short of the array, so no element is reported.
+            (r#"{"updates":{"\ud800":[1,"#, "]}}", vec!["updates"], None),
+        ] {
+            let text = [before, deep.as_str(), after].concat();
+            let found = breach(&text);
+            assert_eq!(found.members(), members.as_slice(), "{text}");
+            assert_eq!(found.element(), element, "{text}");
+        }
+
+        // Every container above the breach an object: no array is open.
+        let objects = format!(r#"{{"updates":{}}}"#, object_text(70));
+        assert_eq!(breach(&objects).element(), None);
+        // The first array is itself the container past the bound.
+        let at_root = text_depth_breach(br#"{"updates":[1]}"#, 0).map(|b| b.element());
+        assert_eq!(at_root, None, "within the bound");
+        let objects_then_array = format!(r#"{}[1,2]{}"#, r#"{"a":"#.repeat(64), "}".repeat(64));
+        let found = breach(&objects_then_array);
+        assert_eq!(found.members().len(), MAX_DOCUMENT_DEPTH);
+        assert_eq!(
+            found.element(),
+            None,
+            "the breaching container is the array"
+        );
     }
 }

@@ -3780,7 +3780,7 @@ fn read_vendor_copy_reads_the_in_repo_k1_document() {
     let output = read_vendor_copy("regtest/k1/qgpakaw4/resolve/output.json");
     assert_eq!(
         output["didDocument"]["id"],
-        "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6"
+        crate::test_support::smt::QGPAKAW4_DID
     );
 }
 
