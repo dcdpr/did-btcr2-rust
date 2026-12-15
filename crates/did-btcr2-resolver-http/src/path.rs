@@ -1,5 +1,6 @@
-//! Request-target path handling: strict percent-decoding and the two routes
-//! the binding serves — the resolver prefix and the liveness path.
+//! Request-target path handling: strict percent-decoding and the three routes
+//! the binding serves — the resolver prefix, the liveness path and the demo
+//! page.
 //!
 //! The decoder is hand-rolled rather than borrowed from `urlencoding` because
 //! that crate's `decode` passes a malformed escape (`%ZZ`, or a trailing `%2`)
@@ -59,6 +60,9 @@ pub const RESOLVE_PREFIX: &str = "/1.0/identifiers/";
 /// The liveness path. Matched exactly, so `/health/` and `/healthz` are not it.
 pub const HEALTH_PATH: &str = "/health";
 
+/// The demo page path. Matched exactly, so `/demo/` and `/demox` are not it.
+pub const DEMO_PATH: &str = "/demo";
+
 /// Where a request-target path lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route<'a> {
@@ -71,16 +75,22 @@ pub enum Route<'a> {
     /// The liveness route. Liveness only — no upstream probe — so a poller
     /// cannot flap the endpoint on an Esplora hiccup. Answers `GET` and `HEAD`.
     Health,
+    /// The demo page: a static HTML page that resolves test-suite vectors
+    /// through the resolver path on the same origin. Answers `GET` and `HEAD`.
+    Demo,
     /// Any other path.
     NotFound,
 }
 
 /// Match the path against the routes the binding serves: the liveness path
-/// exactly, else the resolver prefix. The prefix itself without a trailing
-/// slash is not the resolver endpoint.
+/// and the demo path exactly, else the resolver prefix. The prefix itself
+/// without a trailing slash is not the resolver endpoint.
 pub fn route(path: &str) -> Route<'_> {
     if path == HEALTH_PATH {
         return Route::Health;
+    }
+    if path == DEMO_PATH {
+        return Route::Demo;
     }
     match path.strip_prefix(RESOLVE_PREFIX) {
         Some(rest) => Route::Resolve { encoded_did: rest },
@@ -145,6 +155,11 @@ mod tests {
             ("/health/", Route::NotFound),
             ("/healthz", Route::NotFound),
             ("/health/x", Route::NotFound),
+            ("/demo", Route::Demo),
+            ("/demo/", Route::NotFound),
+            ("/demox", Route::NotFound),
+            ("/demo/x", Route::NotFound),
+            ("/Demo", Route::NotFound),
             (
                 "/1.0/identifiers/did:x/extra",
                 Route::Resolve {

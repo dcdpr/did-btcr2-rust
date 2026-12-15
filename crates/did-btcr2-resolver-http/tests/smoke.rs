@@ -377,6 +377,66 @@ fn socket_round_trip_through_the_tiny_http_shell() {
     }
 }
 
+/// The demo page through the shell: its four headers survive the conversion
+/// to `tiny_http` headers unchanged (the policy is compared with a literal
+/// copy, not the handler's constant), and a raw `HEAD` carries the GET's
+/// `Content-Length` and no body.
+#[test]
+fn demo_page_through_the_socket() {
+    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("bind an ephemeral port"));
+    let addr = server.server_addr().to_ip().expect("TCP listener");
+    let workers = serve(Arc::clone(&server), NonZeroUsize::MIN, OkMock);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+
+    let mut resp = agent
+        .get(format!("http://{addr}/demo"))
+        .call()
+        .expect("GET the demo page");
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(
+        header(&resp, "content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(
+        header(&resp, "content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+             connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+    );
+    assert_eq!(header(&resp, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(header(&resp, "cache-control"), Some("no-cache"));
+    assert_eq!(header(&resp, "vary"), None);
+    let page = resp.body_mut().read_to_string().expect("body");
+    assert!(page.starts_with("<!doctype html>"), "{page:.80}");
+
+    let raw = raw_head(addr, "/demo");
+    assert!(raw.starts_with("HTTP/1.1 200 "), "{raw:?}");
+    let (headers, rest) = raw.split_once("\r\n\r\n").expect("a complete header block");
+    let headers = headers.to_ascii_lowercase();
+    assert!(
+        headers.contains("\r\ncontent-type: text/html; charset=utf-8"),
+        "{raw:?}"
+    );
+    assert!(
+        headers.contains(&format!("\r\ncontent-length: {}\r\n", page.len()))
+            || headers.ends_with(&format!("\r\ncontent-length: {}", page.len())),
+        "HEAD carries the GET's length {}: {raw:?}",
+        page.len()
+    );
+    assert_eq!(rest, "", "HEAD carries no body: {raw:?}");
+
+    server.unblock();
+    for worker in workers {
+        worker.join().expect("worker exits after unblock");
+    }
+}
+
 /// The bytes `tiny_http` hands the shell become the resolver's
 /// `sidecar_data`: a POST whose body carries `sidecar` raises the resolver's
 /// flag, and a GET (whose body the shell never reads) does not.
@@ -485,8 +545,8 @@ fn oversize_non_json_post_is_415_before_the_body_is_read() {
 }
 
 /// The route is decided on the request line before any body byte is read, as
-/// the media type is on the headers: a `POST` to the liveness route or to an
-/// unknown path is answered 405 / 404 from the path alone, so an oversize JSON
+/// the media type is on the headers: a `POST` to the liveness route, to the
+/// demo page or to an unknown path is answered 405 / 404 from the path alone, so an oversize JSON
 /// body there is not a 413 and is not read by the shell. One worker, the same
 /// agent throughout, and a trailing `/health` to prove the worker and the
 /// connection survived the unread bodies.
@@ -512,6 +572,19 @@ fn oversize_post_off_the_resolver_path_is_405_or_404_before_the_body_is_read() {
         resp.status().as_u16(),
         405,
         "the liveness route answers its 405 from the path, before the size check"
+    );
+    assert_eq!(header(&resp, "allow"), Some("GET, HEAD"));
+    assert_eq!(resp.body_mut().read_to_string().expect("body"), "");
+
+    let mut resp = agent
+        .post(format!("http://{addr}/demo"))
+        .header("Content-Type", "application/json")
+        .send(&oversize_json)
+        .expect("POST an oversize JSON body to the demo page");
+    assert_eq!(
+        resp.status().as_u16(),
+        405,
+        "the demo page answers its 405 from the path, before the size check"
     );
     assert_eq!(header(&resp, "allow"), Some("GET, HEAD"));
     assert_eq!(resp.body_mut().read_to_string().expect("body"), "");
