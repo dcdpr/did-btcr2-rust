@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   build:
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       # Shared with the test job: both compile the same debug artifacts.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-test
       - run: cargo build --workspace --all-targets --locked
@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           submodules: recursive
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-test
       - run: cargo test --workspace --locked
@@ -81,7 +81,7 @@ jobs:
           submodules: recursive
       - run: rustup toolchain install
       # Its own cache: a different serde_json feature set would churn the build-test key.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The serde_json feature a dependent such as ssi enables; the variable makes a build
       # without it fail instead of passing on the default-build arms.
       - run: cargo test -p did-btcr2 --locked -F serde_json/arbitrary_precision
@@ -96,7 +96,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo doc --workspace --no-deps --locked
 
   msrv:
@@ -117,7 +117,7 @@ jobs:
           [[ $msrv =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Library and binary targets only: dev-dependencies may need a newer compiler.
       - run: cargo check --workspace --locked
 
