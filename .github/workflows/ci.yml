@@ -129,7 +129,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
           fallback: none
@@ -164,7 +164,7 @@ jobs:
       - if: steps.changes.outputs.manifests == 'true'
         run: rustup toolchain install
       - if: steps.changes.outputs.manifests == 'true'
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
           fallback: none
