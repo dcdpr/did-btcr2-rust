@@ -442,6 +442,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   from that: the `k1` DID with `versionId` `"2"`, as the upstream test suite
   lists it, instead of the `x1` DID, which `FIXTURES.md` keeps as a 400
   example.
+- `did-btcr2`: an update that is not a JSON object is refused before any of
+  its members is read, with the cause `the update is not a JSON object` (was
+  a missing-member cause naming `sourceHash`). As an update fetched from CAS it is `INVALID_DID_UPDATE`
+  (resolve.md:165); a sidecar `updates` entry that is not an object still
+  fails the whole sidecar as `INVALID_OPTIONS`, now with that cause.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

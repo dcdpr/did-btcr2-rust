@@ -5770,10 +5770,7 @@ pub(crate) mod tests {
             (
                 "an entry that is not an object",
                 json!([1]),
-                Some((
-                    0,
-                    "the update is invalid: a member of the update is missing or malformed: object key `sourceHash` does not exist",
-                )),
+                Some((0, "the update is invalid: the update is not a JSON object")),
             ),
             (
                 "array-form operation",

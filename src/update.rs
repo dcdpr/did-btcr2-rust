@@ -12,6 +12,11 @@ use std::num::NonZeroU64;
 /// returns.
 #[derive(Debug, Error)]
 pub(crate) enum Error {
+    /// The update is not a JSON object: an array, a string, a number, a
+    /// boolean or null. Checked before any member is read.
+    #[error("the update is not a JSON object")]
+    NotAnObject,
+
     /// The update text, or its proof or patch, does not parse.
     #[error("the update's JSON is malformed")]
     Json(#[from] serde_json::Error),
@@ -188,6 +193,14 @@ impl Update {
 
     fn parse_json_value(json: Value) -> Result<Self, Error> {
         use json_tools::*;
+
+        // A BTCR2 Signed Update is a Map (did-btcr2/src/data-structures.md:185),
+        // and an update that is not a JSON object is INVALID_DID_UPDATE
+        // (did-btcr2/src/operations/resolve.md:165). Refuse it before reading
+        // a member, so the reason names the shape, not a missing `sourceHash`.
+        if !json.is_object() {
+            return Err(Error::NotAnObject);
+        }
 
         // TODO: Can we replace this with serde?
         let source_hash = hash_from_object(&json, "sourceHash")?;
@@ -1050,6 +1063,60 @@ mod tests {
             Error::JsonValue(JsonError::JsonMissingKey(_)) => {}
             other => panic!("expected JsonValue(JsonMissingKey), got {other:?}"),
         }
+    }
+
+    /// An update that is not a JSON object is refused as such before any
+    /// member is read (did-btcr2/src/operations/resolve.md:165), through the
+    /// value and the text entry points alike; an object that lacks
+    /// `sourceHash` keeps the missing-member reason. Every case that is not
+    /// refused as expected is reported, not only the first.
+    #[test]
+    fn an_update_that_is_not_a_json_object_is_refused_as_such() {
+        let mut failures = Vec::new();
+        for value in [
+            serde_json::json!([]),
+            serde_json::json!("x"),
+            serde_json::json!(1),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            for (entry, result) in [
+                ("value", Update::from_json_value(value.clone())),
+                ("text", Update::from_json_string(&value.to_string())),
+            ] {
+                match result {
+                    Ok(_) => failures.push(format!("{value} ({entry}): parsed")),
+                    Err(err)
+                        if err.code() != ErrorCode::InvalidDidUpdate
+                            || !matches!(update_cause(&err), Error::NotAnObject)
+                            || err.rendered_detail()
+                                != "the update is invalid: the update is not a JSON object" =>
+                    {
+                        failures.push(format!(
+                            "{value} ({entry}): {:?}: {}",
+                            err.code(),
+                            err.rendered_detail()
+                        ));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+        let mut no_source_hash = valid_update_value();
+        no_source_hash
+            .as_object_mut()
+            .expect("update is a JSON object")
+            .remove("sourceHash");
+        let err = Update::from_json_value(no_source_hash).expect_err("no sourceHash");
+        assert!(
+            err.rendered_detail().starts_with(
+                "the update is invalid: a member of the update is missing or malformed"
+            ),
+            "{}",
+            err.rendered_detail()
+        );
     }
 
     /// `sourceHash` present but not base64url-no-pad — the `URL_SAFE_NO_PAD`

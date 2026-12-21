@@ -14934,6 +14934,31 @@ mod tests {
         assert_invalid_did_update(hash, &err, "is not I-JSON");
     }
 
+    /// Content that is JSON, I-JSON and has the announced JSON Document Hash
+    /// but is not a JSON object is refused as such (resolve.md:165). Bytes
+    /// that are also not I-JSON report that first: the numbers and the hash
+    /// are checked before the update is parsed, and both are
+    /// `INVALID_DID_UPDATE`.
+    #[test]
+    fn an_answered_update_that_is_not_a_json_object_is_invalid_did_update() {
+        let (_hash, err) = judged_content_error(b"[1]");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert!(
+            matches!(
+                crate::update::update_cause(&err),
+                crate::update::Error::NotAnObject
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            "the update is invalid: the update is not a JSON object"
+        );
+
+        let (hash, err) = judged_content_error(b"[9007199254740993]");
+        assert_invalid_did_update(hash, &err, "is not I-JSON");
+    }
+
     /// The update's own JSON, pretty-printed: the raw hash matches the bytes,
     /// but their JSON Document Hash is v2's, not the announced hash.
     #[test]

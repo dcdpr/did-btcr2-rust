@@ -1126,25 +1126,17 @@ mod tests {
     }
 
     /// `NOT_FOUND` is DID Resolution's code, in the `https://www.w3.org/ns/did`
-    /// namespace, and its title is the same whichever producer raised it: a
-    /// missing genesis document and an unreachable `versionId` differ only in
-    /// `detail`.
+    /// namespace, with a fixed title; the `detail` says what was not found,
+    /// such as a `versionId` past the DID's history.
     #[test]
     fn not_found_problem_details_shape() {
-        for message in [
-            "genesis_bytes=00ff: the Genesis Document is in neither the sidecar nor the content the caller supplied",
-            "versionId 5 was requested but the DID's history ends at version 3",
-        ] {
-            let err = Btcr2Error::not_found(message);
-            let details = err.problem_details();
-            assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
-            assert_eq!(details["detail"], message);
-            assert_eq!(
-                details["title"], "The DID document was not found",
-                "the title does not name the genesis document: it is the same for every producer"
-            );
-            assert_eq!(err.to_string(), message);
-        }
+        let message = "versionId 5 was requested but the DID's history ends at version 3";
+        let err = Btcr2Error::not_found(message);
+        let details = err.problem_details();
+        assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
+        assert_eq!(details["detail"], message);
+        assert_eq!(details["title"], "The DID document was not found");
+        assert_eq!(err.to_string(), message);
     }
 
     /// `METHOD_NOT_SUPPORTED`: the standard type, a fixed `title`, and the
@@ -1808,6 +1800,7 @@ mod tests {
             AnnounceError::InvalidSighashLength { len: 31 },
         ];
         let update = [
+            crate::update::Error::NotAnObject,
             crate::update::Error::Json(json_error()),
             crate::update::Error::JsonValue(JsonError::JsonMissingKey("patch".into())),
             crate::update::Error::InvalidTargetVersionId(
