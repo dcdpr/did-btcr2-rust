@@ -6153,10 +6153,11 @@ mod tests {
     /// A DID minted over the raw SHA-256 of a genesis document's
     /// non-canonical text: the store's bytes hash to the CID, so they are
     /// used, but the document's JSON Document Hash is not the DID's genesis
-    /// hash, which is `INVALID_DID` (resolve.md:84 (ac458113)). The hash is of the JCS
-    /// text (resolve.md:101), never of the bytes as stored.
+    /// hash, which is `INVALID_DID_DOCUMENT` for a Genesis Document from CAS
+    /// (resolve.md:87). The hash is of the JCS text (resolve.md:101), never of
+    /// the bytes as stored.
     #[test]
-    fn a_genesis_document_whose_bytes_are_not_canonical_is_invalid_did() {
+    fn a_genesis_document_whose_bytes_are_not_canonical_is_invalid_did_document() {
         let pretty =
             serde_json::to_vec_pretty(&x1_intermediate_json()).expect("the genesis serializes");
         let raw = sha256_of(&pretty);
@@ -6174,7 +6175,7 @@ mod tests {
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(e.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(e.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         assert!(
             e.detail()
                 .starts_with("the genesisDocument does not match the DID's genesis hash"),

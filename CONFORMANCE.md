@@ -99,8 +99,9 @@ them:
 - did-btcr2#398: the Genesis Document outcomes of Process Sidecar Data (resolve.md:86-87): a
   sidecar Genesis Document whose hash is not `genesis_bytes` is `INVALID_OPTIONS`, one found
   nowhere is `MISSING_GENESIS_DOCUMENT`, and CAS content that is not a JSON object or does not
-  hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises `INVALID_DID` for a
-  mismatched hash and `NOT_FOUND` for a Genesis Document found nowhere.
+  hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises `INVALID_OPTIONS` for a
+  sidecar Genesis Document of the wrong hash and `INVALID_DID_DOCUMENT` for a bad one or bad
+  CAS content; a Genesis Document found nowhere is still `NOT_FOUND`.
 - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is
   `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises
   `INVALID_SIGNAL_DATA` for every fault of a fetched CAS Announcement.

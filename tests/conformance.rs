@@ -1916,7 +1916,7 @@ const CURATED: &[ConformanceRow] = &[
         // whatever its method-specific id.
         // Resolution reads its updates from the sidecar lookup table and its
         // genesis document from the sidecar, refusing one whose hash is not
-        // the DID's genesis bytes.
+        // the DID's genesis bytes as INVALID_OPTIONS (resolve.md:86).
         // For an `x1` DID whose sidecar lacks the genesis document, the chain
         // tip and `esplora_url` are checked when the resolver is built, before
         // the genesis document is established, so a resolution missing either
@@ -2666,8 +2666,9 @@ fn render_matrix() -> String {
          - did-btcr2#398: the Genesis Document outcomes of Process Sidecar Data (resolve.md:86-87): a\n  \
          sidecar Genesis Document whose hash is not `genesis_bytes` is `INVALID_OPTIONS`, one found\n  \
          nowhere is `MISSING_GENESIS_DOCUMENT`, and CAS content that is not a JSON object or does not\n  \
-         hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises `INVALID_DID` for a\n  \
-         mismatched hash and `NOT_FOUND` for a Genesis Document found nowhere.\n\
+         hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises `INVALID_OPTIONS` for a\n  \
+         sidecar Genesis Document of the wrong hash and `INVALID_DID_DOCUMENT` for a bad one or bad\n  \
+         CAS content; a Genesis Document found nowhere is still `NOT_FOUND`.\n\
          - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is\n  \
          `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises\n  \
          `INVALID_SIGNAL_DATA` for every fault of a fetched CAS Announcement.\n\

@@ -293,15 +293,18 @@ counts as used only by a driven row of its scenario; one code listed twice for
 the same scenario, or scoped while an unscoped entry for it exists, is rejected
 as malformed.
 
-The table holds one entry, unscoped: the suite records the late-publishing
+The table holds two entries. Unscoped: the suite records the late-publishing
 error as `LATE_PUBLISHING_ERROR` where the specification names it
-`LATE_PUBLISHING`, tracked in dcdpr/did-btcr2-js#204. It is used by the main rows of n21
-(`invalid-update-version-skip`) and n28 (`late-publishing`) on every network,
-eight driven rows that assert `LATE_PUBLISHING`;
-`negative_vectors_carry_their_expected_error` pins that set. Once the suite is
-regenerated with the specification's code, the unused-entry guard fails and the
-entry is deleted. The `late-code` synthetic corpus below proves the mechanism
-on its own.
+`LATE_PUBLISHING`, tracked in dcdpr/did-btcr2-js#204. It is used by the main
+rows of n21 (`invalid-update-version-skip`) and n28 (`late-publishing`) on
+every network, eight driven rows that assert `LATE_PUBLISHING`;
+`negative_vectors_carry_their_expected_error` pins that set. Scoped to
+`n04-x1-genesis-hash-mismatch`: its four sets, one per network, record
+`INVALID_DID` for a sidecar Genesis Document of the wrong hash, which
+did-btcr2#398 made `INVALID_OPTIONS`; n01–n03 record `INVALID_DID` for a DID
+that does not decode and still emit it. Once the suite is regenerated with the
+specification's codes, the unused-entry guard fails and the entry is deleted.
+The `late-code` synthetic corpus below proves the mechanism on its own.
 
 ### Negative-set expectation table
 
@@ -470,7 +473,7 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 | 11a/b | v2 | `SMTBeacon`, CAS-delivered genesis and update, captured | driven off the capture and the CAS store | driven |
 | 12a/b, 25a | v2 | `SMTBeacon`, captured | driven off the capture | driven |
 | 25b, 25c | v1 | `SMTBeacon`, genesis-only, captured | driven off the capture | none |
-| n01–n04 | `INVALID_DID` | genesis-only, raised before any request | driven, code and cause | none (`NoUpdateSteps` in the expectation table) |
+| n01–n04 | `INVALID_DID` (n04 emits `INVALID_OPTIONS` through its scoped divergence) | genesis-only, raised before any request | driven, code and cause | none (`NoUpdateSteps` in the expectation table) |
 | n05, n10–n28 | `MISSING_UPDATE_DATA`, `INVALID_DID_UPDATE`, `LATE_PUBLISHING_ERROR` | Singleton beacons, captured | driven off the capture | update-crypto driven against the expectation table; end-state `ExpectedError` |
 | n29–n31 | `INVALID_SIGNAL_DATA`, `MISSING_UPDATE_DATA` | `SMTBeacon`, captured | driven off the capture, code and cause | update-crypto driven against the expectation table; end-state `ExpectedError` |
 

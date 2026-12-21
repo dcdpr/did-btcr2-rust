@@ -291,41 +291,78 @@ fn genesis_not_supplied() -> Btcr2Error {
     )
 }
 
+/// Where an `x1` genesis document came from, which decides the order of its
+/// checks and the code of a hash mismatch (resolve.md:86-87).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GenesisOrigin {
+    /// The caller's `sidecar.genesisDocument`, a resolution option.
+    Sidecar,
+    /// Content the caller supplied for `genesis_bytes`, retrieved from CAS.
+    Content,
+}
+
+/// The refusal of a genesis document that is not a JSON object
+/// (resolve.md:86-87, `INVALID_DID_DOCUMENT` from either origin).
+fn genesis_not_an_object() -> Btcr2Error {
+    Btcr2Error::invalid_did_document("the Genesis Document is not a JSON object")
+}
+
 /// The checks an `x1` genesis document gets once it is a JSON value, in the
-/// spec's order: its numbers (I-JSON), then its hash against the identifier's
-/// `genesis_bytes` (resolve.md:84 (ac458113), `INVALID_DID`), then its structure
-/// (`INVALID_DID_DOCUMENT`); then its bridging into the initial document by
-/// substituting the DID for the placeholder.
+/// order and with the codes resolve.md:86-87 give its `origin`, then its
+/// structure (resolve.md:101, `INVALID_DID_DOCUMENT`) and its bridging into
+/// the initial document by substituting the DID for the placeholder.
+///
+/// - [`GenesisOrigin::Sidecar`] (resolve.md:86): the hash first, a mismatch
+///   `INVALID_OPTIONS` (the option is not the document the DID committed
+///   to); then the shape, a matching document that is not a JSON object
+///   `INVALID_DID_DOCUMENT`.
+/// - [`GenesisOrigin::Content`] (resolve.md:87): the shape first, then the
+///   hash, both `INVALID_DID_DOCUMENT`.
+///
+/// For both, the numbers (I-JSON) are checked before the hash.
 fn initial_from_genesis_value(
     did: &Did,
     hash: Sha256Hash,
     genesis: &Value,
+    origin: GenesisOrigin,
 ) -> Result<InitialDocument, Btcr2Error> {
-    // resolve.md:84 (ac458113): hash `sidecar.genesisDocument` AS SHIPPED and
-    // compare it to `genesis_bytes` before anything else reads it, so a
-    // document the identifier did not commit to is INVALID_DID whatever
-    // its shape. The hash is of the bytes the identifier committed to,
-    // before any substitution, so a genesis document that spells its
-    // own full DID somewhere is not judged on a reverse-substituted
-    // copy. Numbers first: RFC 8785 writes 2^53 + 1 as 2^53, so a relay
-    // could otherwise match the hash.
-    crate::jcs::check_numbers(genesis).map_err(|e| {
-        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
-    })?;
-    let shipped = crate::jcs::hash(genesis).map_err(|e| {
-        Btcr2Error::invalid_did_document("the genesis document is not I-JSON").with_source(e)
-    })?;
+    // A sidecar document's fault before the hash matches is the option's
+    // (INVALID_OPTIONS); content retrieved by the hash is the committed
+    // document's (INVALID_DID_DOCUMENT).
+    let refuse = |detail: &str| match origin {
+        GenesisOrigin::Sidecar => Btcr2Error::invalid_options(detail.to_string()),
+        GenesisOrigin::Content => Btcr2Error::invalid_did_document(detail.to_string()),
+    };
+    if origin == GenesisOrigin::Content && !genesis.is_object() {
+        return Err(genesis_not_an_object());
+    }
+    // Hash the document AS SHIPPED and compare it to `genesis_bytes` before
+    // anything else reads it. The hash is of the bytes the identifier
+    // committed to, before any substitution, so a genesis document that
+    // spells its own full DID somewhere is not judged on a
+    // reverse-substituted copy. Numbers first: RFC 8785 writes 2^53 + 1 as
+    // 2^53, so a relay could otherwise match the hash. A sidecar document
+    // holding such a number is never the document the DID committed to,
+    // which is what a sidecar hash mismatch means (INVALID_OPTIONS,
+    // resolve.md:86).
+    let not_i_json = match origin {
+        GenesisOrigin::Sidecar => "the genesisDocument is not I-JSON",
+        GenesisOrigin::Content => "the genesis document is not I-JSON",
+    };
+    crate::jcs::check_numbers(genesis).map_err(|e| refuse(not_i_json).with_source(e))?;
+    let shipped = crate::jcs::hash(genesis).map_err(|e| refuse(not_i_json).with_source(e))?;
     if shipped != hash {
-        return Err(Btcr2Error::invalid_did(
-            "the genesisDocument does not match the DID's genesis hash: the \
-             document's JCS SHA-256 differs from the hash committed in the identifier"
-                .to_string(),
+        return Err(refuse(
+            "the genesisDocument does not match the DID's genesis hash: the document's JCS \
+             SHA-256 differs from the hash committed in the identifier",
         ));
+    }
+    if !genesis.is_object() {
+        return Err(genesis_not_an_object());
     }
     // resolve.md:101 and resolve.md:136: the committed document must be a
     // conformant DID document whose beacon endpoints are Beacon
-    // Addresses; the spec names no error, and committed document
-    // content that fails is INVALID_DID_DOCUMENT. The network is this
+    // Addresses, else INVALID_DID_DOCUMENT. The network is this
     // DID's own.
     let intermediate =
         IntermediateDocument::from_json_value(genesis.clone(), did.components().network())
@@ -2156,15 +2193,16 @@ impl InitialDocument {
         Ok(GenesisSource::Established(initial))
     }
 
-    /// The genesis document a caller supplied by `hash` (`genesis_bytes`),
-    /// parsed, judged exactly as a sidecar `genesisDocument`: numbers, hash,
-    /// structure, then the document bounds.
+    /// The genesis document a caller supplied by `hash` (`genesis_bytes`) as
+    /// content retrieved from CAS, parsed, judged as resolve.md:87 orders it:
+    /// its shape, numbers and hash, every fault `INVALID_DID_DOCUMENT`; then
+    /// its structure and the document bounds.
     pub(crate) fn from_supplied_genesis(
         did: &Did,
         hash: Sha256Hash,
         genesis: &Value,
     ) -> Result<Self, Btcr2Error> {
-        let initial = initial_from_genesis_value(did, hash, genesis)?;
+        let initial = initial_from_genesis_value(did, hash, genesis, GenesisOrigin::Content)?;
         check_genesis_bounds(&initial)?;
         Ok(initial)
     }
@@ -2212,7 +2250,8 @@ impl InitialDocument {
         //   2. the spec wire-form `genesisDocument` — the intermediate
         //      (placeholder-DID) document — judged in the spec's order: its
         //      numbers (I-JSON), then its hash as shipped against the External
-        //      `genesisBytes` (resolve.md:84 (ac458113), INVALID_DID), and only then its
+        //      `genesisBytes` (resolve.md:86, both INVALID_OPTIONS), then its
+        //      shape (resolve.md:86, INVALID_DID_DOCUMENT), and only then its
         //      structure (resolve.md:101, and the Beacon Address parse of
         //      resolve.md:136, both INVALID_DID_DOCUMENT), before it is bridged
         //      into an initial document by substituting this DID's own
@@ -2228,7 +2267,7 @@ impl InitialDocument {
             if let Some(doc) = sidecar.and_then(|data| data.initial_document.as_ref()) {
                 doc.sidecar_initial_validation(did, hash)?
             } else if let Some(genesis) = sidecar.and_then(|data| data.genesis_document.as_ref()) {
-                initial_from_genesis_value(did, hash, genesis)?
+                initial_from_genesis_value(did, hash, genesis, GenesisOrigin::Sidecar)?
             } else {
                 return Ok(None);
             };
@@ -2247,8 +2286,9 @@ impl InitialDocument {
 
     /// The in-memory `initial_document` sidecar shortcut's check: recover the
     /// genesis document by reversing the placeholder substitution and require
-    /// its hash to be `hash`, the DID's genesis bytes (`INVALID_DID`), and then
-    /// its `id` to be `did` (`INVALID_DID_DOCUMENT`). The reversal replaces
+    /// its hash to be `hash`, the DID's genesis bytes (`INVALID_OPTIONS`, as for
+    /// a sidecar `genesisDocument`, resolve.md:86), and then its `id` to be
+    /// `did` (`INVALID_DID_DOCUMENT`, resolve.md:101). The reversal replaces
     /// the document's own `id`, so a genesis document substituted with another
     /// DID passes the hash check and is refused by the second. The spec-form
     /// `genesisDocument` path hashes the shipped document itself in
@@ -2260,7 +2300,7 @@ impl InitialDocument {
         let hash_bytes = genesis_hash(&intermediate_doc)?;
 
         if hash_bytes != hash {
-            return Err(Btcr2Error::invalid_did(
+            return Err(Btcr2Error::invalid_options(
                 "sidecar initial DID document does not match the DID's genesis hash: \
                  the intermediate document's JCS SHA-256 differs from the hash committed \
                  in the identifier"
@@ -3497,8 +3537,8 @@ pub(crate) mod tests {
     }
 
     /// A `genesisDocument` whose content is not what the DID committed to is
-    /// `INVALID_DID`, judged before any substitution: here the endpoint URL
-    /// differs by one character.
+    /// `INVALID_OPTIONS` (resolve.md:86), judged before any substitution: here
+    /// the endpoint URL differs by one character.
     #[test]
     fn resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to() {
         let genesis = genesis_with_placeholder_in_an_endpoint();
@@ -3520,10 +3560,11 @@ pub(crate) mod tests {
             InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options);
         let Err(e) = result else {
             panic!(
-                "a genesis document the DID did not commit to must be InvalidDid, got {result:?}"
+                "a genesis document the DID did not commit to must be InvalidOptions, got \
+                 {result:?}"
             );
         };
-        assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
+        assert_eq!(e.code(), ErrorCode::InvalidOptions, "{e:?}");
         let detail = e.detail();
         assert!(
             detail.contains("genesisDocument"),
@@ -3532,10 +3573,12 @@ pub(crate) mod tests {
     }
 
     /// RFC 8785 §3.1 and §5: a genesis document holding an integer no double
-    /// holds is `INVALID_DID_DOCUMENT`. The DID below commits to a genesis
-    /// holding 2^53; the relayed copy holds 2^53 + 1, which RFC 8785 writes
-    /// as 2^53, so its hash still equals the DID's genesis bytes and only the
-    /// I-JSON check stands between it and a resolved document nobody
+    /// holds is refused: parsed as a document, `INVALID_DID_DOCUMENT`; as a
+    /// sidecar `genesisDocument`, `INVALID_OPTIONS`, since it is not the
+    /// document the DID committed to (resolve.md:86). The DID below commits to
+    /// a genesis holding 2^53; the relayed copy holds 2^53 + 1, which RFC 8785
+    /// writes as 2^53, so its hash still equals the DID's genesis bytes and
+    /// only the I-JSON check stands between it and a resolved document nobody
     /// committed to.
     #[test]
     fn resolve_external_refuses_a_genesis_holding_an_integer_no_double_holds() {
@@ -3569,16 +3612,16 @@ pub(crate) mod tests {
             ..Default::default()
         };
         match InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options) {
-            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
+            Err(e) if e.code() == ErrorCode::InvalidOptions => {
                 let detail = e.rendered_detail();
                 assert!(detail.contains("9007199254740993"), "{detail}");
             }
-            other => panic!("expected InvalidDidDocument, got {other:?}"),
+            other => panic!("expected InvalidOptions, got {other:?}"),
         }
     }
 
-    /// The number check on a shipped genesis document keeps its refusal as
-    /// the source: `INVALID_DID_DOCUMENT` with its own detail, the wire
+    /// The number check on a shipped sidecar genesis document keeps its
+    /// refusal as the source: `INVALID_OPTIONS` with its own detail, the wire
     /// detail ending with the refusal, `Display` without it.
     #[test]
     fn shipped_genesis_number_check_keeps_its_cause() {
@@ -3595,8 +3638,8 @@ pub(crate) mod tests {
         let err =
             InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options)
                 .expect_err("2^53 + 1 is not I-JSON");
-        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
-        assert_eq!(err.detail(), "the genesis document is not I-JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(err.detail(), "the genesisDocument is not I-JSON");
         let cause = crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
         assert!(
             matches!(cause, crate::jcs::Error::InexactInteger(_)),
@@ -3694,7 +3737,7 @@ pub(crate) mod tests {
                 genesis_with(|g| g["controller"] = json!("alice")),
                 "controller `alice` does not conform to DID syntax",
             ),
-            ("not an object", json!(5), "`id` does not exist"),
+            ("not an object", json!(5), "is not a JSON object"),
         ];
         for (name, genesis, word) in rows {
             let did = x1_did_over(&genesis);
@@ -3766,10 +3809,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// resolve.md:84 (ac458113) before :95: a `genesisDocument` the DID did not commit to
-    /// is `INVALID_DID`, judged by its hash before anything reads its
-    /// structure, although each document below would also fail the
-    /// structure checks.
+    /// resolve.md:86 before :101: a `genesisDocument` the DID did not commit
+    /// to is `INVALID_OPTIONS`, judged by its hash before anything reads its
+    /// shape or structure, although each document below would also fail
+    /// them.
     #[test]
     fn resolve_external_judges_the_genesis_hash_before_its_structure() {
         let intact = genesis_with_placeholder_in_an_endpoint();
@@ -3786,9 +3829,9 @@ pub(crate) mod tests {
         for (name, relayed) in [("not an object", json!(5)), ("no @context", broken)] {
             let result = resolve_genesis(&did, relayed);
             let Err(e) = result else {
-                panic!("{name}: expected InvalidDid, got {result:?}");
+                panic!("{name}: expected InvalidOptions, got {result:?}");
             };
-            assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
+            assert_eq!(e.code(), ErrorCode::InvalidOptions, "{e:?}");
             let detail = e.detail();
             assert!(detail.contains("genesisDocument"), "{name}: {detail}");
         }
@@ -3903,7 +3946,7 @@ pub(crate) mod tests {
     // the External `genesisBytes`. Here the bound initial document is correct; the
     // only divergence is a deliberately corrupted hash argument (one byte flipped
     // in the External genesisBytes), so the failure is isolated to the hash check
-    // and the error must be `InvalidDid`.
+    // and the error must be `InvalidOptions` (resolve.md:86).
     #[test]
     fn test_sidecar_initial_validation_hash_mismatch() {
         let other = read_vendor_copy("regtest/x1/q26jeds9/other.json");
@@ -3927,8 +3970,8 @@ pub(crate) mod tests {
 
         let result = initial_doc.sidecar_initial_validation(&did, wrong);
         assert!(
-            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidDid),
-            "hash mismatch must error InvalidDid, got: {result:?}"
+            matches!(&result, Err(e) if e.code() == ErrorCode::InvalidOptions),
+            "hash mismatch must error InvalidOptions, got: {result:?}"
         );
     }
 
@@ -3937,8 +3980,8 @@ pub(crate) mod tests {
     // shipped `TODO` placeholder. This test is fixture-free (it builds the initial
     // document deterministically via `source_documents`) so the content assertion
     // always runs, and it drives the same `hash_bytes != hash` branch by passing a
-    // deliberately corrupted hash. It asserts the variant is unchanged
-    // (`InvalidDid`) and the detail is non-empty and contains no `TODO`.
+    // deliberately corrupted hash. It asserts the variant (`InvalidOptions`,
+    // resolve.md:86) and that the detail is non-empty and contains no `TODO`.
     #[test]
     fn sidecar_initial_validation_mismatch_detail_is_real_and_todo_free() {
         let (did, _vm_id, initial, _document) = source_documents();
@@ -3955,9 +3998,9 @@ pub(crate) mod tests {
 
         let result = initial.sidecar_initial_validation(&did, wrong);
         let Err(e) = result else {
-            panic!("hash mismatch must error InvalidDid, got: {result:?}");
+            panic!("hash mismatch must error InvalidOptions, got: {result:?}");
         };
-        assert_eq!(e.code(), ErrorCode::InvalidDid, "{e:?}");
+        assert_eq!(e.code(), ErrorCode::InvalidOptions, "{e:?}");
         let detail = e.detail();
         assert!(
             !detail.is_empty(),
@@ -4215,7 +4258,8 @@ pub(crate) mod tests {
     }
 
     /// A shipped genesis that is both oversized and not the document the DID
-    /// committed to is `INVALID_DID`: the hash is judged first.
+    /// committed to is `INVALID_OPTIONS` (resolve.md:86): the hash is judged
+    /// first.
     #[test]
     fn from_did_judges_the_genesis_hash_before_the_size_bound() {
         let small = IntermediateDocument::from_json_value(
@@ -4230,7 +4274,7 @@ pub(crate) mod tests {
         let err = resolve_genesis(&did, oversized).expect_err("the genesis does not match");
         let details = err.problem_details();
         let kind = details["type"].as_str().expect("type is a string");
-        assert!(kind.ends_with("#INVALID_DID"), "{kind}");
+        assert!(kind.ends_with("#INVALID_OPTIONS"), "{kind}");
     }
 
     #[test]
@@ -4332,20 +4376,22 @@ pub(crate) mod tests {
         let options = sidecar_genesis_options(tampered);
         let deferred = match InitialDocument::genesis_for_resolve(&did, &options) {
             Err(e) => e,
-            Ok(source) => panic!("expected InvalidDid, got {source:?}"),
+            Ok(source) => panic!("expected InvalidOptions, got {source:?}"),
         };
         let now = InitialDocument::from_did(&did, &options).expect_err("the genesis differs");
-        assert_eq!(deferred.code(), ErrorCode::InvalidDid, "{deferred:?}");
+        assert_eq!(deferred.code(), ErrorCode::InvalidOptions, "{deferred:?}");
         assert_same_error(&deferred, &now);
     }
 
-    /// Genesis bytes a caller supplied, once parsed, are judged exactly as
-    /// the same document in the sidecar: the same document, or the same
-    /// code and detail, for a valid genesis, a number no double holds, a
-    /// document the DID did not commit to, a non-conformant document and
-    /// one past a document bound.
+    /// Genesis bytes a caller supplied, once parsed, go through the checks
+    /// the same document in the sidecar gets, with the codes resolve.md:86-87
+    /// give each origin: the same document for a valid genesis; for a number
+    /// no double holds and a document the DID did not commit to,
+    /// `INVALID_DID_DOCUMENT` from content but `INVALID_OPTIONS` from the
+    /// sidecar; for a non-conformant document and one past a document bound,
+    /// the same code and detail from both.
     #[test]
-    fn a_supplied_genesis_is_judged_like_a_sidecar_one() {
+    fn a_supplied_genesis_gets_the_checks_of_a_sidecar_one_with_its_own_codes() {
         let valid = genesis_with_placeholder_in_an_endpoint();
 
         let mut committed_number = genesis_with_placeholder_in_an_endpoint();
@@ -4359,42 +4405,49 @@ pub(crate) mod tests {
         });
         let (oversized, oversized_intermediate) = oversized_intermediate();
 
-        let cases: [(&str, Did, Value, Option<ErrorCode>); 5] = [
+        use ErrorCode::{InvalidDidDocument, InvalidOptions};
+        /// The codes from content and from the sidecar, `None` for a document
+        /// that resolves.
+        type Codes = Option<(ErrorCode, ErrorCode)>;
+        let cases: [(&str, Did, Value, Codes); 5] = [
             ("valid", x1_did_over(&valid), valid, None),
             (
                 "a number no double holds",
                 x1_did_over(&committed_number),
                 inexact,
-                Some(ErrorCode::InvalidDidDocument),
+                Some((InvalidDidDocument, InvalidOptions)),
             ),
             (
                 "a document the DID did not commit to",
                 x1_did_over(&genesis_with_placeholder_in_an_endpoint()),
                 tampered,
-                Some(ErrorCode::InvalidDid),
+                Some((InvalidDidDocument, InvalidOptions)),
             ),
             (
                 "non-conformant",
                 x1_did_over(&non_conformant),
                 non_conformant,
-                Some(ErrorCode::InvalidDidDocument),
+                Some((InvalidDidDocument, InvalidDidDocument)),
             ),
             (
                 "past a document bound",
                 x1_did_for(&oversized_intermediate),
                 oversized,
-                Some(ErrorCode::InvalidDidDocument),
+                Some((InvalidDidDocument, InvalidDidDocument)),
             ),
         ];
-        for (name, did, genesis, code) in cases {
+        for (name, did, genesis, codes) in cases {
             let supplied =
                 InitialDocument::from_supplied_genesis(&did, did.hash_unchecked(), &genesis);
             let sidecar = InitialDocument::from_did(&did, &sidecar_genesis_options(genesis));
-            match (supplied, sidecar, code) {
+            match (supplied, sidecar, codes) {
                 (Ok(supplied), Ok(sidecar), None) => assert_eq!(supplied, sidecar, "{name}"),
-                (Err(supplied), Err(sidecar), Some(code)) => {
-                    assert_eq!(supplied.code(), code, "{name}: {supplied:?}");
-                    assert_same_error(&supplied, &sidecar);
+                (Err(supplied), Err(sidecar), Some((content_code, sidecar_code))) => {
+                    assert_eq!(supplied.code(), content_code, "{name}: {supplied:?}");
+                    assert_eq!(sidecar.code(), sidecar_code, "{name}: {sidecar:?}");
+                    if content_code == sidecar_code {
+                        assert_same_error(&supplied, &sidecar);
+                    }
                 }
                 (supplied, sidecar, _) => {
                     panic!("{name}: supplied {supplied:?} differs from sidecar {sidecar:?}")
@@ -4681,14 +4734,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// Genesis bytes that are not JSON cannot hash to `genesis_bytes` as a
-    /// JSON document: `INVALID_DID`.
+    /// Genesis bytes from CAS that are not JSON are no JSON object
+    /// (resolve.md:87): `INVALID_DID_DOCUMENT`.
     #[test]
-    fn a_supplied_genesis_that_is_not_json_is_invalid_did() {
+    fn a_cas_genesis_document_that_is_not_json_is_invalid_did_document() {
         let bytes = b"not json".to_vec();
         let did = x1_did_over_bytes(&bytes);
         let err = supplied_genesis_error(&did, bytes);
-        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         assert_eq!(
             err.detail(),
             format!(
@@ -4698,15 +4751,35 @@ pub(crate) mod tests {
         );
     }
 
-    /// Genesis bytes that give a member name twice get no check of their
-    /// own: the parse keeps the last one, so the JSON Document Hash is not
-    /// `genesis_bytes` and the hash comparison refuses them.
+    /// resolve.md:87 checks a Genesis Document from CAS for a JSON object
+    /// before its hash: JSON that is not an object is refused as such,
+    /// although its JSON Document Hash is not `genesis_bytes` either (the
+    /// DIDs are minted over the raw bytes, so the raw hash gate passes).
     #[test]
-    fn a_supplied_genesis_repeating_a_member_name_is_invalid_did() {
+    fn a_cas_genesis_document_that_is_not_an_object_is_invalid_did_document() {
+        for text in [&b"[1]"[..], b"5", b"\"x\"", b"[ 1 ]"] {
+            let did = x1_did_over_bytes(text);
+            let err = supplied_genesis_error(&did, text.to_vec());
+            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+            assert_eq!(
+                err.detail(),
+                "the Genesis Document is not a JSON object",
+                "{}",
+                String::from_utf8_lossy(text)
+            );
+        }
+    }
+
+    /// Genesis bytes from CAS that give a member name twice get no check of
+    /// their own: the parse keeps the last one, so the JSON Document Hash is
+    /// not `genesis_bytes` and the hash comparison refuses them as
+    /// `INVALID_DID_DOCUMENT` (resolve.md:87).
+    #[test]
+    fn a_supplied_genesis_repeating_a_member_name_is_invalid_did_document() {
         let bytes = br#"{"a":1,"a":2}"#.to_vec();
         let did = x1_did_over_bytes(&bytes);
         let err = supplied_genesis_error(&did, bytes);
-        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         assert!(
             err.detail()
                 .starts_with("the genesisDocument does not match the DID's genesis hash"),
@@ -4714,30 +4787,116 @@ pub(crate) mod tests {
         );
     }
 
-    /// Genesis bytes that are the raw preimage of `genesis_bytes` but not in
-    /// JCS form fail the sidecar path's hash comparison.
+    /// Genesis bytes from CAS that are the raw preimage of `genesis_bytes`
+    /// but not in JCS form (members out of order, a space after a colon) have
+    /// a JSON Document Hash other than `genesis_bytes`: `INVALID_DID_DOCUMENT`
+    /// (resolve.md:87), not the sidecar's `INVALID_OPTIONS`.
     #[test]
-    fn a_supplied_genesis_not_in_jcs_form_is_invalid_did() {
-        let bytes = br#"{"b":1,"a":2}"#.to_vec();
-        let did = x1_did_over_bytes(&bytes);
-        let err = supplied_genesis_error(&did, bytes);
-        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
-        assert!(
-            err.detail()
-                .starts_with("the genesisDocument does not match the DID's genesis hash"),
-            "{err:?}"
-        );
+    fn a_cas_genesis_document_whose_jcs_hash_differs_is_invalid_did_document() {
+        for text in [&br#"{"b":1,"a":2}"#[..], br#"{"a": 1}"#] {
+            let value: Value = serde_json::from_slice(text).expect("the text is JSON");
+            assert_ne!(
+                crate::jcs::canonicalize(&value).expect("I-JSON").as_bytes(),
+                text
+            );
+            let did = x1_did_over_bytes(text);
+            let err = supplied_genesis_error(&did, text.to_vec());
+            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
+            assert!(
+                err.detail()
+                    .starts_with("the genesisDocument does not match the DID's genesis hash"),
+                "{err:?}"
+            );
+        }
     }
 
-    /// Genesis bytes holding an integer no double holds fail the sidecar
-    /// path's number check, before the hash: `INVALID_DID_DOCUMENT`.
+    /// Genesis bytes from CAS holding an integer no double holds fail the
+    /// number check, before the hash: `INVALID_DID_DOCUMENT`.
     #[test]
-    fn a_supplied_genesis_that_is_not_i_json_is_invalid_did_document() {
+    fn a_cas_genesis_document_that_is_not_i_json_is_invalid_did_document() {
         let bytes = br#"{"a":9007199254740993}"#.to_vec();
         let did = x1_did_over_bytes(&bytes);
         let err = supplied_genesis_error(&did, bytes);
         assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         assert_eq!(err.detail(), "the genesis document is not I-JSON");
+        crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+    }
+
+    /// A sidecar `genesisDocument` holding an integer no double holds is
+    /// `INVALID_OPTIONS`: RFC 8785 writes 2^53 + 1 as 2^53, so the numbers
+    /// are checked before the hash, and a document holding such a number is
+    /// never the one the DID committed to (resolve.md:86). The DID commits
+    /// to the same document holding 2^53, so the hash alone would match.
+    #[test]
+    fn a_sidecar_genesis_document_that_is_not_i_json_is_invalid_options() {
+        let did = x1_did_over(&json!({ "a": 9_007_199_254_740_992u64 }));
+        let relayed = json!({ "a": 9_007_199_254_740_993u64 });
+        assert_eq!(crate::jcs::hash(&relayed).unwrap(), did.hash_unchecked());
+        let err = resolve_genesis(&did, relayed).expect_err("2^53 + 1 is not I-JSON");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert_eq!(err.detail(), "the genesisDocument is not I-JSON");
+        crate::error::assert_keeps_cause::<crate::jcs::Error>(&err);
+    }
+
+    /// resolve.md:86: a sidecar `genesisDocument` whose hash is `genesis_bytes`
+    /// but which is not a JSON object is `INVALID_DID_DOCUMENT`; the hash is
+    /// judged first, so the same document under another DID is
+    /// `INVALID_OPTIONS`.
+    #[test]
+    fn a_sidecar_genesis_document_of_the_right_hash_that_is_not_an_object_is_invalid_did_document()
+    {
+        for genesis in [json!([1]), json!(5), json!("x")] {
+            let did = x1_did_over(&genesis);
+            let err = resolve_genesis(&did, genesis.clone()).expect_err("not an object");
+            assert_eq!(
+                err.code(),
+                ErrorCode::InvalidDidDocument,
+                "{genesis}: {err:?}"
+            );
+            assert_eq!(
+                err.detail(),
+                "the Genesis Document is not a JSON object",
+                "{genesis}"
+            );
+
+            let other = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+            let err = resolve_genesis(&other, genesis.clone()).expect_err("another hash");
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{genesis}: {err:?}");
+        }
+    }
+
+    /// One document that is not the one the DID committed to, through both
+    /// origins: in the sidecar it is `INVALID_OPTIONS` (resolve.md:86), as
+    /// content from CAS `INVALID_DID_DOCUMENT` (resolve.md:87). The DID is
+    /// minted over the raw bytes `B`, written with a space after a colon, so
+    /// the CAS raw hash gate passes and the JSON Document Hash of `B`, like
+    /// that of the parsed value of `B` in the sidecar, is not `genesis_bytes`.
+    #[test]
+    fn the_same_mismatched_genesis_is_invalid_options_in_the_sidecar_and_invalid_did_document_from_cas()
+     {
+        let genesis = genesis_with_placeholder_in_an_endpoint();
+        let mut bytes = genesis_jcs_bytes(&genesis);
+        let colon = bytes
+            .iter()
+            .position(|b| *b == b':')
+            .expect("the document has a member");
+        bytes.insert(colon + 1, b' ');
+        let did = x1_did_over_bytes(&bytes);
+        let value: Value = serde_json::from_slice(&bytes).expect("the text is JSON");
+        assert_eq!(value, genesis);
+
+        let cas = supplied_genesis_error(&did, bytes);
+        assert_eq!(cas.code(), ErrorCode::InvalidDidDocument, "{cas:?}");
+
+        let sidecar = resolve_genesis(&did, value).expect_err("the hash differs");
+        assert_eq!(sidecar.code(), ErrorCode::InvalidOptions, "{sidecar:?}");
+
+        assert_eq!(cas.detail(), sidecar.detail());
+        assert!(
+            cas.detail()
+                .starts_with("the genesisDocument does not match the DID's genesis hash"),
+            "{cas:?}"
+        );
     }
 
     /// Genesis bytes the DID committed to that are not a conformant DID
@@ -4888,8 +5047,9 @@ pub(crate) mod tests {
     }
 
     /// A sidecar genesis document is judged when the resolver is built,
-    /// before every option check: one the DID did not commit to is
-    /// `INVALID_DID` even without a chain tip.
+    /// before every other option check: one the DID did not commit to is
+    /// `INVALID_OPTIONS` for its hash (resolve.md:86) even without a chain
+    /// tip.
     #[test]
     fn a_sidecar_genesis_is_judged_before_the_options() {
         let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
@@ -4899,7 +5059,12 @@ pub(crate) mod tests {
             ..sidecar_genesis_options(tampered)
         };
         let err = Document::resolve(&did, options).expect_err("the genesis differs");
-        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}");
+        assert!(
+            err.detail()
+                .starts_with("the genesisDocument does not match the DID's genesis hash"),
+            "{err:?}"
+        );
     }
 
     /// `controller` per DID Core 1.1 §5.1.2 on a resolved (`T = Did`)

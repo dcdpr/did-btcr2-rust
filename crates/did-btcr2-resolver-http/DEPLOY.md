@@ -733,7 +733,7 @@ query is already `400 INVALID_OPTIONS`, unknown option). A `POST` answers exactl
 does; the resolution options of a `POST` live in the body only.
 
 **What a sidecar that does not verify answers:** a `genesisDocument` whose hash does not match
-an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal →
+an `x1` DID → `400 INVALID_OPTIONS`; an update that is missing for a signal →
 `400 MISSING_UPDATE_DATA`, because did-btcr2#393 declares that it refines `INVALID_OPTIONS`; an update
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
 `INVALID_DID_DOCUMENT` (also 500); an SMT Proof missing for an SMT Beacon signal →

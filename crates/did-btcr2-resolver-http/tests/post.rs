@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 const VALID_DID: &str = "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 const FULL: &str = "application/did-resolution";
 
-const INVALID_DID: &str = "https://www.w3.org/ns/did#INVALID_DID";
 const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
 const INVALID_DID_DOCUMENT: &str = "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT";
 const FEATURE_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED";
@@ -817,8 +816,8 @@ fn clean_fixture_sidecar_resolves_through_the_binding() {
 /// A well-formed sidecar that does not verify keeps the GET mapping: an
 /// update the resolver could not locate is `MISSING_UPDATE_DATA`, which
 /// refines `INVALID_OPTIONS` (did-btcr2#393), so a 400 with the type URI
-/// verbatim and the hash in the detail; a genesis document that does not
-/// match the identifier is `INVALID_DID`, 400.
+/// verbatim and the hash in the detail; a sidecar genesis document that does
+/// not match the identifier is `INVALID_OPTIONS` (resolve.md:86), 400.
 #[test]
 fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
@@ -843,13 +842,13 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did(
+            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_options(
                 "genesis document hash does not match the identifier",
             ))
         }),
     );
     assert_eq!(resp.status, 400);
-    assert_error_result(&resp, INVALID_DID);
+    assert_error_result(&resp, INVALID_OPTIONS);
     assert_eq!(
         error_detail(&resp),
         "genesis document hash does not match the identifier"
@@ -976,7 +975,7 @@ fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scrip
 /// implementation's tool mints it (the method allows any number of beacons;
 /// this implementation's creation API refuses to). The 503 the test expects
 /// proves the constant matches that genesis: a genesis the DID did not commit
-/// to is answered `INVALID_DID` 400 before its beacons are counted (see
+/// to is answered `INVALID_OPTIONS` 400 before its beacons are counted (see
 /// `post_genesis_is_judged_by_its_hash_before_its_structure`).
 const OVER_CAP_X1_DID: &str =
     "did:btcr2:x1q2klqvuyn9htjtfl2uwwlp6wdqsz89jvq8j2x9yshtp2rph4tpvwcytwjhj";
@@ -1127,7 +1126,7 @@ fn conformant_genesis() -> Value {
 /// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
 /// `non_conformant_genesis()`, computed once with the core: `create_external`
 /// refuses the document, and this crate has no hash function. A wrong value
-/// answers 400 `INVALID_DID`, so the test catches it.
+/// answers 400 `INVALID_OPTIONS`, so the test catches it.
 const NON_CONFORMANT_GENESIS_DID: &str =
     "did:btcr2:x1qgpydulny7k00y5d3vtduf2vjqw0a8h8002laapujmy7dqc6qj9kq3792w3";
 
@@ -1168,10 +1167,10 @@ fn post_non_conformant_genesis_is_500_invalid_did_document() {
     );
 }
 
-/// A genesis document the DID did not commit to is judged by its hash first
-/// (resolve.md:84 (ac458113)): `INVALID_DID`, 400, although this document also fails
-/// the DID Core structure checks. Driven through the real client and
-/// resolver.
+/// A sidecar genesis document the DID did not commit to is judged by its
+/// hash first (resolve.md:86): `INVALID_OPTIONS`, 400, although this document
+/// also fails the DID Core structure checks. Driven through the real client
+/// and resolver.
 #[test]
 fn post_genesis_is_judged_by_its_hash_before_its_structure() {
     use did_btcr2::document::IntermediateDocument;
@@ -1192,7 +1191,7 @@ fn post_genesis_is_judged_by_its_hash_before_its_structure() {
         &client_resolver(transport.clone(), None),
     );
     assert_eq!(resp.status, 400, "{}", error_detail(&resp));
-    assert_error_result(&resp, INVALID_DID);
+    assert_error_result(&resp, INVALID_OPTIONS);
     let detail = error_detail(&resp);
     assert!(
         detail.contains("does not match the DID's genesis hash"),
@@ -1374,7 +1373,7 @@ fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
         &client_resolver(transport.clone(), None),
     );
     assert_eq!(resp.status, 400, "{}", error_detail(&resp));
-    assert_error_result(&resp, INVALID_DID);
+    assert_error_result(&resp, INVALID_OPTIONS);
     assert!(
         error_detail(&resp).contains("does not match the DID's genesis hash"),
         "{}",

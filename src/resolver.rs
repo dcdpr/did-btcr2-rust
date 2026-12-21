@@ -1938,11 +1938,10 @@ pub enum ResolverState {
     /// the same document in the sidecar does, and so do genesis bytes nested
     /// past [`crate::limits::MAX_DOCUMENT_DEPTH`], at any depth, checked on
     /// the text before it is parsed ([`crate::limits::text_depth_breach`]);
-    /// genesis bytes that are not JSON
-    /// raise `INVALID_DID`, and parsed ones are judged as a sidecar
-    /// `genesisDocument`, except that bytes repeating a member name raise
-    /// `INVALID_DID` through the JSON Document Hash comparison where the
-    /// sidecar text raises `INVALID_DID_DOCUMENT`.
+    /// genesis bytes that are not JSON, not a JSON object, or whose JSON
+    /// Document Hash is not `genesis_bytes` raise `INVALID_DID_DOCUMENT`
+    /// (resolve.md:87), the last including bytes that repeat a member name,
+    /// and parsed ones get the other checks of a sidecar `genesisDocument`.
     ///
     /// Answer with [`Resolver::<WaitingForContent>::process_content`]: a map
     /// from a requested hash to the raw bytes retrieved for it, for instance
@@ -2050,8 +2049,10 @@ fn raw_content(hash: Sha256Hash, bytes: &[u8], limit: usize) -> RawContent {
 /// judged in the spec's order: bytes whose SHA-256 is not `genesis_bytes` are
 /// not used (update-data-distribution.md:54), the same as not available
 /// (`NOT_FOUND`); then the document size bound; then the nesting of the text
-/// ([`text_depth_breach`], with no envelope); then the parse; then the checks
-/// a sidecar `genesisDocument` gets.
+/// ([`text_depth_breach`], with no envelope); then the parse, text that is not
+/// JSON being no JSON object (`INVALID_DID_DOCUMENT`); then the checks
+/// resolve.md:87 gives a Genesis Document from CAS: a JSON object, then its
+/// JSON Document Hash, both `INVALID_DID_DOCUMENT`.
 fn genesis_from_content(
     pending: &PendingGenesis,
     bytes: Option<Vec<u8>>,
@@ -2083,9 +2084,9 @@ fn genesis_from_content(
         RawContent::Within => {}
     }
     // Past serde_json's own nesting limit (127) the parse below would fail
-    // as text that is not JSON (INVALID_DID), so the code would change with
-    // depth. The scan decides first and gives the text the code and cause the
-    // document bound gives it at depth 65 to 127.
+    // as text that is not JSON, so the cause would change with depth. The
+    // scan decides first and gives the text the cause the document bound
+    // gives it at depth 65 to 127.
     if text_depth_breach(&bytes, 0).is_some() {
         return Err(Btcr2Error::invalid_did_document(format!(
             "genesis_bytes={hex}: the genesis document nests past the document depth bound"
@@ -2098,11 +2099,10 @@ fn genesis_from_content(
     // preimage of `genesis_bytes`, so a repeated member name is reachable
     // only for a DID minted over non-canonical text. Parsing keeps the last
     // of two equal names, so the JSON Document Hash comparison refuses it as
-    // INVALID_DID. The same text in a sidecar `genesisDocument` is
-    // INVALID_DID_DOCUMENT instead, because the sidecar text is checked for
-    // repeats before it is parsed.
+    // INVALID_DID_DOCUMENT, the code the same text gets in a sidecar
+    // `genesisDocument`, where it is checked for repeats before it is parsed.
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-        Btcr2Error::invalid_did(format!(
+        Btcr2Error::invalid_did_document(format!(
             "genesis_bytes={hex}: the supplied Genesis Document is not JSON"
         ))
         .with_source(e)
@@ -4940,9 +4940,12 @@ mod tests {
         drive_derivation(&vectors, &[]);
         drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
+        let unused = unused_divergences(&vectors, &[], ERROR_CODE_DIVERGENCES);
         assert!(
-            unused_divergences(&vectors, &[], ERROR_CODE_DIVERGENCES).is_empty(),
-            "the late-code Resolve row uses the entry"
+            !unused
+                .iter()
+                .any(|row| row.contains("LATE_PUBLISHING_ERROR")),
+            "the late-code Resolve row uses the late-publishing entry: {unused:?}"
         );
     }
 
@@ -5105,12 +5108,22 @@ mod tests {
     }
 
     /// A divergence entry that no driven negative case records is reported by
-    /// the guard: the options corpus records no `LATE_PUBLISHING_ERROR`.
+    /// the guard: the options corpus records no `LATE_PUBLISHING_ERROR` and
+    /// has no set of the n04 scenario, so every live entry is reported.
     #[test]
     fn synthetic_unused_divergence_is_reported() {
         let unused = unused_divergences(&options_vectors(), &[], ERROR_CODE_DIVERGENCES);
-        assert_eq!(unused.len(), 1, "{unused:?}");
-        assert!(unused[0].contains("LATE_PUBLISHING_ERROR"), "{unused:?}");
+        assert_eq!(unused.len(), ERROR_CODE_DIVERGENCES.len(), "{unused:?}");
+        for d in ERROR_CODE_DIVERGENCES {
+            assert!(
+                unused
+                    .iter()
+                    .any(|row| row.contains(d.vector_code) && row.contains(d.issue)),
+                "{} ({}) is reported: {unused:?}",
+                d.vector_code,
+                d.issue
+            );
+        }
     }
 
     /// A hand-written skip of one negative resolve case removes exactly that
@@ -15514,7 +15527,7 @@ mod tests {
     /// A genesis document answered in a content round and nested past the
     /// document bound is INVALID_DID_DOCUMENT with the depth breach as its
     /// cause at every depth: past serde_json's own limit (127) it no longer
-    /// fails as text that is not JSON (INVALID_DID).
+    /// fails as text that is not JSON.
     #[test]
     fn a_content_genesis_past_the_depth_bound_is_invalid_did_document_at_any_depth() {
         for depth in DEPTHS_PAST_THE_BOUND {
@@ -15558,7 +15571,8 @@ mod tests {
 
     /// Genesis text that is malformed and too deep: the depth breach wins
     /// when the openers pass the bound first, whatever else is wrong; an
-    /// unterminated string before them hides them, and the text is not JSON.
+    /// unterminated string before them hides them, and the text is not JSON,
+    /// so no JSON object (`INVALID_DID_DOCUMENT` either way, resolve.md:87).
     #[test]
     fn a_malformed_and_deep_content_genesis_is_pinned() {
         for text in [
@@ -15582,7 +15596,7 @@ mod tests {
         let genesis_hex = hex::encode(sha256_of(&bytes).as_bytes());
         let did = crate::document::tests::x1_did_over_bytes(&bytes);
         let err = crate::document::tests::supplied_genesis_error(&did, bytes);
-        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         assert_eq!(
             err.detail(),
             format!("genesis_bytes={genesis_hex}: the supplied Genesis Document is not JSON")

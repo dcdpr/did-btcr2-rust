@@ -411,6 +411,19 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `RESOURCE_LIMIT_EXCEEDED` and `UNSUPPORTED_BEACON` use
   `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#<code>`, the
   lowercase code as fragment. DID Resolution's codes are unchanged.
+- `did-btcr2`: an `x1` Genesis Document gets the codes did-btcr2#398 gives it
+  (resolve.md:86-87). A sidecar `genesisDocument` whose JSON Document Hash is
+  not the DID's genesis bytes, or which holds a number outside I-JSON, is
+  `INVALID_OPTIONS` (was `INVALID_DID` and `INVALID_DID_DOCUMENT`); one whose
+  hash matches but which is not a JSON object is `INVALID_DID_DOCUMENT`, with
+  the detail `the Genesis Document is not a JSON object`. A Genesis Document
+  from content the caller supplies (CAS) is checked for a JSON object before
+  its hash, and every fault, text that is not JSON and a JSON Document Hash
+  other than the genesis bytes included, is `INVALID_DID_DOCUMENT` (was
+  `INVALID_DID`). The in-memory `initial_document` sidecar shortcut's hash
+  mismatch is `INVALID_OPTIONS`. In the HTTP binding a sidecar mismatch stays
+  400 and a bad CAS Genesis Document is 500 (was 400). A Genesis Document found
+  nowhere is still `NOT_FOUND`.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

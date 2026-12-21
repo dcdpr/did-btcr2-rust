@@ -326,6 +326,69 @@ fn an_oversized_gateway_answer_answers_503_naming_the_bound() {
     );
 }
 
+/// Genesis Documents a gateway serves that resolve.md:87 refuses as
+/// `INVALID_DID_DOCUMENT`, each with the regtest `x1` DID minted over the raw
+/// SHA-256 of its bytes (computed once with the core; this crate has no hash
+/// function). The bytes hash to the CID, so they are used; a wrong DID would
+/// make them not available instead, and the test would catch it.
+const BAD_CAS_GENESIS: [(&str, &[u8], &str); 3] = [
+    (
+        "did:btcr2:x1qf7vlg0m7w2qumcvqd6aslq0jg662pg5u9xtgfaalt6sw7v8kfkv7rwvwc5",
+        b"not json",
+        "the supplied Genesis Document is not JSON",
+    ),
+    (
+        "did:btcr2:x1qgyq48k59p2eaaszv695cq83znc6z8pldvp2gd0shhq4g4uwf4ljy2g5s4u",
+        b"[1]",
+        "the Genesis Document is not a JSON object",
+    ),
+    (
+        "did:btcr2:x1qtuascpgcmsdvn3z2xr0j6ktdyecktzewexl0ytzzpl4cjanf5f3qydu8cv",
+        br#"{"a": 1}"#,
+        "does not match the DID's genesis hash",
+    ),
+];
+
+/// A Genesis Document from the gateway that is not JSON, not a JSON object,
+/// or whose JSON Document Hash is not the DID's genesis bytes (here a JSON
+/// object written with a space after the colon) is `INVALID_DID_DOCUMENT`
+/// (resolve.md:87), so 500 with its chain, where a sidecar Genesis Document
+/// of the wrong hash is 400 `INVALID_OPTIONS`.
+#[test]
+fn a_bad_genesis_document_from_the_gateway_answers_500_invalid_did_document() {
+    for (did, bytes, cause) in BAD_CAS_GENESIS {
+        let esplora = Upstream::serve(|path, _| {
+            if path == "/blocks/tip/height" {
+                Reply::ok("100")
+            } else {
+                Reply::status(404)
+            }
+        });
+        let served = bytes.to_vec();
+        let gateway = Upstream::serve(move |path, _| {
+            if path.starts_with("/ipfs/") {
+                Reply::ok(served.clone())
+            } else {
+                Reply::status(404)
+            }
+        });
+        let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+        let resp = handle(&full(did), &resolver);
+
+        assert_eq!(resp.status, 500, "{did}: {}", body_text(&resp));
+        assert_eq!(
+            error_type(&resp),
+            ErrorCode::InvalidDidDocument.type_uri(),
+            "{did}"
+        );
+        let detail = error_detail(&resp);
+        assert!(detail.contains(cause), "{did}: {detail}");
+        assert!(resp.diagnostic.is_some(), "{did}: a 500 carries its chain");
+        assert_eq!(gateway.seen().len(), 1, "{did}: {:?}", gateway.seen());
+    }
+}
+
 /// A key-based regtest DID with no updates, re-parsed from its string form
 /// exactly as a request would carry it.
 fn key_based_regtest_did() -> Did {

@@ -2975,12 +2975,25 @@ pub(crate) struct CodeDivergence {
 /// Once the suite is regenerated with the specification's code, no driven row
 /// records `LATE_PUBLISHING_ERROR` any more and [`unused_divergences`] fails,
 /// telling the reader to drop the entry.
-pub(crate) const ERROR_CODE_DIVERGENCES: &[CodeDivergence] = &[CodeDivergence {
-    vector_code: "LATE_PUBLISHING_ERROR",
-    spec_code: "LATE_PUBLISHING",
-    scenario: None,
-    issue: "dcdpr/did-btcr2-js#204",
-}];
+///
+/// The `n04-x1-genesis-hash-mismatch` vectors predate did-btcr2#398, which
+/// makes a sidecar Genesis Document of the wrong hash `INVALID_OPTIONS`; they
+/// still record `INVALID_DID`, which the other `INVALID_DID` scenarios (a DID
+/// that does not decode) rightly keep, so that entry is scoped to n04.
+pub(crate) const ERROR_CODE_DIVERGENCES: &[CodeDivergence] = &[
+    CodeDivergence {
+        vector_code: "LATE_PUBLISHING_ERROR",
+        spec_code: "LATE_PUBLISHING",
+        scenario: None,
+        issue: "dcdpr/did-btcr2-js#204",
+    },
+    CodeDivergence {
+        vector_code: "INVALID_DID",
+        spec_code: "INVALID_OPTIONS",
+        scenario: Some("n04-x1-genesis-hash-mismatch"),
+        issue: "did-btcr2#398",
+    },
+];
 
 /// The code the resolver must emit for a row whose vector records
 /// `vector_code` and belongs to `scenario` (its `other.json` `scenarioId`):
@@ -8871,19 +8884,21 @@ fn negative_vectors_carry_their_expected_error() {
         );
     }
 
-    // The one recorded code that diverges from the specification is carried by
-    // n21 and n28 on every network, and each of those rows is driven, so the
-    // divergence entry asserts the specification's code on all eight.
+    // The recorded codes that diverge from the specification: the
+    // late-publishing code, carried by n21 and n28, and the sidecar genesis
+    // mismatch of n04 (scoped to that scenario, so n01-n03's INVALID_DID stays),
+    // each on every network. Each of those rows is driven, so the divergence
+    // entries assert the specification's code on all twelve.
     let late: BTreeSet<(String, String)> = negative
         .iter()
         .filter(|v| {
-            ERROR_CODE_DIVERGENCES
-                .iter()
-                .any(|d| matches!(&v.outcome, Outcome::Error { code } if code == d.vector_code))
+            matches!(&v.outcome, Outcome::Error { code }
+                if expected_emitted_code(code, v.scenario_id.as_deref(), ERROR_CODE_DIVERGENCES)
+                    != code)
         })
         .map(|v| (v.network_dir.clone(), scenario_number(v).to_string()))
         .collect();
-    assert_eq!(late, on_every_network(&["n21", "n28"]));
+    assert_eq!(late, on_every_network(&["n04", "n21", "n28"]));
     let driven = expected_driven_with(AssertionKind::Resolve, &vectors, &[]);
     for (network, scenario) in &late {
         let v = negative
