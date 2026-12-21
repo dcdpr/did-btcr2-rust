@@ -159,7 +159,7 @@ Exactly this, and nothing more:
     requests, Esplora and IPFS gateway together, one resolution may make. Counted: the chain-tip
     fetch, each address-history page, each block request, each gateway fetch. The request that
     would exceed it is not made; the resolution
-    answers `503` with type `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` and a detail
+    answers `503` with type `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded` and a detail
     naming the budget. A genesis-only resolution is four calls, so the default leaves room for a
     long history and still ends a walk over an address whose history never ends.
   - A DID document declaring more than 32 beacons — a genesis sent in a `POST` sidecar, or a

@@ -860,7 +860,8 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
 // Resource limits on attacker-chosen input
 // ---------------------------------------------------------------------------
 
-const RESOURCE_LIMIT_EXCEEDED: &str = "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED";
+const RESOURCE_LIMIT_EXCEEDED: &str =
+    "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded";
 
 /// An in-memory Esplora that records every request path. The chain tip is
 /// height 200; an address history is empty, or, when `endless`, every page is
@@ -1282,7 +1283,7 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
     assert_eq!(resp.status, 200);
 }
 
-const INVALID_DID_UPDATE: &str = "https://btcr2.dev/context/v1#INVALID_DID_UPDATE";
+const INVALID_DID_UPDATE: &str = "https://btcr2.dev/ns#INVALID_DID_UPDATE";
 
 /// A document `depth` levels deep, as text: an object whose one member (named
 /// by a marker no refusal may echo) opens `depth - 1` arrays, the innermost
@@ -1527,7 +1528,7 @@ fn post_deep_genesis_with_a_bad_version_id_is_500_invalid_did_document() {
 // Missing update data, through the real client
 // ---------------------------------------------------------------------------
 
-const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA";
+const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/ns#MISSING_UPDATE_DATA";
 
 /// A DID whose beacon carries a signal, resolved with no sidecar, so the
 /// update the signal announces is nowhere to be found. `MISSING_UPDATE_DATA`

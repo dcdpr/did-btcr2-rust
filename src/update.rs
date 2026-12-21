@@ -702,7 +702,7 @@ mod tests {
 
         assert_eq!(
             err.problem_details()["type"],
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "a conflicting update at the same version reports the late-publishing problem type"
         );
         match err {
@@ -2119,10 +2119,7 @@ mod tests {
             limit: 1000,
         });
         let details = err.problem_details();
-        assert_eq!(
-            details["type"],
-            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
-        );
+        assert_eq!(details["type"], "https://btcr2.dev/ns#INVALID_DID_UPDATE");
         assert_eq!(
             details["detail"],
             "the update's JSON Patch has 1001 operations; the limit is 1000"
@@ -2271,10 +2268,7 @@ mod tests {
         json["patch"][0]["value"] = serde_json::json!(u64::MAX);
         let err = Update::from_json_value(json).expect_err("u64::MAX is not I-JSON");
         let details = err.problem_details();
-        assert_eq!(
-            details["type"],
-            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
-        );
+        assert_eq!(details["type"], "https://btcr2.dev/ns#INVALID_DID_UPDATE");
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(detail.contains("18446744073709551615"), "{detail}");
     }
@@ -2312,7 +2306,7 @@ mod tests {
             }
             let details = err.problem_details();
             assert_eq!(
-                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                details["type"], "https://btcr2.dev/ns#INVALID_DID_UPDATE",
                 "{label}"
             );
             let detail = details["detail"].as_str().expect("detail is a string");
@@ -2365,7 +2359,7 @@ mod tests {
             );
             assert_eq!(
                 err.problem_details()["type"],
-                "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "https://btcr2.dev/ns#INVALID_DID_UPDATE",
                 "{patch}"
             );
             assert_eq!(

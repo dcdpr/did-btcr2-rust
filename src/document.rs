@@ -11127,7 +11127,7 @@ pub(crate) mod tests {
         let details = err.problem_details();
         assert_eq!(
             details["type"],
-            "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+            "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded"
         );
     }
 

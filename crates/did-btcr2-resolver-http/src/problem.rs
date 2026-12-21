@@ -18,7 +18,8 @@ pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 /// the table in DID Resolution §HTTP(S) Binding. A did:btcr2 code gets the
 /// status of the DID Resolution code it refines ([`ErrorCode::refines`]),
 /// which a resolver SHOULD send in the HTTP(S) binding (errors.md:12,
-/// did-btcr2#381): `MISSING_UPDATE_DATA` (errors.md:57, did-btcr2#393) and
+/// did-btcr2#381): `MISSING_GENESIS_DOCUMENT` (errors.md:49),
+/// `MISSING_UPDATE_DATA` (errors.md:57, did-btcr2#393) and
 /// `INVALID_SIGNAL_DATA` (errors.md:33) refine `INVALID_OPTIONS` (400);
 /// `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
 /// `INVALID_DID_DOCUMENT` (errors.md:25, :41), which the table does not
@@ -156,6 +157,7 @@ mod tests {
             (ErrorCode::InternalError, 500),
             (ErrorCode::LatePublishing, 500),
             (ErrorCode::MissingUpdateData, 400),
+            (ErrorCode::MissingGenesisDocument, 400),
             (ErrorCode::InvalidUpdateProof, 500),
             (ErrorCode::InvalidDidUpdate, 500),
             (ErrorCode::ProofVerificationError, 500),
@@ -187,7 +189,7 @@ mod tests {
             .copied()
             .filter(|code| code.refines().is_some())
             .collect();
-        assert_eq!(refining.len(), 4, "{refining:?}");
+        assert_eq!(refining.len(), 5, "{refining:?}");
         for code in refining {
             let parent = code.refines().expect("filtered on a refinement");
             assert_eq!(status_for(code), status_for(parent), "{code:?}");
@@ -489,7 +491,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(
             body["didResolutionMetadata"]["error"]["type"],
-            "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA"
+            "https://btcr2.dev/ns#MISSING_UPDATE_DATA"
         );
         assert_eq!(
             problem_response(&Btcr2Error::invalid_did_update("u"), None).status,

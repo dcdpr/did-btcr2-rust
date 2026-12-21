@@ -742,5 +742,39 @@
    "resolver::tests::minted_fork_raises_late_publishing",
    "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing"
   ]
+ },
+ {
+  "row": "errors.md:problem-type-is-the-error-type-url",
+  "label": "a",
+  "desc": "`src/error.rs` `METHOD_ERROR_NAMESPACE` goes back to the document `@context` URL `https://btcr2.dev/context/v1`",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "const METHOD_ERROR_NAMESPACE: &str = \"https://btcr2.dev/ns\";",
+    "new": "const METHOD_ERROR_NAMESPACE: &str = \"https://btcr2.dev/context/v1\";"
+   }
+  ],
+  "tests": [
+   "error::tests::error_code_wire_strings_are_pinned",
+   "error::tests::no_problem_details_type_names_the_retired_host",
+   "error::tests::error_wire_codes_match_spec_registry"
+  ]
+ },
+ {
+  "row": "errors.md:problem-type-is-the-error-type-url",
+  "label": "b",
+  "desc": "`src/error.rs` `ErrorCode::title`: `LatePublishing` gets `\"Update payload was published late\"` instead of the specification's title",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "Self::LatePublishing => \"Late Publishing\",",
+    "new": "Self::LatePublishing => \"Update payload was published late\","
+   }
+  ],
+  "tests": [
+   "error::tests::error_code_wire_strings_are_pinned",
+   "error::tests::no_problem_details_type_names_the_retired_host",
+   "error::tests::error_wire_codes_match_spec_registry"
+  ]
  }
 ]

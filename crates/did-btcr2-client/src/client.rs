@@ -2508,7 +2508,8 @@ mod tests {
             .expect("a resource-limit error is a spec error")
             .problem_details();
         assert_eq!(
-            details["type"], "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED",
+            details["type"],
+            "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded",
             "{details}"
         );
         match err {

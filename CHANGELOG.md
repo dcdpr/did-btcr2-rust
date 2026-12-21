@@ -13,6 +13,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `ErrorCode::MissingGenesisDocument` (`MISSING_GENESIS_DOCUMENT`,
+  `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT`, title "Missing Genesis
+  Document"): the Genesis Document of an `x1` DID is in neither the sidecar
+  data nor available from CAS. It refines `INVALID_OPTIONS`, so the HTTP
+  binding answers 400. Built with `Btcr2Error::missing_genesis_document`.
+- `ERRORS.md`: the definitions of the two codes this crate raises that no
+  specification defines, `RESOURCE_LIMIT_EXCEEDED` and `UNSUPPORTED_BEACON`;
+  their problem-details `type` points at it.
 - `did-btcr2`: `Update::json_document_hash`, the JSON Document Hash of a
   signed update (the 32 bytes a Singleton Beacon Signal carries).
   `Update::build_unsigned` writes it, and chain-capture now uses it instead of
@@ -393,6 +401,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`: every error code carries the type URL of the specification
+  that defines it. The did:btcr2 errors use the specification's type URLs,
+  `https://btcr2.dev/ns#<CODE>` (was `https://btcr2.dev/context/v1#<CODE>`),
+  and its titles: "Invalid BTCR2 Update", "Invalid Beacon Signal Data", "Late
+  Publishing", "Missing Update Data". VC Data Integrity's
+  `PROOF_VERIFICATION_ERROR`, `PROOF_TRANSFORMATION_ERROR` and
+  `PROOF_GENERATION_ERROR` use `https://w3id.org/security#<CODE>`.
+  `RESOURCE_LIMIT_EXCEEDED` and `UNSUPPORTED_BEACON` use
+  `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#<code>`, the
+  lowercase code as fragment. DID Resolution's codes are unchanged.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

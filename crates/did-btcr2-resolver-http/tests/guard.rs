@@ -520,13 +520,14 @@ fn render() -> String {
          `did_url_segment_is_501_feature_not_supported`).\n",
     );
     out.push_str(&format!(
-        "- `RESOURCE_LIMIT_EXCEEDED` (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`: a \
+        "- `RESOURCE_LIMIT_EXCEEDED` (`https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded`: a \
          document declaring more beacons than the resolver scans, or a resolution needing more \
          upstream requests than `--request-budget`, default 1000) answers 503 with no \
          `Retry-After`; DID Resolution leaves the status of a type absent from its table to the \
-         implementation (w3c/did-resolution#358). `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` \
-         answer 400, the status of `INVALID_OPTIONS`, the DID Resolution error they refine \
-         (did-btcr2#381, did-btcr2#393). Every other did:btcr2 error type answers 500. \
+         implementation (w3c/did-resolution#358). `MISSING_GENESIS_DOCUMENT`, \
+         `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` answer 400, the status of \
+         `INVALID_OPTIONS`, the DID Resolution error they refine (did-btcr2#381, did-btcr2#393, \
+         did-btcr2#398). Every other did:btcr2 error type answers 500. \
          Test `{RESOURCE_LIMIT_TEST}`.\n"
     ));
     out.push_str(&format!(

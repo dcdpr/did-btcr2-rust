@@ -8672,7 +8672,7 @@ mod tests {
         assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
             e.code().type_uri(),
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
         );
     }
@@ -8724,7 +8724,7 @@ mod tests {
         );
         assert_eq!(
             gap.problem_details()["type"],
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING"
+            "https://btcr2.dev/ns#LATE_PUBLISHING"
         );
     }
 
@@ -9773,7 +9773,7 @@ mod tests {
         );
         assert_eq!(
             btcr2_error.code().type_uri(),
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "{id}: the forked history reports the late-publishing problem type"
         );
 
@@ -11195,7 +11195,7 @@ mod tests {
                 let details = err.problem_details();
                 assert_eq!(
                     details["type"],
-                    "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+                    "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded"
                 );
                 let detail = details["detail"].as_str().expect("detail is a string");
                 assert!(
@@ -12023,7 +12023,7 @@ mod tests {
         );
         assert_eq!(
             err.problem_details()["type"],
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "the conflicting announcement reports the late-publishing problem type"
         );
         assert_eq!(
@@ -12571,7 +12571,7 @@ mod tests {
         assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
             e.code().type_uri(),
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
         );
         assert_eq!(

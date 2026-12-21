@@ -924,7 +924,7 @@ const CURATED: &[ConformanceRow] = &[
             rejection: Rejection::Rejects {
                 errors: &[
                     (
-                        "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                        "https://btcr2.dev/ns#LATE_PUBLISHING",
                         &[
                             "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                         ],
@@ -1294,7 +1294,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                         "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
@@ -1820,11 +1820,18 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/errors.md",
         keyword: "MUST",
         prefix: "each error below also has a type url in the namespace `https://btcr2.dev/ns#` an",
-        status: Status::Gap(
-            "problem details carry the type `https://btcr2.dev/context/v1#<CODE>` and this crate's own \
-             titles, not the type URL in `https://btcr2.dev/ns#` and the title the specification gives \
-             each error",
-        ),
+        // The type and the title of every did:btcr2 error are pinned as full
+        // strings, and every code's type is in the namespace of the
+        // specification that defines it; the binding's problem details read
+        // them (`problem_response_takes_status_from_the_code`).
+        status: Status::Covered {
+            tests: &[
+                "error::tests::error_code_wire_strings_are_pinned",
+                "error::tests::no_problem_details_type_names_the_retired_host",
+                "error::tests::error_wire_codes_match_spec_registry",
+            ],
+            rejection: Rejection::NotARejection,
+        },
     },
     ConformanceRow {
         id: "errors.md:unreachable-service-not-reported-as-missing",
@@ -2171,7 +2178,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
                         "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
@@ -2408,7 +2415,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
                         "resolver::tests::minted_fork_raises_late_publishing",
@@ -2653,8 +2660,9 @@ fn render_matrix() -> String {
     out.push_str(
         "`62b427ef` adds seven merges:\n\n\
          - did-btcr2#426: each did:btcr2 error has a type URL in `https://btcr2.dev/ns#` and a title\n  \
-         (errors.md:14). The crate still emits `https://btcr2.dev/context/v1#<CODE>` with its own\n  \
-         titles (Gap below).\n\
+         (errors.md:14). The crate emits that type URL and title for each did:btcr2 error (Covered\n  \
+         below). It gives VC Data Integrity's codes `https://w3id.org/security#<CODE>` and its own two\n  \
+         codes a type URL at its ERRORS.md.\n\
          - did-btcr2#398: the Genesis Document outcomes of Process Sidecar Data (resolve.md:86-87): a\n  \
          sidecar Genesis Document whose hash is not `genesis_bytes` is `INVALID_OPTIONS`, one found\n  \
          nowhere is `MISSING_GENESIS_DOCUMENT`, and CAS content that is not a JSON object or does not\n  \
@@ -2842,11 +2850,14 @@ fn render_matrix() -> String {
         "The first three limits decide validity and are fixed, so two resolvers built from this\n\
          crate never disagree about a DID. The beacon cap, the request budget and the bounds on\n\
          fetched content are resolver policy: past them the DID is not invalid, and the\n\
-         resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the\n\
-         HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent\n\
-         from its table to the implementation). `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA`\n\
-         answer 400, the status of `INVALID_OPTIONS`, the DID Resolution error they refine\n\
-         (did-btcr2#381, did-btcr2#393). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
+         resolution fails with `RESOURCE_LIMIT_EXCEEDED`, a code of this crate defined in its\n\
+         ERRORS.md (type\n\
+         `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded`),\n\
+         which the HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type\n\
+         absent from its table to the implementation). `MISSING_GENESIS_DOCUMENT`,\n\
+         `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` answer 400, the status of `INVALID_OPTIONS`,\n\
+         the DID Resolution error they refine (did-btcr2#381, did-btcr2#393, did-btcr2#398). Every\n\
+         other code that DID Resolution does not define answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
@@ -4232,13 +4243,13 @@ fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
         assert!(!names(source, T), "{source}");
     }
 
-    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
-    let compared = r#"assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");"#;
-    let raw = r##"let t = r#"https://btcr2.dev/context/v1#LATE_PUBLISHING"#;"##;
+    const URI: &str = "https://btcr2.dev/ns#LATE_PUBLISHING";
+    let compared = r#"assert_eq!(d["type"], "https://btcr2.dev/ns#LATE_PUBLISHING");"#;
+    let raw = r##"let t = r#"https://btcr2.dev/ns#LATE_PUBLISHING"#;"##;
     assert!(names(compared, URI));
     assert!(names(raw, URI));
     assert!(!names(
-        r#"let s = "see https://btcr2.dev/context/v1#LATE_PUBLISHING";"#,
+        r#"let s = "see https://btcr2.dev/ns#LATE_PUBLISHING";"#,
         URI
     ));
     assert!(!names(compared, "LATE_PUBLISHING"));
@@ -4567,12 +4578,12 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
 
     #[test]
     fn uri_literal() {
-        assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");
+        assert_eq!(d["type"], "https://btcr2.dev/ns#LATE_PUBLISHING");
     }
 
     #[test]
     fn uri_in_message() {
-        assert!(ok, "expected https://btcr2.dev/context/v1#LATE_PUBLISHING");
+        assert!(ok, "expected https://btcr2.dev/ns#LATE_PUBLISHING");
     }
 }
 "##;
@@ -4626,7 +4637,7 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
         "{problems:?}"
     );
 
-    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
+    const URI: &str = "https://btcr2.dev/ns#LATE_PUBLISHING";
     let rows = [
         rejects_row(
             "synthetic.md:uri-literal",
