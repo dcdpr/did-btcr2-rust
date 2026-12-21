@@ -5762,10 +5762,11 @@ mod tests {
 
     /// An announcement whose stored bytes are not its JCS text: the signal
     /// names the raw SHA-256 of the bytes, so the store's answer is used, but
-    /// the announcement's JSON Document Hash is not the signal's, which is
-    /// `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:172).
+    /// the announcement's JSON Document Hash is not the signal's, an error in
+    /// the CAS Announcement: `INVALID_DID_UPDATE` naming both hashes
+    /// (did-btcr2/src/errors.md:21).
     #[test]
-    fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
+    fn a_non_canonical_cas_announcement_is_invalid_did_update() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
         let announcement = cas_announcement(&[(did.encode(), update.json_document_hash())]);
         let pretty =
@@ -5788,7 +5789,7 @@ mod tests {
             .expect_err("the announcement's JSON Document Hash is not the signal's");
 
         assert_eq!(
-            spec_error_detail(&err, ErrorCode::InvalidSignalData),
+            spec_error_detail(&err, ErrorCode::InvalidDidUpdate),
             format!(
                 "map_update_hash={}: the JSON Document Hash of the supplied content is {}",
                 hex::encode(h_raw.as_bytes()),

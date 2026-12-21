@@ -84,8 +84,9 @@ them:
   400.
 - An update whose JSON Document Hash is not `update_hash` raises `INVALID_DID_UPDATE`
   (resolve.md:166, errors.md:21). The crate raises it too for content whose raw hash matches but
-  which cannot be hashed; the specification names no code for that. A CAS Announcement keeps
-  `INVALID_SIGNAL_DATA` (errors.md:25 (ac458113)); the specification was silent on it.
+  which cannot be hashed; the specification names no code for that. A CAS Announcement kept
+  `INVALID_SIGNAL_DATA` (errors.md:25 (ac458113)); the specification was silent on it. Superseded
+  by did-btcr2#429 below: a CAS Announcement's faults are `INVALID_DID_UPDATE`.
 - A resolver that cannot reach a service SHOULD raise `INTERNAL_ERROR` and MUST NOT raise
   `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:16). The core
   makes no network calls; the client and the binding carry it (NotApplicable below).
@@ -103,7 +104,10 @@ them:
   Document outcomes.
 - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is
   `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises
-  `INVALID_SIGNAL_DATA` for every fault of a fetched CAS Announcement.
+  `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object
+  and for every other fault of fetched CAS Announcement content. A sidecar `updates` or
+  `casUpdates` entry that is not a JSON object still fails the whole sidecar as
+  `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.
 - did-btcr2#396: a DID document's conformance does not include checking a verification
   method against its `type`, and only the signing method's material is checked
   (data-structures.md:55, no RFC 2119 keyword, so no row). The crate still refuses a method
@@ -272,7 +276,7 @@ implementation's choices and have been raised with the spec editors.
 | Limit | Value | Checked | Failure |
 |-------|-------|---------|---------|
 | Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
-| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or fetched), `INVALID_SIGNAL_DATA` (a fetched CAS Announcement), `INVALID_OPTIONS` (anywhere else in a sidecar), at any depth |
+| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (anywhere else in a sidecar), at any depth |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |

@@ -525,9 +525,10 @@ fn render() -> String {
          upstream requests than `--request-budget`, default 1000) answers 503 with no \
          `Retry-After`; DID Resolution leaves the status of a type absent from its table to the \
          implementation (w3c/did-resolution#358). `MISSING_GENESIS_DOCUMENT`, \
-         `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` answer 400, the status of \
-         `INVALID_OPTIONS`, the DID Resolution error they refine (did-btcr2#381, did-btcr2#393, \
-         did-btcr2#398). Every other did:btcr2 error type answers 500. \
+         `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` (SMT Proofs only) answer 400, the \
+         status of `INVALID_OPTIONS`, the DID Resolution error they refine (did-btcr2#381, \
+         did-btcr2#393, did-btcr2#398). Every other did:btcr2 error type answers 500, a fault of \
+         a fetched CAS Announcement (`INVALID_DID_UPDATE`, did-btcr2#429) included. \
          Test `{RESOURCE_LIMIT_TEST}`.\n"
     ));
     out.push_str(&format!(

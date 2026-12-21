@@ -607,6 +607,57 @@ fn a_post_whose_gateway_lacks_the_cas_announcement_answers_missing_update_data()
     }
 }
 
+/// The SHA-256 of the three bytes `[1]`, which are JSON but not a JSON
+/// object, so not a CAS Announcement.
+const NOT_AN_OBJECT_SHA256: &str =
+    "080a9ed428559ef602668b4c00f114f1a11c3f6b02a435f0bdc154578e4d7f22";
+
+/// A CAS Announcement from the gateway whose raw SHA-256 is the signal's but
+/// which is not a JSON object is an error in the announcement,
+/// `INVALID_DID_UPDATE` (did-btcr2/src/errors.md:21, resolve.md:174), so 500
+/// with its chain. The fixture's signal is rewritten to commit to the bytes
+/// `[1]`, which the gateway serves under their CID.
+#[test]
+fn a_cas_announcement_from_the_gateway_that_is_not_an_object_answers_500_invalid_did_update() {
+    let mut fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let signalled = fixture["signals"][0]["update_hash"]
+        .as_str()
+        .expect("a signal carries its update hash")
+        .to_string();
+    fixture = serde_json::from_str(
+        &fixture
+            .to_string()
+            .replace(&signalled, NOT_AN_OBJECT_SHA256),
+    )
+    .expect("the rewritten fixture parses");
+    let faulty = upstream::announcement_cid(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let dir = upstream::fixtures_root().join("cas").join("regtest");
+    let served = faulty.clone();
+    let gateway = Upstream::serve(move |path, _| match path.strip_prefix("/ipfs/") {
+        Some(cid) if cid == served => Reply::ok(b"[1]".to_vec()),
+        Some(cid) => std::fs::read(dir.join(cid)).map_or(Reply::status(404), Reply::ok),
+        None => Reply::status(404),
+    });
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 500, "{}", body_text(&resp));
+    assert_eq!(
+        resp.status,
+        did_btcr2_resolver_http::status_for(ErrorCode::InvalidDidUpdate)
+    );
+    assert_eq!(error_type(&resp), ErrorCode::InvalidDidUpdate.type_uri());
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("the supplied content is not a CAS Announcement"),
+        "{detail}"
+    );
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
+    assert!(asked_cids(&gateway).contains(&faulty));
+}
+
 /// A POST whose sidecar carries the genesis document, the update and the SMT
 /// Proof resolves the SMT-beacon DID with no gateway configured.
 #[test]

@@ -2652,8 +2652,9 @@ fn render_matrix() -> String {
          400.\n\
          - An update whose JSON Document Hash is not `update_hash` raises `INVALID_DID_UPDATE`\n  \
          (resolve.md:166, errors.md:21). The crate raises it too for content whose raw hash matches but\n  \
-         which cannot be hashed; the specification names no code for that. A CAS Announcement keeps\n  \
-         `INVALID_SIGNAL_DATA` (errors.md:25 (ac458113)); the specification was silent on it.\n\
+         which cannot be hashed; the specification names no code for that. A CAS Announcement kept\n  \
+         `INVALID_SIGNAL_DATA` (errors.md:25 (ac458113)); the specification was silent on it. Superseded\n  \
+         by did-btcr2#429 below: a CAS Announcement's faults are `INVALID_DID_UPDATE`.\n\
          - A resolver that cannot reach a service SHOULD raise `INTERNAL_ERROR` and MUST NOT raise\n  \
          `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:16). The core\n  \
          makes no network calls; the client and the binding carry it (NotApplicable below).\n\n",
@@ -2671,7 +2672,10 @@ fn render_matrix() -> String {
          Document outcomes.\n\
          - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is\n  \
          `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises\n  \
-         `INVALID_SIGNAL_DATA` for every fault of a fetched CAS Announcement.\n\
+         `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object\n  \
+         and for every other fault of fetched CAS Announcement content. A sidecar `updates` or\n  \
+         `casUpdates` entry that is not a JSON object still fails the whole sidecar as\n  \
+         `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.\n\
          - did-btcr2#396: a DID document's conformance does not include checking a verification\n  \
          method against its `type`, and only the signing method's material is checked\n  \
          (data-structures.md:55, no RFC 2119 keyword, so no row). The crate still refuses a method\n  \
@@ -2802,8 +2806,8 @@ fn render_matrix() -> String {
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
          (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or \
-         fetched), `INVALID_SIGNAL_DATA` (a fetched CAS Announcement), `INVALID_OPTIONS` \
-         (anywhere else in a sidecar), at any depth |\n\
+         fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (anywhere else in a \
+         sidecar), at any depth |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \

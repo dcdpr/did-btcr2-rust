@@ -1970,8 +1970,8 @@ pub enum ResolverState {
     /// one whose text nests past the document depth bound, at any depth, or
     /// that is not JSON, gives a member name twice, is not a CAS
     /// Announcement, or whose JSON Document Hash is not the requested hash is
-    /// `INVALID_SIGNAL_DATA`; one that passes joins the announcements the
-    /// sidecar supplied. A hash no
+    /// `INVALID_DID_UPDATE` (did-btcr2/src/errors.md:21); one that passes
+    /// joins the announcements the sidecar supplied. A hash no
     /// request of this round named is a driver error
     /// ([`DriverError::UnrequestedContent`]), reported by the next
     /// [`Resolver::resolve`] before any answered byte is read.
@@ -2279,8 +2279,11 @@ fn smt_announced(
 /// (update-data-distribution.md:54); over [`MAX_ANNOUNCEMENT_BYTES`] is
 /// `RESOURCE_LIMIT_EXCEEDED`; text nested past [`MAX_DOCUMENT_DEPTH`]
 /// ([`text_depth_breach`], with no envelope), text that is not JSON, gives a
-/// member name twice, is not a CAS Announcement, or whose JSON Document Hash
-/// is not `map_update_hash` is `INVALID_SIGNAL_DATA`.
+/// member name twice, is not a CAS Announcement (not a JSON object included,
+/// resolve.md:174), or whose JSON Document Hash is not `map_update_hash` is
+/// `INVALID_DID_UPDATE`: errors.md:21 defines that code for an error in a CAS
+/// Announcement, and keeps `INVALID_SIGNAL_DATA` for data that does not agree
+/// with its Signal Bytes, such as an SMT Proof (errors.md:29).
 fn announcement_from_content(
     map_update_hash: Sha256Hash,
     bytes: &[u8],
@@ -2306,7 +2309,7 @@ fn announcement_from_content(
     // change with depth. The scan decides first and gives the text one code
     // and cause at any depth past the document bound.
     if text_depth_breach(bytes, 0).is_some() {
-        return Err(Btcr2Error::invalid_signal_data(format!(
+        return Err(Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content nests past the document depth bound"
         ))
         .with_source(LimitBreach::Depth {
@@ -2314,22 +2317,20 @@ fn announcement_from_content(
         }));
     }
 
-    // The specification is silent on content that matches the raw hash but is
-    // not an announcement. `INVALID_DID_UPDATE`'s definition covers a BTCR2
-    // Update and not an announcement; `INVALID_SIGNAL_DATA`'s does: the content
-    // does not agree with its Signal Bytes (errors.md:29). So this no longer
-    // parallels an update, whose mismatch did-btcr2#393 moved to
-    // `INVALID_DID_UPDATE` (resolve.md:166). No number check is needed, since
-    // an announcement holds only strings.
+    // The raw SHA-256 matched, so these are the bytes committed to; every
+    // fault left is an error in the CAS Announcement, `INVALID_DID_UPDATE`
+    // (errors.md:21; resolve.md:174 names it for an announcement that is not
+    // a JSON object), as for an update's content (resolve.md:165-166). No
+    // number check is needed, since an announcement holds only strings.
     let not_json = || {
-        Btcr2Error::invalid_signal_data(format!(
+        Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content is not JSON"
         ))
     };
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
-            return Err(Btcr2Error::invalid_signal_data(format!(
+            return Err(Btcr2Error::invalid_did_update(format!(
                 "map_update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
         }
@@ -2338,13 +2339,13 @@ fn announcement_from_content(
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| not_json().with_source(e))?;
     let announcement = CasAnnouncement::from_json_value(value).map_err(|e| {
-        Btcr2Error::invalid_signal_data(format!(
+        Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content is not a CAS Announcement"
         ))
         .with_source(e)
     })?;
     if announcement.json_document_hash() != map_update_hash {
-        return Err(Btcr2Error::invalid_signal_data(format!(
+        return Err(Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the JSON Document Hash of the supplied content is {}",
             hex::encode(announcement.json_document_hash().as_bytes())
         )));
@@ -15417,10 +15418,10 @@ mod tests {
         )
     }
 
-    /// An `INVALID_SIGNAL_DATA` whose detail names the requested
+    /// An `INVALID_DID_UPDATE` whose detail names the requested
     /// announcement and contains `phrase`.
-    fn assert_invalid_cas_signal_data(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
-        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+    fn assert_invalid_cas_announcement(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         let detail = err.detail();
         assert!(
             detail.starts_with(&format!(
@@ -15736,16 +15737,16 @@ mod tests {
     }
 
     /// A CAS Announcement answered in a content round and nested past the
-    /// document bound is INVALID_SIGNAL_DATA with the depth breach as its
+    /// document bound is INVALID_DID_UPDATE with the depth breach as its
     /// cause at every depth; deep bytes that are not the content are not
     /// available.
     #[test]
-    fn a_content_announcement_past_the_depth_bound_is_invalid_signal_data_at_any_depth() {
+    fn a_content_announcement_past_the_depth_bound_is_invalid_did_update_at_any_depth() {
         for depth in DEPTHS_PAST_THE_BOUND {
             let label = format!("announcement at depth {depth}");
             let bytes = nested_object_text(depth).into_bytes();
             let (hash, err) = judged_cas_content_error(&bytes);
-            assert_invalid_cas_signal_data(hash, &err, "nests past the document depth bound");
+            assert_invalid_cas_announcement(hash, &err, "nests past the document depth bound");
             assert_depth_cause(&err, &label);
 
             let wanted = Sha256Hash::from([0x6e; 32]);
@@ -15808,7 +15809,7 @@ mod tests {
     #[test]
     fn cas_content_at_the_announcement_bound_is_parsed() {
         let (hash, err) = judged_cas_content_error(&vec![b' '; MAX_ANNOUNCEMENT_BYTES]);
-        assert_invalid_cas_signal_data(hash, &err, "is not JSON");
+        assert_invalid_cas_announcement(hash, &err, "is not JSON");
 
         let (_, err) = judged_cas_content_error(&vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1]);
         assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
@@ -15850,28 +15851,74 @@ mod tests {
         assert_eq!(result.document_metadata.version_id.get(), 2);
     }
 
-    /// Supplied content that is not JSON does not agree with its Signal
-    /// Bytes (errors.md:29).
+    /// Every fault of fetched CAS Announcement content whose raw SHA-256 is
+    /// the requested hash is an error in the announcement, INVALID_DID_UPDATE
+    /// (did-btcr2/src/errors.md:21, resolve.md:174), never
+    /// INVALID_SIGNAL_DATA; the same bytes answered for another hash are not
+    /// the content, so not available, MISSING_UPDATE_DATA (resolve.md:172).
     #[test]
-    fn cas_content_that_is_not_json_is_invalid_signal_data() {
-        let (hash, err) = judged_cas_content_error(b"not json");
-        assert_invalid_cas_signal_data(hash, &err, "is not JSON");
+    fn every_fault_of_fetched_cas_announcement_content_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
+        let pretty =
+            serde_json::to_vec_pretty(announcement.as_ref()).expect("the announcement serializes");
+        let cases: [(&str, Vec<u8>, String); 6] = [
+            ("not JSON", b"not json".to_vec(), "is not JSON".into()),
+            (
+                "a repeated member name",
+                br#"{"a":"x","a":"y"}"#.to_vec(),
+                "more than once".into(),
+            ),
+            (
+                "nested past the depth bound",
+                nested_object_text(DEPTHS_PAST_THE_BOUND[0]).into_bytes(),
+                "nests past the document depth bound".into(),
+            ),
+            (
+                "not a JSON object",
+                b"[1]".to_vec(),
+                "is not a CAS Announcement".into(),
+            ),
+            (
+                "an object that is not an announcement",
+                br#"{"k":1}"#.to_vec(),
+                "is not a CAS Announcement".into(),
+            ),
+            (
+                "a JSON Document Hash that differs",
+                pretty,
+                format!(
+                    "the JSON Document Hash of the supplied content is {}",
+                    hex::encode(announcement.json_document_hash().as_bytes())
+                ),
+            ),
+        ];
+        for (name, bytes, phrase) in cases {
+            let (hash, err) = judged_cas_content_error(&bytes);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+            assert_invalid_cas_announcement(hash, &err, &phrase);
+
+            let other = Sha256Hash::from([0x6e; 32]);
+            let (result, _rounds) = answer_one_cas_signal(other, bytes);
+            let err = result.expect_err(name);
+            assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{name}: {err:?}");
+        }
     }
 
     /// A repeated member name is named at its pointer before the parse keeps
     /// only the last value.
     #[test]
-    fn cas_content_repeating_a_member_name_is_invalid_signal_data() {
+    fn cas_content_repeating_a_member_name_is_invalid_did_update() {
         let (hash, err) = judged_cas_content_error(br#"{"a":"x","a":"y"}"#);
-        assert_invalid_cas_signal_data(hash, &err, "more than once");
+        assert_invalid_cas_announcement(hash, &err, "more than once");
         assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
     }
 
-    /// JSON that is not a CAS Announcement (data-structures.md:425-427) is
-    /// INVALID_SIGNAL_DATA, keeping the announcement's own refusal as its
-    /// cause.
+    /// JSON that is not a CAS Announcement (data-structures.md:425-427), a
+    /// JSON array included (resolve.md:174), is INVALID_DID_UPDATE, keeping
+    /// the announcement's own refusal as its cause.
     #[test]
-    fn cas_content_that_is_not_an_announcement_is_invalid_signal_data() {
+    fn cas_content_that_is_not_an_announcement_is_invalid_did_update() {
         use crate::aggregate::CasAnnouncementError;
         use base64::Engine as _;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15899,30 +15946,10 @@ mod tests {
                 .expect("the case canonicalizes")
                 .into_bytes();
             let (hash, err) = judged_cas_content_error(&bytes);
-            assert_invalid_cas_signal_data(hash, &err, "is not a CAS Announcement");
+            assert_invalid_cas_announcement(hash, &err, "is not a CAS Announcement");
             let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
             assert_eq!(*cause, expected, "{value}");
         }
-    }
-
-    /// The announcement's own JSON, pretty-printed: the raw hash matches the
-    /// bytes, but their JSON Document Hash is the announcement's, not the
-    /// requested hash.
-    #[test]
-    fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
-        let (initial, v2, _v3) = chained_two_updates();
-        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
-        let pretty =
-            serde_json::to_vec_pretty(announcement.as_ref()).expect("the announcement serializes");
-        let (hash, err) = judged_cas_content_error(&pretty);
-        assert_invalid_cas_signal_data(
-            hash,
-            &err,
-            &format!(
-                "the JSON Document Hash of the supplied content is {}",
-                hex::encode(announcement.json_document_hash().as_bytes())
-            ),
-        );
     }
 
     /// `hashes` sorted by their bytes: the order of one content round.

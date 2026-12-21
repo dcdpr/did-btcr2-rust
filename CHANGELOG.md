@@ -162,8 +162,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   several rejections, each with the tests that assert it.
 - `did-btcr2`: `error::ErrorCode`, one value for every error code the crate or
   a binding raises: the DID Resolution codes (`INVALID_DID_URL` included) and
-  the method's own (`INVALID_SIGNAL_DATA` included, raised for content a
-  caller supplies for an update or a CAS Announcement). Each has `name` (the
+  the method's own (`INVALID_SIGNAL_DATA` included, raised for SMT Proofs).
+  Each has `name` (the
   wire name), `type_uri`, `title` and
   `refines` (the DID Resolution code a method code refines, per the method's
   error registry); `ErrorCode::ALL` lists them.
@@ -447,6 +447,16 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   a missing-member cause naming `sourceHash`). As an update fetched from CAS it is `INVALID_DID_UPDATE`
   (resolve.md:165); a sidecar `updates` entry that is not an object still
   fails the whole sidecar as `INVALID_OPTIONS`, now with that cause.
+- **Breaking:** `did-btcr2`, `did-btcr2-resolver-http`: every fault of a CAS
+  Announcement fetched by its hash is `INVALID_DID_UPDATE` (errors.md:21,
+  resolve.md:174, did-btcr2#429), was `INVALID_SIGNAL_DATA`: text that is not
+  JSON, repeats a member name or nests past the depth bound, a value that is
+  not a JSON object or not a CAS Announcement, and a JSON Document Hash other
+  than the signal's. The HTTP binding answers them 500 (was 400). Content
+  whose raw SHA-256 is not the signal's is still not available
+  (`MISSING_UPDATE_DATA`); `INVALID_SIGNAL_DATA` is raised for SMT Proofs
+  only. This supersedes the did-btcr2#393 entry below that kept
+  `INVALID_SIGNAL_DATA` for a CAS Announcement.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

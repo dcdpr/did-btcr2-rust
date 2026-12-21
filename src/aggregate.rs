@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// Why a JSON value is not a CAS Announcement. It carries no specification
 /// error code of its own: the sidecar parse reports it as `INVALID_OPTIONS`,
 /// and an announcement the resolver's caller supplies by its hash as the
-/// source of `INVALID_SIGNAL_DATA`.
+/// source of `INVALID_DID_UPDATE`.
 ///
 /// Non-exhaustive: new refusals may be added as the announcement's data
 /// structure is specified further, so a match outside this crate needs a

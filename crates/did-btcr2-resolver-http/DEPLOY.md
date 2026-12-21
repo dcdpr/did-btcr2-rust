@@ -742,7 +742,9 @@ an `x1` DID → `400 INVALID_OPTIONS`; an update that is missing for a signal �
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
 `INVALID_DID_DOCUMENT` (also 500); an SMT Proof missing for an SMT Beacon signal →
 `400 MISSING_UPDATE_DATA`; an SMT Proof that does not verify for the DID, or two for one root that
-announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`. The
+announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`; a CAS
+Announcement fetched from the gateway that is not JSON, not a JSON object, not an announcement, or
+whose JSON Document Hash is not the signal's → `500 INVALID_DID_UPDATE` (did-btcr2#429). The
 three did:btcr2 type URIs are kept verbatim under `https://btcr2.dev/`.
 DID Resolution's HTTP(S) binding table does not list these types, and since `w3c/did-resolution`
 #358 (merged as `a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to

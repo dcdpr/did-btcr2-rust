@@ -62,7 +62,9 @@
 //! not match is not used (did-btcr2/src/update-data-distribution.md:54).
 //! Withheld content fails the resolution with `MISSING_GENESIS_DOCUMENT` (a
 //! genesis document) or `MISSING_UPDATE_DATA` (an update or a CAS
-//! Announcement).
+//! Announcement). Matching content that is faulty fails it with
+//! `INVALID_DID_DOCUMENT` (a genesis document) or `INVALID_DID_UPDATE` (an
+//! update or a CAS Announcement, did-btcr2/src/errors.md:21).
 //!
 //! An SMT Beacon signal is read only through the SMT Proof the sidecar
 //! carries for its root: no endpoint serves proofs

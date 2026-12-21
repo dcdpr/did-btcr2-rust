@@ -126,8 +126,8 @@ pub enum ErrorCode {
     /// neither the sidecar data nor available from CAS
     /// (did-btcr2/src/errors.md:43-49). Refines `INVALID_OPTIONS`.
     MissingGenesisDocument,
-    /// `INVALID_DID_UPDATE`: an error was found in an update, or when creating
-    /// or applying one.
+    /// `INVALID_DID_UPDATE`: an error was found in an update or in a CAS
+    /// Announcement, or when creating or applying an update.
     InvalidDidUpdate,
     /// `PROOF_VERIFICATION_ERROR`: a Data Integrity proof did not verify.
     ProofVerificationError,
@@ -146,11 +146,10 @@ pub enum ErrorCode {
     /// This crate's own code, defined in its `ERRORS.md`.
     ResourceLimitExceeded,
     /// `INVALID_SIGNAL_DATA`: the data for a beacon signal does not agree
-    /// with its signal bytes: a CAS Announcement the caller supplied for a
-    /// signal that is not JSON, gives a member name more than once, is not an
-    /// announcement, or whose JSON Document Hash is not the signal's; or, for
-    /// an SMT Beacon Signal, no SMT Proof under its root that verifies for the
-    /// DID, or verifying proofs that announce different updates.
+    /// with its signal bytes. Its producers are SMT Beacon Signals: no SMT
+    /// Proof under the root that verifies for the DID, or verifying proofs
+    /// that announce different updates. A fault of a CAS Announcement is
+    /// `INVALID_DID_UPDATE`.
     InvalidSignalData,
 }
 

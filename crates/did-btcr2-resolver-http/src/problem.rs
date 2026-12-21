@@ -20,8 +20,9 @@ pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 /// which a resolver SHOULD send in the HTTP(S) binding (errors.md:12,
 /// did-btcr2#381): `MISSING_GENESIS_DOCUMENT` (errors.md:49),
 /// `MISSING_UPDATE_DATA` (errors.md:57, did-btcr2#393) and
-/// `INVALID_SIGNAL_DATA` (errors.md:33) refine `INVALID_OPTIONS` (400);
-/// `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
+/// `INVALID_SIGNAL_DATA` (errors.md:33, an SMT Proof that does not verify)
+/// refine `INVALID_OPTIONS` (400); `INVALID_DID_UPDATE` (an error in an
+/// update or in a CAS Announcement, errors.md:21) and `LATE_PUBLISHING` refine
 /// `INVALID_DID_DOCUMENT` (errors.md:25, :41), which the table does not
 /// list, so they answer 500. A code that neither the table nor a refinement
 /// covers gets a status the implementation chooses (w3c/did-resolution#358):
