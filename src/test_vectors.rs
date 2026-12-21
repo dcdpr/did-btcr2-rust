@@ -3105,6 +3105,186 @@ pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<Strin
     rows
 }
 
+/// A scenario whose vectors record an error the current specification no
+/// longer raises: the specification resolves the DID instead.
+///
+/// The scenario's Resolve rows stay DRIVEN. A row recording `vector_code` must
+/// resolve at `version_id`, not deactivated, to the document the vector's last
+/// update commits to: the resolved document's JSON Document Hash must equal
+/// that update's `signedUpdate.targetHash` ([`outcome_target_hash`]). Asserting
+/// the version and the document, not only the absence of an error, keeps a
+/// wrong document from passing. An error, another version, a deactivated
+/// document or another hash fails the row naming the divergence.
+pub(crate) struct OutcomeDivergence {
+    /// The full `other.json` `scenarioId` the divergence applies to.
+    pub(crate) scenario: &'static str,
+    /// The code in the vector's `didResolutionMetadata.error`.
+    pub(crate) vector_code: &'static str,
+    /// The `versionId` the specification resolves the DID at.
+    pub(crate) version_id: u64,
+    /// The upstream issue or pull request that changed the outcome.
+    pub(crate) issue: &'static str,
+}
+
+/// The scenarios whose recorded error the specification no longer raises,
+/// each with the upstream thread that changed the outcome.
+///
+/// Pinned in both directions, like [`ERROR_CODE_DIVERGENCES`]: a listed entry
+/// that no driven Resolve row of its scenario recording its code uses fails
+/// ([`unused_outcome_divergences`]), telling the reader to delete it once the
+/// vectors are re-recorded; a scenario listed twice, or also listed as a
+/// scoped code divergence, is malformed ([`malformed_outcome_divergences`]).
+/// This is not a skip: `SKIP_OVERRIDES` must never be used for it.
+pub(crate) const OUTCOME_DIVERGENCES: &[OutcomeDivergence] = &[];
+
+/// The two divergence tables the Resolve drivers consult.
+pub(crate) struct Divergences {
+    /// A vector's recorded code against the code the specification names.
+    pub(crate) codes: &'static [CodeDivergence],
+    /// A vector's recorded error against the resolve the specification
+    /// requires.
+    pub(crate) outcomes: &'static [OutcomeDivergence],
+}
+
+/// The live divergence tables.
+pub(crate) const DIVERGENCES: Divergences = Divergences {
+    codes: ERROR_CODE_DIVERGENCES,
+    outcomes: OUTCOME_DIVERGENCES,
+};
+
+/// The outcome divergence for a row of `vector` that records `vector_code`:
+/// the entry naming the vector's scenario and that code, if any.
+pub(crate) fn outcome_divergence<'t>(
+    table: &'t [OutcomeDivergence],
+    vector: &Vector,
+    vector_code: &str,
+) -> Option<&'t OutcomeDivergence> {
+    let scenario = vector.scenario_id.as_deref()?;
+    table
+        .iter()
+        .find(|d| d.scenario == scenario && d.vector_code == vector_code)
+}
+
+/// The JSON Document Hash the specification's resolve of an outcome-divergent
+/// vector must produce: the `signedUpdate.targetHash` of the update output its
+/// layout names last (`update/output.json` for the flat layout, the last
+/// numbered step's `output.json` otherwise), decoded from base64url.
+///
+/// The vector's `resolve/output.json` holds an error, not a document, so the
+/// last update's commitment is the only statement of the resolved document it
+/// carries. An error names the file and the member at fault.
+pub(crate) fn outcome_target_hash(vector: &Vector) -> Result<Sha256Hash, String> {
+    use base64::Engine as _;
+
+    let step = vector.update_layout.step_prefixes().pop().ok_or_else(|| {
+        format!(
+            "{}: the set ships no update step, so no signedUpdate.targetHash names the \
+             document the specification resolves",
+            vector.id
+        )
+    })?;
+    let rel = format!("{step}/output.json");
+    let path = vector.dir.join(&rel);
+    let ctx = format!("{}/{rel}", vector.id);
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{ctx}: {} is missing or unreadable: {e}", path.display()))?;
+    let output: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("{ctx}: not valid JSON: {e}"))?;
+    let encoded = output["signedUpdate"]["targetHash"]
+        .as_str()
+        .ok_or_else(|| format!("{ctx}: signedUpdate.targetHash is missing or not a string"))?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|e| format!("{ctx}: signedUpdate.targetHash is not base64url: {e}"))?;
+    Sha256Hash::try_from(bytes)
+        .map_err(|e| format!("{ctx}: signedUpdate.targetHash is not a SHA-256 hash: {e}"))
+}
+
+/// The driven Resolve rows that use outcome divergence `d`: the main pair or a
+/// `resolve/NN` case of a set of its scenario, admitted by the drive gate,
+/// whose expected outcome is an error with its `vector_code`.
+pub(crate) fn outcome_divergence_rows(
+    vectors: &[Vector],
+    overrides: &[SkipOverride],
+    d: &OutcomeDivergence,
+) -> Vec<RowKey> {
+    let records =
+        |outcome: &Outcome| matches!(outcome, Outcome::Error { code } if code == d.vector_code);
+    let mut rows = Vec::new();
+    for v in vectors
+        .iter()
+        .filter(|v| v.scenario_id.as_deref() == Some(d.scenario))
+    {
+        if v.should_drive_row_with(AssertionKind::Resolve, None, overrides) && records(&v.outcome) {
+            rows.push(RowKey::set(v.id.clone()));
+        }
+        for c in &v.resolve_cases {
+            if v.should_drive_row_with(AssertionKind::ResolveOption, Some(&c.name), overrides)
+                && records(&c.outcome)
+            {
+                rows.push(RowKey::case(v.id.clone(), c.name.clone()));
+            }
+        }
+    }
+    rows
+}
+
+/// Outcome divergence entries no driven Resolve row uses
+/// ([`outcome_divergence_rows`]). A matching row that is skipped does not
+/// count: it asserts nothing, so it cannot justify keeping the entry.
+pub(crate) fn unused_outcome_divergences(
+    vectors: &[Vector],
+    overrides: &[SkipOverride],
+    table: &[OutcomeDivergence],
+) -> Vec<String> {
+    table
+        .iter()
+        .filter(|d| outcome_divergence_rows(vectors, overrides, d).is_empty())
+        .map(|d| {
+            format!(
+                "  {} records {} where {} resolves at versionId {} — no driven Resolve row of \
+                 the scenario records this code; delete the entry",
+                d.scenario, d.vector_code, d.issue, d.version_id
+            )
+        })
+        .collect()
+}
+
+/// Outcome divergence entries that cannot be right on their face: a scenario
+/// listed more than once (two answers for one scenario), and a scenario that
+/// also has a scoped code divergence (one says the row resolves, the other
+/// which error it raises).
+pub(crate) fn malformed_outcome_divergences(
+    table: &[OutcomeDivergence],
+    code_divergences: &[CodeDivergence],
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for d in table {
+        *counts.entry(d.scenario).or_default() += 1;
+    }
+    for (scenario, count) in counts {
+        if count > 1 {
+            rows.push(format!(
+                "  {scenario} is listed {count} times — keep one outcome divergence per scenario"
+            ));
+        }
+    }
+    for d in table {
+        if code_divergences
+            .iter()
+            .any(|c| c.scenario == Some(d.scenario))
+        {
+            rows.push(format!(
+                "  {} ({}) also has a scoped code divergence; a scenario either resolves or \
+                 raises another code, keep one",
+                d.scenario, d.issue
+            ));
+        }
+    }
+    rows
+}
+
 /// The number of rows each assertion kind must drive, at minimum.
 ///
 /// A coverage ratchet, not a census: `reconcile_driven_with` passes trivially
@@ -6894,10 +7074,16 @@ pub(crate) fn vacuous_substring(s: &str) -> bool {
 /// the fault: it is not vacuous (see [`vacuous_substring`]) and not
 /// code-shaped (only upper-case letters and underscores). A set with no entry is the scenario-level guard's to report,
 /// not this one's.
+///
+/// A set whose main pair is held to the specification's resolve by an entry
+/// of `outcomes` ([`OutcomeDivergence`]) is the exception: its Resolve row is
+/// driven but resolves, so there is no rejection for a cause to describe, and
+/// its cause list must be empty.
 pub(crate) fn cause_column_problems(
     table: &[NegativeSetExpectation],
     vectors: &[Vector],
     overrides: &[SkipOverride],
+    outcomes: &[OutcomeDivergence],
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for v in vectors.iter().filter(|v| v.is_negative()) {
@@ -6905,7 +7091,18 @@ pub(crate) fn cause_column_problems(
             continue;
         };
         let (id, scenario) = (&v.id, entry.scenario);
-        if entry.cause.is_empty() == v.should_drive_with(AssertionKind::Resolve, overrides) {
+        let resolves = match &v.outcome {
+            Outcome::Error { code } => outcome_divergence(outcomes, v, code).is_some(),
+            Outcome::Positive { .. } => false,
+        };
+        if resolves {
+            if !entry.cause.is_empty() {
+                problems.push(format!(
+                    "{id} ({scenario}): cause list must be empty for a set an outcome divergence \
+                     holds to the specification's resolve"
+                ));
+            }
+        } else if entry.cause.is_empty() == v.should_drive_with(AssertionKind::Resolve, overrides) {
             problems.push(format!(
                 "{id} ({scenario}): cause list must be empty exactly when the Resolve row is \
                  not driven"
@@ -7219,7 +7416,12 @@ fn negative_set_table_matches_the_corpus() {
         "each scenario has one entry: {scenarios:?}"
     );
 
-    let problems = cause_column_problems(NEGATIVE_SET_EXPECTATIONS, &vectors, SKIP_OVERRIDES);
+    let problems = cause_column_problems(
+        NEGATIVE_SET_EXPECTATIONS,
+        &vectors,
+        SKIP_OVERRIDES,
+        DIVERGENCES.outcomes,
+    );
     assert!(
         problems.is_empty(),
         "the cause column disagrees with the corpus:\n{}",
@@ -7262,15 +7464,15 @@ fn cause_column_problems_names_each_fault() {
     let vectors = [v];
 
     assert_eq!(
-        cause_column_problems(&table(&["not Multikey"]), &vectors, &[]),
+        cause_column_problems(&table(&["not Multikey"]), &vectors, &[], &[]),
         Vec::<String>::new()
     );
     assert_eq!(
-        cause_column_problems(&table(&[]), &vectors, RESOLVE_SKIPPED),
+        cause_column_problems(&table(&[]), &vectors, RESOLVE_SKIPPED, &[]),
         Vec::<String>::new()
     );
 
-    let empty_on_driven = cause_column_problems(&table(&[]), &vectors, &[]);
+    let empty_on_driven = cause_column_problems(&table(&[]), &vectors, &[], &[]);
     assert_eq!(empty_on_driven.len(), 1, "{empty_on_driven:?}");
     assert!(
         empty_on_driven[0].contains(SET)
@@ -7281,7 +7483,7 @@ fn cause_column_problems_names_each_fault() {
     );
 
     let listed_on_undriven =
-        cause_column_problems(&table(&["not Multikey"]), &vectors, RESOLVE_SKIPPED);
+        cause_column_problems(&table(&["not Multikey"]), &vectors, RESOLVE_SKIPPED, &[]);
     assert_eq!(listed_on_undriven, empty_on_driven);
 
     let bad_lists: [&'static [&'static str]; 6] = [
@@ -7294,7 +7496,7 @@ fn cause_column_problems_names_each_fault() {
     ];
     for causes in bad_lists {
         let bad = causes[0];
-        let problems = cause_column_problems(&table(causes), &vectors, &[]);
+        let problems = cause_column_problems(&table(causes), &vectors, &[], &[]);
         assert_eq!(problems.len(), 1, "{bad:?}: {problems:?}");
         assert!(
             problems[0].contains(&format!("cause {bad:?} must name the fault")),
@@ -7305,12 +7507,12 @@ fn cause_column_problems_names_each_fault() {
     let mut no_steps = vectors[0].clone();
     no_steps.update_layout = UpdateLayout::None;
     assert!(no_steps.should_drive_with(AssertionKind::Resolve, &[]));
-    let empty_without_steps = cause_column_problems(&table(&[]), &[no_steps], &[]);
+    let empty_without_steps = cause_column_problems(&table(&[]), &[no_steps], &[], &[]);
     assert_eq!(empty_without_steps, empty_on_driven);
 
     let mut outside = vectors[0].clone();
     outside.scenario_id = Some("n99-x".into());
-    assert!(cause_column_problems(&table(&[]), &[outside], &[]).is_empty());
+    assert!(cause_column_problems(&table(&[]), &[outside], &[], &[]).is_empty());
 }
 
 /// The update-crypto column check ties `NoUpdateSteps` to a set without
@@ -8282,6 +8484,313 @@ fn live_error_code_divergences_are_used_and_well_formed() {
         "unused ERROR_CODE_DIVERGENCES entries:\n{}",
         unused.join("\n")
     );
+}
+
+/// A one-entry outcome table for the synthetic scenario of these tests.
+const SYNTHETIC_OUTCOME: &[OutcomeDivergence] = &[OutcomeDivergence {
+    scenario: "n99-synthetic",
+    vector_code: "INVALID_DID_UPDATE",
+    version_id: 2,
+    issue: "synthetic",
+}];
+
+/// An outcome divergence is used only by a driven Resolve row of its own
+/// scenario recording its code: a row of another scenario, a row of its
+/// scenario recording another code and a skipped row do not use it, and a
+/// driven `resolve/NN` case of its scenario does. The unused entry is reported
+/// naming its scenario, code and issue.
+#[test]
+fn an_unused_outcome_divergence_is_reported() {
+    const SET: &str = "regtest/k1/qgpq3zd0";
+    let own = negative_main_in(SET, "k1", "INVALID_DID_UPDATE", Some("n99-synthetic"));
+    assert!(
+        unused_outcome_divergences(std::slice::from_ref(&own), &[], SYNTHETIC_OUTCOME).is_empty()
+    );
+    assert_eq!(
+        outcome_divergence_rows(std::slice::from_ref(&own), &[], &SYNTHETIC_OUTCOME[0]),
+        [RowKey::set(SET)]
+    );
+
+    let other = negative_main_in(SET, "k1", "INVALID_DID_UPDATE", Some("n98-synthetic"));
+    let rows = unused_outcome_divergences(std::slice::from_ref(&other), &[], SYNTHETIC_OUTCOME);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains(
+            "n99-synthetic records INVALID_DID_UPDATE where synthetic resolves at \
+                          versionId 2"
+        ) && rows[0].contains("delete the entry"),
+        "{}",
+        rows[0]
+    );
+
+    let wrong_code = negative_main_in(SET, "k1", "NOT_FOUND", Some("n99-synthetic"));
+    assert_eq!(
+        unused_outcome_divergences(std::slice::from_ref(&wrong_code), &[], SYNTHETIC_OUTCOME).len(),
+        1
+    );
+
+    const SKIP_MAIN: &[SkipOverride] = &[SkipOverride {
+        vector: SET,
+        kind: AssertionKind::Resolve,
+        case: None,
+        reason: "stands in for a hand-written skip",
+    }];
+    assert!(!own.should_drive_with(AssertionKind::Resolve, SKIP_MAIN));
+    assert_eq!(
+        unused_outcome_divergences(std::slice::from_ref(&own), SKIP_MAIN, SYNTHETIC_OUTCOME).len(),
+        1
+    );
+
+    let mut case = synthetic_vector(SET, "k1");
+    case.scenario_id = Some("n99-synthetic".into());
+    case.resolve_cases = vec![ResolveCase {
+        name: "01".into(),
+        outcome: Outcome::Error {
+            code: "INVALID_DID_UPDATE".into(),
+        },
+    }];
+    assert_eq!(
+        outcome_divergence_rows(std::slice::from_ref(&case), &[], &SYNTHETIC_OUTCOME[0]),
+        [RowKey::case(SET, "01")]
+    );
+    assert!(
+        unused_outcome_divergences(std::slice::from_ref(&case), &[], SYNTHETIC_OUTCOME).is_empty()
+    );
+}
+
+/// A scenario listed twice, and a scenario that also has a scoped code
+/// divergence, are reported; one entry beside the live code divergences, and
+/// two scenarios with one entry each beside a code divergence scoped to a
+/// third, are well formed.
+#[test]
+fn malformed_outcome_divergences_are_reported() {
+    assert!(malformed_outcome_divergences(SYNTHETIC_OUTCOME, ERROR_CODE_DIVERGENCES).is_empty());
+    const TWO_SCENARIOS: &[OutcomeDivergence] = &[
+        OutcomeDivergence {
+            scenario: "n97-synthetic",
+            vector_code: "INVALID_DID_UPDATE",
+            version_id: 2,
+            issue: "synthetic",
+        },
+        OutcomeDivergence {
+            scenario: "n98-synthetic",
+            vector_code: "INVALID_DID_UPDATE",
+            version_id: 3,
+            issue: "synthetic",
+        },
+    ];
+    assert!(malformed_outcome_divergences(TWO_SCENARIOS, SCOPED).is_empty());
+
+    const DUPLICATE: &[OutcomeDivergence] = &[
+        OutcomeDivergence {
+            scenario: "n98-synthetic",
+            vector_code: "INVALID_DID_UPDATE",
+            version_id: 2,
+            issue: "synthetic",
+        },
+        OutcomeDivergence {
+            scenario: "n98-synthetic",
+            vector_code: "NOT_FOUND",
+            version_id: 2,
+            issue: "synthetic",
+        },
+    ];
+    let rows = malformed_outcome_divergences(DUPLICATE, &[]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("n98-synthetic is listed 2 times"),
+        "{}",
+        rows[0]
+    );
+
+    let rows = malformed_outcome_divergences(SYNTHETIC_OUTCOME, SCOPED_SAME);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("n99-synthetic (synthetic) also has a scoped code divergence"),
+        "{}",
+        rows[0]
+    );
+}
+
+/// A code divergence scoped to the scenario of [`SYNTHETIC_OUTCOME`].
+const SCOPED_SAME: &[CodeDivergence] = &[CodeDivergence {
+    vector_code: "INVALID_DID_UPDATE",
+    spec_code: "INVALID_DID_DOCUMENT",
+    scenario: Some("n99-synthetic"),
+    issue: "synthetic",
+}];
+
+/// A set an outcome divergence holds to the specification's resolve has a
+/// driven Resolve row with no rejection to describe: its cause list must be
+/// empty, and a non-empty one is reported. Without the divergence, or with one
+/// for another code, the same empty list on the same driven row is reported
+/// by the ordinary rule.
+#[test]
+fn an_outcome_divergent_scenario_must_have_no_cause() {
+    const SET: &str = "regtest/k1/qgpq3zd0";
+    fn table(cause: &'static [&'static str]) -> [NegativeSetExpectation; 1] {
+        [NegativeSetExpectation {
+            scenario: "n99",
+            update_crypto: UpdateCryptoExpectation::Passes,
+            cause,
+            note: "",
+        }]
+    }
+    let v = negative_main_in(SET, "k1", "INVALID_DID_UPDATE", Some("n99-synthetic"));
+    assert!(v.should_drive_with(AssertionKind::Resolve, &[]));
+    let vectors = [v];
+
+    assert!(cause_column_problems(&table(&[]), &vectors, &[], SYNTHETIC_OUTCOME).is_empty());
+
+    let listed = cause_column_problems(&table(&["not Multikey"]), &vectors, &[], SYNTHETIC_OUTCOME);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(
+        listed[0].contains(SET)
+            && listed[0].contains("(n99)")
+            && listed[0].contains(
+                "cause list must be empty for a set an outcome divergence holds to the \
+                 specification's resolve"
+            ),
+        "{listed:?}"
+    );
+
+    const OTHER_CODE: &[OutcomeDivergence] = &[OutcomeDivergence {
+        scenario: "n99-synthetic",
+        vector_code: "NOT_FOUND",
+        version_id: 2,
+        issue: "synthetic",
+    }];
+    for outcomes in [&[][..], OTHER_CODE] {
+        let problems = cause_column_problems(&table(&[]), &vectors, &[], outcomes);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0]
+                .contains("cause list must be empty exactly when the Resolve row is not driven"),
+            "{problems:?}"
+        );
+    }
+}
+
+/// The target of an outcome divergence is the last update's
+/// `signedUpdate.targetHash`, decoded: the last numbered step's for a
+/// numbered layout. A set with no update step, a missing output file and a
+/// missing or malformed member are refused naming the set and the file.
+#[test]
+fn outcome_target_hash_reads_the_last_update() {
+    let options = discover_in(&Corpus::synthetic("options"));
+    let mut v = options[0].clone();
+    assert_eq!(
+        v.update_layout,
+        UpdateLayout::Numbered(vec!["01".into(), "02".into(), "03".into()])
+    );
+    let hash = |encoded: &str| {
+        use base64::Engine as _;
+        Sha256Hash::try_from(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .expect("base64url"),
+        )
+        .expect("32 bytes")
+    };
+    assert_eq!(
+        outcome_target_hash(&v),
+        Ok(hash("lk-yabSFZlzOm8aE6SSrlkaA9GVdsdvnUhlve0-ZB78"))
+    );
+    v.update_layout = UpdateLayout::Numbered(vec!["01".into()]);
+    assert_eq!(
+        outcome_target_hash(&v),
+        Ok(hash("onPyFbTp17LEn8bT-4YJjBAbFzYzCXn7bk2WLMqbApU"))
+    );
+
+    v.update_layout = UpdateLayout::None;
+    let err = outcome_target_hash(&v).expect_err("no update step");
+    assert!(
+        err.contains(&v.id) && err.contains("ships no update step"),
+        "{err}"
+    );
+
+    v.update_layout = UpdateLayout::Flat;
+    let err = outcome_target_hash(&v).expect_err("no flat update file");
+    assert!(
+        err.contains(&format!("{}/update/output.json", v.id)) && err.contains("missing"),
+        "{err}"
+    );
+
+    v.update_layout = UpdateLayout::Numbered(vec!["99".into()]);
+    let err = outcome_target_hash(&v).expect_err("no such step");
+    assert!(
+        err.contains(&format!("{}/update/99/output.json", v.id)),
+        "{err}"
+    );
+
+    let root = TempRoot::new("outcome-target-hash");
+    std::fs::create_dir_all(root.0.join("update")).unwrap();
+    v.dir = root.0.clone();
+    v.update_layout = UpdateLayout::Flat;
+    for (output, want) in [
+        ("{", "not valid JSON"),
+        (
+            r#"{"signedUpdate": {}}"#,
+            "signedUpdate.targetHash is missing or not a string",
+        ),
+        (
+            r#"{"signedUpdate": {"targetHash": 1}}"#,
+            "signedUpdate.targetHash is missing or not a string",
+        ),
+        (
+            r#"{"signedUpdate": {"targetHash": "k-7q7Y+zerO9"}}"#,
+            "signedUpdate.targetHash is not base64url",
+        ),
+        (
+            r#"{"signedUpdate": {"targetHash": "AAAA"}}"#,
+            "signedUpdate.targetHash is not a SHA-256 hash",
+        ),
+    ] {
+        std::fs::write(root.0.join("update/output.json"), output).unwrap();
+        let err = outcome_target_hash(&v).expect_err(output);
+        assert!(
+            err.contains(&format!("{}/update/output.json", v.id)) && err.contains(want),
+            "{output}: {err}"
+        );
+    }
+}
+
+/// The live outcome table is well formed and every entry in it is used by a
+/// driven Resolve row of the checked-out suite; the rows each entry holds are
+/// printed.
+#[test]
+fn the_live_outcome_divergences_are_used_and_well_formed() {
+    let malformed = malformed_outcome_divergences(OUTCOME_DIVERGENCES, ERROR_CODE_DIVERGENCES);
+    assert!(
+        malformed.is_empty(),
+        "malformed OUTCOME_DIVERGENCES entries:\n{}",
+        malformed.join("\n")
+    );
+
+    if !test_suite_checked_out() {
+        eprintln!(
+            "SKIP: test-suite submodule absent; \
+             run `git submodule update --init --recursive` to enable"
+        );
+        return;
+    }
+    let vectors = discover_in(&Corpus::test_suite());
+    assert!(!vectors.is_empty());
+    let unused = unused_outcome_divergences(&vectors, SKIP_OVERRIDES, OUTCOME_DIVERGENCES);
+    assert!(
+        unused.is_empty(),
+        "unused OUTCOME_DIVERGENCES entries:\n{}",
+        unused.join("\n")
+    );
+    for d in OUTCOME_DIVERGENCES {
+        let rows = outcome_divergence_rows(&vectors, SKIP_OVERRIDES, d);
+        eprintln!(
+            "outcome divergence {} ({}): {} driven Resolve rows",
+            d.scenario,
+            d.issue,
+            rows.len()
+        );
+    }
 }
 
 // --- signals.json -------------------------------------------------------------

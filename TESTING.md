@@ -306,6 +306,26 @@ that does not decode and still emit it. Once the suite is regenerated with the
 specification's codes, the unused-entry guard fails and the entry is deleted.
 The `late-code` synthetic corpus below proves the mechanism on its own.
 
+A vector may also record an error the current specification no longer raises
+at all, where the specification resolves the DID. `OUTCOME_DIVERGENCES`
+(`src/test_vectors.rs`) lists such scenarios by full `scenarioId`, each with
+the recorded code, the `versionId` the specification resolves at and the
+upstream thread. A Resolve row of the scenario that records the code stays
+**driven** and must resolve at that version, not deactivated, to the document
+the vector's last update commits to: the resolved document's JSON Document Hash
+must equal that update's `signedUpdate.targetHash` (`update/output.json`, or the
+last numbered step's). An error, another version, a deactivated document or
+another hash fails the row naming the divergence; checking the version and the
+document, not only the absence of an error, keeps a wrong document from
+passing. When the version is past genesis the main pair also gets the two walk
+probes, with the genesis reference compared against the target hash, since the
+vector's `resolve/output.json` holds no document. The guards mirror the code
+table's: an entry no driven Resolve row of its scenario recording its code uses
+fails, telling the reader to delete it once the vectors are re-recorded, and a
+scenario listed twice, or also listed as a scoped code divergence, is
+malformed. It is never a skip. `an_outcome_divergence_requires_the_specified_resolve`
+proves the mechanism on the `options` synthetic corpus.
+
 ### Negative-set expectation table
 
 `NEGATIVE_SET_EXPECTATIONS` (`src/test_vectors.rs`) holds, for every negative
@@ -353,7 +373,9 @@ n29's cause names the failed verification and its cause (the proof's computed
 root is not its `id`); n30's and n31's name the missing proof for the signal's
 root. The list is empty exactly when the set's `resolve` row is not driven,
 which no live negative set is; `negative_set_table_matches_the_corpus` enforces
-that in both directions, with no waiver. `a_wrong_expected_cause_fails_naming_the_set` keeps
+that in both directions. The one exception is a set an outcome divergence holds
+to the specification's resolve: its row is driven but resolves, so there is no
+rejection to describe and its list must be empty. `a_wrong_expected_cause_fails_naming_the_set` keeps
 the comparison live: with n24's cause replaced (a set with update steps), and
 again with n04's (a set without), the regtest set fails
 naming the set, the scenario and the cause check, although its code still

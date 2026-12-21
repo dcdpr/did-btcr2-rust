@@ -2462,16 +2462,17 @@ mod tests {
     };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
-        DRIVEN_FLOOR, ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS,
-        NegativeSetExpectation, Outcome, RowKey, SKIP_OVERRIDES, SkipOverride, SkipReason,
-        UpdateCryptoExpectation, Vector, VectorIdType, confirmations_exact, discover_in,
-        expected_driven_with, expected_emitted_code, field_hex, field_nonzero_version_id,
-        field_str, field_u64, field_version_id, fixture_announcements, negative_set_expectation,
-        network_dirs_with_vectors, parse_outcome, read_cas_store, read_chain_fixture,
+        DIVERGENCES, DRIVEN_FLOOR, Divergences, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS,
+        NegativeSetExpectation, Outcome, OutcomeDivergence, RowKey, SKIP_OVERRIDES, SkipOverride,
+        SkipReason, UpdateCryptoExpectation, UpdateLayout, Vector, VectorIdType,
+        confirmations_exact, discover_in, expected_driven_with, expected_emitted_code, field_hex,
+        field_nonzero_version_id, field_str, field_u64, field_version_id, fixture_announcements,
+        negative_set_expectation, network_dirs_with_vectors, outcome_divergence,
+        outcome_target_hash, parse_outcome, read_cas_store, read_chain_fixture,
         read_chain_fixture_in, read_vendor_copy, reconcile_driven_with, redundant_overrides,
         render_minted_summary, render_summary_with, replayed_confirmations, signals_match,
         stale_overrides, test_suite_checked_out, unclassified_rows_with, unused_divergences,
-        vacuous_substring, version_id_matches,
+        unused_outcome_divergences, vacuous_substring, version_id_matches,
     };
     use std::collections::BTreeMap;
 
@@ -3725,14 +3726,15 @@ mod tests {
     /// `DocumentMetadata` round-trip test in `document.rs`.
     ///
     /// A main pair that records an error asserts its CODE, mapped through
-    /// `ERROR_CODE_DIVERGENCES`. Resolution options are assembled in one place,
+    /// `ERROR_CODE_DIVERGENCES`, or, for a scenario in `OUTCOME_DIVERGENCES`,
+    /// the resolve the specification requires. Resolution options are assembled in one place,
     /// [`case_options`], for the main pair and every `resolve/NN/` case alike.
     #[test]
     fn op_vectors_resolve_matches_output() {
         let Some(vectors) = discovered_vectors_or_skip() else {
             return;
         };
-        drive_resolve_with(&vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, SKIP_OVERRIDES, &DIVERGENCES);
         assert_divergences_used(&vectors);
     }
 
@@ -3744,17 +3746,24 @@ mod tests {
         let Some(vectors) = discovered_vectors_or_skip() else {
             return;
         };
-        drive_resolve_options_with(&vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+        drive_resolve_options_with(&vectors, SKIP_OVERRIDES, &DIVERGENCES);
         assert_divergences_used(&vectors);
     }
 
-    /// Every `ERROR_CODE_DIVERGENCES` entry is used by a driven negative row of
-    /// the checked-out suite, so an entry cannot outlive the vector it excused.
+    /// Every `ERROR_CODE_DIVERGENCES` and `OUTCOME_DIVERGENCES` entry is used
+    /// by a driven negative row of the checked-out suite, so an entry cannot
+    /// outlive the vector it excused.
     fn assert_divergences_used(vectors: &[Vector]) {
-        let unused = unused_divergences(vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+        let unused = unused_divergences(vectors, SKIP_OVERRIDES, DIVERGENCES.codes);
         assert!(
             unused.is_empty(),
             "unused ERROR_CODE_DIVERGENCES entries:\n{}",
+            unused.join("\n")
+        );
+        let unused = unused_outcome_divergences(vectors, SKIP_OVERRIDES, DIVERGENCES.outcomes);
+        assert!(
+            unused.is_empty(),
+            "unused OUTCOME_DIVERGENCES entries:\n{}",
             unused.join("\n")
         );
     }
@@ -4014,6 +4023,47 @@ mod tests {
         }
     }
 
+    /// Hold a row whose vector records `code` to the resolve outcome
+    /// divergence `d` requires: the resolve succeeds at `d.version_id`, not
+    /// deactivated, and the resolved document's JSON Document Hash equals the
+    /// vector's last update's `signedUpdate.targetHash`
+    /// ([`outcome_target_hash`]). Anything else fails the row naming the
+    /// divergence.
+    fn check_outcome_divergence(
+        vector: &Vector,
+        ctx: &str,
+        code: &str,
+        d: &OutcomeDivergence,
+        result: Result<ResolutionResult, (String, String)>,
+    ) {
+        let what = format!(
+            "{ctx}: the vector records {code}, but {} (outcome divergence {}) requires the \
+             resolve at versionId {}",
+            d.issue, d.scenario, d.version_id
+        );
+        let resolved = result
+            .unwrap_or_else(|(emitted, detail)| panic!("{what}; got error {emitted}: {detail}"));
+        let version = resolved.document_metadata.version_id.get();
+        assert!(
+            version == d.version_id,
+            "{what}; the resolve ended at versionId {version}"
+        );
+        assert!(
+            !resolved.document_metadata.deactivated,
+            "{what}, not deactivated; the resolved document is deactivated"
+        );
+        let target = outcome_target_hash(vector).unwrap_or_else(|e| panic!("{what}; {e}"));
+        let resolved_hash = crate::jcs::hash(&resolved_document_json(&resolved.document, ctx))
+            .unwrap_or_else(|e| panic!("{ctx}: the resolved document hashes: {e}"));
+        assert!(
+            resolved_hash == target,
+            "{what}, to the document the last update commits to; the resolved document's \
+             JSON Document Hash is {}, the last update's targetHash is {}",
+            hash_b64(&resolved_hash),
+            hash_b64(&target)
+        );
+    }
+
     /// Drive one resolve pair — the main `resolve/` pair or one `resolve/NN/`
     /// case — and assert its expected outcome. Returns the resolved
     /// `confirmations` (`None` for an expected error), so a caller can assert
@@ -4025,8 +4075,10 @@ mod tests {
     /// store lacks is not available.
     ///
     /// AN EXPECTED ERROR asserts the CODE: the error code's wire name must
-    /// equal the recorded code mapped through `divergences`
-    /// ([`expected_emitted_code`]). On the main pair of a negative set it also
+    /// equal the recorded code mapped through `divergences.codes`
+    /// ([`expected_emitted_code`]). An expected error that an entry of
+    /// `divergences.outcomes` covers asserts the resolve the specification
+    /// requires instead ([`check_outcome_divergence`]). On the main pair of a negative set it also
     /// asserts the CAUSE through `causes` ([`CauseCheck`]): the detail must
     /// carry the scenario's cause substrings, in this crate's own wording. The
     /// recorded `errorMessage` is another implementation's text and is never
@@ -4055,7 +4107,7 @@ mod tests {
         outcome: &Outcome,
         fixture: Option<&ChainFixture>,
         store: &CasStore,
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
         causes: &mut CauseCheck,
     ) -> Option<u32> {
         use crate::identifier::Did;
@@ -4082,7 +4134,12 @@ mod tests {
 
         match outcome {
             Outcome::Error { code } => {
-                let spec = expected_emitted_code(code, vector.scenario_id.as_deref(), divergences);
+                if let Some(d) = outcome_divergence(divergences.outcomes, vector, code) {
+                    check_outcome_divergence(vector, &ctx, code, d, result);
+                    return None;
+                }
+                let spec =
+                    expected_emitted_code(code, vector.scenario_id.as_deref(), divergences.codes);
                 match result {
                     Err((emitted, detail)) => {
                         assert!(
@@ -4195,7 +4252,7 @@ mod tests {
     fn drive_resolve_with(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
     ) {
         drive_resolve_with_expectations(vectors, overrides, divergences, NEGATIVE_SET_EXPECTATIONS);
     }
@@ -4205,7 +4262,7 @@ mod tests {
     fn drive_resolve_with_expectations(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
         table: &[NegativeSetExpectation],
     ) {
         drive_resolve_rows_from(vectors, overrides, divergences, table, None);
@@ -4219,7 +4276,7 @@ mod tests {
     fn drive_resolve_rows_from(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
         table: &[NegativeSetExpectation],
         stores: Option<&BTreeMap<String, CasStore>>,
     ) {
@@ -4297,11 +4354,10 @@ mod tests {
                 &mut causes,
             );
 
-            if let (Some(f), true) = (&fixture, walk_probes_apply(vector)) {
+            if let (Some(f), true) = (&fixture, walk_probes_apply(vector, divergences.outcomes)) {
                 let did: Did = field_str(&input, "did", id).parse().unwrap_or_else(|e| {
                     panic!("{id}: resolve/input.json.did must parse as a DID: {e}")
                 });
-                let terminal = &output["didDocument"];
 
                 // The walk changed the document. The genesis reference is an
                 // independent producer of the pre-walk state: same DID, same
@@ -4318,11 +4374,25 @@ mod tests {
                     1,
                     "{id}: a resolve with no signals fed is the genesis state"
                 );
-                assert_ne!(
-                    &genesis_json, terminal,
-                    "{id}: the chain-driven walk must change the document; if genesis equals \
-                     the terminal state the replay proved nothing"
-                );
+                // An outcome-divergent set records an error, not a document:
+                // its terminal state is the document its last update commits
+                // to, compared by JSON Document Hash.
+                if vector.is_negative() {
+                    let target = outcome_target_hash(vector).unwrap_or_else(|e| panic!("{e}"));
+                    let genesis_hash = crate::jcs::hash(&genesis_json)
+                        .unwrap_or_else(|e| panic!("{id}: the genesis reference hashes: {e}"));
+                    assert_ne!(
+                        genesis_hash, target,
+                        "{id}: the chain-driven walk must change the document; if genesis \
+                         equals the outcome divergence's target the replay proved nothing"
+                    );
+                } else {
+                    assert_ne!(
+                        genesis_json, output["didDocument"],
+                        "{id}: the chain-driven walk must change the document; if genesis \
+                         equals the terminal state the replay proved nothing"
+                    );
+                }
 
                 // And it stops where asked. One second before the earliest
                 // announcing block's mediantime is inside the walk's reach but
@@ -4373,11 +4443,18 @@ mod tests {
     /// the recorded tip, or on a beacon a later update removed. The genesis
     /// reference would then rightly equal the terminal document, and there is
     /// no first update for a `versionTime` probe to stop before. A negative
-    /// set expects no version at all.
-    fn walk_probes_apply(vector: &Vector) -> bool {
-        vector
-            .expected_version_id()
-            .is_some_and(|version| version > 1)
+    /// set expects no version at all, unless an entry of `outcomes` holds it
+    /// to the specification's resolve: then the entry's version decides, and
+    /// the genesis reference is compared with the entry's target
+    /// ([`outcome_target_hash`]).
+    fn walk_probes_apply(vector: &Vector, outcomes: &[OutcomeDivergence]) -> bool {
+        let version = match &vector.outcome {
+            Outcome::Positive { version_id, .. } => Some(*version_id),
+            Outcome::Error { code } => {
+                outcome_divergence(outcomes, vector, code).map(|d| d.version_id)
+            }
+        };
+        version.is_some_and(|version| version > 1)
     }
 
     /// RESOLVE-OPTION driver: every `resolve/NN/` case of every set, over
@@ -4392,7 +4469,7 @@ mod tests {
     fn drive_resolve_options_with(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
     ) {
         let mut causes = CauseCheck::new(NEGATIVE_SET_EXPECTATIONS);
         let mut observed = BTreeSet::new();
@@ -4488,8 +4565,8 @@ mod tests {
     fn synthetic_options_corpus_drives_every_case() {
         let vectors = options_vectors();
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
-        drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
+        drive_resolve_options_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
 
         let cases = expected_driven_with(AssertionKind::ResolveOption, &vectors, &[]);
@@ -4537,7 +4614,7 @@ mod tests {
                     outcome,
                     fixture.as_ref(),
                     &store,
-                    ERROR_CODE_DIVERGENCES,
+                    &DIVERGENCES,
                     &mut causes,
                 )
                 .unwrap_or_else(|| {
@@ -4610,7 +4687,7 @@ mod tests {
             replay_fixture(vector).is_some(),
             "a set with signals.json replays its capture even at genesis"
         );
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
     }
 
@@ -4618,11 +4695,173 @@ mod tests {
     /// other: not at genesis, and not on an expected error.
     #[test]
     fn walk_probes_apply_only_past_genesis() {
-        assert!(walk_probes_apply(&options_vectors()[0]));
+        assert!(walk_probes_apply(&options_vectors()[0], &[]));
         assert!(!walk_probes_apply(
-            &discover_in(&Corpus::synthetic("below-min-conf"))[0]
+            &discover_in(&Corpus::synthetic("below-min-conf"))[0],
+            &[]
         ));
-        assert!(!walk_probes_apply(&fork_vectors("withheld")[0]));
+        assert!(!walk_probes_apply(&fork_vectors("withheld")[0], &[]));
+    }
+
+    /// An expected error held to the specification's resolve by an outcome
+    /// divergence gets the walk probes when the divergence's version is past
+    /// genesis: not at version 1, not for a divergence of another code, and
+    /// not without the table.
+    #[test]
+    fn walk_probes_apply_to_an_outcome_divergent_vector_past_genesis() {
+        const fn table(vector_code: &'static str, version_id: u64) -> [OutcomeDivergence; 1] {
+            [OutcomeDivergence {
+                scenario: "reshaped-withheld-update",
+                vector_code,
+                version_id,
+                issue: "synthetic",
+            }]
+        }
+        let withheld = &fork_vectors("withheld")[0];
+        assert_eq!(
+            withheld.outcome,
+            Outcome::Error {
+                code: "MISSING_UPDATE_DATA".into()
+            }
+        );
+        assert!(walk_probes_apply(
+            withheld,
+            &table("MISSING_UPDATE_DATA", 2)
+        ));
+        assert!(!walk_probes_apply(
+            withheld,
+            &table("MISSING_UPDATE_DATA", 1)
+        ));
+        assert!(!walk_probes_apply(withheld, &table("NOT_FOUND", 2)));
+        assert!(!walk_probes_apply(withheld, &[]));
+    }
+
+    /// A code divergence table with no outcome divergence.
+    const fn codes_only(codes: &'static [CodeDivergence]) -> Divergences {
+        Divergences {
+            codes,
+            outcomes: &[],
+        }
+    }
+
+    /// The scenario id of the options set.
+    const OPTIONS_SCENARIO: &str = "reshaped-clean-rotating-beacons";
+
+    /// One outcome divergence for the options set's scenario, recording
+    /// `INVALID_DID_UPDATE`, resolving at `version_id`.
+    const fn options_outcome(version_id: u64) -> [OutcomeDivergence; 1] {
+        [OutcomeDivergence {
+            scenario: OPTIONS_SCENARIO,
+            vector_code: "INVALID_DID_UPDATE",
+            version_id,
+            issue: "synthetic",
+        }]
+    }
+
+    /// Drive row `case_dir` of `vector` as if it recorded
+    /// `INVALID_DID_UPDATE`, under `outcomes` and no code divergence.
+    fn drive_as_invalid_update(
+        vector: &Vector,
+        case_dir: &str,
+        outcomes: &'static [OutcomeDivergence],
+    ) {
+        let divergences = Divergences {
+            codes: &[],
+            outcomes,
+        };
+        let fixture = replay_fixture(vector);
+        let store = read_cas_store(&vector.corpus, &vector.network_dir);
+        let mut causes = CauseCheck::new(&[]);
+        let outcome = Outcome::Error {
+            code: "INVALID_DID_UPDATE".into(),
+        };
+        let confirmations = drive_case(
+            vector,
+            case_dir,
+            &outcome,
+            fixture.as_ref(),
+            &store,
+            &divergences,
+            &mut causes,
+        );
+        assert_eq!(
+            confirmations, None,
+            "an expected error reports no confirmations"
+        );
+        causes.finish();
+    }
+
+    /// An outcome divergence holds a row that records an error to the resolve
+    /// the specification requires: the version it names, not deactivated, and
+    /// the document the vector's last update commits to.
+    ///
+    /// The options set is cut to its first update (version 2) and its
+    /// `resolve/02` case (`versionId` 2) is driven as if it recorded
+    /// `INVALID_DID_UPDATE`: it passes at version 2. Each departure fails the
+    /// row naming the divergence: another version, a last update committing
+    /// to another document (the layout cut at version 3), a deactivated
+    /// resolve (the main pair at version 4) and an error (`resolve/04`,
+    /// `versionId` 9). Without a matching entry the same row is held to its
+    /// recorded code and fails because the resolve succeeded.
+    #[test]
+    fn an_outcome_divergence_requires_the_specified_resolve() {
+        const AT_2: [OutcomeDivergence; 1] = options_outcome(2);
+        const AT_3: [OutcomeDivergence; 1] = options_outcome(3);
+        const AT_4: [OutcomeDivergence; 1] = options_outcome(4);
+        const AT_9: [OutcomeDivergence; 1] = options_outcome(9);
+        const OTHER_CODE: &[OutcomeDivergence] = &[OutcomeDivergence {
+            scenario: OPTIONS_SCENARIO,
+            vector_code: "NOT_FOUND",
+            version_id: 2,
+            issue: "synthetic",
+        }];
+
+        let full = options_vectors().remove(0);
+        assert_eq!(full.scenario_id.as_deref(), Some(OPTIONS_SCENARIO));
+        let mut at_2 = full.clone();
+        at_2.update_layout = UpdateLayout::Numbered(vec!["01".into()]);
+        let mut at_3 = full.clone();
+        at_3.update_layout = UpdateLayout::Numbered(vec!["01".into(), "02".into()]);
+
+        drive_as_invalid_update(&at_2, "resolve/02", &AT_2);
+        drive_as_invalid_update(&at_3, "resolve/03", &AT_3);
+
+        let named = "synthetic (outcome divergence reshaped-clean-rotating-beacons) requires \
+                     the resolve at versionId";
+        for (vector, case_dir, outcomes, want) in [
+            (
+                &at_2,
+                "resolve/02",
+                &AT_3,
+                "the resolve ended at versionId 2",
+            ),
+            (
+                &at_3,
+                "resolve/02",
+                &AT_2,
+                "to the document the last update commits to",
+            ),
+            (
+                &full,
+                "resolve",
+                &AT_4,
+                "the resolved document is deactivated",
+            ),
+            (&full, "resolve/04", &AT_9, "got error NOT_FOUND"),
+        ] {
+            let message = panic_text(|| drive_as_invalid_update(vector, case_dir, outcomes));
+            assert!(
+                message.contains(case_dir) && message.contains(named) && message.contains(want),
+                "{case_dir}: {message}"
+            );
+        }
+
+        let message = panic_text(|| drive_as_invalid_update(&at_2, "resolve/02", OTHER_CODE));
+        assert!(
+            message.contains("expected error INVALID_DID_UPDATE")
+                && message.contains("but the resolve succeeded at versionId 2"),
+            "{message}"
+        );
     }
 
     /// A replayed main input with no `resolutionOptions.sidecar`, as 20 sets of
@@ -4659,7 +4898,7 @@ mod tests {
     fn synthetic_options_fewer_confirmations_than_recorded_fail() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = Some(7);
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &codes_only(&[])));
         assert!(
             message.contains("confirmations") && message.contains('6') && message.contains('7'),
             "the failure names confirmations and both values: {message}"
@@ -4672,7 +4911,7 @@ mod tests {
     fn synthetic_options_more_confirmations_than_recorded_fail_only_the_exact_check() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = Some(5);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         let message = panic_text(|| {
             check_exact_confirmations(&vectors);
         });
@@ -4694,7 +4933,7 @@ mod tests {
             .as_mut()
             .expect("the options set carries signals.json")
             .recorded_tip += 1;
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains(OPTIONS_SET)
                 && message.contains("must equal")
@@ -4710,8 +4949,7 @@ mod tests {
     fn synthetic_options_case_without_confirmations_fails_by_name() {
         let mut vectors = options_vectors();
         *recorded_confirmations(case_outcome(&mut vectors, "02")) = None;
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("resolve/02")
                 && message.contains("must record didDocumentMetadata.confirmations"),
@@ -4726,7 +4964,7 @@ mod tests {
     fn synthetic_options_main_pair_without_confirmations_fails_by_name() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = None;
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &codes_only(&[])));
         assert!(
             message.contains(OPTIONS_SET)
                 && message.contains("must record didDocumentMetadata.confirmations"),
@@ -4767,8 +5005,7 @@ mod tests {
         *case_outcome(&mut vectors, "04") = Outcome::Error {
             code: "INVALID_DID".to_string(),
         };
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("NOT_FOUND") && message.contains("INVALID_DID"),
             "the failure names the emitted and the expected code: {message}"
@@ -4797,11 +5034,10 @@ mod tests {
         *case_outcome(&mut vectors, "04") = Outcome::Error {
             code: "NOT_FOUND_IN_VECTOR".to_string(),
         };
-        drive_resolve_options_with(&vectors, &[], LOCAL);
+        drive_resolve_options_with(&vectors, &[], &codes_only(LOCAL));
         assert!(unused_divergences(&vectors, &[], LOCAL).is_empty());
 
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("NOT_FOUND_IN_VECTOR") && message.contains("got NOT_FOUND"),
             "without the entry the divergent code fails: {message}"
@@ -4825,11 +5061,11 @@ mod tests {
         };
 
         vectors[0].scenario_id = Some("n99-synthetic".to_string());
-        drive_resolve_options_with(&vectors, &[], SCOPED);
+        drive_resolve_options_with(&vectors, &[], &codes_only(SCOPED));
         assert!(unused_divergences(&vectors, &[], SCOPED).is_empty());
 
         vectors[0].scenario_id = Some("n98-synthetic".to_string());
-        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], SCOPED));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &codes_only(SCOPED)));
         assert!(
             message.contains("NOT_FOUND_IN_VECTOR (emit NOT_FOUND_IN_VECTOR)")
                 && message.contains("got NOT_FOUND"),
@@ -4846,8 +5082,7 @@ mod tests {
         *case_outcome(&mut vectors, "02") = Outcome::Error {
             code: "NOT_FOUND".to_string(),
         };
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("resolve/02") && message.contains("versionId 2"),
             "{message}"
@@ -4865,8 +5100,7 @@ mod tests {
             } => *version_id_string = "02".to_string(),
             Outcome::Error { .. } => panic!("resolve/02 is positive"),
         }
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(message.contains("\"02\""), "{message}");
     }
 
@@ -4882,8 +5116,8 @@ mod tests {
             .entries
             .pop();
         for message in [
-            panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES)),
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES)),
+            panic_text(|| drive_resolve_with(&vectors, &[], &DIVERGENCES)),
+            panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES)),
         ] {
             assert!(message.contains("signals.json"), "{message}");
         }
@@ -4903,7 +5137,7 @@ mod tests {
         let driven = expected_driven_with(AssertionKind::ResolveOption, &vectors, OVERRIDE);
         assert_eq!(driven.len(), 10);
         assert!(!driven.contains(&RowKey::case(OPTIONS_SET, "07")));
-        drive_resolve_options_with(&vectors, OVERRIDE, ERROR_CODE_DIVERGENCES);
+        drive_resolve_options_with(&vectors, OVERRIDE, &DIVERGENCES);
         check_ledger_invariants(&vectors, OVERRIDE);
     }
 
@@ -4936,9 +5170,9 @@ mod tests {
         let vectors = fork_vectors("late-code");
         assert!(vectors[0].is_negative());
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
-        let unused = unused_divergences(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        let unused = unused_divergences(&vectors, &[], DIVERGENCES.codes);
         assert!(
             !unused
                 .iter()
@@ -4953,7 +5187,7 @@ mod tests {
     #[test]
     fn synthetic_late_code_fails_without_its_divergence() {
         let vectors = fork_vectors("late-code");
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &codes_only(&[])));
         assert!(
             message.contains("expected error LATE_PUBLISHING_ERROR")
                 && message.contains("got LATE_PUBLISHING"),
@@ -5022,7 +5256,7 @@ mod tests {
             "the withheld Resolve row carries no skip reason"
         );
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
 
         // The same drive fails if the resolver's code is not the recorded one.
@@ -5030,7 +5264,7 @@ mod tests {
         wrong[0].outcome = Outcome::Error {
             code: "LATE_PUBLISHING".to_string(),
         };
-        let message = panic_text(|| drive_resolve_with(&wrong, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&wrong, &[], &DIVERGENCES));
         assert!(
             message.contains("got MISSING_UPDATE_DATA"),
             "the failure names the emitted code: {message}"
@@ -5065,7 +5299,7 @@ mod tests {
             "the Resolve row is drivable and carries no skip reason"
         );
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
 
         // The drive asserts the code: a different recorded code fails.
@@ -5073,7 +5307,7 @@ mod tests {
         wrong[0].outcome = Outcome::Error {
             code: "INVALID_DID".to_string(),
         };
-        let message = panic_text(|| drive_resolve_with(&wrong, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&wrong, &[], &DIVERGENCES));
         assert!(
             message.contains("got MISSING_GENESIS_DOCUMENT"),
             "the failure names the emitted code: {message}"
@@ -5099,7 +5333,7 @@ mod tests {
 
         // A missing object is a named failure, never a skip.
         let only = std::slice::from_ref(cas_genesis);
-        let message = panic_text(|| drive_resolve_with(only, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(only, &[], &DIVERGENCES));
         assert!(
             message.contains(WITHHELD_GENESIS_SET) && message.contains("MISSING_GENESIS_DOCUMENT"),
             "the failure names the set and the resolver's error: {message}"
@@ -5111,9 +5345,9 @@ mod tests {
     /// has no set of the n04 scenario, so every live entry is reported.
     #[test]
     fn synthetic_unused_divergence_is_reported() {
-        let unused = unused_divergences(&options_vectors(), &[], ERROR_CODE_DIVERGENCES);
-        assert_eq!(unused.len(), ERROR_CODE_DIVERGENCES.len(), "{unused:?}");
-        for d in ERROR_CODE_DIVERGENCES {
+        let unused = unused_divergences(&options_vectors(), &[], DIVERGENCES.codes);
+        assert_eq!(unused.len(), DIVERGENCES.codes.len(), "{unused:?}");
+        for d in DIVERGENCES.codes {
             assert!(
                 unused
                     .iter()
@@ -5143,8 +5377,8 @@ mod tests {
         let driven = expected_driven_with(AssertionKind::ResolveOption, &vectors, OVERRIDE);
         assert_eq!(driven.len(), 10, "{driven:?}");
         assert!(!driven.contains(&RowKey::case(OPTIONS_SET, "04")));
-        drive_resolve_with(&vectors, OVERRIDE, ERROR_CODE_DIVERGENCES);
-        drive_resolve_options_with(&vectors, OVERRIDE, ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, OVERRIDE, &DIVERGENCES);
+        drive_resolve_options_with(&vectors, OVERRIDE, &DIVERGENCES);
         check_ledger_invariants(&vectors, OVERRIDE);
 
         let summary = render_summary_with(&vectors, OVERRIDE);
@@ -5287,15 +5521,9 @@ mod tests {
                 .collect();
             assert_eq!(subset.len(), 1, "{scenario} has one regtest set");
 
-            drive_resolve_with_expectations(
-                &subset,
-                &[],
-                ERROR_CODE_DIVERGENCES,
-                NEGATIVE_SET_EXPECTATIONS,
-            );
-            let message = panic_text(|| {
-                drive_resolve_with_expectations(&subset, &[], ERROR_CODE_DIVERGENCES, &wrong)
-            });
+            drive_resolve_with_expectations(&subset, &[], &DIVERGENCES, NEGATIVE_SET_EXPECTATIONS);
+            let message =
+                panic_text(|| drive_resolve_with_expectations(&subset, &[], &DIVERGENCES, &wrong));
             assert!(
                 message.contains(&subset[0].id)
                     && message.contains(scenario)
@@ -6187,8 +6415,8 @@ mod tests {
         // set and the ledger stays valid.
         drive_derivation(&vectors, LIVE_OVERRIDE);
         drive_genesis_key(&vectors, LIVE_OVERRIDE);
-        drive_resolve_with(&vectors, LIVE_OVERRIDE, ERROR_CODE_DIVERGENCES);
-        drive_resolve_options_with(&vectors, LIVE_OVERRIDE, ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, LIVE_OVERRIDE, &DIVERGENCES);
+        drive_resolve_options_with(&vectors, LIVE_OVERRIDE, &DIVERGENCES);
         drive_update_crypto(&vectors, LIVE_OVERRIDE);
         drive_end_state(&vectors, LIVE_OVERRIDE);
         check_ledger_invariants(&vectors, LIVE_OVERRIDE);
@@ -8029,7 +8257,7 @@ mod tests {
             &vector.outcome,
             None,
             &store,
-            ERROR_CODE_DIVERGENCES,
+            &DIVERGENCES,
             &mut causes,
         );
         causes.finish();
@@ -8059,7 +8287,7 @@ mod tests {
             &vector.outcome,
             Some(&fixture),
             &store,
-            ERROR_CODE_DIVERGENCES,
+            &DIVERGENCES,
             &mut causes,
         );
         causes.finish();
@@ -8186,7 +8414,7 @@ mod tests {
                 drive_resolve_rows_from(
                     std::slice::from_ref(vector),
                     SKIP_OVERRIDES,
-                    ERROR_CODE_DIVERGENCES,
+                    &DIVERGENCES,
                     NEGATIVE_SET_EXPECTATIONS,
                     Some(&stores),
                 );
