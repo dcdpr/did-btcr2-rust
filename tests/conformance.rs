@@ -1263,16 +1263,17 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "result of applying the patch must be a conformant did document according to the",
         // A patch whose result is not a conformant document, signed by hand so
-        // resolution sees it: it retypes a Multikey method.
+        // resolution sees it: it adds an embedded verification method without a
+        // string `type` or `controller`.
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -2227,7 +2228,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::construct_signed_update_rejects_failing_patch",
                 "document::tests::update_rejects_id_change",
-                "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2235,7 +2236,7 @@ const CURATED: &[ConformanceRow] = &[
                     &[
                         "document::tests::construct_signed_update_rejects_failing_patch",
                         "document::tests::update_rejects_id_change",
-                        "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -2335,14 +2336,32 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "an [`invalid_did_update`] error must be raised if any of the following condition",
-        status: Status::Gap(
-            "did-btcr2#389 requires the method that signs an update, embedded or referenced, to have \
-             `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` \
-             (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:266-270) both \
-             reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level \
-             method that carries `publicKeyMultibase` under another type, so a referenced method is a \
-             `Multikey`; neither checks the `controller`, nor the `type` of an embedded method",
-        ),
+        // The signing method, referenced and embedded, on build and on apply
+        // (held to the same checks at resolve.md:266-270): its type, its
+        // controller and its key.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidDidUpdate",
+                    &[
+                        "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                        "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "update.md:data-integrity-config-conformant",
@@ -2628,11 +2647,12 @@ fn render_matrix() -> String {
          RFC 2119 keyword, so it has no row.\n\n",
     );
     out.push_str(
-        "`53fc640c` and `de584dc9` add two more that the crate does not implement yet:\n\n\
+        "`53fc640c` and `de584dc9` add two more:\n\n\
          - did-btcr2#389: the method that signs an update, embedded or referenced, has `type`\n  \
          `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase`\n  \
-         (update.md:94-98, checked at resolve.md:266-270). The update.md line is listed as a Gap\n  \
-         below; the resolve.md checks carry no RFC 2119 keyword.\n\
+         (update.md:94-98, checked at resolve.md:266-270). The crate checks all three when it builds\n  \
+         an update and when it applies one (the update.md line is Covered below); the resolve.md\n  \
+         checks carry no RFC 2119 keyword.\n\
          - did-btcr2#391: a `versionId` or `versionTime` request processes the whole history and keeps\n  \
          the requested version in `requested_state` (resolve.md:41, :186-194, :197-201), so a\n  \
          conflicting update announced later still ends resolution. The resolver still resolves as\n  \
@@ -2685,8 +2705,9 @@ fn render_matrix() -> String {
          `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.\n\
          - did-btcr2#396: a DID document's conformance does not include checking a verification\n  \
          method against its `type`, and only the signing method's material is checked\n  \
-         (data-structures.md:55, no RFC 2119 keyword, so no row). The crate still refuses a method\n  \
-         that carries `publicKeyMultibase` with a `type` other than `Multikey`.\n\
+         (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing\n  \
+         method. Vector n24, recorded before #396, records `INVALID_DID_UPDATE` for an update that\n  \
+         retypes a method; its rows are held to the resolve #396 requires.\n\
          - did-btcr2#421: `INVALID_DID` for input that is not DID syntax and `METHOD_NOT_SUPPORTED` for\n  \
          another method, before decoding (resolve.md:23). The crate does so (Covered below).\n\
          - did-btcr2#422: a resolver MUST NOT apply an update to a deactivated document\n  \

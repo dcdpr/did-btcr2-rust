@@ -386,16 +386,16 @@
  {
   "row": "data-structures.md:patch-result-conformant-doc",
   "label": "a",
-  "desc": "`src/document.rs` `DocumentFields::try_from`: the `Multikey`-type check on `publicKeyMultibase` entries disabled",
+  "desc": "`src/document.rs` `relationship_from_value`: an embedded verification method's missing or non-string `type` read as an empty string",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": ".find(|method| method.public_key_multibase.is_some() && method.type_ != \"Multikey\")",
-    "new": ".find(|method| false && method.public_key_multibase.is_some() && method.type_ != \"Multikey\")"
+    "old": "                type_: required(\"type\")?.to_string(),",
+    "new": "                type_: required(\"type\").unwrap_or_default().to_string(),"
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -410,7 +410,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {

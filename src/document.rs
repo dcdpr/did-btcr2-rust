@@ -536,22 +536,6 @@ where
         let controller = controllers_from_object(value)?;
         let verification_method =
             vec_from_object(value, "verificationMethod", verification_method_from_value)?;
-        // An entry that carries `publicKeyMultibase` must declare type
-        // `Multikey`; this crate reads that into resolve.md's "conforms to
-        // DID Core" check (the spec does not name the rule), so any other
-        // type fails the parse, and an update producing it is
-        // INVALID_DID_UPDATE. Entries without `publicKeyMultibase` keep their
-        // own type. See `verification_method_from_value`.
-        if let Some(method) = verification_method
-            .iter()
-            .find(|method| method.public_key_multibase.is_some() && method.type_ != "Multikey")
-        {
-            return Err(Btcr2Error::invalid_did_document(format!(
-                "verification method {} carries publicKeyMultibase but declares type {}, not Multikey",
-                method.id.0, method.type_
-            ))
-            .into());
-        }
         let authentication = vec_from_object(value, "authentication", |entry| {
             relationship_from_value(entry, "authentication")
         })?;
@@ -682,27 +666,13 @@ where
 /// decoded until `DocumentFields<Did>::invoking_public_key` reads the invoked
 /// entry.
 ///
-/// One rule applies to the array, checked by the caller once the entries are
-/// parsed: an entry carrying `publicKeyMultibase` must declare `type`
-/// `Multikey`. This is this crate's reading of resolve.md's check that the
-/// resolved document conforms to DID Core, not a rule the spec names: DID
-/// Core itself does not constrain which `type` may carry
-/// `publicKeyMultibase` (the DID Specification Registries pair
-/// `Ed25519VerificationKey2020` with it too). The Controlled Identifiers
-/// `Multikey` type is the one this method's documents use with
-/// `publicKeyMultibase`, so any other type is read as non-conformant: the
-/// parse fails, and resolve.md turns an update producing such a document into
-/// INVALID_DID_UPDATE. Whether the spec means this is an open question to the
-/// spec authors. The rule does not look at the key's curve or the controller.
-///
-/// It deliberately does not apply to the relationship arrays either, although
-/// an embedded method there is a verification method too (DID Core 1.1
-/// §5.3.1): a `capabilityInvocation` object typed `JsonWebKey2020` that
-/// carries a secp256k1 `publicKeyMultibase` parses, and an update can sign
-/// with it. The asymmetry is intentional. No spec rule names either shape,
-/// and the test-suite vector that motivates the rule exercises only the
-/// top-level one, so the narrowest reading that meets it stands until the
-/// spec authors answer the open question; see `relationship_from_value`.
+/// No entry is checked against the definition of its `type`: a document's
+/// conformance to DID Core does not include that check
+/// (did-btcr2/src/data-structures.md:55), so an entry of any type
+/// may carry `publicKeyMultibase` (a `JsonWebKey2020` or an
+/// `Ed25519VerificationKey2020`, say). Only the method that signs an update
+/// is checked: its `type`, `controller` and key, when a proof invokes it
+/// (`DocumentFields<Did>::invoking_public_key`).
 fn verification_method_from_value(
     method: &Value,
 ) -> Result<VerificationMethod, json_tools::JsonError> {
@@ -740,44 +710,43 @@ fn optional_multibase_from_object(
 /// verification method (DID Core 1.1 §5.3.1). Any other JSON type is a typed
 /// error naming `field`, never a panic.
 ///
-/// An embedded object is retained by its `id` and its raw `publicKeyMultibase`
-/// only: DID Core allows any verification method type there (an Ed25519 key,
-/// a `publicKeyJwk` with no multibase form, a foreign controller), and none
-/// of that is inspected unless a proof invokes the entry — see
-/// `DocumentFields<Did>::invoking_public_key`. In particular the top-level
-/// `Multikey` type rule of `verification_method_from_value` is not applied
-/// here, on purpose, pending the same open question to the spec authors. The
-/// `id` must be a JSON string and a present `publicKeyMultibase` must be one
-/// too; both errors name the array (`{field}.id`,
-/// `{field}.publicKeyMultibase`).
+/// An embedded object is a verification method like a top-level entry, read
+/// by the same rule: its `id`, `type` and `controller` are required JSON
+/// strings (Controlled Identifiers v1.0 requires all three of every
+/// verification method) and a present `publicKeyMultibase` must be one too;
+/// each error names the array (`{field}.id`, `{field}.type`,
+/// `{field}.controller`, `{field}.publicKeyMultibase`). As for a top-level
+/// entry, nothing is checked against the definition of its `type`
+/// (did-btcr2/src/data-structures.md:55): DID Core allows any verification
+/// method there (an Ed25519 key, a `publicKeyJwk` with no multibase form, a
+/// foreign controller), and only a method a proof invokes is checked — see
+/// `DocumentFields<Did>::invoking_public_key`.
 fn relationship_from_value(
     entry: &Value,
     field: &str,
 ) -> Result<VerificationRelationship, json_tools::JsonError> {
     use json_tools::{ExpectedType, JsonError};
 
+    // A required string member of the embedded object, named `{field}.{key}`.
+    let required = |key: &str| match entry.get(key) {
+        None | Some(Value::Null) => Err(JsonError::JsonMissingKey(format!("{field}.{key}"))),
+        Some(Value::String(s)) => Ok(s.as_str()),
+        Some(_) => Err(JsonError::UnexpectedJsonType(
+            format!("{field}.{key}"),
+            ExpectedType::String,
+        )),
+    };
+
     match entry {
         Value::String(reference) => Ok(VerificationRelationship::Reference(reference.parse()?)),
-        Value::Object(_) => {
-            let id = match entry.get("id") {
-                None | Some(Value::Null) => {
-                    return Err(JsonError::JsonMissingKey(format!("{field}.id")));
-                }
-                Some(Value::String(s)) => s.parse()?,
-                Some(_) => {
-                    return Err(JsonError::UnexpectedJsonType(
-                        format!("{field}.id"),
-                        ExpectedType::String,
-                    ));
-                }
-            };
-            Ok(VerificationRelationship::Embedded(
-                EmbeddedVerificationMethod {
-                    id,
-                    public_key_multibase: optional_multibase_from_object(entry, field)?,
-                },
-            ))
-        }
+        Value::Object(_) => Ok(VerificationRelationship::Embedded(
+            EmbeddedVerificationMethod {
+                id: required("id")?.parse()?,
+                type_: required("type")?.to_string(),
+                controller: required("controller")?.to_string(),
+                public_key_multibase: optional_multibase_from_object(entry, field)?,
+            },
+        )),
         _ => Err(JsonError::UnexpectedJsonType(
             field.into(),
             ExpectedType::StringOrObject,
@@ -1632,22 +1601,23 @@ impl DocumentFields<Did> {
     /// its absolute form. The first entry in `capabilityInvocation` order that
     /// identifies the id wins, and the key is read from that entry only.
     ///
-    /// The key is decoded from the invoking entry's `publicKeyMultibase`
-    /// here, at the point of use (`decode_invoking_multikey`): for an
-    /// embedded object from the object itself, for a reference from the
-    /// `verificationMethod` entry whose (absolutized) `id` equals the
-    /// reference. So a method of another key type — or with no
-    /// `publicKeyMultibase` — anywhere in the document never blocks parsing
-    /// and is rejected as `INVALID_DID_UPDATE` only when a proof invokes it.
-    /// The declared `type` is not consulted (resolve.md reads
-    /// `publicKeyMultibase`).
+    /// The invoking method is checked here, at the point of use
+    /// (`check_invoking_method`): for an embedded object the object itself,
+    /// for a reference the `verificationMethod` entry whose (absolutized)
+    /// `id` equals the reference. Its `type` must be `Multikey`, its
+    /// `controller` this document's DID, and its `publicKeyMultibase` a
+    /// secp256k1 Multikey (did-btcr2/src/operations/resolve.md:266-270, Check
+    /// `update.proof`; did-btcr2/src/operations/update.md:94-98). So a
+    /// method of another type, controller or key anywhere in the document
+    /// never blocks parsing and is rejected as `INVALID_DID_UPDATE` only when
+    /// a proof invokes it.
     ///
     /// Rejected with the spec-literal INVALID_DID_UPDATE
-    /// (`ErrorCode::InvalidDidUpdate`) when no entry identifies the id, or
-    /// when the referenced verification method does not exist — matching
-    /// did-btcr2/src/operations/update.md (construction) and
-    /// did-btcr2/src/operations/resolve.md (resolution), the same code on both
-    /// sides, so no interop-visible divergence ships.
+    /// (`ErrorCode::InvalidDidUpdate`) when no entry identifies the id, when
+    /// the referenced verification method does not exist, or when the method
+    /// fails a check — matching update.md (construction) and resolve.md
+    /// (resolution), the same code on both sides, so build and resolve refuse
+    /// the same methods.
     pub(crate) fn invoking_public_key(
         &self,
         verification_method: &str,
@@ -1670,10 +1640,14 @@ impl DocumentFields<Did> {
                 )
             })?;
 
+        let did = self.id.encode();
         match entry {
-            VerificationRelationship::Embedded(method) => {
-                decode_invoking_multikey(method.public_key_multibase.as_deref())
-            }
+            VerificationRelationship::Embedded(method) => check_invoking_method(
+                &method.type_,
+                &method.controller,
+                method.public_key_multibase.as_deref(),
+                did,
+            ),
             VerificationRelationship::Reference(_) => self
                 .verification_method
                 .iter()
@@ -1685,10 +1659,42 @@ impl DocumentFields<Did> {
                     )
                 })
                 .and_then(|method| {
-                    decode_invoking_multikey(method.public_key_multibase.as_deref())
+                    check_invoking_method(
+                        &method.type_,
+                        &method.controller,
+                        method.public_key_multibase.as_deref(),
+                        did,
+                    )
                 }),
         }
     }
+}
+
+/// Check the verification method a proof invokes and decode its key
+/// (did-btcr2/src/operations/resolve.md:266-270, Check `update.proof`;
+/// did-btcr2/src/operations/update.md:94-98). In order, its `type` must be
+/// `Multikey`, its `controller` the DID `did`, and its `publicKeyMultibase`
+/// present and a secp256k1 Multikey ([`decode_invoking_multikey`]); each
+/// failure is INVALID_DID_UPDATE. The construction primitive and the resolve
+/// path both reach it through `DocumentFields<Did>::invoking_public_key`, so
+/// they refuse the same methods.
+fn check_invoking_method(
+    type_: &str,
+    controller: &str,
+    public_key_multibase: Option<&str>,
+    did: &str,
+) -> Result<PublicKey, Btcr2Error> {
+    if type_ != "Multikey" {
+        return Err(Btcr2Error::invalid_did_update(format!(
+            "the invoking verification method's type is {type_}, not Multikey"
+        )));
+    }
+    if controller != did {
+        return Err(Btcr2Error::invalid_did_update(format!(
+            "the invoking verification method's controller is {controller}, not the DID"
+        )));
+    }
+    decode_invoking_multikey(public_key_multibase)
 }
 
 /// Decode the `publicKeyMultibase` of the verification method a proof
@@ -8924,9 +8930,7 @@ pub(crate) mod tests {
     }
 
     /// The same Ed25519 key and `did:key` controller as `ed25519_method_json`,
-    /// declared with the Controlled Identifiers `Multikey` type: the shape a
-    /// top-level `verificationMethod` entry carrying `publicKeyMultibase`
-    /// must take.
+    /// declared with the Controlled Identifiers `Multikey` type.
     fn multikey_ed25519_method_json(did: &Did) -> Value {
         serde_json::json!({
             "id": format!("{}#ed", did.encode()),
@@ -8951,8 +8955,8 @@ pub(crate) mod tests {
     /// `capabilityDelegation` may embed any verification method — an Ed25519
     /// key with a `did:key` controller, a JWK with no `publicKeyMultibase` —
     /// and the document still parses and resolves. The objects are retained
-    /// by id and raw `publicKeyMultibase`; nothing about them is decoded
-    /// because no proof invokes them.
+    /// with their `type`, `controller` and raw `publicKeyMultibase`; nothing
+    /// about them is checked or decoded because no proof invokes them.
     #[test]
     fn relationship_arrays_accept_foreign_embedded_methods() {
         let (did, vm_id, _initial, _document) = source_documents();
@@ -8981,6 +8985,8 @@ pub(crate) mod tests {
                 entries[1],
                 VerificationRelationship::Embedded(EmbeddedVerificationMethod {
                     id: VerificationMethodId(ed_id.clone()),
+                    type_: "Ed25519VerificationKey2020".to_string(),
+                    controller: format!("did:key:{ED25519_MULTIKEY}"),
                     public_key_multibase: Some(ED25519_MULTIKEY.to_string()),
                 }),
                 "{field}[1]"
@@ -8989,6 +8995,8 @@ pub(crate) mod tests {
                 entries[2],
                 VerificationRelationship::Embedded(EmbeddedVerificationMethod {
                     id: VerificationMethodId(jwk_id.clone()),
+                    type_: "JsonWebKey2020".to_string(),
+                    controller: "did:example:other".to_string(),
                     public_key_multibase: None,
                 }),
                 "{field}[2]"
@@ -9065,93 +9073,6 @@ pub(crate) mod tests {
         assert_eq!(target.hash().unwrap(), update.target_hash);
     }
 
-    /// resolve.md "Check update.proof": when the `capabilityInvocation` entry
-    /// is a reference, `publicKeyMultibase` is read from the
-    /// `verificationMethod` entry with that `id` and handed to the BIP340
-    /// cryptosuite, so it must decode as a secp256k1 Multikey. A top-level
-    /// Ed25519 Multikey parses (the document is still a valid DID document)
-    /// but is INVALID_DID_UPDATE the moment a proof names it as the invoker
-    /// — on both the construct and the apply path — and so is a top-level
-    /// method with no `publicKeyMultibase` at all.
-    #[test]
-    fn top_level_foreign_key_is_rejected_as_invoker() {
-        let (did, vm_id, _initial, document) = source_documents();
-        let ed_id = format!("{}#ed", did.encode());
-        let jwk_id = format!("{}#jwk", did.encode());
-        let version = NonZeroU64::new(2).expect("2 is non-zero");
-
-        let mut json = document_json(&did, &vm_id);
-        let secp256k1_entry = json["verificationMethod"][0].clone();
-        json["verificationMethod"] = serde_json::json!([
-            secp256k1_entry,
-            multikey_ed25519_method_json(&did),
-            jwk_method_json(&did)
-        ]);
-        json["capabilityInvocation"] = serde_json::json!([vm_id, ed_id, jwk_id]);
-        let foreign =
-            Document::from_json_value(json.clone()).expect("the document parses as a whole");
-
-        // Construct path: the proof names the Ed25519 reference.
-        let err = foreign
-            .construct_signed_update(benign_patch(&vm_id), version, &ed_id, source_secret_key())
-            .expect_err("an Ed25519 invoker must be rejected before signing");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidUpdate => {
-                let msg = e.detail();
-                assert!(
-                    msg.contains("not a secp256k1 Multikey"),
-                    "rejection must be the invoker key decode; got: {msg}"
-                )
-            }
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
-
-        // Construct path: the proof names the keyless JWK reference.
-        let err = foreign
-            .construct_signed_update(benign_patch(&vm_id), version, &jwk_id, source_secret_key())
-            .expect_err("a keyless invoker must be rejected before signing");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidUpdate => {
-                let msg = e.detail();
-                assert!(
-                    msg.contains("has no publicKeyMultibase"),
-                    "rejection must be the missing-key check; got: {msg}"
-                )
-            }
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
-
-        // Apply path: a valid update whose proof is re-pointed at each
-        // foreign entry, applied to a target that lists all three invokers.
-        let update = document
-            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
-            .expect("a valid signed update is produced");
-        for (invoker, expected) in [
-            (&ed_id, "not a secp256k1 Multikey"),
-            (&jwk_id, "has no publicKeyMultibase"),
-        ] {
-            let mut update_json = update.as_ref().clone();
-            update_json["proof"]["verificationMethod"] = Value::String(invoker.clone());
-            let repointed = Update::from_json_value(update_json)
-                .expect("a verificationMethod swap still re-parses");
-            let mut target = InitialDocument::from_json_value(json.clone())
-                .expect("the apply target parses as a whole");
-            let err = target
-                .apply_update(&repointed, &AnnouncingBlock::fixed())
-                .expect_err("a foreign invoker must be rejected on apply");
-            match err {
-                e if e.code() == ErrorCode::InvalidDidUpdate => {
-                    let msg = e.detail();
-                    assert!(
-                        msg.contains(expected),
-                        "rejection for {invoker} must be the invoker key decode; got: {msg}"
-                    )
-                }
-                other => panic!("expected InvalidDidUpdate for {invoker}, got {other:?}"),
-            }
-        }
-    }
-
     /// An embedded relationship object with a missing or non-string `id`
     /// errors naming the array it sits in (`authentication.id`), so the
     /// failure is locatable in a document with several relationship arrays;
@@ -9183,186 +9104,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// resolve.md "Check update.proof" reads `publicKeyMultibase` from the
-    /// invoking entry and hands it to the BIP340 cryptosuite, so the invoking
-    /// entry's key must decode as a secp256k1 Multikey. An embedded
-    /// `capabilityInvocation` object of another key type parses (the document
-    /// is still a valid DID document) but is INVALID_DID_UPDATE the moment a
-    /// proof names it as the invoker — on both the construct and the apply
-    /// path — and so is an object with no `publicKeyMultibase` at all.
-    #[test]
-    fn capability_invocation_embedded_foreign_key_is_rejected_as_invoker() {
-        let (did, vm_id, _initial, document) = source_documents();
-        let ed_id = format!("{}#ed", did.encode());
-        let jwk_id = format!("{}#jwk", did.encode());
-        let version = NonZeroU64::new(2).expect("2 is non-zero");
-
-        // Construct path: the Ed25519 object is the sole invoker.
-        let mut json = document_json(&did, &vm_id);
-        json["capabilityInvocation"] = serde_json::json!([ed25519_method_json(&did)]);
-        let foreign =
-            Document::from_json_value(json.clone()).expect("the document parses as a whole");
-        let err = foreign
-            .construct_signed_update(benign_patch(&vm_id), version, &ed_id, source_secret_key())
-            .expect_err("an Ed25519 invoker must be rejected before signing");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidUpdate => {
-                let msg = e.detail();
-                assert!(
-                    msg.contains("not a secp256k1 Multikey"),
-                    "rejection must be the invoker key decode; got: {msg}"
-                )
-            }
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
-
-        // Apply path: a valid update whose proof is re-pointed at the Ed25519
-        // object, applied to a target whose sole invoker is that object.
-        let update = document
-            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
-            .expect("a valid signed update is produced");
-        let mut update_json = update.as_ref().clone();
-        update_json["proof"]["verificationMethod"] = Value::String(ed_id.clone());
-        let repointed = Update::from_json_value(update_json)
-            .expect("a verificationMethod swap still re-parses");
-        let mut target =
-            InitialDocument::from_json_value(json).expect("the apply target parses as a whole");
-        let err = target
-            .apply_update(&repointed, &AnnouncingBlock::fixed())
-            .expect_err("an Ed25519 invoker must be rejected on apply");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidUpdate => {
-                let msg = e.detail();
-                assert!(
-                    msg.contains("not a secp256k1 Multikey"),
-                    "rejection must be the invoker key decode; got: {msg}"
-                )
-            }
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
-
-        // An invoker with no publicKeyMultibase at all.
-        let mut json = document_json(&did, &vm_id);
-        json["capabilityInvocation"] = serde_json::json!([jwk_method_json(&did)]);
-        let keyless =
-            Document::from_json_value(json.clone()).expect("the document parses as a whole");
-        let err = keyless
-            .construct_signed_update(benign_patch(&vm_id), version, &jwk_id, source_secret_key())
-            .expect_err("a keyless invoker must be rejected before signing");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidUpdate => {
-                let msg = e.detail();
-                assert!(
-                    msg.contains("has no publicKeyMultibase"),
-                    "rejection must be the missing-key check; got: {msg}"
-                )
-            }
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
-        let mut update_json = update.as_ref().clone();
-        update_json["proof"]["verificationMethod"] = Value::String(jwk_id);
-        let repointed = Update::from_json_value(update_json)
-            .expect("a verificationMethod swap still re-parses");
-        let mut target =
-            InitialDocument::from_json_value(json).expect("the apply target parses as a whole");
-        let err = target
-            .apply_update(&repointed, &AnnouncingBlock::fixed())
-            .expect_err("a keyless invoker must be rejected on apply");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidUpdate => {
-                let msg = e.detail();
-                assert!(
-                    msg.contains("has no publicKeyMultibase"),
-                    "rejection must be the missing-key check; got: {msg}"
-                )
-            }
-            other => panic!("expected InvalidDidUpdate, got {other:?}"),
-        }
-    }
-
-    /// A top-level `verificationMethod` entry that carries
-    /// `publicKeyMultibase` must declare `type` `Multikey` (this crate's
-    /// reading of the DID Core conformance check; see
-    /// `verification_method_from_value`), so a secp256k1 key declared
-    /// `Ed25519VerificationKey2020` is rejected at parse, naming the entry and
-    /// its declared type.
-    #[test]
-    fn top_level_method_with_publickeymultibase_must_declare_multikey() {
-        let (did, vm_id, _initial, _document) = source_documents();
-        let mut json = document_json(&did, &vm_id);
-        json["verificationMethod"][0]["type"] = serde_json::json!("Ed25519VerificationKey2020");
-
-        let err = Document::from_json_value(json.clone())
-            .expect_err("a publicKeyMultibase entry typed other than Multikey must be rejected");
-        match err {
-            e if e.code() == ErrorCode::InvalidDidDocument => {
-                let msg = e.detail();
-                assert!(msg.contains("Multikey"), "got: {msg}");
-                assert!(msg.contains(&vm_id), "must name the entry; got: {msg}");
-                assert!(
-                    msg.contains("Ed25519VerificationKey2020"),
-                    "must name the declared type; got: {msg}"
-                );
-            }
-            other => panic!("expected InvalidDidDocument, got {other:?}"),
-        }
-        assert!(matches!(
-            InitialDocument::from_json_value(json),
-            Err(e) if e.code() == ErrorCode::InvalidDidDocument
-        ));
-    }
-
-    /// The top-level `Multikey` type rule does not reach an embedded method:
-    /// a `capabilityInvocation` object typed `JsonWebKey2020` carrying the
-    /// secp256k1 key parses, and a proof may invoke it. The asymmetry is
-    /// intentional (see `verification_method_from_value`); this pins it so a
-    /// change to it is a decision, not a side effect.
-    #[test]
-    fn embedded_method_with_publickeymultibase_keeps_its_declared_type() {
-        let (did, vm_id, _initial, _document) = source_documents();
-        let mut json = document_json(&did, &vm_id);
-        let mut embedded = json["verificationMethod"][0].clone();
-        let embedded_id = format!("{}#embeddedJwk", did.encode());
-        embedded["id"] = serde_json::json!(embedded_id);
-        embedded["type"] = serde_json::json!("JsonWebKey2020");
-        json["capabilityInvocation"] = serde_json::json!([embedded]);
-
-        let document =
-            Document::from_json_value(json).expect("an embedded method's type is not checked");
-        let key = document
-            .fields
-            .invoking_public_key(&embedded_id)
-            .expect("the embedded method is an invoking key");
-        assert_eq!(
-            key,
-            source_secret_key().as_inner().public_key(&Secp256k1::new())
-        );
-    }
-
-    /// An Ed25519 key declared with its legacy `Ed25519VerificationKey2020`
-    /// type is rejected in the top-level array, even beside a conformant
-    /// secp256k1 entry: the rule is per entry, not per invoked entry.
-    #[test]
-    fn top_level_ed25519_verification_key_type_is_rejected() {
-        let (did, vm_id, _initial, _document) = source_documents();
-        let mut json = document_json(&did, &vm_id);
-        let secp256k1_entry = json["verificationMethod"][0].clone();
-        json["verificationMethod"] =
-            serde_json::json!([secp256k1_entry, ed25519_method_json(&did)]);
-
-        match InitialDocument::from_json_value(json) {
-            Err(e) if e.code() == ErrorCode::InvalidDidDocument => {
-                let msg = e.detail();
-                assert!(msg.contains("Multikey"), "got: {msg}");
-                assert!(msg.contains(&format!("{}#ed", did.encode())), "got: {msg}");
-            }
-            other => panic!("expected InvalidDidDocument, got {other:?}"),
-        }
-    }
-
-    /// The Multikey rule gates only entries that carry `publicKeyMultibase`:
-    /// a JWK entry with no `publicKeyMultibase` keeps its own `type` and the
-    /// document parses.
+    /// A top-level JWK entry with no `publicKeyMultibase` keeps its own `type`
+    /// and the document parses.
     #[test]
     fn top_level_jwk_without_publickeymultibase_is_accepted() {
         let (did, vm_id, _initial, _document) = source_documents();
@@ -9378,6 +9121,438 @@ pub(crate) mod tests {
         assert_eq!(methods.len(), 2);
         assert_eq!(methods[1].type_, "JsonWebKey");
         assert_eq!(methods[1].public_key_multibase, None);
+    }
+
+    /// The source document with its signing method `#initialKey` changed by
+    /// `change`, in the two shapes the signing method may take: a
+    /// `verificationMethod` entry that `capabilityInvocation` references, and
+    /// an object embedded in `capabilityInvocation` (with no
+    /// `verificationMethod` entry).
+    fn with_changed_signing_method(
+        did: &Did,
+        vm_id: &str,
+        change: impl Fn(&mut Value),
+    ) -> [(&'static str, Value); 2] {
+        let mut referenced = document_json(did, vm_id);
+        change(&mut referenced["verificationMethod"][0]);
+        let mut embedded = document_json(did, vm_id);
+        let mut method = embedded_source_method_json(did, vm_id);
+        change(&mut method);
+        embedded["verificationMethod"] = json!([]);
+        embedded["capabilityInvocation"] = json!([method]);
+        [("referenced", referenced), ("embedded", embedded)]
+    }
+
+    /// Apply a valid update signed by `#initialKey` to the source document
+    /// with its signing method changed by `change`, in both shapes, and
+    /// require `code` with a detail containing `want`.
+    fn assert_apply_refuses_the_signing_method(
+        change: impl Fn(&mut Value),
+        code: ErrorCode,
+        want: &str,
+    ) {
+        let (did, vm_id, _initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+            .expect("a valid signed update is produced");
+        for (shape, json) in with_changed_signing_method(&did, &vm_id, &change) {
+            let mut target = InitialDocument::from_json_value(json)
+                .unwrap_or_else(|e| panic!("{shape}: the apply target parses: {e:?}"));
+            let before = target.hash().unwrap();
+            let err = target
+                .apply_update(&update, &AnnouncingBlock::fixed())
+                .expect_err(&format!(
+                    "{shape}: the signing method must be refused on apply"
+                ));
+            assert_eq!(err.code(), code, "{shape}: {err:?}");
+            assert!(
+                err.detail().contains(want),
+                "{shape}: the refusal must be {want:?}; got {:?}",
+                err.detail()
+            );
+            assert_eq!(
+                target.hash().unwrap(),
+                before,
+                "{shape}: the document is unchanged"
+            );
+        }
+    }
+
+    /// Construct an update signed by `#initialKey` over the source document
+    /// with its signing method changed by `change`, in both shapes, and
+    /// require `code` with a detail containing `want`.
+    fn assert_construct_refuses_the_signing_method(
+        change: impl Fn(&mut Value),
+        code: ErrorCode,
+        want: &str,
+    ) {
+        let (did, vm_id, _initial, _document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        for (shape, json) in with_changed_signing_method(&did, &vm_id, &change) {
+            let document = Document::from_json_value(json)
+                .unwrap_or_else(|e| panic!("{shape}: the source document parses: {e:?}"));
+            let err = document
+                .construct_signed_update(benign_patch(&vm_id), version, &vm_id, source_secret_key())
+                .expect_err(&format!(
+                    "{shape}: the signing method must be refused on build"
+                ));
+            assert_eq!(err.code(), code, "{shape}: {err:?}");
+            assert!(
+                err.detail().contains(want),
+                "{shape}: the refusal must be {want:?}; got {:?}",
+                err.detail()
+            );
+        }
+    }
+
+    /// The signing method's `type` must be `Multikey`
+    /// (did-btcr2/src/operations/resolve.md:268): a method typed
+    /// `JsonWebKey2020` that carries the signing key is refused on apply,
+    /// referenced and embedded, naming its type.
+    #[test]
+    fn apply_update_rejects_a_signing_method_that_is_not_a_multikey() {
+        assert_apply_refuses_the_signing_method(
+            |method| method["type"] = json!("JsonWebKey2020"),
+            ErrorCode::InvalidDidUpdate,
+            "the invoking verification method's type is JsonWebKey2020, not Multikey",
+        );
+    }
+
+    /// update.md:96: the builder refuses the same method.
+    #[test]
+    fn construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey() {
+        assert_construct_refuses_the_signing_method(
+            |method| method["type"] = json!("JsonWebKey2020"),
+            ErrorCode::InvalidDidUpdate,
+            "the invoking verification method's type is JsonWebKey2020, not Multikey",
+        );
+    }
+
+    /// Another DID than the document's, for a signing method's `controller`:
+    /// the key-based DID of another key.
+    fn other_did() -> String {
+        let key = SecretKey::try_from([9u8; 32])
+            .expect("[9u8; 32] is a valid secp256k1 secret key")
+            .as_inner()
+            .public_key(&Secp256k1::new());
+        let did: Did = DidComponents::new(DidVersion::One, Network::Mutinynet, IdType::from(key))
+            .expect("mutinynet is a valid network")
+            .try_into()
+            .expect("a key-based DID encodes");
+        did.encode().to_string()
+    }
+
+    /// The signing method's `controller` must be the DID
+    /// (did-btcr2/src/operations/resolve.md:269): a method carrying the
+    /// signing key under another controller is refused on apply, referenced
+    /// and embedded, naming the controller.
+    #[test]
+    fn apply_update_rejects_a_signing_method_controlled_by_another_did() {
+        let other = other_did();
+        assert_apply_refuses_the_signing_method(
+            |method| method["controller"] = json!(other),
+            ErrorCode::InvalidDidUpdate,
+            &format!("the invoking verification method's controller is {other}, not the DID"),
+        );
+    }
+
+    /// update.md:97: the builder refuses the same method.
+    #[test]
+    fn construct_signed_update_rejects_a_signing_method_controlled_by_another_did() {
+        let other = other_did();
+        assert_construct_refuses_the_signing_method(
+            |method| method["controller"] = json!(other),
+            ErrorCode::InvalidDidUpdate,
+            &format!("the invoking verification method's controller is {other}, not the DID"),
+        );
+    }
+
+    /// The signing method's `publicKeyMultibase` must be a secp256k1 Multikey
+    /// (did-btcr2/src/operations/resolve.md:270): an Ed25519 Multikey, a value
+    /// that is not a Multikey, and no `publicKeyMultibase` at all are each
+    /// refused on apply, referenced and embedded, with the type and
+    /// controller right.
+    #[test]
+    fn apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1() {
+        for (key, want) in [
+            (
+                Some(ED25519_MULTIKEY),
+                "publicKeyMultibase is not a secp256k1 Multikey",
+            ),
+            (
+                Some("not-a-multikey"),
+                "publicKeyMultibase is not a secp256k1 Multikey",
+            ),
+            (
+                None,
+                "the invoking verification method has no publicKeyMultibase",
+            ),
+        ] {
+            assert_apply_refuses_the_signing_method(
+                |method| set_key(method, key),
+                ErrorCode::InvalidDidUpdate,
+                want,
+            );
+        }
+    }
+
+    /// update.md:98: the builder refuses the same methods.
+    #[test]
+    fn construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1() {
+        for (key, want) in [
+            (
+                Some(ED25519_MULTIKEY),
+                "publicKeyMultibase is not a secp256k1 Multikey",
+            ),
+            (
+                Some("not-a-multikey"),
+                "publicKeyMultibase is not a secp256k1 Multikey",
+            ),
+            (
+                None,
+                "the invoking verification method has no publicKeyMultibase",
+            ),
+        ] {
+            assert_construct_refuses_the_signing_method(
+                |method| set_key(method, key),
+                ErrorCode::InvalidDidUpdate,
+                want,
+            );
+        }
+    }
+
+    /// Set a method's `publicKeyMultibase`, or remove it for `None`.
+    fn set_key(method: &mut Value, key: Option<&str>) {
+        let object = method
+            .as_object_mut()
+            .expect("a verification method is an object");
+        match key {
+            Some(key) => {
+                object.insert("publicKeyMultibase".into(), json!(key));
+            }
+            None => {
+                object.remove("publicKeyMultibase");
+            }
+        }
+    }
+
+    /// A verification method that does not sign is not checked against its
+    /// `type` (did-btcr2/src/data-structures.md:55): methods typed
+    /// `JsonWebKey2020` and `Ed25519VerificationKey2020` that carry
+    /// `publicKeyMultibase`, at the top level and embedded in
+    /// `authentication`, parse. A created DID's update adding them builds and
+    /// applies, and a second update signed by its Multikey builds and applies
+    /// over the result. Neither method can sign: invoking one is refused on its
+    /// type.
+    #[test]
+    fn a_non_signing_method_of_another_type_parses_and_resolves() {
+        let (did, vm_id, initial, document) = source_documents();
+        let secp_key = source_secret_key()
+            .as_inner()
+            .public_key(&Secp256k1::new())
+            .to_multikey();
+        let jwk_id = format!("{}#jwk", did.encode());
+        let jwk = json!({
+            "id": jwk_id,
+            "type": "JsonWebKey2020",
+            "controller": did.encode(),
+            "publicKeyMultibase": secp_key,
+        });
+        let ed = ed25519_method_json(&did);
+
+        // Parse: at the top level and embedded.
+        let mut json = document_json(&did, &vm_id);
+        json["verificationMethod"]
+            .as_array_mut()
+            .expect("an array")
+            .extend([jwk.clone(), ed.clone()]);
+        json["authentication"] = json!([vm_id, jwk.clone(), ed.clone()]);
+        let parsed = InitialDocument::from_json_value(json)
+            .expect("methods of other types that do not sign parse");
+        assert_eq!(parsed.fields.verification_method[1].type_, "JsonWebKey2020");
+        assert_eq!(
+            parsed.fields.verification_method[2].type_,
+            "Ed25519VerificationKey2020"
+        );
+
+        // Create, update, resolve: an update adds both to the created DID.
+        let add: Patch = serde_json::from_value(json!([
+            {"op": "add", "path": "/verificationMethod/-", "value": jwk},
+            {"op": "add", "path": "/verificationMethod/-", "value": ed},
+            {"op": "add", "path": "/capabilityInvocation/-", "value": jwk_id},
+        ]))
+        .expect("the patch is a valid RFC 6902 op array");
+        let v2 = NonZeroU64::new(2).expect("2 is non-zero");
+        let update = document
+            .construct_signed_update(add, v2, &vm_id, source_secret_key())
+            .expect("an update adding methods of other types builds");
+        let mut resolved = initial.clone();
+        resolved
+            .apply_update(&update, &AnnouncingBlock::fixed())
+            .expect("an update adding methods of other types applies");
+        assert_eq!(resolved.hash().unwrap(), update.target_hash);
+
+        let v3 = NonZeroU64::new(3).expect("3 is non-zero");
+        let next = Document::from(resolved.clone())
+            .construct_signed_update(benign_patch(&vm_id), v3, &vm_id, source_secret_key())
+            .expect("the Multikey still signs");
+        resolved
+            .apply_update(&next, &AnnouncingBlock::fixed())
+            .expect("the Multikey's update applies over the methods of other types");
+        assert_eq!(resolved.hash().unwrap(), next.target_hash);
+
+        // The JsonWebKey2020 carries the signing key, but cannot sign.
+        let err = Document::from(resolved)
+            .construct_signed_update(
+                benign_patch(&vm_id),
+                NonZeroU64::new(4).expect("4 is non-zero"),
+                &jwk_id,
+                source_secret_key(),
+            )
+            .expect_err("a JsonWebKey2020 cannot sign");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert!(err.detail().contains("type is JsonWebKey2020"), "{err:?}");
+    }
+
+    /// An embedded verification method in a genesis or initial document
+    /// whose `type` or `controller` is missing or not a string is
+    /// INVALID_DID_DOCUMENT naming `{field}.type` or `{field}.controller`:
+    /// Controlled Identifiers v1.0 requires both of every verification
+    /// method, read like a top-level entry's. Checked for an initial document
+    /// and for a sidecar Genesis Document of an x1 DID.
+    #[test]
+    fn an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_document() {
+        let (did, vm_id, _initial, _document) = source_documents();
+        for (member, value, want) in embedded_member_faults() {
+            let label = format!("{member} {value:?}");
+            let mut method = embedded_source_method_json(&did, &format!("{}#e", did.encode()));
+            set_member(&mut method, member, &value);
+
+            let mut json = document_json(&did, &vm_id);
+            json["authentication"] = json!([vm_id, method.clone()]);
+            for err in [
+                InitialDocument::from_json_value(json.clone()).expect_err(&label),
+                Document::from_json_value(json).expect_err(&label),
+            ] {
+                assert_embedded_member_fault(&err, ErrorCode::InvalidDidDocument, &want, &label);
+            }
+
+            let mut genesis = genesis_with_placeholder_in_an_endpoint();
+            method["id"] = json!(format!("{DID_PLACEHOLDER}#e"));
+            genesis["authentication"] = json!([method]);
+            let x1 = x1_did_over_bytes(&genesis_jcs_bytes(&genesis));
+            let text =
+                serde_json::to_string(&json!({ "genesisDocument": genesis })).expect("serializes");
+            let sidecar = SidecarData::from_json_str(&text).expect("the sidecar reads");
+            let err = InitialDocument::from_did(
+                &x1,
+                &ResolutionOptions {
+                    sidecar_data: Some(sidecar),
+                    ..content_round_options()
+                },
+            )
+            .expect_err(&label);
+            assert_embedded_member_fault(&err, ErrorCode::InvalidDidDocument, &want, &label);
+        }
+    }
+
+    /// An update whose patch adds an embedded verification method whose
+    /// `type` or `controller` is missing or not a string leaves a document
+    /// that does not parse, so it is INVALID_DID_UPDATE naming
+    /// `{field}.type` or `{field}.controller`, on apply and on build.
+    #[test]
+    fn an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update()
+     {
+        let (did, vm_id, initial, document) = source_documents();
+        let version = NonZeroU64::new(2).expect("2 is non-zero");
+        for (member, value, want) in embedded_member_faults() {
+            let label = format!("{member} {value:?}");
+            let mut method = embedded_source_method_json(&did, &format!("{}#e", did.encode()));
+            set_member(&mut method, member, &value);
+            let patch: Patch = serde_json::from_value(json!([
+                {"op": "add", "path": "/authentication/-", "value": method}
+            ]))
+            .expect("the patch is a valid RFC 6902 op array");
+
+            let err = document
+                .construct_signed_update(patch.clone(), version, &vm_id, source_secret_key())
+                .expect_err(&label);
+            assert_embedded_member_fault(&err, ErrorCode::InvalidDidUpdate, &want, &label);
+
+            let mut target_value = initial.as_ref().clone();
+            json_patch::patch(&mut target_value, &patch).expect("the patch applies");
+            let target_hash = RawDocument(target_value).hash().unwrap();
+            let update = hand_signed_update(&initial, &vm_id, &patch, target_hash, version);
+            let mut target = initial.clone();
+            let err = target
+                .apply_update(&update, &AnnouncingBlock::fixed())
+                .expect_err(&label);
+            assert_embedded_member_fault(&err, ErrorCode::InvalidDidUpdate, &want, &label);
+            assert_eq!(target.hash().unwrap(), initial.hash().unwrap(), "{label}");
+        }
+    }
+
+    /// The four faults of an embedded method's required string members: each
+    /// of `type` and `controller` missing (`None`) and a number, with the
+    /// member error each must raise in `authentication`.
+    fn embedded_member_faults() -> [(&'static str, Option<Value>, json_tools::JsonError); 4] {
+        use json_tools::{ExpectedType, JsonError};
+        [
+            (
+                "type",
+                None,
+                JsonError::JsonMissingKey("authentication.type".into()),
+            ),
+            (
+                "type",
+                Some(json!(123)),
+                JsonError::UnexpectedJsonType("authentication.type".into(), ExpectedType::String),
+            ),
+            (
+                "controller",
+                None,
+                JsonError::JsonMissingKey("authentication.controller".into()),
+            ),
+            (
+                "controller",
+                Some(json!(123)),
+                JsonError::UnexpectedJsonType(
+                    "authentication.controller".into(),
+                    ExpectedType::String,
+                ),
+            ),
+        ]
+    }
+
+    /// Set `member` of a method object, or remove it for `None`.
+    fn set_member(method: &mut Value, member: &str, value: &Option<Value>) {
+        let object = method
+            .as_object_mut()
+            .expect("a verification method is an object");
+        match value {
+            Some(value) => {
+                object.insert(member.into(), value.clone());
+            }
+            None => {
+                object.remove(member);
+            }
+        }
+    }
+
+    /// `err` has `code` and the member error `want` in its chain.
+    fn assert_embedded_member_fault(
+        err: &Btcr2Error,
+        code: ErrorCode,
+        want: &json_tools::JsonError,
+        label: &str,
+    ) {
+        assert_eq!(err.code(), code, "{label}: {err:?}");
+        assert_eq!(
+            json_cause(err).to_string(),
+            want.to_string(),
+            "{label}: {err:?}"
+        );
     }
 
     /// Sign an update over `patch` by hand with `secret_key`, bypassing
@@ -9442,57 +9617,56 @@ pub(crate) mod tests {
         )
     }
 
-    /// A signed update whose patch retypes the secp256k1 method to
-    /// `JsonWebKey2020` produces a document that no longer conforms, so
-    /// resolve.md ("the current document conforms to DID Core") makes it
-    /// INVALID_DID_UPDATE on apply; construction refuses the same patch.
-    /// Both rejections name the method, its declared type and `Multikey`.
-    /// The update is built by hand because construction would refuse it.
+    /// A patch that retypes the signing method to `JsonWebKey2020` leaves a
+    /// conformant document: a method is not checked against its `type`
+    /// (did-btcr2/src/data-structures.md:55), and the update is signed by the
+    /// method as the source document declares it, a Multikey. So the update
+    /// builds and applies. The retyped method then signs no more: a later
+    /// update it signs is refused on its type, on build and on apply.
     #[test]
-    fn apply_update_rejects_a_patch_that_retypes_a_multikey_method() {
+    fn a_patch_that_retypes_the_signing_method_applies_and_it_signs_no_more() {
         let (_did, vm_id, initial, document) = source_documents();
         let retype_patch: Patch = serde_json::from_value(serde_json::json!([
             {"op": "replace", "path": "/verificationMethod/0/type", "value": "JsonWebKey2020"}
         ]))
         .expect("retype patch is a valid RFC 6902 op array");
         let version = NonZeroU64::new(2).expect("2 is non-zero");
-        let names_the_cause = |m: &str| {
-            m.contains("non-conformant")
-                && m.contains(&vm_id)
-                && m.contains("JsonWebKey2020")
-                && m.contains("Multikey")
-        };
 
-        // Construct path.
-        let err = document
-            .construct_signed_update(retype_patch.clone(), version, &vm_id, source_secret_key())
-            .expect_err("construction must refuse a patch that retypes the method");
-        assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.rendered_detail()),
-            "got: {err:?}"
-        );
-
-        // Apply path: target hash over the raw patched JSON so the hash check
-        // cannot be what rejects it.
-        let mut target_value = initial.as_ref().clone();
-        json_patch::patch(&mut target_value, &retype_patch)
-            .expect("the retype patch applies to the genesis json");
-        let target_hash = RawDocument(target_value).hash().unwrap();
-        let update = hand_signed_update(&initial, &vm_id, &retype_patch, target_hash, version);
-
+        let update = document
+            .construct_signed_update(retype_patch, version, &vm_id, source_secret_key())
+            .expect("a patch that retypes the signing method builds");
         let mut target = initial.clone();
-        let err = target
+        target
             .apply_update(&update, &AnnouncingBlock::fixed())
-            .expect_err("a patch that retypes a Multikey method must be rejected on apply");
-        assert!(
-            err.code() == ErrorCode::InvalidDidUpdate && names_the_cause(&err.rendered_detail()),
-            "got: {err:?}"
+            .expect("a patch that retypes the signing method applies");
+        assert_eq!(target.hash().unwrap(), update.target_hash);
+        assert_eq!(target.fields.verification_method[0].type_, "JsonWebKey2020");
+
+        let refused = "the invoking verification method's type is JsonWebKey2020, not Multikey";
+        let v3 = NonZeroU64::new(3).expect("3 is non-zero");
+        let err = Document::from(target.clone())
+            .construct_signed_update(benign_patch(&vm_id), v3, &vm_id, source_secret_key())
+            .expect_err("the retyped method cannot sign");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(err.detail(), refused);
+
+        let later_patch = benign_patch(&vm_id);
+        let mut later_value = target.as_ref().clone();
+        json_patch::patch(&mut later_value, &later_patch).expect("the patch applies");
+        let later = hand_signed_update(
+            &target,
+            &vm_id,
+            &later_patch,
+            RawDocument(later_value).hash().unwrap(),
+            v3,
         );
-        assert_eq!(
-            target.hash().unwrap(),
-            initial.hash().unwrap(),
-            "a rejected update leaves the document unchanged"
-        );
+        let before = target.hash().unwrap();
+        let err = target
+            .apply_update(&later, &AnnouncingBlock::fixed())
+            .expect_err("an update the retyped method signs is refused on apply");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert_eq!(err.detail(), refused);
+        assert_eq!(target.hash().unwrap(), before);
     }
 
     /// A patch that empties `capabilityInvocation` leaves a conformant DID
@@ -9629,14 +9803,15 @@ pub(crate) mod tests {
     }
 
     /// An embedded relationship object whose `publicKeyMultibase` is present
-    /// but not a string is a typed JSON error, never a panic (only `id` and
-    /// `publicKeyMultibase` are read from the object).
+    /// but not a string is a typed JSON error, never a panic.
     #[test]
     fn relationship_entry_rejects_non_string_public_key_multibase() {
         let (did, vm_id, _initial, _document) = source_documents();
         let mut json = document_json(&did, &vm_id);
         json["authentication"] = serde_json::json!([{
             "id": format!("{}#x", did.encode()),
+            "type": "Multikey",
+            "controller": did.encode(),
             "publicKeyMultibase": 42,
         }]);
         let err = InitialDocument::from_json_value(json)

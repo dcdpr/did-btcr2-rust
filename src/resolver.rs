@@ -5492,7 +5492,7 @@ mod tests {
     }
 
     /// The Resolve driver compares a negative set's rejection detail with its
-    /// scenario's cause, on a set with update steps (n24) and on one without
+    /// scenario's cause, on a set with update steps (n23) and on one without
     /// (n04, the genesis-hash comparison): with the scenario's cause replaced
     /// by text no rejection carries, the driver fails on the regtest set,
     /// naming the set, the scenario and the cause check, although the code
@@ -5502,7 +5502,7 @@ mod tests {
         let Some(vectors) = discovered_vectors_or_skip() else {
             return;
         };
-        for scenario in ["n24", "n04"] {
+        for scenario in ["n23", "n04"] {
             let mut wrong = NEGATIVE_SET_EXPECTATIONS.to_vec();
             let at = wrong
                 .iter()

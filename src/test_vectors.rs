@@ -3135,7 +3135,19 @@ pub(crate) struct OutcomeDivergence {
 /// vectors are re-recorded; a scenario listed twice, or also listed as a
 /// scoped code divergence, is malformed ([`malformed_outcome_divergences`]).
 /// This is not a skip: `SKIP_OVERRIDES` must never be used for it.
-pub(crate) const OUTCOME_DIVERGENCES: &[OutcomeDivergence] = &[];
+///
+/// The `n24-k1-invalid-update-patch-invalid-document` vectors predate
+/// did-btcr2#396, under which a verification method that does not sign is not
+/// checked against its `type`: their update retypes `#initialKey` to
+/// `JsonWebKey2020`, signed by `#initialKey` while the source document still
+/// declares it a `Multikey`, so the update applies and the DID resolves at
+/// version 2. The entry goes once the test suite re-records n24.
+pub(crate) const OUTCOME_DIVERGENCES: &[OutcomeDivergence] = &[OutcomeDivergence {
+    scenario: "n24-k1-invalid-update-patch-invalid-document",
+    vector_code: "INVALID_DID_UPDATE",
+    version_id: 2,
+    issue: "did-btcr2#396",
+}];
 
 /// The two divergence tables the Resolve drivers consult.
 pub(crate) struct Divergences {
@@ -6966,14 +6978,11 @@ pub(crate) const NEGATIVE_SET_EXPECTATIONS: &[NegativeSetExpectation] = &[
     },
     NegativeSetExpectation {
         scenario: "n24",
-        update_crypto: UpdateCryptoExpectation::FailsAt(&[
-            "construct_signed_update must succeed",
-            "patched document is non-conformant",
-            "not Multikey",
-        ]),
-        cause: &["updated DID document is non-conformant", "not Multikey"],
-        note: "the patch leaves a non-conformant verification method, so the update cannot be \
-               built",
+        update_crypto: UpdateCryptoExpectation::Passes,
+        cause: &[],
+        note: "the patch retypes a verification method, which did-btcr2#396 makes a conformant \
+               document, so the update builds and the set resolves; its Resolve row is held to \
+               that resolve by an outcome divergence",
     },
     NegativeSetExpectation {
         scenario: "n25",

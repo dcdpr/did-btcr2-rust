@@ -37,7 +37,7 @@ reports; the binding's media-type headers are tested there
 (`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
-**Totals:** 98 requirements — 69 Covered, 3 Partial, 7 DeferredProducerSide, 14 NotApplicable, 5 Gap.
+**Totals:** 98 requirements — 70 Covered, 3 Partial, 7 DeferredProducerSide, 14 NotApplicable, 4 Gap.
 
 ## Spec pin and known gaps
 
@@ -53,12 +53,13 @@ them:
   data-structures.md:404). The resolver does not emit `updated` yet; the line carries no
   RFC 2119 keyword, so it has no row.
 
-`53fc640c` and `de584dc9` add two more that the crate does not implement yet:
+`53fc640c` and `de584dc9` add two more:
 
 - did-btcr2#389: the method that signs an update, embedded or referenced, has `type`
   `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase`
-  (update.md:94-98, checked at resolve.md:266-270). The update.md line is listed as a Gap
-  below; the resolve.md checks carry no RFC 2119 keyword.
+  (update.md:94-98, checked at resolve.md:266-270). The crate checks all three when it builds
+  an update and when it applies one (the update.md line is Covered below); the resolve.md
+  checks carry no RFC 2119 keyword.
 - did-btcr2#391: a `versionId` or `versionTime` request processes the whole history and keeps
   the requested version in `requested_state` (resolve.md:41, :186-194, :197-201), so a
   conflicting update announced later still ends resolution. The resolver still resolves as
@@ -110,8 +111,9 @@ them:
   `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.
 - did-btcr2#396: a DID document's conformance does not include checking a verification
   method against its `type`, and only the signing method's material is checked
-  (data-structures.md:55, no RFC 2119 keyword, so no row). The crate still refuses a method
-  that carries `publicKeyMultibase` with a `type` other than `Multikey`.
+  (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing
+  method. Vector n24, recorded before #396, records `INVALID_DID_UPDATE` for an update that
+  retypes a method; its rows are held to the resolve #396 requires.
 - did-btcr2#421: `INVALID_DID` for input that is not DID syntax and `METHOD_NOT_SUPPORTED` for
   another method, before decoding (resolve.md:23). The crate does so (Covered below).
 - did-btcr2#422: a resolver MUST NOT apply an update to a deactivated document
@@ -168,7 +170,7 @@ them:
 | `data-structures.md:relative-did-url-resolved-against-id` | MUST | Covered | `document::tests::apply_update_resolves_relative_did_url` | — |
 | `data-structures.md:source-target-hash-json-document-hashing` | MUST | Covered | `document::tests::golden_cross_implementation_signed_update_bytes`, `document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key`, `jcs::tests::rfc8785_vectors_canonicalize_byte_exactly` | — |
 | `data-structures.md:update-context-pinned-array` | MUST | Covered | `document::tests::apply_update_rejects_unpinned_context`, `update::tests::unsigned_update_has_four_contexts` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_unpinned_context` |
-| `data-structures.md:patch-result-conformant-doc` | MUST | Covered | `document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method` |
+| `data-structures.md:patch-result-conformant-doc` | MUST | Covered | `document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update` |
 | `data-structures.md:target-version-id-plus-one` | MUST | Covered | `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation`, `resolver::tests::version_time_after_a_skipped_version_is_late_publishing` | rejects `https://btcr2.dev/ns#LATE_PUBLISHING`, asserted by `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation`, `resolver::tests::version_time_after_a_skipped_version_is_late_publishing` |
 | `data-structures.md:source-hash-applied-to` | MUST | Covered | `resolver::tests::source_hash_mismatch_raises_invalid_did_update` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `resolver::tests::source_hash_mismatch_raises_invalid_did_update` |
 | `data-structures.md:target-hash-result-of-patch` | MUST | Covered | `document::tests::construct_signed_update_round_trips`, `document::tests::apply_update_failure_after_patch_leaves_document_unchanged` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_failure_after_patch_leaves_document_unchanged` |
@@ -210,14 +212,14 @@ them:
 | `resolve.md:update-hash-compared-to-signal` | MUST | Covered | `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data`, `resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash`, `resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update`, `resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update`, `resolver::tests::an_smt_signal_whose_update_is_only_in_content_takes_one_content_round`, `resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data`; rejects `ErrorCode::InvalidDidUpdate`, asserted by `resolver::tests::an_answered_update_not_in_jcs_form_is_invalid_did_update`, `resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update` |
 | `resolve.md:late-publishing-raised` | MUST | Covered | `resolver::tests::version_time_after_a_skipped_version_is_late_publishing`, `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation` | rejects `https://btcr2.dev/ns#LATE_PUBLISHING`, asserted by `resolver::tests::version_time_after_a_skipped_version_is_late_publishing`, `resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation` |
 | `resolve.md:capability-invocation-entry-identifies-proof-vm` | MUST | Covered | `document::tests::apply_update_accepts_embedded_capability_invocation`, `document::tests::apply_update_rejects_vm_not_in_capability_invocation`, `document::tests::apply_update_rejects_embedded_object_with_foreign_id` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_vm_not_in_capability_invocation`, `document::tests::apply_update_rejects_embedded_object_with_foreign_id` |
-| `update.md:apply-patch-invalid-did-update-on-failure` | MUST | Covered | `document::tests::construct_signed_update_rejects_failing_patch`, `document::tests::update_rejects_id_change`, `document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::construct_signed_update_rejects_failing_patch`, `document::tests::update_rejects_id_change`, `document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method` |
+| `update.md:apply-patch-invalid-did-update-on-failure` | MUST | Covered | `document::tests::construct_signed_update_rejects_failing_patch`, `document::tests::update_rejects_id_change`, `document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::construct_signed_update_rejects_failing_patch`, `document::tests::update_rejects_id_change`, `document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update` |
 | `update.md:target-version-id-from-fresh-resolution` | MUST | NotApplicable | a DID-controller operating rule: the library takes the current `versionId` as an explicit argument (`construct_signed_update`, the client's `update`/`deactivate`) and cannot observe whether the caller obtained it from a fresh resolution | — |
 | `update.md:source-did-document-from-fresh-resolution` | MUST | NotApplicable | a DID-controller operating rule: the library takes the source document as an explicit argument and cannot observe whether the caller obtained it from a fresh resolution | — |
 | `update.md:no-announcement-while-an-earlier-one-is-unresolved` | MUST NOT | NotApplicable | a DID-controller operating rule: the library cannot see what a controller announced earlier; the CLI refuses to announce while its `--sidecar` holds an update for a later version than a fresh resolution returns, naming that update's targetVersionId and hash (did-btcr2-cli) | — |
 | `update.md:unsigned-update-conformant` | MUST | Covered | `update::tests::unsigned_update_has_four_contexts`, `update::tests::unsigned_update_field_set`, `update::tests::unsigned_update_hashes_are_base64url_no_pad`, `resolver::tests::op_vectors_update_signs_to_expected_hashes` | — |
 | `update.md:invalid-did-update-capability-invocation-lacks-id` | MUST | Covered | `document::tests::update_rejects_vm_not_in_capability_invocation` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::update_rejects_vm_not_in_capability_invocation` |
 | `update.md:invalid-did-update-referenced-vm-missing` | MUST | Covered | `document::tests::construct_signed_update_rejects_reference_to_missing_verification_method`, `document::tests::apply_update_rejects_reference_to_missing_verification_method` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::construct_signed_update_rejects_reference_to_missing_verification_method`, `document::tests::apply_update_rejects_reference_to_missing_verification_method` |
-| `update.md:invalid-did-update-signing-method-checks` | MUST | Gap | did-btcr2#389 requires the method that signs an update, embedded or referenced, to have `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:266-270) both reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level method that carries `publicKeyMultibase` under another type, so a referenced method is a `Multikey`; neither checks the `controller`, nor the `type` of an embedded method | — |
+| `update.md:invalid-did-update-signing-method-checks` | MUST | Covered | `document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey`, `document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey`, `document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did`, `document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did`, `document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1`, `document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey`, `document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey`, `document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did`, `document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did`, `document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1`, `document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1` |
 | `update.md:data-integrity-config-conformant` | MUST | Partial | `document::tests::data_integrity_config_shape`, `document::tests::data_integrity_config_is_the_full_literal`; missing: `invocationTarget`, the DID (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`) | — |
 | `terminology.md:beacon-is-singleton-smt-or-cas` | MUST | Covered | `beacon::tests::beacon_type_serde_round_trips_spec_strings`, `beacon::tests::old_mapbeacon_string_rejected` | rejects `InvalidBeaconType`, asserted by `beacon::tests::old_mapbeacon_string_rejected` |
 | `terminology.md:must-not-complete-resolution-if-data-missing` | MUST NOT | Covered | `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` | rejects `ErrorCode::MissingUpdateData`, asserted by `resolver::tests::unknown_signal_hash_raises_missing_update_data`, `resolver::tests::version_id_one_with_an_unknown_signal_on_a_genesis_beacon_is_missing_update_data`, `resolver::tests::a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data` |
@@ -228,14 +230,13 @@ them:
 
 ## Gap List
 
-5 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
+4 Singleton-applicable MUST/SHALL row(s) are not implemented and are listed here so
 this matrix does not overstate conformance:
 
 - `data-structures.md:version-id-lexical-form` (MUST) — Gap: the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero (`007`) and a value above 2^53 - 1 (up to 2^64 - 1), and in a POST body a JSON number too; the core's `version_id: Option<NonZeroU64>` carries a value above 2^53 - 1
 - `data-structures.md:version-time-lexical-form` (MUST) — Gap: the HTTP binding accepts any RFC 3339 timestamp and normalizes it to UTC, so a UTC offset other than `Z` and fractional seconds are accepted
 - `data-structures.md:min-conf-lexical-form` (MUST) — Gap: the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number written with a fraction (`6.0`) and a value above 2^32 - 1, which the specification allows; the core's `min_conf: Option<NonZeroU32>` cannot carry a value above 2^32 - 1
 - `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:258). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
-- `update.md:invalid-did-update-signing-method-checks` (MUST) — Gap: did-btcr2#389 requires the method that signs an update, embedded or referenced, to have `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:266-270) both reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level method that carries `publicKeyMultibase` under another type, so a referenced method is a `Multikey`; neither checks the `controller`, nor the `type` of an embedded method
 
 3 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
 

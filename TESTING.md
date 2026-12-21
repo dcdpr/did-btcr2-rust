@@ -326,6 +326,16 @@ scenario listed twice, or also listed as a scoped code divergence, is
 malformed. It is never a skip. `an_outcome_divergence_requires_the_specified_resolve`
 proves the mechanism on the `options` synthetic corpus.
 
+The table holds one entry, `n24-k1-invalid-update-patch-invalid-document`
+(did-btcr2#396). Its four sets, one per network, record `INVALID_DID_UPDATE`
+for an update that retypes `#initialKey` to `JsonWebKey2020`. Under #396 a
+verification method is not checked against its `type` unless it signs, and the
+update is signed by `#initialKey` as the source document declares it, a
+`Multikey`, so the update applies and each set resolves at version 2: four
+driven rows, with the walk probes, held to each network's own `targetHash`.
+`the_live_outcome_divergences_are_used_and_well_formed` prints the count. The
+entry goes once the test suite re-records n24.
+
 ### Negative-set expectation table
 
 `NEGATIVE_SET_EXPECTATIONS` (`src/test_vectors.rs`) holds, for every negative
@@ -375,8 +385,10 @@ root. The list is empty exactly when the set's `resolve` row is not driven,
 which no live negative set is; `negative_set_table_matches_the_corpus` enforces
 that in both directions. The one exception is a set an outcome divergence holds
 to the specification's resolve: its row is driven but resolves, so there is no
-rejection to describe and its list must be empty. `a_wrong_expected_cause_fails_naming_the_set` keeps
-the comparison live: with n24's cause replaced (a set with update steps), and
+rejection to describe and its list must be empty. n24 is that set: its update
+builds and applies under did-btcr2#396, so its `update-crypto` entry is `Passes`
+and its cause list is empty. `a_wrong_expected_cause_fails_naming_the_set` keeps
+the comparison live: with n23's cause replaced (a set with update steps), and
 again with n04's (a set without), the regtest set fails
 naming the set, the scenario and the cause check, although its code still
 matches. Cause mismatches are collected and reported together, so a wrong entry

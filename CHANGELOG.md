@@ -447,6 +447,20 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   a missing-member cause naming `sourceHash`). As an update fetched from CAS it is `INVALID_DID_UPDATE`
   (resolve.md:165); a sidecar `updates` entry that is not an object still
   fails the whole sidecar as `INVALID_OPTIONS`, now with that cause.
+- **Breaking:** `did-btcr2`: only the verification method that signs an
+  update is checked, on build and on resolve (data-structures.md:55,
+  update.md:94-98, resolve.md:266-270, did-btcr2#389, did-btcr2#396). A
+  method that does not sign may carry `publicKeyMultibase` under any `type`
+  (a document with a `JsonWebKey2020` or `Ed25519VerificationKey2020` such
+  method parses; it was `INVALID_DID_DOCUMENT`, and an update producing one
+  `INVALID_DID_UPDATE`). The signing method, referenced or embedded, must be
+  a `Multikey` whose `controller` is the DID and whose key is a secp256k1
+  Multikey; otherwise `construct_signed_update` and `apply_update` refuse it
+  as `INVALID_DID_UPDATE` (an embedded one was not checked for its type, and
+  neither for its controller). `EmbeddedVerificationMethod` gains `type_` and
+  `controller`, both required strings when a document is parsed: an embedded
+  method without either, or with a non-string one, is refused
+  (`INVALID_DID_DOCUMENT`, or `INVALID_DID_UPDATE` when an update adds it).
 - **Breaking:** `did-btcr2`, `did-btcr2-resolver-http`: every fault of a CAS
   Announcement fetched by its hash is `INVALID_DID_UPDATE` (errors.md:21,
   resolve.md:174, did-btcr2#429), was `INVALID_SIGNAL_DATA`: text that is not
@@ -682,12 +696,6 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The default Esplora endpoint for signet is now
   `https://mempool.space/signet/api` (was blockstream.info) for the CLI, the
   HTTP resolver and chain-capture alike.
-- A top-level verification method that carries `publicKeyMultibase` must
-  declare type `Multikey`; any other type is rejected as
-  `INVALID_DID_DOCUMENT`, and an update that produces one is
-  `INVALID_DID_UPDATE`. This is the crate's reading of the resolve
-  algorithm's DID Core conformance check; the method spec does not name the
-  rule, and the question is open with the spec authors.
 - The conformance suite runs against the regenerated test suite: 236 sets on
   regtest, mutinynet, signet and testnet4, including negative sets and
   `resolve/NN` resolution-option cases, replayed off fresh chain captures
