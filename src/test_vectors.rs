@@ -2943,6 +2943,9 @@ pub(crate) struct CodeDivergence {
     pub(crate) vector_code: &'static str,
     /// The code the specification defines, which the resolver emits.
     pub(crate) spec_code: &'static str,
+    /// The full `other.json` `scenarioId` the divergence applies to. `None`
+    /// applies it to every vector recording `vector_code`.
+    pub(crate) scenario: Option<&'static str>,
     /// The upstream issue or pull request that tracks reconciling the two.
     pub(crate) issue: &'static str,
 }
@@ -2961,6 +2964,12 @@ pub(crate) struct CodeDivergence {
 /// `SKIP_OVERRIDES` must never be used for code drift, because a skipped row
 /// asserts nothing and a later regression in the emitted code would pass.
 ///
+/// An entry applies to every vector recording its `vector_code`, or, when it
+/// names a `scenario`, only to that scenario's vectors: a code the
+/// specification changed for one case but not for its siblings (one scenario
+/// recording `INVALID_DID` where the specification now names another code,
+/// while other scenarios still rightly record `INVALID_DID`).
+///
 /// The test suite records the late-publishing error under the code
 /// `LATE_PUBLISHING_ERROR`, where the specification names it `LATE_PUBLISHING`.
 /// Once the suite is regenerated with the specification's code, no driven row
@@ -2969,19 +2978,30 @@ pub(crate) struct CodeDivergence {
 pub(crate) const ERROR_CODE_DIVERGENCES: &[CodeDivergence] = &[CodeDivergence {
     vector_code: "LATE_PUBLISHING_ERROR",
     spec_code: "LATE_PUBLISHING",
+    scenario: None,
     issue: "dcdpr/did-btcr2-js#204",
 }];
 
 /// The code the resolver must emit for a row whose vector records
-/// `vector_code`: the specification's code when the pair is listed in
-/// `divergences`, the vector's own code otherwise.
+/// `vector_code` and belongs to `scenario` (its `other.json` `scenarioId`):
+/// the specification's code of an entry scoped to that scenario, else that of
+/// an unscoped entry for the code, else the vector's own code.
 pub(crate) fn expected_emitted_code<'a>(
     vector_code: &'a str,
+    scenario: Option<&str>,
     divergences: &'a [CodeDivergence],
 ) -> &'a str {
+    let listed = |d: &&CodeDivergence| d.vector_code == vector_code;
     divergences
         .iter()
-        .find(|d| d.vector_code == vector_code)
+        .filter(listed)
+        .find(|d| d.scenario.is_some() && d.scenario == scenario)
+        .or_else(|| {
+            divergences
+                .iter()
+                .filter(listed)
+                .find(|d| d.scenario.is_none())
+        })
         .map_or(vector_code, |d| d.spec_code)
 }
 
@@ -2989,7 +3009,8 @@ pub(crate) fn expected_emitted_code<'a>(
 ///
 /// A use is a row the drive gate admits — a set's main resolve pair or one of
 /// its `resolve/NN` cases — whose expected outcome is an error with the
-/// entry's `vector_code`. A matching row that is skipped does not count: it
+/// entry's `vector_code`, and, for an entry scoped to a scenario, whose set
+/// belongs to that scenario. A matching row that is skipped does not count: it
 /// asserts nothing, so it cannot justify keeping the entry.
 pub(crate) fn unused_divergences(
     vectors: &[Vector],
@@ -3001,6 +3022,9 @@ pub(crate) fn unused_divergences(
         .iter()
         .filter(|d| {
             !vectors.iter().any(|v| {
+                if d.scenario.is_some() && v.scenario_id.as_deref() != d.scenario {
+                    return false;
+                }
                 let main = v.should_drive_row_with(AssertionKind::Resolve, None, overrides)
                     && records(&v.outcome, d.vector_code);
                 let case = v.resolve_cases.iter().any(|c| {
@@ -3011,8 +3035,12 @@ pub(crate) fn unused_divergences(
             })
         })
         .map(|d| {
+            let scope = d
+                .scenario
+                .map_or(String::new(), |s| format!(" in scenario {s}"));
             format!(
-                "  {} -> {} ({}) — no driven negative case records this code; delete the entry",
+                "  {} -> {} ({}) — no driven negative case{scope} records this code; delete \
+                 the entry",
                 d.vector_code, d.spec_code, d.issue
             )
         })
@@ -3020,8 +3048,10 @@ pub(crate) fn unused_divergences(
 }
 
 /// Divergence entries that cannot be right on their face: a vector code equal
-/// to its specification code (no divergence at all), and a vector code listed
-/// more than once (two answers for one code).
+/// to its specification code (no divergence at all), a vector code listed more
+/// than once for one scope (two answers for one code), and a scoped entry for
+/// a code that also has an unscoped entry (the unscoped one already decides
+/// that scenario's code, so the two overlap).
 pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<String> {
     let mut rows = Vec::new();
     for d in divergences {
@@ -3033,14 +3063,29 @@ pub(crate) fn malformed_divergences(divergences: &[CodeDivergence]) -> Vec<Strin
             ));
         }
     }
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut counts: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
     for d in divergences {
-        *counts.entry(d.vector_code).or_default() += 1;
+        *counts.entry((d.vector_code, d.scenario)).or_default() += 1;
     }
-    for (code, count) in counts {
+    for ((code, scenario), count) in counts {
         if count > 1 {
+            let scope = scenario.map_or(String::new(), |s| format!(" for scenario {s}"));
             rows.push(format!(
-                "  {code} is listed {count} times — keep one entry per vector code"
+                "  {code} is listed {count} times{scope} — keep one entry per vector code and \
+                 scenario"
+            ));
+        }
+    }
+    for d in divergences {
+        if let Some(scenario) = d.scenario
+            && divergences
+                .iter()
+                .any(|u| u.scenario.is_none() && u.vector_code == d.vector_code)
+        {
+            rows.push(format!(
+                "  {} -> {} ({}) for scenario {scenario} overlaps the unscoped entry for {}; \
+                 keep one",
+                d.vector_code, d.spec_code, d.issue, d.vector_code
             ));
         }
     }
@@ -7808,6 +7853,7 @@ fn resolve_option_is_listed_after_end_state_in_the_summary() {
 const LATE: &[CodeDivergence] = &[CodeDivergence {
     vector_code: "LATE_PUBLISHING_ERROR",
     spec_code: "LATE_PUBLISHING",
+    scenario: None,
     issue: "x",
 }];
 
@@ -7825,7 +7871,7 @@ fn negative_main(id: &str, kind: &str, code: &str) -> Vector {
 #[test]
 fn divergence_maps_a_listed_code_to_the_spec_code() {
     assert_eq!(
-        expected_emitted_code("LATE_PUBLISHING_ERROR", LATE),
+        expected_emitted_code("LATE_PUBLISHING_ERROR", None, LATE),
         "LATE_PUBLISHING"
     );
 }
@@ -7833,9 +7879,9 @@ fn divergence_maps_a_listed_code_to_the_spec_code() {
 /// An unlisted code is expected verbatim, and an empty table changes nothing.
 #[test]
 fn divergence_leaves_an_unlisted_code_alone() {
-    assert_eq!(expected_emitted_code("NOT_FOUND", LATE), "NOT_FOUND");
+    assert_eq!(expected_emitted_code("NOT_FOUND", None, LATE), "NOT_FOUND");
     assert_eq!(
-        expected_emitted_code("LATE_PUBLISHING_ERROR", &[]),
+        expected_emitted_code("LATE_PUBLISHING_ERROR", None, &[]),
         "LATE_PUBLISHING_ERROR"
     );
 }
@@ -7952,6 +7998,7 @@ fn divergence_table_malformations_are_reported() {
     const EQUAL: &[CodeDivergence] = &[CodeDivergence {
         vector_code: "NOT_FOUND",
         spec_code: "NOT_FOUND",
+        scenario: None,
         issue: "y",
     }];
     let rows = malformed_divergences(EQUAL);
@@ -7966,11 +8013,13 @@ fn divergence_table_malformations_are_reported() {
         CodeDivergence {
             vector_code: "LATE_PUBLISHING_ERROR",
             spec_code: "LATE_PUBLISHING",
+            scenario: None,
             issue: "x",
         },
         CodeDivergence {
             vector_code: "LATE_PUBLISHING_ERROR",
             spec_code: "INVALID_DID_UPDATE",
+            scenario: None,
             issue: "z",
         },
     ];
@@ -7978,6 +8027,216 @@ fn divergence_table_malformations_are_reported() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(
         rows[0].contains("LATE_PUBLISHING_ERROR is listed 2 times"),
+        "{}",
+        rows[0]
+    );
+}
+
+/// A one-entry table scoped to one scenario, for the scoped-entry tests.
+const SCOPED: &[CodeDivergence] = &[CodeDivergence {
+    vector_code: "INVALID_DID",
+    spec_code: "INVALID_OPTIONS",
+    scenario: Some("n99-synthetic"),
+    issue: "synthetic",
+}];
+
+/// A driven set of `scenario` whose main resolve pair expects `code`.
+fn negative_main_in(id: &str, kind: &str, code: &str, scenario: Option<&str>) -> Vector {
+    let mut v = negative_main(id, kind, code);
+    v.scenario_id = scenario.map(str::to_string);
+    v
+}
+
+/// A scoped entry maps its code for its own scenario only: another scenario,
+/// a vector with no scenario, and the same scenario with another code keep the
+/// vector's code. An unscoped entry for another code still maps globally.
+#[test]
+fn a_scoped_divergence_maps_only_its_scenario() {
+    assert_eq!(
+        expected_emitted_code("INVALID_DID", Some("n99-synthetic"), SCOPED),
+        "INVALID_OPTIONS"
+    );
+    assert_eq!(
+        expected_emitted_code("INVALID_DID", Some("n98-synthetic"), SCOPED),
+        "INVALID_DID"
+    );
+    assert_eq!(
+        expected_emitted_code("INVALID_DID", None, SCOPED),
+        "INVALID_DID"
+    );
+    assert_eq!(
+        expected_emitted_code("NOT_FOUND", Some("n99-synthetic"), SCOPED),
+        "NOT_FOUND"
+    );
+
+    const BOTH: &[CodeDivergence] = &[
+        CodeDivergence {
+            vector_code: "LATE_PUBLISHING_ERROR",
+            spec_code: "LATE_PUBLISHING",
+            scenario: None,
+            issue: "x",
+        },
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_OPTIONS",
+            scenario: Some("n99-synthetic"),
+            issue: "synthetic",
+        },
+    ];
+    for scenario in [None, Some("n99-synthetic"), Some("n98-synthetic")] {
+        assert_eq!(
+            expected_emitted_code("LATE_PUBLISHING_ERROR", scenario, BOTH),
+            "LATE_PUBLISHING",
+            "{scenario:?}"
+        );
+    }
+    assert_eq!(
+        expected_emitted_code("INVALID_DID", Some("n99-synthetic"), BOTH),
+        "INVALID_OPTIONS"
+    );
+    assert_eq!(
+        expected_emitted_code("INVALID_DID", Some("n98-synthetic"), BOTH),
+        "INVALID_DID"
+    );
+}
+
+/// A scoped entry is used only by a driven row of its own scenario that
+/// records its code: a row of another scenario or of none does not use it, a
+/// skipped row of its scenario does not either, and a driven `resolve/NN` case
+/// of its scenario does.
+#[test]
+fn a_scoped_divergence_used_by_another_scenario_is_unused() {
+    let other = vec![
+        negative_main_in(
+            "regtest/x1/qgpakaw4",
+            "x1",
+            "INVALID_DID",
+            Some("n98-synthetic"),
+        ),
+        negative_main_in("signet/x1/qgpakaw4", "x1", "INVALID_DID", None),
+    ];
+    let rows = unused_divergences(&other, &[], SCOPED);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("INVALID_DID -> INVALID_OPTIONS (synthetic)")
+            && rows[0].contains("in scenario n99-synthetic")
+            && rows[0].contains("delete the entry"),
+        "{}",
+        rows[0]
+    );
+
+    let own = negative_main_in(
+        "regtest/x1/qgpakaw4",
+        "x1",
+        "INVALID_DID",
+        Some("n99-synthetic"),
+    );
+    assert!(unused_divergences(std::slice::from_ref(&own), &[], SCOPED).is_empty());
+
+    // Its own scenario recording another code does not use it.
+    let wrong_code = negative_main_in(
+        "regtest/x1/qgpakaw4",
+        "x1",
+        "NOT_FOUND",
+        Some("n99-synthetic"),
+    );
+    assert_eq!(
+        unused_divergences(std::slice::from_ref(&wrong_code), &[], SCOPED).len(),
+        1
+    );
+
+    const SKIP_MAIN: &[SkipOverride] = &[SkipOverride {
+        vector: "regtest/x1/qgpakaw4",
+        kind: AssertionKind::Resolve,
+        case: None,
+        reason: "stands in for a hand-written skip",
+    }];
+    assert!(!own.should_drive_with(AssertionKind::Resolve, SKIP_MAIN));
+    assert_eq!(
+        unused_divergences(std::slice::from_ref(&own), SKIP_MAIN, SCOPED).len(),
+        1
+    );
+
+    // A driven case of its scenario uses it, the set's main pair positive.
+    let mut case = synthetic_vector("regtest/x1/qgpakaw4", "x1");
+    case.scenario_id = Some("n99-synthetic".into());
+    case.resolve_cases = vec![ResolveCase {
+        name: "01".into(),
+        outcome: Outcome::Error {
+            code: "INVALID_DID".into(),
+        },
+    }];
+    assert!(unused_divergences(std::slice::from_ref(&case), &[], SCOPED).is_empty());
+    case.scenario_id = Some("n98-synthetic".into());
+    assert_eq!(
+        unused_divergences(std::slice::from_ref(&case), &[], SCOPED).len(),
+        1
+    );
+}
+
+/// Two entries for one code and one scenario give two answers, and a scoped
+/// entry for a code that also has an unscoped entry overlaps it; both are
+/// reported. Entries for one code in two different scenarios are well formed.
+#[test]
+fn malformed_divergences_reports_a_duplicate_scope_and_an_overlap() {
+    assert!(malformed_divergences(SCOPED).is_empty());
+
+    const TWO_SCENARIOS: &[CodeDivergence] = &[
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_OPTIONS",
+            scenario: Some("n99-synthetic"),
+            issue: "synthetic",
+        },
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_DID_DOCUMENT",
+            scenario: Some("n98-synthetic"),
+            issue: "synthetic",
+        },
+    ];
+    assert!(malformed_divergences(TWO_SCENARIOS).is_empty());
+
+    const DUPLICATE_SCOPE: &[CodeDivergence] = &[
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_OPTIONS",
+            scenario: Some("n99-synthetic"),
+            issue: "synthetic",
+        },
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_DID_DOCUMENT",
+            scenario: Some("n99-synthetic"),
+            issue: "synthetic",
+        },
+    ];
+    let rows = malformed_divergences(DUPLICATE_SCOPE);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("INVALID_DID is listed 2 times for scenario n99-synthetic"),
+        "{}",
+        rows[0]
+    );
+
+    const OVERLAP: &[CodeDivergence] = &[
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_OPTIONS",
+            scenario: None,
+            issue: "global",
+        },
+        CodeDivergence {
+            vector_code: "INVALID_DID",
+            spec_code: "INVALID_DID_DOCUMENT",
+            scenario: Some("n99-synthetic"),
+            issue: "synthetic",
+        },
+    ];
+    let rows = malformed_divergences(OVERLAP);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("for scenario n99-synthetic overlaps the unscoped entry for INVALID_DID"),
         "{}",
         rows[0]
     );

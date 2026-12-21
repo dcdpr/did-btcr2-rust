@@ -284,9 +284,18 @@ both directions: an unlisted mismatch fails by name as a new divergence, and an
 entry no driven negative row uses fails, telling the reader to delete it. Equal
 codes and a vector code listed twice are rejected as malformed.
 
-The table holds one entry: the suite records the late-publishing error as
-`LATE_PUBLISHING_ERROR` where the specification names it `LATE_PUBLISHING`,
-tracked in dcdpr/did-btcr2-js#204. It is used by the main rows of n21
+An entry applies to every vector recording its code, or, when it names a
+`scenario` (the full `other.json` `scenarioId`), only to that scenario's
+sets, their `resolve/NN/` cases included. A scoped entry is for a code the
+specification changed in one scenario while its siblings keep it: other
+scenarios recording the same code are still expected to emit it. A scoped entry
+counts as used only by a driven row of its scenario; one code listed twice for
+the same scenario, or scoped while an unscoped entry for it exists, is rejected
+as malformed.
+
+The table holds one entry, unscoped: the suite records the late-publishing
+error as `LATE_PUBLISHING_ERROR` where the specification names it
+`LATE_PUBLISHING`, tracked in dcdpr/did-btcr2-js#204. It is used by the main rows of n21
 (`invalid-update-version-skip`) and n28 (`late-publishing`) on every network,
 eight driven rows that assert `LATE_PUBLISHING`;
 `negative_vectors_carry_their_expected_error` pins that set. Once the suite is

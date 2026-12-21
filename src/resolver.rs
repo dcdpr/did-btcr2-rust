@@ -4084,7 +4084,7 @@ mod tests {
 
         match outcome {
             Outcome::Error { code } => {
-                let spec = expected_emitted_code(code, divergences);
+                let spec = expected_emitted_code(code, vector.scenario_id.as_deref(), divergences);
                 match result {
                     Err((emitted, detail)) => {
                         assert!(
@@ -4785,6 +4785,7 @@ mod tests {
         const LOCAL: &[CodeDivergence] = &[CodeDivergence {
             vector_code: "NOT_FOUND_IN_VECTOR",
             spec_code: "NOT_FOUND",
+            scenario: None,
             issue: "stands in for an upstream thread",
         }];
         let untouched = options_vectors();
@@ -4807,6 +4808,36 @@ mod tests {
             message.contains("NOT_FOUND_IN_VECTOR") && message.contains("got NOT_FOUND"),
             "without the entry the divergent code fails: {message}"
         );
+    }
+
+    /// A divergence scoped to a scenario maps a `resolve/NN/` case of a set of
+    /// that scenario, which inherits the set's `scenarioId`, and leaves the
+    /// same case of a set of another scenario to fail on the vector's code.
+    #[test]
+    fn synthetic_options_error_code_maps_through_a_scoped_divergence() {
+        const SCOPED: &[CodeDivergence] = &[CodeDivergence {
+            vector_code: "NOT_FOUND_IN_VECTOR",
+            spec_code: "NOT_FOUND",
+            scenario: Some("n99-synthetic"),
+            issue: "stands in for an upstream thread",
+        }];
+        let mut vectors = options_vectors();
+        *case_outcome(&mut vectors, "04") = Outcome::Error {
+            code: "NOT_FOUND_IN_VECTOR".to_string(),
+        };
+
+        vectors[0].scenario_id = Some("n99-synthetic".to_string());
+        drive_resolve_options_with(&vectors, &[], SCOPED);
+        assert!(unused_divergences(&vectors, &[], SCOPED).is_empty());
+
+        vectors[0].scenario_id = Some("n98-synthetic".to_string());
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], SCOPED));
+        assert!(
+            message.contains("NOT_FOUND_IN_VECTOR (emit NOT_FOUND_IN_VECTOR)")
+                && message.contains("got NOT_FOUND"),
+            "another scenario's case keeps the vector's code: {message}"
+        );
+        assert_eq!(unused_divergences(&vectors, &[], SCOPED).len(), 1);
     }
 
     /// A case expecting an error whose resolve succeeds fails, naming the
