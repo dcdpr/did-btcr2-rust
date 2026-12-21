@@ -1000,6 +1000,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
+- `did-btcr2`: `ErrorCode::InvalidUpdateProof` (`INVALID_UPDATE_PROOF`, a code
+  of an earlier version of the did:btcr2 specification) and
+  `Btcr2Error::invalid_update_proof`. A cryptosuite verification failure is
+  `PROOF_VERIFICATION_ERROR`, built with `Btcr2Error::proof_verification_error`;
+  a resolve still reports a failed update proof as `INVALID_DID_UPDATE`.
 - `did-btcr2`: the variants of `Btcr2Error` (it is a struct; match on
   `code()`), and `Btcr2Error::title()` (use `code().title()`).
 - `did-btcr2`: `resolver::Error`, with its `Btcr2Error` pass-through,

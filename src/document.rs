@@ -10477,9 +10477,9 @@ pub(crate) mod tests {
     /// NOTE (error-code collapse): the corruption here keeps the proofValue a
     /// well-formed 64-byte base58-btc signature (decode → flip one signature byte →
     /// re-encode), so `multibase_decode` succeeds and the rejection lands one step
-    /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
-    /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
-    /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
+    /// deeper at BIP340 verification inside `data_integrity_verify_proof`, which
+    /// reports it as `PROOF_VERIFICATION_ERROR` (`bip340_verify`);
+    /// the resolve-path `apply_update` site wraps ANY proof-verification failure
     /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:282), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
@@ -10529,7 +10529,7 @@ pub(crate) mod tests {
 
     /// resolve.md:282: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
-    /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
+    /// cryptosuite's `PROOF_VERIFICATION_ERROR`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed
     /// `apply_update` has one production caller (the resolver resolve path), so the
     /// collapse costs no non-resolve caller its granular variant.

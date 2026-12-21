@@ -51,14 +51,13 @@ const CRATE_ERROR_NAMESPACE: &str = "https://github.com/dcdpr/did-btcr2-rust/blo
 ///         ErrorCode::LatePublishing => 9,
 ///         ErrorCode::MissingUpdateData => 10,
 ///         ErrorCode::MissingGenesisDocument => 11,
-///         ErrorCode::InvalidUpdateProof => 12,
-///         ErrorCode::InvalidDidUpdate => 13,
-///         ErrorCode::ProofVerificationError => 14,
-///         ErrorCode::ProofTransformationError => 15,
-///         ErrorCode::ProofGenerationError => 16,
-///         ErrorCode::UnsupportedBeacon => 17,
-///         ErrorCode::ResourceLimitExceeded => 18,
-///         ErrorCode::InvalidSignalData => 19,
+///         ErrorCode::InvalidDidUpdate => 12,
+///         ErrorCode::ProofVerificationError => 13,
+///         ErrorCode::ProofTransformationError => 14,
+///         ErrorCode::ProofGenerationError => 15,
+///         ErrorCode::UnsupportedBeacon => 16,
+///         ErrorCode::ResourceLimitExceeded => 17,
+///         ErrorCode::InvalidSignalData => 18,
 ///     }
 /// }
 /// ```
@@ -80,15 +79,14 @@ const CRATE_ERROR_NAMESPACE: &str = "https://github.com/dcdpr/did-btcr2-rust/blo
 ///         ErrorCode::LatePublishing => 9,
 ///         ErrorCode::MissingUpdateData => 10,
 ///         ErrorCode::MissingGenesisDocument => 11,
-///         ErrorCode::InvalidUpdateProof => 12,
-///         ErrorCode::InvalidDidUpdate => 13,
-///         ErrorCode::ProofVerificationError => 14,
-///         ErrorCode::ProofTransformationError => 15,
-///         ErrorCode::ProofGenerationError => 16,
-///         ErrorCode::UnsupportedBeacon => 17,
-///         ErrorCode::ResourceLimitExceeded => 18,
-///         ErrorCode::InvalidSignalData => 19,
-///         _ => 20,
+///         ErrorCode::InvalidDidUpdate => 12,
+///         ErrorCode::ProofVerificationError => 13,
+///         ErrorCode::ProofTransformationError => 14,
+///         ErrorCode::ProofGenerationError => 15,
+///         ErrorCode::UnsupportedBeacon => 16,
+///         ErrorCode::ResourceLimitExceeded => 17,
+///         ErrorCode::InvalidSignalData => 18,
+///         _ => 19,
 ///     }
 /// }
 /// ```
@@ -128,8 +126,6 @@ pub enum ErrorCode {
     /// neither the sidecar data nor available from CAS
     /// (did-btcr2/src/errors.md:43-49). Refines `INVALID_OPTIONS`.
     MissingGenesisDocument,
-    /// `INVALID_UPDATE_PROOF`: an update's proof is invalid.
-    InvalidUpdateProof,
     /// `INVALID_DID_UPDATE`: an error was found in an update, or when creating
     /// or applying one.
     InvalidDidUpdate,
@@ -173,7 +169,6 @@ impl ErrorCode {
         Self::LatePublishing,
         Self::MissingUpdateData,
         Self::MissingGenesisDocument,
-        Self::InvalidUpdateProof,
         Self::InvalidDidUpdate,
         Self::ProofVerificationError,
         Self::ProofTransformationError,
@@ -200,7 +195,6 @@ impl ErrorCode {
             Self::LatePublishing => "LATE_PUBLISHING",
             Self::MissingUpdateData => "MISSING_UPDATE_DATA",
             Self::MissingGenesisDocument => "MISSING_GENESIS_DOCUMENT",
-            Self::InvalidUpdateProof => "INVALID_UPDATE_PROOF",
             Self::InvalidDidUpdate => "INVALID_DID_UPDATE",
             Self::ProofVerificationError => "PROOF_VERIFICATION_ERROR",
             Self::ProofTransformationError => "PROOF_TRANSFORMATION_ERROR",
@@ -236,7 +230,6 @@ impl ErrorCode {
             Self::LatePublishing
             | Self::MissingUpdateData
             | Self::MissingGenesisDocument
-            | Self::InvalidUpdateProof
             | Self::InvalidDidUpdate
             | Self::InvalidSignalData => format!("{METHOD_ERROR_NAMESPACE}#{}", self.name()),
             Self::ProofVerificationError
@@ -269,7 +262,6 @@ impl ErrorCode {
             Self::LatePublishing => "Late Publishing",
             Self::MissingUpdateData => "Missing Update Data",
             Self::MissingGenesisDocument => "Missing Genesis Document",
-            Self::InvalidUpdateProof => "Invalid Update Proof",
             Self::InvalidDidUpdate => "Invalid BTCR2 Update",
             Self::ProofVerificationError => "Proof verification error",
             Self::ProofTransformationError => "Proof transformation error",
@@ -303,7 +295,6 @@ impl ErrorCode {
             | Self::FeatureNotSupported
             | Self::RepresentationNotSupported
             | Self::InternalError
-            | Self::InvalidUpdateProof
             | Self::ProofVerificationError
             | Self::ProofTransformationError
             | Self::ProofGenerationError
@@ -568,11 +559,6 @@ impl Btcr2Error {
         ))
     }
 
-    /// An `INVALID_UPDATE_PROOF` error with the given detail.
-    pub fn invalid_update_proof(detail: impl Into<String>) -> Self {
-        Self::new(ErrorCode::InvalidUpdateProof, detail)
-    }
-
     /// An `INVALID_DID_UPDATE` error with the given detail.
     pub fn invalid_did_update(detail: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidDidUpdate, detail)
@@ -708,7 +694,7 @@ mod tests {
     /// hash and `METHOD_NOT_SUPPORTED` the method name; all three are checked
     /// on their own.
     type Constructor = fn(String) -> Btcr2Error;
-    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 17] = [
+    const CONSTRUCTORS: [(Constructor, ErrorCode, &str, &str); 16] = [
         (
             Btcr2Error::invalid_did,
             ErrorCode::InvalidDid,
@@ -762,12 +748,6 @@ mod tests {
             ErrorCode::LatePublishing,
             "https://btcr2.dev/ns#LATE_PUBLISHING",
             "Late Publishing",
-        ),
-        (
-            Btcr2Error::invalid_update_proof,
-            ErrorCode::InvalidUpdateProof,
-            "https://btcr2.dev/ns#INVALID_UPDATE_PROOF",
-            "Invalid Update Proof",
         ),
         (
             Btcr2Error::invalid_did_update,
@@ -1402,7 +1382,7 @@ mod tests {
         const NS: &str = "https://btcr2.dev/ns#";
         const DI: &str = "https://w3id.org/security#";
         const OWN: &str = "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#";
-        let table: [(ErrorCode, &str, &str); 20] = [
+        let table: [(ErrorCode, &str, &str); 19] = [
             (
                 ErrorCode::InvalidDid,
                 "https://www.w3.org/ns/did#INVALID_DID",
@@ -1464,11 +1444,6 @@ mod tests {
                 "Missing Genesis Document",
             ),
             (
-                ErrorCode::InvalidUpdateProof,
-                "https://btcr2.dev/ns#INVALID_UPDATE_PROOF",
-                "Invalid Update Proof",
-            ),
-            (
                 ErrorCode::InvalidDidUpdate,
                 "https://btcr2.dev/ns#INVALID_DID_UPDATE",
                 "Invalid BTCR2 Update",
@@ -1525,7 +1500,7 @@ mod tests {
         }
         assert_eq!(
             per_namespace,
-            [9, 6, 3, 2],
+            [9, 5, 3, 2],
             "codes per namespace: DID Resolution, did:btcr2, VC Data Integrity, this crate"
         );
         let pinned: Vec<ErrorCode> = table.iter().map(|(code, ..)| *code).collect();
@@ -1601,25 +1576,24 @@ mod tests {
                 ErrorCode::LatePublishing => 9,
                 ErrorCode::MissingUpdateData => 10,
                 ErrorCode::MissingGenesisDocument => 11,
-                ErrorCode::InvalidUpdateProof => 12,
-                ErrorCode::InvalidDidUpdate => 13,
-                ErrorCode::ProofVerificationError => 14,
-                ErrorCode::ProofTransformationError => 15,
-                ErrorCode::ProofGenerationError => 16,
-                ErrorCode::UnsupportedBeacon => 17,
-                ErrorCode::ResourceLimitExceeded => 18,
-                ErrorCode::InvalidSignalData => 19,
+                ErrorCode::InvalidDidUpdate => 12,
+                ErrorCode::ProofVerificationError => 13,
+                ErrorCode::ProofTransformationError => 14,
+                ErrorCode::ProofGenerationError => 15,
+                ErrorCode::UnsupportedBeacon => 16,
+                ErrorCode::ResourceLimitExceeded => 17,
+                ErrorCode::InvalidSignalData => 18,
             }
         }
-        assert_eq!(ErrorCode::ALL.len(), 20);
+        assert_eq!(ErrorCode::ALL.len(), 19);
         for (i, code) in ErrorCode::ALL.iter().enumerate() {
             assert_eq!(index(*code), i, "{code:?} is out of place in ALL");
         }
         let names: std::collections::HashSet<&str> =
             ErrorCode::ALL.iter().map(|c| c.name()).collect();
-        assert_eq!(names.len(), 20, "wire names are pairwise distinct");
+        assert_eq!(names.len(), 19, "wire names are pairwise distinct");
         let codes: std::collections::HashSet<ErrorCode> = ErrorCode::ALL.iter().copied().collect();
-        assert_eq!(codes.len(), 20, "codes are pairwise distinct");
+        assert_eq!(codes.len(), 19, "codes are pairwise distinct");
     }
 
     /// The codes this crate owns are defined in its `ERRORS.md`, which their

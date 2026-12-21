@@ -158,7 +158,6 @@ mod tests {
             (ErrorCode::LatePublishing, 500),
             (ErrorCode::MissingUpdateData, 400),
             (ErrorCode::MissingGenesisDocument, 400),
-            (ErrorCode::InvalidUpdateProof, 500),
             (ErrorCode::InvalidDidUpdate, 500),
             (ErrorCode::ProofVerificationError, 500),
             (ErrorCode::ProofTransformationError, 500),
