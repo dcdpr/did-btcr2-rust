@@ -800,7 +800,8 @@
   "tests": [
    "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
    "resolver::tests::minted_fork_raises_late_publishing",
-   "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing"
+   "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
   ]
  },
  {
