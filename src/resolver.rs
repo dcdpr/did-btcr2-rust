@@ -293,9 +293,9 @@ impl Resolver {
     /// so they are checked here, as in [`Resolver::new`], and their refusal
     /// is `INVALID_OPTIONS` before any round. The `versionId`/`versionTime`
     /// conflict is checked once the genesis document is established, because
-    /// the spec retrieves the genesis document (resolve.md:84 (ac458113)) before it
+    /// the spec retrieves the genesis document (resolve.md:87) before it
     /// checks those options (resolve.md:23-25): a genesis document that is
-    /// not available is `NOT_FOUND` whatever the options.
+    /// not available is `MISSING_GENESIS_DOCUMENT` whatever the options.
     pub(crate) fn awaiting_genesis(
         did: Did,
         genesis_hash: Sha256Hash,
@@ -1933,7 +1933,7 @@ pub enum ResolverState {
     ///
     /// Or the Genesis Document of an `x1` DID whose sidecar has no
     /// `genesisDocument` (resolve.md:87), always alone in the first round;
-    /// not available raises `NOT_FOUND`; genesis bytes over
+    /// not available raises `MISSING_GENESIS_DOCUMENT`; genesis bytes over
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
     /// the same document in the sidecar does, and so do genesis bytes nested
     /// past [`crate::limits::MAX_DOCUMENT_DEPTH`], at any depth, checked on
@@ -1948,7 +1948,8 @@ pub enum ResolverState {
     /// from a content-addressed store (update-data-distribution.md:47-60). A
     /// requested hash left out of the map is not available, and the resolver
     /// raises the spec error for missing data: `MISSING_UPDATE_DATA` for an
-    /// update, `NOT_FOUND` for the genesis document. A driver with no content
+    /// update, `MISSING_GENESIS_DOCUMENT` for the genesis document. A driver
+    /// with no content
     /// source answers with an empty map.
     ///
     /// Every answered byte is checked before use: content whose SHA-256 is
@@ -2046,11 +2047,12 @@ fn raw_content(hash: Sha256Hash, bytes: &[u8], limit: usize) -> RawContent {
 }
 
 /// The genesis document the caller supplied for `pending` (resolve.md:87),
-/// judged in the spec's order: bytes whose SHA-256 is not `genesis_bytes` are
-/// not used (update-data-distribution.md:54), the same as not available
-/// (`NOT_FOUND`); then the document size bound; then the nesting of the text
-/// ([`text_depth_breach`], with no envelope); then the parse, text that is not
-/// JSON being no JSON object (`INVALID_DID_DOCUMENT`); then the checks
+/// judged in the spec's order: no bytes, or bytes whose SHA-256 is not
+/// `genesis_bytes` (not used, update-data-distribution.md:54), mean the
+/// Genesis Document is not available from CAS, `MISSING_GENESIS_DOCUMENT`
+/// (resolve.md:87); then the document size bound; then the nesting of the
+/// text ([`text_depth_breach`], with no envelope); then the parse, text that
+/// is not JSON being no JSON object (`INVALID_DID_DOCUMENT`); then the checks
 /// resolve.md:87 gives a Genesis Document from CAS: a JSON object, then its
 /// JSON Document Hash, both `INVALID_DID_DOCUMENT`.
 fn genesis_from_content(
@@ -2058,11 +2060,7 @@ fn genesis_from_content(
     bytes: Option<Vec<u8>>,
 ) -> Result<InitialDocument, Btcr2Error> {
     let hex = hex::encode(pending.hash.as_bytes());
-    let not_available = || {
-        Btcr2Error::not_found(format!(
-            "genesis_bytes={hex}: the Genesis Document is in neither the sidecar nor the content the caller supplied"
-        ))
-    };
+    let not_available = || Btcr2Error::missing_genesis_document(pending.hash);
     let Some(bytes) = bytes else {
         return Err(not_available());
     };
@@ -5040,13 +5038,14 @@ mod tests {
     }
 
     /// The set of the `withheld-genesis` synthetic corpus: an external set with
-    /// no sidecar `genesisDocument`, expecting `NOT_FOUND`.
+    /// no sidecar `genesisDocument`, expecting `MISSING_GENESIS_DOCUMENT`.
     const WITHHELD_GENESIS_SET: &str = "mutinynet/x1/qh66uy2s";
 
     /// An external set that withholds its genesis document on purpose has the
     /// files of a CAS-genesis set; only its expected error tells them apart.
     /// Its Resolve row is classified negative, driven with no genesis source,
-    /// and asserts the resolver's `NOT_FOUND` — it is not left unclassified.
+    /// and asserts the resolver's `MISSING_GENESIS_DOCUMENT` — it is not left
+    /// unclassified.
     #[test]
     fn synthetic_withheld_genesis_is_driven_not_unclassified() {
         let vectors = discover_in(&Corpus::synthetic("withheld-genesis"));
@@ -5076,7 +5075,7 @@ mod tests {
         };
         let message = panic_text(|| drive_resolve_with(&wrong, &[], ERROR_CODE_DIVERGENCES));
         assert!(
-            message.contains("got NOT_FOUND"),
+            message.contains("got MISSING_GENESIS_DOCUMENT"),
             "the failure names the emitted code: {message}"
         );
     }
@@ -5102,7 +5101,7 @@ mod tests {
         let only = std::slice::from_ref(cas_genesis);
         let message = panic_text(|| drive_resolve_with(only, &[], ERROR_CODE_DIVERGENCES));
         assert!(
-            message.contains(WITHHELD_GENESIS_SET) && message.contains("NOT_FOUND"),
+            message.contains(WITHHELD_GENESIS_SET) && message.contains("MISSING_GENESIS_DOCUMENT"),
             "the failure names the set and the resolver's error: {message}"
         );
     }
@@ -8087,7 +8086,7 @@ mod tests {
     /// genesis document, not available (did-btcr2/src/operations/resolve.md:87):
     /// the store is what answers the content rounds.
     #[test]
-    fn without_the_store_a_cas_genesis_set_is_not_found() {
+    fn without_the_store_a_cas_genesis_set_is_missing_genesis_document() {
         use crate::identifier::Did;
 
         let Some(vector) = suite_vector_or_skip(CAS_BEACON_SET) else {
@@ -8110,7 +8109,7 @@ mod tests {
         )
         .0
         .expect_err("without its genesis document the set does not resolve");
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err}");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err}");
         let genesis = vector_genesis_hash(&vector);
         assert_eq!(empty.requested(), HashSet::from([genesis]));
         assert_eq!(empty.missing(), HashSet::from([genesis]));
@@ -15553,14 +15552,19 @@ mod tests {
     }
 
     /// The scan runs after the raw hash: deep bytes that are not the genesis
-    /// document are not used, so the genesis document is not found.
+    /// document are not used, so the genesis document is not available
+    /// (`MISSING_GENESIS_DOCUMENT`).
     #[test]
-    fn a_deep_content_genesis_that_is_not_the_content_is_not_found() {
+    fn a_deep_content_genesis_that_is_not_the_content_is_missing_genesis_document() {
         let did = crate::document::tests::x1_did_over_bytes(b"some other genesis document");
         for depth in DEPTHS_PAST_THE_BOUND {
             let err =
                 crate::document::tests::supplied_genesis_error(&did, genesis_bytes_at_depth(depth));
-            assert_eq!(err.code(), ErrorCode::NotFound, "depth {depth}: {err:?}");
+            assert_eq!(
+                err.code(),
+                ErrorCode::MissingGenesisDocument,
+                "depth {depth}: {err:?}"
+            );
             assert_eq!(
                 err.detail(),
                 crate::document::tests::genesis_not_available_detail(&did),

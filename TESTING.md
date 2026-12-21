@@ -424,7 +424,7 @@ records every set's provenance and what was copied, derived or hand-written.
 | `late-code` | `regtest/k1/qgph42l3` | a negative set recording `LATE_PUBLISHING_ERROR`: passes with the divergence table, fails without it | `synthetic_late_code_*`, `synthetic_unused_divergence_is_reported` |
 | `withheld` | `regtest/k1/qgph42l3` | update steps present, sidecar without them, expected `MISSING_UPDATE_DATA`: classified negative, not CAS | `synthetic_withheld_update_is_negative_not_cas`, `synthetic_negative_sets_skip_update_rows_as_expected_error` |
 | `below-min-conf` | `mutinynet/k1/q5pew2jc` | a positive set with `signals.json` whose main pair expects v1 (every signal below the default `minConf` at its recorded tip): its capture is replayed and cross-checked, and the walk probes, which need a version past genesis, do not run | `synthetic_signals_below_min_conf_resolve_at_genesis`, `walk_probes_apply_only_past_genesis` |
-| `withheld-genesis` | `mutinynet/x1/qh66uy2s` | an external set with no sidecar `genesisDocument` expecting `NOT_FOUND`: classified negative, its Resolve row driven with no genesis source, not left unclassified | `synthetic_withheld_genesis_is_driven_not_unclassified`, `a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store` |
+| `withheld-genesis` | `mutinynet/x1/qh66uy2s` | an external set with no sidecar `genesisDocument` expecting `MISSING_GENESIS_DOCUMENT`: classified negative, its Resolve row driven with no genesis source, not left unclassified | `synthetic_withheld_genesis_is_driven_not_unclassified`, `a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store` |
 | `shapes` | four sets | classification from files alone: a CAS genesis, a CAS-announced update, and a two-member cohort, one member cohort-only with no `update/` | `shapes_corpus_classifies_from_files` |
 | `shapes-unknown-resolve-child` | one set | an unknown `resolve/` child fails discovery | `shapes_unknown_resolve_child_fails_discovery` |
 | `shapes-malformed-signals` | one set | a `signals.json` that is an object, not a bare array, fails discovery | `shapes_malformed_signals_fail_discovery` |
@@ -824,14 +824,16 @@ does not read the submodule):
 - **`tests/schema.rs`** — compiles the suite's `did-schema.json` (draft-04, the
   schema the suite's `checkConformantDidDocument` feeds to Ajv) and validates a
   resolved `did:btcr2` document against it; three malformed shapes must fail.
-- **`tests/fixtures.rs`** — the fixture guard. It parses the two mainnet DIDs
+- **`tests/fixtures.rs`** — the fixture guard. It parses the `k1` mainnet DID
   out of `crates/did-btcr2-resolver-http/w3c/localConfig.cjs` (compiled in with
-  `include_str!`) and asserts mainnet / version 1 / `k1` for `valid` and
-  mainnet / version 1 / `x1` for `notFound`, that `notFound` is the README's
-  one-entry array carrying the `x1` under a `did` key (the shape the pinned
-  suite iterates), that the endpoint is the resolver
-  path, and that both DIDs appear verbatim in `FIXTURES.md`, whose mainnet part
-  must hold no 64-hex token. Its `FIXTURES.md` §7 rows cover the funded
+  `include_str!`), where it is the only DID and appears twice, under `valid` and
+  under `notFound`, and the `x1` mainnet DID out of `FIXTURES.md` above §7, the
+  400 `MISSING_GENESIS_DOCUMENT` example kept outside the suite config. It
+  asserts mainnet / version 1 / `k1` and mainnet / version 1 / `x1`, that
+  `notFound` is the README's one-entry array carrying the `k1` under a `did`
+  key with `resolutionOptions` `{"versionId": "2"}` (the shape the pinned suite
+  iterates), that the endpoint is the resolver path, and that both DIDs appear
+  verbatim in `FIXTURES.md`, whose mainnet part must hold no 64-hex token. Its `FIXTURES.md` §7 rows cover the funded
   mutinynet demo DIDs: exactly two, mutinynet / version 1 / `k1`, every 64-hex
   token on a line labelled `txid`; `demo/updated-v2.sidecar.json` parses as
   `SidecarData`, holds one update and names the §7.1 DID; and the minted

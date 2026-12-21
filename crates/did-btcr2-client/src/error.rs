@@ -263,8 +263,9 @@ pub enum GatewayFetchError {
     },
 }
 
-/// The cause a client with no content source attaches to a `NOT_FOUND` or
-/// `MISSING_UPDATE_DATA` raised after it skipped a content round: the content
+/// The cause a client with no content source attaches to a
+/// `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA` raised after it skipped
+/// a content round: the content
 /// may exist, but this client has nowhere to look. The code is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoCasEndpoint {
@@ -365,8 +366,8 @@ pub enum Error {
     /// carries no specification code; content a source does not hold is
     /// answered not available instead. The layer that conveys the failure
     /// reports it as `INTERNAL_ERROR`: a resolver that could not reach a
-    /// service must not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for the data
-    /// it could not look for (errors.md:16).
+    /// service must not raise `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT` or
+    /// `MISSING_UPDATE_DATA` for the data it could not look for (errors.md:16).
     #[error("a content-addressed storage request failed")]
     ContentSource(#[from] ContentSourceError),
 

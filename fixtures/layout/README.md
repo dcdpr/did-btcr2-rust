@@ -235,10 +235,13 @@ corpus's CAS-genesis set (itself reshaped from
 `test-suite/mutinynet/x1/qh66uy2s` at `19f8d424`) with its `create/`, `resolve/input.json`
 and `other.json` copied, `scenarioId` renamed.
 
-Chosen: `resolve/output.json` expects `NOT_FOUND`, with a null `didDocument`
-and an empty `didDocumentMetadata`. The resolve input carries no sidecar, so
-there is no `genesisDocument` to resolve from, and the specification names
-that outcome `NOT_FOUND`. The files are those of a CAS-genesis set; only the
+Chosen: `resolve/output.json` expects `MISSING_GENESIS_DOCUMENT`, with a null
+`didDocument` and an empty `didDocumentMetadata`. The resolve input carries no
+sidecar, so there is no `genesisDocument` to resolve from, the driver answers
+the genesis content round with nothing, and the specification names a Genesis
+Document in neither the sidecar nor available from CAS
+`MISSING_GENESIS_DOCUMENT` (did-btcr2 `resolve.md:87`). The files are those of
+a CAS-genesis set; only the
 expected error marks the genesis as withheld. It pins that such a set is
 driven and asserts its code, rather than being left neither driven nor
 skipped. No `signals.json`, no `update/`, no `resolve/NN/` cases.

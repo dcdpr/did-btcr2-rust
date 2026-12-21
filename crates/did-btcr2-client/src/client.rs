@@ -286,7 +286,7 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
     ///
     /// A client with no content source answers every content request not
     /// available. When it skipped such a request and the resolve then fails
-    /// `NOT_FOUND` or `MISSING_UPDATE_DATA`, the error carries a
+    /// `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`, the error carries a
     /// [`NoCasEndpoint`] cause naming the DID's network; its code and detail
     /// are unchanged, and its problem-details `detail` ends with the cause.
     pub fn resolve(
@@ -369,8 +369,9 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // this resolver's own limit, as the request budget is. Any
                     // other source error fails it as `Error::ContentSource`,
                     // never as content that is not available: a resolver must
-                    // not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for data
-                    // it could not look for (did-btcr2/src/errors.md:16). A
+                    // not raise `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT` or
+                    // `MISSING_UPDATE_DATA` for data it could not look for
+                    // (did-btcr2/src/errors.md:16). A
                     // client without a source answers every hash not
                     // available, makes no request and spends nothing, and
                     // remembers that it skipped a round, so a failure the
@@ -751,12 +752,15 @@ fn address_segment(path: &str) -> Result<&str, Error> {
 /// Attach the reason a client with no content source failed: it skipped a
 /// content round, so it never looked for the content the resolver then
 /// reports missing. The code and detail stay the core's; the wire detail
-/// gains the cause through the source chain. Only `NOT_FOUND` and
-/// `MISSING_UPDATE_DATA` are what an unanswered content round raises, and an
-/// error that already has a cause keeps it (`with_source` replaces).
+/// gains the cause through the source chain. Only `MISSING_GENESIS_DOCUMENT`
+/// and `MISSING_UPDATE_DATA` are what an unanswered content round raises, and
+/// an error that already has a cause keeps it (`with_source` replaces).
 fn missing_endpoint_cause(e: Btcr2Error, skipped_round: bool, did: &Did) -> Btcr2Error {
     if skipped_round
-        && matches!(e.code(), ErrorCode::NotFound | ErrorCode::MissingUpdateData)
+        && matches!(
+            e.code(),
+            ErrorCode::MissingGenesisDocument | ErrorCode::MissingUpdateData
+        )
         && std::error::Error::source(&e).is_none()
     {
         e.with_source(NoCasEndpoint::new(network_name(did.components().network())))
@@ -1665,9 +1669,10 @@ mod tests {
 
     /// A content source that fails fails the resolve as the client's own
     /// error, with no specification code, and no beacon is scanned after it.
-    /// A resolver that could not reach a service must not raise `NOT_FOUND`
-    /// for the data it could not look for (errors.md:16), so `NOT_FOUND`
-    /// (resolve.md:84 (ac458113)) stays for content the source reports it does not hold.
+    /// A resolver that could not reach a service must not raise
+    /// `MISSING_GENESIS_DOCUMENT` for the data it could not look for
+    /// (errors.md:16), so `MISSING_GENESIS_DOCUMENT` (resolve.md:87) stays for
+    /// content the source reports it does not hold.
     #[test]
     fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {
         let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -2656,7 +2661,7 @@ mod tests {
     /// A client without a content source spends nothing on content: with a
     /// budget of one and no pinned tip, the tip fetch spends the only request,
     /// yet the genesis round is answered not available and the resolve is
-    /// `NOT_FOUND`, not `RESOURCE_LIMIT_EXCEEDED`.
+    /// `MISSING_GENESIS_DOCUMENT`, not `RESOURCE_LIMIT_EXCEEDED`.
     #[test]
     fn a_client_without_a_content_source_spends_no_request_on_content() {
         let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -2667,7 +2672,11 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("no source holds the genesis document");
 
-        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        assert_eq!(
+            err.spec_code(),
+            Some(ErrorCode::MissingGenesisDocument),
+            "{err:?}"
+        );
         assert_eq!(
             no_cas_endpoint(&err),
             Some(NoCasEndpoint::new("regtest")),
@@ -2705,7 +2714,8 @@ mod tests {
 
     /// A client with no content source that skipped the genesis round says
     /// why the resolve failed: the code and the detail are the core's
-    /// `NOT_FOUND`, and the cause names the missing CAS endpoint and the DID's
+    /// `MISSING_GENESIS_DOCUMENT`, and the cause names the missing CAS
+    /// endpoint and the DID's
     /// network, so the wire detail ends with it. A client that holds nothing
     /// fails with the same detail, so the detail is unchanged.
     #[test]
@@ -2721,7 +2731,7 @@ mod tests {
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(e.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         let holds_nothing = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
             .with_content_source(FakeCas::new([]))
             .resolve(&did, ResolutionOptions::default())
@@ -2745,8 +2755,9 @@ mod tests {
         );
     }
 
-    /// A client with a source that holds nothing asked it, so its `NOT_FOUND`
-    /// carries no missing-endpoint cause and no such text.
+    /// A client with a source that holds nothing asked it, so its
+    /// `MISSING_GENESIS_DOCUMENT` carries no missing-endpoint cause and no such
+    /// text.
     #[test]
     fn a_client_with_a_source_that_holds_nothing_adds_no_endpoint_text() {
         let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -2757,7 +2768,11 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("the source holds nothing");
 
-        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        assert_eq!(
+            err.spec_code(),
+            Some(ErrorCode::MissingGenesisDocument),
+            "{err:?}"
+        );
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
@@ -2864,10 +2879,11 @@ mod tests {
     }
 
     /// The cause goes only where an unanswered content round explains the
-    /// failure: after a skipped round, on `NOT_FOUND` or
+    /// failure: after a skipped round, on `MISSING_GENESIS_DOCUMENT` or
     /// `MISSING_UPDATE_DATA` with no cause of its own. A failure with any
-    /// other code, one after no skipped round, and one that already has a
-    /// cause are returned as they are.
+    /// other code (`NOT_FOUND` among them: a `versionId` past the history is
+    /// not missing content), one after no skipped round, and one that already
+    /// has a cause are returned as they are.
     #[test]
     fn the_missing_endpoint_cause_goes_only_on_an_unanswered_rounds_codes() {
         let did = did_on(Network::TestnetV4);
@@ -2878,7 +2894,7 @@ mod tests {
         };
 
         let unanswered: [fn() -> Btcr2Error; 2] = [
-            || Btcr2Error::not_found("x"),
+            || Btcr2Error::missing_genesis_document(Sha256Hash::from([0u8; 32])),
             || Btcr2Error::missing_update_data(Sha256Hash::from([0u8; 32])),
         ];
         for make in unanswered {
@@ -2892,6 +2908,7 @@ mod tests {
         }
 
         for e in [
+            Btcr2Error::not_found("x"),
             Btcr2Error::resource_limit_exceeded("x"),
             Btcr2Error::invalid_did_update("x"),
             Btcr2Error::internal_error("x"),
@@ -2900,7 +2917,8 @@ mod tests {
             assert!(std::error::Error::source(&out).is_none(), "{out:?}");
         }
 
-        let with_cause = Btcr2Error::not_found("x").with_source(std::fmt::Error);
+        let with_cause = Btcr2Error::missing_genesis_document(Sha256Hash::from([0u8; 32]))
+            .with_source(std::fmt::Error);
         let out = missing_endpoint_cause(with_cause, true, &did);
         assert!(
             std::error::Error::source(&out)
@@ -2979,7 +2997,8 @@ mod tests {
 
     /// Bytes of exactly the per-object bound are not refused by the client:
     /// the core judges them, and since they do not hash to the genesis hash
-    /// the genesis document is not available (`NOT_FOUND`, resolve.md:84 (ac458113)).
+    /// the genesis document is not available (`MISSING_GENESIS_DOCUMENT`,
+    /// resolve.md:87).
     #[test]
     fn content_at_the_bound_is_left_to_the_core() {
         let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -2990,7 +3009,11 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("the bytes are not the genesis document");
 
-        assert_eq!(err.spec_code(), Some(ErrorCode::NotFound), "{err:?}");
+        assert_eq!(
+            err.spec_code(),
+            Some(ErrorCode::MissingGenesisDocument),
+            "{err:?}"
+        );
         assert_eq!(fetched(&client), vec![cid]);
     }
 
@@ -3583,12 +3606,12 @@ mod tests {
     /// An externally-created (`x1`) DID whose sidecar has no genesis document
     /// cannot be resolved by this client: the core asks for the genesis
     /// document by its hash, the client has no content source and answers not
-    /// available, and the core raises the standard DID Resolution `NOT_FOUND`,
+    /// available, and the core raises `MISSING_GENESIS_DOCUMENT` (resolve.md:87),
     /// which the client surfaces unchanged inside `Error::Btcr2`. The genesis
     /// document is asked for before any beacon is scanned, so no beacon
     /// request is issued and the history body is never consulted.
     #[test]
-    fn resolve_external_without_genesis_is_not_found() {
+    fn resolve_external_without_genesis_is_missing_genesis_document() {
         let transport = FakeTransport::new("[]");
         let client = Client::new("http://fake".to_string(), transport);
         let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
@@ -3602,9 +3625,12 @@ mod tests {
         let Error::Btcr2(inner) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(inner.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(inner.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         let details = inner.problem_details();
-        assert_eq!(details["type"], "https://www.w3.org/ns/did#NOT_FOUND");
+        assert_eq!(
+            details["type"],
+            ErrorCode::MissingGenesisDocument.type_uri()
+        );
         assert_eq!(inner.detail(), genesis_not_available_detail(&did));
         assert_eq!(
             client.transport.seen_paths(),
@@ -6089,21 +6115,21 @@ mod tests {
 
     // ── Genesis documents from an in-process content store ──────────────────
 
-    /// The `NOT_FOUND` detail for an x1 DID whose genesis document is
-    /// available from neither the sidecar nor the content the client
-    /// supplied.
+    /// The `MISSING_GENESIS_DOCUMENT` detail for an x1 DID whose genesis
+    /// document is available from neither the sidecar nor the content the
+    /// client supplied.
     fn genesis_not_available_detail(did: &Did) -> String {
         format!(
-            "genesis_bytes={}: the Genesis Document is in neither the sidecar nor the content the caller supplied",
+            "genesis_bytes={}: the Genesis Document is in neither the sidecar nor available from CAS",
             hex::encode(genesis_bytes_of(did).as_bytes())
         )
     }
 
     /// A genesis document in neither the sidecar nor the content store is
-    /// `NOT_FOUND` (resolve.md:84 (ac458113)), after the store was asked for it and
-    /// before any beacon is scanned.
+    /// `MISSING_GENESIS_DOCUMENT` (resolve.md:87), after the store was asked
+    /// for it and before any beacon is scanned.
     #[test]
-    fn a_genesis_document_the_content_source_lacks_is_not_found() {
+    fn a_genesis_document_the_content_source_lacks_is_missing_genesis_document() {
         let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
         let client = Client::new("http://fake".to_string(), FakeTransport::new("[]"))
             .with_content_source(FakeCas::new([]));
@@ -6115,7 +6141,7 @@ mod tests {
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(e.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         assert_eq!(e.detail(), genesis_not_available_detail(&did));
         assert_eq!(fetched(&client), vec![cid]);
         assert_eq!(
@@ -6126,10 +6152,10 @@ mod tests {
 
     /// Bytes stored under the DID's genesis CID that do not hash to it are
     /// not used (update-data-distribution.md:54), so the genesis document is
-    /// not available: `NOT_FOUND` (resolve.md:84 (ac458113)). The bytes are the JCS text
-    /// of another valid genesis document.
+    /// not available: `MISSING_GENESIS_DOCUMENT` (resolve.md:87). The bytes are
+    /// the JCS text of another valid genesis document.
     #[test]
-    fn a_genesis_document_whose_bytes_do_not_hash_to_its_cid_is_not_found() {
+    fn a_genesis_document_whose_bytes_do_not_hash_to_its_cid_is_missing_genesis_document() {
         let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
         let mut other = x1_intermediate_json();
         other["service"][0]["id"] = serde_json::json!("did:btcr2:_#service-1");
@@ -6145,7 +6171,7 @@ mod tests {
         let Error::Btcr2(e) = &err else {
             panic!("expected Error::Btcr2(_), got {err:?}");
         };
-        assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(e.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         assert_eq!(e.detail(), genesis_not_available_detail(&did));
         assert_eq!(fetched(&client), vec![cid]);
     }

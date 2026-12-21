@@ -20,7 +20,9 @@
 //! serves proofs. A `GET` carries no sidecar, so it answers `400` with
 //! `MISSING_UPDATE_DATA` at that signal; an `x1` DID first needs its genesis
 //! document from CAS, and when no configured gateway holds it the `GET`
-//! answers `404` with `NOT_FOUND` before it reaches the signal.
+//! answers `400` with `MISSING_GENESIS_DOCUMENT` before it reaches the signal.
+//! `404` with `NOT_FOUND` is the answer for a `versionId` past the DID's
+//! history.
 //!
 //! `/health` is a liveness route beside the resolver path: `GET` and `HEAD`
 //! answer without reaching the resolver, so a supervisor, a proxy or an

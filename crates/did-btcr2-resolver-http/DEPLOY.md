@@ -90,18 +90,20 @@ Exactly this, and nothing more:
   naming the flag and never the URL. Name an IPFS gateway: other resolvers of the DID cannot
   read another store.
   - **A network with no entry has no CAS endpoint.** A DID on it that needs CAS content answers
-    `404 NOT_FOUND` (its genesis document) or `400 MISSING_UPDATE_DATA` (an update), the detail
+    `400 MISSING_GENESIS_DOCUMENT` (its genesis document) or `400 MISSING_UPDATE_DATA` (an update), the detail
     ending `` no CAS endpoint (IPFS gateway) is configured for network `<name>` ``. A DID that needs
     no CAS content resolves there as before.
   - **What each gateway answer becomes.** A success is the bytes, which the resolver checks
     against the requested CID before using them. `404` and `410` are "not available": the same
-    `404 NOT_FOUND` or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint cause.
+    `400 MISSING_GENESIS_DOCUMENT` or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint
+    cause.
     Every other status (a proxy's `502` and a gateway's `504` included), a connection failure
     and a timeout fail the resolution as `500 INTERNAL_ERROR` with the fixed detail "the content
     store could not be reached"; the journal line after it carries the error chain, and the wire
     never carries the gateway URL. A gateway that cannot answer is a failure, never missing data:
-    did-btcr2 `errors.md` says a resolver "MUST NOT raise `NOT_FOUND` or `MISSING_UPDATE_DATA`
-    for data that it could not look for because the service was unreachable".
+    did-btcr2 `errors.md` says a resolver "MUST NOT raise `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT`
+    or `MISSING_UPDATE_DATA` for data that it could not look for because the service was
+    unreachable".
   - **Bounds.** A gateway body is read to at most 4 MiB (decoded, so a compressed body counts
     after decompression); past it the resolution answers `503 RESOURCE_LIMIT_EXCEEDED`, the
     detail naming the CID and the bound. More than 64 MiB of content in one resolution answers
@@ -202,8 +204,8 @@ Exactly this, and nothing more:
   so it bypasses the cache and costs a full resolution against the network's Esplora (see the
   rate-limit note above). It lists ten mutinynet vectors. The four whose data comes from CAS
   (`05`, `06`, `09a`, `11a`) resolve only on a host started with
-  `--ipfs-gateway mutinynet=https://ipfs.jintek.co`; without it they fail `NOT_FOUND` or
-  `MISSING_UPDATE_DATA`. `n18` and `n31` are negative vectors, expected to fail with
+  `--ipfs-gateway mutinynet=https://ipfs.jintek.co`; without it they fail
+  `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`. `n18` and `n31` are negative vectors, expected to fail with
   `INVALID_DID_UPDATE` and `MISSING_UPDATE_DATA`: for them, "Matches the expected result" means
   the resolver rejected them correctly. `clean-rotating-beacons` is the DID `chain-capture` minted
   (`FIXTURES.md` §7.2): its three updates travel in the sidecar, so it needs no gateway, and it
@@ -622,8 +624,9 @@ gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-
 
 The real `w3c/did-resolution-test-suite` (vendored at `w3c-resolution-suite/`, pin `41da570f`) runs
 against a host from a `localConfig.cjs` at the suite root. The committed config points at the
-shakedown host and names the two mainnet fixtures in `FIXTURES.md`; with it present only that
-implementation runs. The suite is a submodule — the copy below is never committed inside it.
+shakedown host and names the `k1` mainnet fixture in `FIXTURES.md` twice, as `valid` and, with
+`versionId` `"2"`, as `notFound` (§4 there); with it present only that implementation runs. The
+suite is a submodule — the copy below is never committed inside it.
 The suite needs Node.js 22 or later (`engines.node` in its `package.json`).
 
 ```sh
@@ -647,7 +650,8 @@ is a defect to fix before the host is registered anywhere.
 The suite GETs each URL and `Accept` pair once per run (`cachedFetch`, `tests/helpers.js`), so the
 journal shows one `"cache":"miss"` for the valid DID (another if the run straddles the 60 s TTL), a
 `"cache":"hit"` for its percent-encoded form (the binding's cache key is the parsed DID), and one
-`miss` for the `notFound` DID; the `versionTime=not-a-datetime` and `application/did+json` requests
+`miss` for the `notFound` request (the same DID with `versionId=2`, its own cache key; an error is
+never cached); the `versionTime=not-a-datetime` and `application/did+json` requests
 are answered before the resolver.
 
 The same run from a GitHub-hosted runner:
@@ -671,7 +675,7 @@ Then open `https://$HOST/demo` in a browser and press Resolve on `01-k1-base`. E
 `versionId` `"1"` in `didDocumentMetadata`, and "Matches the expected result". That vector needs only
 the built-in mutinynet Esplora default. The page lists ten mutinynet vectors; the CAS ones (`05`,
 `06`, `09a`, `11a`) need `--ipfs-gateway mutinynet=https://ipfs.jintek.co` on the host and otherwise
-fail `NOT_FOUND` / `MISSING_UPDATE_DATA`, and `n18` and `n31` match when they fail with their
+fail `MISSING_GENESIS_DOCUMENT` / `MISSING_UPDATE_DATA`, and `n18` and `n31` match when they fail with their
 expected codes (§1). `clean-rotating-beacons` needs only the Esplora default (its updates travel in
 the sidecar; no gateway) and matches on its `410`.
 

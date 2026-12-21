@@ -76,9 +76,9 @@ pub(crate) fn internal(category: &str) -> Btcr2Error {
 /// Map a facade error to the coded error the response reports and, for a
 /// 500 or a 503, the full operator-facing chain (for a 503 it names the
 /// limit that was hit). A core error is reported as itself and picks its own
-/// status through [`status_for`] (a `NotFound` raised at genesis retrieval
-/// and one raised while stepping the resolver both arrive as the core's
-/// error). A core `INTERNAL_ERROR`, such as a driver precondition the
+/// status through [`status_for`] (a `MissingGenesisDocument` raised at
+/// genesis retrieval and a `NotFound` raised while stepping the resolver both
+/// arrive as the core's error). A core `INTERNAL_ERROR`, such as a driver precondition the
 /// resolver refused, answers with the fixed category instead of its own
 /// detail, which names the driver's internals; that detail stays in the
 /// diagnostic. Everything else is categorised without leaking what the
@@ -122,8 +122,8 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Btcr2Error, Option<Str
             internal("the Bitcoin backend returned a response larger than this resolver reads")
         }
         // A resolver that could not reach a service it uses must not raise
-        // NOT_FOUND or MISSING_UPDATE_DATA for the data it could not look for
-        // (errors.md:16). A store that lacks the content is not this arm: the
+        // NOT_FOUND, MISSING_GENESIS_DOCUMENT or MISSING_UPDATE_DATA for the
+        // data it could not look for (errors.md:16). A store that lacks the content is not this arm: the
         // client answers it not available and the core raises the code for it.
         Error::ContentSource(_) => internal("the content store could not be reached"),
         // The remaining variants (network selection, funding, signing) are
@@ -354,11 +354,13 @@ mod tests {
     }
 
     /// Through the real client, a store that failed and a store that lacks
-    /// the object answer differently: an outage does not read as "this data
-    /// does not exist". An x1 DID's resolution asks for the chain tip, then
-    /// for its genesis document.
+    /// the object answer differently: an outage (500 `INTERNAL_ERROR`) does
+    /// not read as missing data, and a store that holds no copy of the genesis
+    /// document is `MISSING_GENESIS_DOCUMENT`, 400 (errors.md:16,
+    /// resolve.md:87). An x1 DID's resolution asks for the chain tip, then for
+    /// its genesis document.
     #[test]
-    fn an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found() {
+    fn an_unreachable_content_store_is_internal_and_a_missing_genesis_document_is_400() {
         use did_btcr2::cid::Cid;
         use did_btcr2_client::{
             BtcTransport, Client, ContentSource, ContentSourceError, ResolutionOptions,
@@ -399,7 +401,7 @@ mod tests {
         assert_eq!(
             mapped.code(),
             ErrorCode::InternalError,
-            "an outage is neither NOT_FOUND nor MISSING_UPDATE_DATA"
+            "an outage is not NOT_FOUND, MISSING_GENESIS_DOCUMENT or MISSING_UPDATE_DATA"
         );
         assert_eq!(status_for(mapped.code()), 500);
         assert_eq!(mapped.detail(), "the content store could not be reached");
@@ -413,8 +415,12 @@ mod tests {
             .resolve(&did, ResolutionOptions::default())
             .expect_err("the store does not hold the genesis document");
         let (mapped, diagnostic) = map_client_error(err);
-        assert_eq!(mapped.code(), ErrorCode::NotFound, "{mapped:?}");
-        assert_eq!(status_for(mapped.code()), 404);
+        assert_eq!(
+            mapped.code(),
+            ErrorCode::MissingGenesisDocument,
+            "{mapped:?}"
+        );
+        assert_eq!(status_for(mapped.code()), 400);
         assert_eq!(diagnostic, None);
     }
 
@@ -544,7 +550,7 @@ mod tests {
             ("transport_non_2xx_is_typed_error", client),
             ("a_content_source_failure_answers_a_fixed_category", binding),
             (
-                "an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found",
+                "an_unreachable_content_store_is_internal_and_a_missing_genesis_document_is_400",
                 binding,
             ),
             ("backend_failures_answer_a_fixed_category", binding),

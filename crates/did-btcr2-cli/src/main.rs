@@ -3744,8 +3744,8 @@ mod tests {
     /// The resolve a write builds on fetches CAS content through the client's
     /// content source, as `resolve` does: with no `--sidecar`, an x1 DID's
     /// genesis document is asked for by its CID, once, and a source that does
-    /// not hold it fails the write `NOT_FOUND` before any funding request or
-    /// broadcast.
+    /// not hold it fails the write `MISSING_GENESIS_DOCUMENT` before any
+    /// funding request or broadcast.
     #[test]
     fn execute_write_resolves_through_the_clients_content_source() {
         let (did, sidecar_path, patch_path) = {
@@ -3787,7 +3787,7 @@ mod tests {
             };
             assert_eq!(
                 did_btcr2_client::spec_code_in_chain(&err),
-                Some(ErrorCode::NotFound),
+                Some(ErrorCode::MissingGenesisDocument),
                 "{label}: {err:?}"
             );
             assert_eq!(

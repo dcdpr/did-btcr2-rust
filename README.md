@@ -96,8 +96,9 @@ resolution result as JSON.
   `/ipfs/<cid>?format=raw`, for a genesis document or updates held only in
   CAS; without the `/ipfs` path and with no credential, query or fragment.
   None by default: without it a
-  CAS-delivered DID fails `NOT_FOUND` (genesis) or `MISSING_UPDATE_DATA`
-  (update) with a detail saying no CAS endpoint is configured.
+  CAS-delivered DID fails `MISSING_GENESIS_DOCUMENT` (genesis) or
+  `MISSING_UPDATE_DATA` (update) with a detail saying no CAS endpoint is
+  configured.
 - `--sidecar <file>` — sidecar data JSON file. Required for a DID with an SMT
   beacon signal: its SMT Proofs (`smtProofs`) come only from the sidecar, and a
   signal whose proof is missing fails `MISSING_UPDATE_DATA`.
@@ -191,10 +192,10 @@ did-btcr2-resolver-http --bind 127.0.0.1:8081 --esplora-url regtest=http://local
   --ipfs-gateway regtest=http://127.0.0.1:8080
 ```
 
-Without a gateway, such a DID fails `NOT_FOUND` (its genesis document) or
-`MISSING_UPDATE_DATA` (an update) with a detail ending in the cause "no CAS
-endpoint (IPFS gateway) is configured for network", followed by the DID's
-network in backticks. A gateway that fails, rather than answering that it does
+Without a gateway, such a DID fails `MISSING_GENESIS_DOCUMENT` (its genesis
+document) or `MISSING_UPDATE_DATA` (an update), both 400 in the HTTP binding,
+with a detail ending in the cause "no CAS endpoint (IPFS gateway) is
+configured for network", followed by the DID's network in backticks. A gateway that fails, rather than answering that it does
 not hold the object, is never reported as missing data. The binding's
 [DEPLOY.md](https://github.com/dcdpr/did-btcr2-rust/blob/main/crates/did-btcr2-resolver-http/DEPLOY.md)
 states what each gateway answer becomes and the bounds on what is read.

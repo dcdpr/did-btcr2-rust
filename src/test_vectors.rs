@@ -3206,7 +3206,7 @@ impl Vector {
             //
             // A NEGATIVE set needs no genesis source: it asserts an error,
             // and a withheld genesis document is itself one (the resolver
-            // answers `NOT_FOUND` without it). This is the precedence
+            // answers `MISSING_GENESIS_DOCUMENT` without it). This is the precedence
             // `derive_delivery` applies — an expected error is read before
             // any file-shape CAS inference — so such a set's delivery is
             // sidecar with no document, and it must be driven, not left
@@ -3223,7 +3223,8 @@ impl Vector {
             // disk has a capture, and every CAS-delivered one its objects; an
             // absent one for a row this says is drivable is a bug raised by
             // name — `read_chain_fixture` for a capture, the store's `missing`
-            // record and the resolver's `NOT_FOUND` for an object — not a
+            // record and the resolver's `MISSING_GENESIS_DOCUMENT` or
+            // `MISSING_UPDATE_DATA` for an object — not a
             // reason to quietly drop the row.
             AssertionKind::Resolve | AssertionKind::ResolveOption => match self.delivery.genesis {
                 GenesisDelivery::Deterministic | GenesisDelivery::Cas => true,

@@ -2,7 +2,7 @@
     "didDocument": null,
     "didDocumentMetadata": {},
     "didResolutionMetadata": {
-        "error": "NOT_FOUND",
-        "errorMessage": "The genesis document is not in the sidecar"
+        "error": "MISSING_GENESIS_DOCUMENT",
+        "errorMessage": "The Genesis Document is in neither the sidecar nor available from CAS"
     }
 }

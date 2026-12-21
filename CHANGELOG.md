@@ -235,9 +235,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   by fetching every requested hash by its CID through the source, in the
   round's order. Content the source does not hold is answered not available,
   and a source that fails fails the resolve as `Error::ContentSource` (no
-  specification code: the client keeps `NOT_FOUND`, resolve.md:84 (ac458113),
-  for a genesis document the source reports it does not hold, an implementation
-  choice). A source reports its failure as `ContentSourceError`, an opaque
+  specification code: the client keeps the missing-data codes for content the
+  source reports it does not hold, `MISSING_GENESIS_DOCUMENT` for a genesis
+  document, resolve.md:87, and errors.md:16 forbids them for data a resolver
+  could not look for). A source reports its failure as `ContentSourceError`, an opaque
   error wrapping any cause, which converts into `Error::ContentSource`, or,
   for content over the source's bound (`ContentSourceError::too_large`), into
   `RESOURCE_LIMIT_EXCEEDED`.
@@ -424,6 +425,23 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   mismatch is `INVALID_OPTIONS`. In the HTTP binding a sidecar mismatch stays
   400 and a bad CAS Genesis Document is 500 (was 400). A Genesis Document found
   nowhere is still `NOT_FOUND`.
+- `did-btcr2`, `did-btcr2-client`, `did-btcr2-cli`, `did-btcr2-resolver-http`:
+  an `x1` Genesis Document in neither the sidecar nor available from CAS is
+  `MISSING_GENESIS_DOCUMENT` (resolve.md:87, did-btcr2#398), not `NOT_FOUND`:
+  no content answered for the genesis hash, content whose raw SHA-256 is not
+  the genesis hash, and `InitialDocument::from_did` with no sidecar Genesis
+  Document. The detail reads `genesis_bytes=<hex>: the Genesis Document is in
+  neither the sidecar nor available from CAS` (was `… nor the content the
+  caller supplied`, and for `from_did` `no sidecar genesisDocument was
+  supplied, …`). The client attaches its missing-endpoint cause
+  (`NoCasEndpoint`) to `MISSING_GENESIS_DOCUMENT` instead of `NOT_FOUND`; the
+  CLI prints `Code: MISSING_GENESIS_DOCUMENT`; the HTTP binding answers 400
+  with type `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT` (was 404).
+  `NOT_FOUND` stays for a `versionId` past the DID's history. The binding's
+  W3C suite configuration (`w3c/localConfig.cjs`) takes its `notFound` case
+  from that: the `k1` DID with `versionId` `"2"`, as the upstream test suite
+  lists it, instead of the `x1` DID, which `FIXTURES.md` keeps as a 400
+  example.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

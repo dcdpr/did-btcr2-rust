@@ -42,7 +42,8 @@ pub trait ContentSource {
     ///   answered with neither content nor its absence), and the resolve fails as
     ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
     ///   error as its source and no specification code. The specification
-    ///   forbids `NOT_FOUND` and `MISSING_UPDATE_DATA` for data a resolver
+    ///   forbids `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT` and
+    ///   `MISSING_UPDATE_DATA` for data a resolver
     ///   could not look for because a service was unreachable (errors.md:16,
     ///   did-btcr2#393), so the client keeps those for content the source says
     ///   it does not hold. The HTTP binding conveys this failure as

@@ -152,7 +152,10 @@ fn resolve_without_a_gateway_names_the_missing_cas_endpoint() {
             == "  Caused by: no CAS endpoint (IPFS gateway) is configured for network `regtest`"),
         "{stderr}"
     );
-    assert!(stderr.ends_with("  Code: NOT_FOUND\n"), "{stderr}");
+    assert!(
+        stderr.ends_with("  Code: MISSING_GENESIS_DOCUMENT\n"),
+        "{stderr}"
+    );
 }
 
 /// A gateway that cannot answer is a failed request, not missing content: the

@@ -212,10 +212,11 @@ fn each_network_fetches_only_from_its_own_gateway() {
 }
 
 /// A network with an Esplora and no gateway has no CAS endpoint: a DID whose
-/// genesis document is only in CAS answers 404 naming the missing endpoint
-/// and the network, while the other networks' gateways are not asked.
+/// genesis document is only in CAS answers 400 `MISSING_GENESIS_DOCUMENT`
+/// naming the missing endpoint and the network, while the other networks'
+/// gateways are not asked.
 #[test]
-fn a_network_with_no_gateway_answers_not_found_naming_the_missing_endpoint() {
+fn a_network_with_no_gateway_answers_missing_genesis_document_naming_the_missing_endpoint() {
     let regtest = deactivated_from_cas("regtest");
     let signet = deactivated_from_cas("signet");
     let mutinynet = deactivated_from_cas("mutinynet");
@@ -235,8 +236,11 @@ fn a_network_with_no_gateway_answers_not_found_naming_the_missing_endpoint() {
 
     let resp = handle(&full(&fixture_did(&mutinynet)), &resolver);
 
-    assert_eq!(resp.status, 404, "{}", body_text(&resp));
-    assert_eq!(error_type(&resp), ErrorCode::NotFound.type_uri());
+    assert_eq!(resp.status, 400, "{}", body_text(&resp));
+    assert_eq!(
+        error_type(&resp),
+        ErrorCode::MissingGenesisDocument.type_uri()
+    );
     let detail = error_detail(&resp);
     assert!(detail.contains(&missing_endpoint("mutinynet")), "{detail}");
     assert!(gateway_a.seen().is_empty(), "{:?}", gateway_a.seen());

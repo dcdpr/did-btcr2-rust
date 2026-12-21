@@ -60,8 +60,9 @@
 //! A CAS endpoint can withhold content but cannot substitute it: every byte
 //! is checked against the SHA-256 it was requested by, and content that does
 //! not match is not used (did-btcr2/src/update-data-distribution.md:54).
-//! Withheld content fails the resolution with `NOT_FOUND` (a genesis
-//! document) or `MISSING_UPDATE_DATA` (an update or a CAS Announcement).
+//! Withheld content fails the resolution with `MISSING_GENESIS_DOCUMENT` (a
+//! genesis document) or `MISSING_UPDATE_DATA` (an update or a CAS
+//! Announcement).
 //!
 //! An SMT Beacon signal is read only through the SMT Proof the sidecar
 //! carries for its root: no endpoint serves proofs

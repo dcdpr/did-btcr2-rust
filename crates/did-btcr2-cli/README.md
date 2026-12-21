@@ -102,12 +102,12 @@ did-btcr2 resolve <regtest did> --esplora-url http://localhost:3000 --ipfs-gatew
 ```
 
 Without `--ipfs-gateway`, a DID that needs CAS content fails with the spec
-code, `NOT_FOUND` for its genesis document or `MISSING_UPDATE_DATA` for an
-update, and the cause names the missing endpoint:
+code, `MISSING_GENESIS_DOCUMENT` for its genesis document or
+`MISSING_UPDATE_DATA` for an update, and the cause names the missing endpoint:
 
 ```
   Caused by: no CAS endpoint (IPFS gateway) is configured for network `regtest`
-  Code: NOT_FOUND
+  Code: MISSING_GENESIS_DOCUMENT
 ```
 
 `update` and `deactivate` resolve through the gateway, but their
@@ -115,9 +115,9 @@ update, and the cause names the missing endpoint:
 content fetched through `--ipfs-gateway` (a genesis document or earlier
 updates held only in CAS) is not written to it. A later
 `resolve --sidecar <file>` of such a DID needs the same `--ipfs-gateway`; the
-file alone fails `NOT_FOUND` or `MISSING_UPDATE_DATA`. The new update itself
-exists only in that file, since a Singleton beacon signal carries only its
-hash, so keep the file as well.
+file alone fails `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`. The new
+update itself exists only in that file, since a Singleton beacon signal
+carries only its hash, so keep the file as well.
 
 A gateway that fails (any answer but success, 404 or 410, a connection failure
 or a timeout) prints `a content-addressed storage request failed` and no

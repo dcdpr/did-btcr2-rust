@@ -1852,7 +1852,7 @@ const CURATED: &[ConformanceRow] = &[
              (`a_gateway_transport_failure_is_a_failed_source`, \
              `a_gateway_with_no_listener_is_a_failed_source`) as a failed source. The HTTP binding answers `INTERNAL_ERROR` 500 \
              (`a_content_source_failure_answers_a_fixed_category`, \
-             `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, \
+             `an_unreachable_content_store_is_internal_and_a_missing_genesis_document_is_400`, \
              `backend_failures_answer_a_fixed_category`), and does for a gateway that fails \
              (`a_gateway_failure_answers_internal_error_without_the_gateway_url`)",
         ),
@@ -2033,7 +2033,8 @@ const CURATED: &[ConformanceRow] = &[
         // bytes. The client fetches the genesis document by its CID from a
         // content source when it has one (tested against an in-process
         // content store); the CLI, the HTTP binding and chain-capture give it
-        // none, so they answer not available and the resolution is NOT_FOUND.
+        // none, so they answer not available and the resolution is
+        // MISSING_GENESIS_DOCUMENT.
         // A genesis document whose `id` is not the DID once the placeholder is
         // replaced is INVALID_DID_DOCUMENT, on create, on resolve and through
         // the sidecar's initial-document shortcut.
@@ -2452,7 +2453,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "resolver::tests::content_whose_raw_hash_differs_is_not_used",
                 "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
-                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_not_found",
+                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
@@ -2637,7 +2638,7 @@ fn render_matrix() -> String {
          text is replaced (resolve.md:101). The crate replaces in that JCS text (Covered below). A\n  \
          genesis document the sidecar lacks is asked of the caller by hash; the client fetches it from\n  \
          a content source when it has one, and the CLI, the HTTP binding and chain-capture give it\n  \
-         none, so for them it is `NOT_FOUND` (resolve.md:84, :86 (ac458113)).\n\
+         none, so for them it is `MISSING_GENESIS_DOCUMENT` (resolve.md:87).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
          (resolve.md:80-82, :174, :179, :181). The resolver keys SMT Proofs by the decoded `id` and\n  \
@@ -2666,9 +2667,8 @@ fn render_matrix() -> String {
          - did-btcr2#398: the Genesis Document outcomes of Process Sidecar Data (resolve.md:86-87): a\n  \
          sidecar Genesis Document whose hash is not `genesis_bytes` is `INVALID_OPTIONS`, one found\n  \
          nowhere is `MISSING_GENESIS_DOCUMENT`, and CAS content that is not a JSON object or does not\n  \
-         hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises `INVALID_OPTIONS` for a\n  \
-         sidecar Genesis Document of the wrong hash and `INVALID_DID_DOCUMENT` for a bad one or bad\n  \
-         CAS content; a Genesis Document found nowhere is still `NOT_FOUND`.\n\
+         hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises each of these Genesis\n  \
+         Document outcomes.\n\
          - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is\n  \
          `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises\n  \
          `INVALID_SIGNAL_DATA` for every fault of a fetched CAS Announcement.\n\

@@ -99,7 +99,7 @@ fn without_a_gateway_the_same_did_names_the_missing_cas_endpoint() {
     let Error::Btcr2(e) = &err else {
         panic!("expected Error::Btcr2(_), got {err:?}");
     };
-    assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+    assert_eq!(e.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
     let cause = std::error::Error::source(e)
         .and_then(|cause| cause.downcast_ref::<NoCasEndpoint>())
         .expect("the cause is the missing endpoint");

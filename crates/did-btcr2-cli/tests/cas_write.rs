@@ -329,7 +329,7 @@ fn update_broadcast_on_loopback_writes_only_the_new_update_to_sidecar_out() {
 
     // The failure comes from the genesis round: the file holds no
     // `genesisDocument`, so the resolver asks for the genesis document first
-    // and, with no CAS endpoint, fails with the not-found code before the
+    // and, with no CAS endpoint, fails with MISSING_GENESIS_DOCUMENT before the
     // CAS-delivered update or the announcement is looked up.
     let fresh = fake_esplora(&v.fixture);
     let fresh_url = fresh.base_url();
@@ -346,7 +346,10 @@ fn update_broadcast_on_loopback_writes_only_the_new_update_to_sidecar_out() {
     assert!(stdout.is_empty(), "{stdout}");
     assert!(stderr.lines().any(|l| l == MISSING_ENDPOINT), "{stderr}");
     assert!(
-        stderr.ends_with(&format!("  Code: {}\n", ErrorCode::NotFound.name())),
+        stderr.ends_with(&format!(
+            "  Code: {}\n",
+            ErrorCode::MissingGenesisDocument.name()
+        )),
         "{stderr}"
     );
 }
@@ -378,7 +381,10 @@ fn update_dry_run_without_a_gateway_names_the_missing_cas_endpoint_before_fundin
     assert!(stdout.is_empty(), "{stdout}");
     assert!(stderr.lines().any(|l| l == MISSING_ENDPOINT), "{stderr}");
     assert!(
-        stderr.ends_with(&format!("  Code: {}\n", ErrorCode::NotFound.name())),
+        stderr.ends_with(&format!(
+            "  Code: {}\n",
+            ErrorCode::MissingGenesisDocument.name()
+        )),
         "{stderr}"
     );
     let seen = esplora.seen();

@@ -282,13 +282,11 @@ pub(crate) enum GenesisSource {
 
 /// The refusal of an x1 resolution whose sidecar has no genesis document,
 /// where nothing can ask the caller for it ([`Document::resolve`] asks the
-/// caller instead). The detail names the condition, not this crate's API, as
-/// it can reach a problem details `detail`.
-fn genesis_not_supplied() -> Btcr2Error {
-    Btcr2Error::not_found(
-        "no sidecar genesisDocument was supplied, so the Genesis Document cannot be established \
-         without retrieving it by genesis_bytes",
-    )
+/// caller instead): with no CAS to retrieve it from, the Genesis Document is
+/// not available from CAS, `MISSING_GENESIS_DOCUMENT` (resolve.md:87,
+/// update-data-distribution.md:60).
+fn genesis_not_supplied(genesis_hash: Sha256Hash) -> Btcr2Error {
+    Btcr2Error::missing_genesis_document(genesis_hash)
 }
 
 /// Where an `x1` genesis document came from, which decides the order of its
@@ -2163,12 +2161,12 @@ impl InitialDocument {
     /// The initial document, generated (k1) or supplied by the sidecar (x1),
     /// must be within the bounds in [`crate::limits`]; past either one it is
     /// `INVALID_DID_DOCUMENT`. For x1 the genesis hash is judged first. An x1
-    /// DID whose sidecar has no genesis document is `NOT_FOUND` here, while
-    /// [`Document::resolve`] asks the caller for it.
+    /// DID whose sidecar has no genesis document is `MISSING_GENESIS_DOCUMENT`
+    /// here, while [`Document::resolve`] asks the caller for it.
     pub fn from_did(did: &Did, resolution_options: &ResolutionOptions) -> Result<Self, Btcr2Error> {
         match Self::genesis_for_resolve(did, resolution_options)? {
             GenesisSource::Established(initial) => Ok(initial),
-            GenesisSource::Pending(_) => Err(genesis_not_supplied()),
+            GenesisSource::Pending(hash) => Err(genesis_not_supplied(hash)),
         }
     }
 
@@ -2259,9 +2257,9 @@ impl InitialDocument {
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
         //      `genesis_document: Some(..)`).
         // If neither is present (no sidecar, or both fields None) the genesis
-        // document cannot be built from the sidecar: `from_did` names that
-        // outcome NOT_FOUND (did-btcr2/src/operations/resolve.md, Process
-        // Sidecar Data), while `Document::resolve` asks the caller for the
+        // document cannot be built from the sidecar: `from_did`, which has no
+        // CAS to ask, names that outcome MISSING_GENESIS_DOCUMENT
+        // (resolve.md:87), while `Document::resolve` asks the caller for the
         // content `genesis_bytes` names.
         let initial_document =
             if let Some(doc) = sidecar.and_then(|data| data.initial_document.as_ref()) {
@@ -2830,13 +2828,15 @@ pub(crate) mod tests {
     impl InitialDocument {
         /// The sidecar path of an x1 DID alone, before the document bounds:
         /// the genesis document the sidecar supplies, judged, or the
-        /// `NOT_FOUND` [`InitialDocument::from_did`] raises when it holds none.
+        /// `MISSING_GENESIS_DOCUMENT` [`InitialDocument::from_did`] raises
+        /// when it holds none.
         fn resolve_external(
             did: &Did,
             hash: Sha256Hash,
             resolution_options: &ResolutionOptions,
         ) -> Result<Self, Btcr2Error> {
-            Self::external_genesis(did, hash, resolution_options)?.ok_or_else(genesis_not_supplied)
+            Self::external_genesis(did, hash, resolution_options)?
+                .ok_or_else(|| genesis_not_supplied(hash))
         }
     }
 
@@ -4073,14 +4073,16 @@ pub(crate) mod tests {
     }
 
     // When `from_did` is given no sidecar genesis source at all, it
-    // cannot build the Genesis Document and names that outcome NOT_FOUND, as
-    // the resolve algorithm does (`Document::resolve` instead asks the caller
-    // for the content `genesis_bytes` names). It must return the
-    // typed `ErrorCode::NotFound` rather than panicking — a remote-published
-    // External DID with no sidecar genesis cannot crash the resolver. Its
-    // detail names the condition in the spec's terms, not this crate's API.
+    // cannot build the Genesis Document and, with no CAS to retrieve it from,
+    // names that outcome MISSING_GENESIS_DOCUMENT, as resolve.md:87 does for
+    // a Genesis Document not available from CAS (`Document::resolve` instead
+    // asks the caller for the content `genesis_bytes` names). It must return
+    // the typed `ErrorCode::MissingGenesisDocument` rather than panicking — a
+    // remote-published External DID with no sidecar genesis cannot crash the
+    // resolver. Its detail names the condition in the spec's terms, not this
+    // crate's API.
     #[test]
-    fn external_genesis_without_sidecar_is_not_found() {
+    fn external_genesis_without_sidecar_is_missing_genesis_document() {
         let did: Did = "did:btcr2:x1q26jeds9at48fu5jvpya5s88eqpzne77sp6zlrr9v5dtg7jppa08uhacp3f"
             .parse()
             .unwrap();
@@ -4090,13 +4092,9 @@ pub(crate) mod tests {
         let resolution_options = ResolutionOptions::default();
 
         let result = InitialDocument::from_did(&did, &resolution_options);
-        let err = result.expect_err("an x1 DID with no genesis source is not found");
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
-        assert_eq!(
-            err.detail(),
-            "no sidecar genesisDocument was supplied, so the Genesis Document cannot be \
-             established without retrieving it by genesis_bytes"
-        );
+        let err = result.expect_err("an x1 DID with no genesis source is refused");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
+        assert_eq!(err.detail(), genesis_not_available_detail(&did));
     }
 
     // An x1 sidecar whose genesisDocument carries an empty `service` array
@@ -4557,7 +4555,7 @@ pub(crate) mod tests {
     /// The not-available detail for `did`.
     pub(crate) fn genesis_not_available_detail(did: &Did) -> String {
         format!(
-            "genesis_bytes={}: the Genesis Document is in neither the sidecar nor the content the caller supplied",
+            "genesis_bytes={}: the Genesis Document is in neither the sidecar nor available from CAS",
             hex::encode(did.hash_unchecked().as_bytes())
         )
     }
@@ -4670,40 +4668,41 @@ pub(crate) mod tests {
         assert_eq!(sidecar.document.as_ref()["x"], json!(1));
     }
 
-    /// A genesis document the caller does not supply is not found
-    /// (resolve.md:84 (ac458113)), after the round instead of when the resolver is
-    /// built.
+    /// A genesis document the caller does not supply is not available from
+    /// CAS, `MISSING_GENESIS_DOCUMENT` (resolve.md:87), after the round
+    /// instead of when the resolver is built.
     #[test]
-    fn a_genesis_answered_not_available_is_not_found() {
+    fn a_genesis_answered_not_available_is_missing_genesis_document() {
         let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
         let err = resolve_answering_genesis(&did, content_round_options(), HashMap::new())
             .expect_err("no genesis document");
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         assert_eq!(err.detail(), genesis_not_available_detail(&did));
     }
 
     /// update-data-distribution.md:54: bytes whose SHA-256 is not
     /// `genesis_bytes` are not used, even when they are the same JSON in
     /// another form: the pretty-printed genesis has the right JSON Document
-    /// Hash but not the right raw hash.
+    /// Hash but not the right raw hash, so the Genesis Document is not
+    /// available from CAS (resolve.md:87).
     #[test]
-    fn a_supplied_genesis_whose_raw_hash_differs_is_not_found() {
+    fn a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document() {
         let genesis = genesis_with_placeholder_in_an_endpoint();
         let did = x1_did_over(&genesis);
         let pretty = serde_json::to_vec_pretty(&genesis).expect("the genesis serializes");
         assert_ne!(pretty, genesis_jcs_bytes(&genesis));
         let err = supplied_genesis_error(&did, pretty);
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         assert_eq!(err.detail(), genesis_not_available_detail(&did));
     }
 
     /// Bytes over the document size bound that are not the content are not
-    /// used: not found, not refused for their size.
+    /// used: not available, not refused for their size.
     #[test]
-    fn an_oversized_supplied_genesis_that_is_not_the_content_is_not_found() {
+    fn an_oversized_supplied_genesis_that_is_not_the_content_is_missing_genesis_document() {
         let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
         let err = supplied_genesis_error(&did, vec![b' '; crate::limits::MAX_DOCUMENT_BYTES + 1]);
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
         assert_eq!(err.detail(), genesis_not_available_detail(&did));
     }
 
@@ -4983,15 +4982,17 @@ pub(crate) mod tests {
         }
     }
 
-    /// The spec retrieves the genesis document (resolve.md:84 (ac458113)) before it
+    /// The spec retrieves the genesis document (resolve.md:87) before it
     /// checks `versionId` against `versionTime` (resolve.md:23-25): a genesis
-    /// document that is not available is not found whatever the options.
+    /// document that is not available is `MISSING_GENESIS_DOCUMENT` whatever
+    /// the options.
     #[test]
-    fn a_pending_genesis_with_both_version_options_is_not_found_when_not_available() {
+    fn a_pending_genesis_with_both_version_options_is_missing_genesis_document_when_not_available()
+    {
         let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
         let err = resolve_answering_genesis(&did, conflicting_version_options(), HashMap::new())
             .expect_err("no genesis document");
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
     }
 
     /// Once the genesis document is established, both `versionId` and
