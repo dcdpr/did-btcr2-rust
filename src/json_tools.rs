@@ -69,7 +69,7 @@ pub(crate) enum JsonError {
     ContextFirstEntry,
 
     /// A DID document's `@context` does not include the btcr2 context URL
-    /// (did-btcr2/src/data-structures.md:56-58).
+    /// (did-btcr2/src/data-structures.md:59-61).
     #[error("`@context` must include `https://btcr2.dev/context/v1`")]
     ContextMissingBtcr2,
 

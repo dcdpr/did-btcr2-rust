@@ -18,10 +18,10 @@ pub const RESOLUTION_RESULT: &str = "application/did-resolution";
 /// the table in DID Resolution §HTTP(S) Binding. A did:btcr2 code gets the
 /// status of the DID Resolution code it refines ([`ErrorCode::refines`]),
 /// which a resolver SHOULD send in the HTTP(S) binding (errors.md:12,
-/// did-btcr2#381): `MISSING_UPDATE_DATA` (errors.md:39, did-btcr2#393) and
-/// `INVALID_SIGNAL_DATA` (errors.md:27) refine `INVALID_OPTIONS` (400);
+/// did-btcr2#381): `MISSING_UPDATE_DATA` (errors.md:57, did-btcr2#393) and
+/// `INVALID_SIGNAL_DATA` (errors.md:33) refine `INVALID_OPTIONS` (400);
 /// `INVALID_DID_UPDATE` and `LATE_PUBLISHING` refine
-/// `INVALID_DID_DOCUMENT` (errors.md:21, :33), which the table does not
+/// `INVALID_DID_DOCUMENT` (errors.md:25, :41), which the table does not
 /// list, so they answer 500. A code that neither the table nor a refinement
 /// covers gets a status the implementation chooses (w3c/did-resolution#358):
 /// this binding answers 503 for `RESOURCE_LIMIT_EXCEEDED` — a limit of this
@@ -122,7 +122,7 @@ pub fn map_client_error(err: did_btcr2_client::Error) -> (Btcr2Error, Option<Str
         }
         // A resolver that could not reach a service it uses must not raise
         // NOT_FOUND or MISSING_UPDATE_DATA for the data it could not look for
-        // (errors.md:14). A store that lacks the content is not this arm: the
+        // (errors.md:16). A store that lacks the content is not this arm: the
         // client answers it not available and the core raises the code for it.
         Error::ContentSource(_) => internal("the content store could not be reached"),
         // The remaining variants (network selection, funding, signing) are

@@ -1,6 +1,6 @@
 //! A Sparse Merkle Tree over 256-bit leaf indices and the SMT Proofs of its
 //! leaves, as did-btcr2/src/algorithms.md:141-240 and
-//! did-btcr2/src/data-structures.md:296-333 define them.
+//! did-btcr2/src/data-structures.md:299-336 define them.
 //!
 //! Roots are computed top down, by splitting the sorted leaves on one bit of
 //! their index per level, independently of the verifier's walk from a leaf
@@ -257,7 +257,7 @@ impl Tree {
     /// `index` to the root: at each level the sibling subtree holds the leaves
     /// agreeing with `index` on every bit above that level and differing at
     /// it. A sibling equal to that level's cached zero is collapsed
-    /// (did-btcr2/src/data-structures.md:305), whatever leaves it holds.
+    /// (did-btcr2/src/data-structures.md:308), whatever leaves it holds.
     fn path(&self, index: &[u8; SHA256_HASH_LEN]) -> (Vec<u8>, Vec<Vec<u8>>) {
         let members = self.members();
         let mut collapsed = vec![0u8; SHA256_HASH_LEN];
@@ -286,7 +286,7 @@ impl Tree {
     /// nonce-only leaf for each member of [`COHORT_SEEDS`], so `did`'s proof
     /// has uncollapsed levels and the other members' proofs share its root:
     /// the several proofs one SMT Beacon Signal commits to
-    /// (did-btcr2/src/operations/resolve.md:175).
+    /// (did-btcr2/src/operations/resolve.md:179).
     pub fn cohort(did: &Did, nonce: Option<&[u8]>, update_id: Option<&[u8]>) -> Self {
         let mut tree = Self::new();
         for seed in COHORT_SEEDS {
@@ -297,7 +297,7 @@ impl Tree {
     }
 
     /// The tree's root as the Signal Bytes of an SMT Beacon Signal
-    /// (did-btcr2/src/operations/resolve.md:175).
+    /// (did-btcr2/src/operations/resolve.md:179).
     pub fn root_hash(&self) -> Sha256Hash {
         Sha256Hash::from(self.root())
     }
@@ -400,7 +400,7 @@ pub fn update_id_only_rewrite(proof: &SmtProof) -> Value {
 
 /// What a resolver's SMT Beacon arm decides for a signal carrying `root`
 /// when it resolves `did` with `sidecar` as `resolutionOptions.sidecar`
-/// (did-btcr2/src/operations/resolve.md:175-177), by the resolver's own code:
+/// (did-btcr2/src/operations/resolve.md:179-181), by the resolver's own code:
 /// the sidecar read through `SidecarData`, its SMT table looked up by the
 /// root, and the candidates judged as the resolver judges them.
 ///

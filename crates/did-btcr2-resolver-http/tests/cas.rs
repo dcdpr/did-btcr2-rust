@@ -261,7 +261,7 @@ fn missing_update_data_without_a_gateway_names_the_missing_endpoint() {
     assert!(other.seen().is_empty(), "{:?}", other.seen());
 }
 
-/// A gateway that fails is not missing data (did-btcr2/src/errors.md:14): it
+/// A gateway that fails is not missing data (did-btcr2/src/errors.md:16): it
 /// answers 500 with the fixed category, and the gateway's address stays in
 /// the operator diagnostic, never on the wire.
 #[test]
@@ -645,7 +645,7 @@ fn a_post_whose_smt_proof_does_not_verify_answers_400_invalid_signal_data() {
 
 /// A GET carries no sidecar, so no SMT Proof: once the gateway has served the
 /// genesis document, the SMT Beacon signal fails `MISSING_UPDATE_DATA` (400),
-/// and no content is asked for it (did-btcr2/src/operations/resolve.md:175).
+/// and no content is asked for it (did-btcr2/src/operations/resolve.md:179).
 #[test]
 fn a_get_for_an_smt_beacon_did_answers_400_missing_update_data() {
     let fixture = chain_fixture("regtest", "x1", upstream::SMT_CAS_DELIVERED_IDS[0]);

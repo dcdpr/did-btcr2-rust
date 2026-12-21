@@ -9,7 +9,7 @@
 //! not serve it, and any other answer, a connection failure or a timeout says
 //! the gateway could not answer. Only the first two are told apart from a
 //! failure: a resolver must not report data as missing when the service it
-//! would look in could not be reached (did-btcr2/src/errors.md:14).
+//! would look in could not be reached (did-btcr2/src/errors.md:16).
 
 use did_btcr2::cid::Cid;
 use did_btcr2::identifier::Sha256Hash;
@@ -179,7 +179,7 @@ enum Answer {
 /// service answered, so the content is not available. Every other status,
 /// 502 and 504 included (which that spec calls retryable, not a permanent
 /// failure), is a failure, because a failure is never reported as missing
-/// data (did-btcr2/src/errors.md:14).
+/// data (did-btcr2/src/errors.md:16).
 fn answer(status: u16) -> Answer {
     match status {
         200..=299 => Answer::Bytes,
@@ -279,7 +279,7 @@ mod tests {
 
     /// A success is the bytes, unjudged; 404 and 410 are not available; every
     /// other status is a failed source carrying the status, so an outage or a
-    /// refusal is never read as missing data (did-btcr2/src/errors.md:14).
+    /// refusal is never read as missing data (did-btcr2/src/errors.md:16).
     #[test]
     fn gateway_answers_map_by_status() {
         for status in [200, 204] {

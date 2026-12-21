@@ -7379,7 +7379,7 @@ mod tests {
     /// that file resolves to the new version. Without the proofs the same
     /// file fails `MISSING_UPDATE_DATA`: every SMT Beacon signal needs its
     /// proof in the sidecar, also one that announces nothing for the DID
-    /// (did-btcr2/src/operations/resolve.md:175).
+    /// (did-btcr2/src/operations/resolve.md:179).
     #[test]
     fn sidecar_out_keeps_the_smt_proofs_of_the_input_sidecar() {
         let (transport, state) = GrowingTransport::new();

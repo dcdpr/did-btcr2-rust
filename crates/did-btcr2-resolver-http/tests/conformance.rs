@@ -716,7 +716,7 @@ fn deactivated_document_maps_to_410() {
     assert_eq!(body(&resp)["didDocumentMetadata"]["deactivated"], true);
 }
 
-/// The method spec's shape (`resolve.md:186-189`): a deactivated DID resolves to
+/// The method spec's shape (`resolve.md:190-194`): a deactivated DID resolves to
 /// its deactivated document, so the 410 body is the full triple with
 /// `didDocument` present as an object, not null — under a bare `Accept` too,
 /// since a deactivated result is a resolution result whatever was negotiated.
@@ -726,7 +726,7 @@ fn deactivated_document_maps_to_410() {
 /// This is the binding's deliberate departure from 4-did-resolution.js:197
 /// "If the DID has been deactivated, the didDocument is null": DID Resolution
 /// §4.4 returns a null `didDocument` for a deactivated DID, while
-/// `resolve.md:186-189` resolves it to its document.
+/// `resolve.md:190-194` resolves it to its document.
 #[test]
 fn deactivated_body_carries_the_document_not_null() {
     for headers in [
@@ -925,9 +925,9 @@ fn double_encoded_did_decodes_once_and_fails_as_invalid_did() {
 ///
 /// A malformed, zero, negative, unknown or header-only option is a 400
 /// `INVALID_OPTIONS` naming the parameter; the resolver is never consulted.
-/// resolve.md:29 makes a `versionId` that does not parse `INVALID_OPTIONS`;
-/// :142 names no error for a `minConf` that does not parse, and the binding
-/// answers it the same way.
+/// resolve.md:29 makes an option that does not follow its entry in the
+/// resolution options `INVALID_OPTIONS`, a `versionId` or a `minConf` that
+/// does not parse included (data-structures.md:344, :346).
 #[test]
 fn invalid_options_rows_are_400() {
     for (query, name) in [
@@ -1112,9 +1112,10 @@ fn transport_failures_are_500_with_category_only_detail() {
     }
 }
 
-/// resolve.md:98 and resolve.md:133 name no error for committed document
-/// content that is not a conformant DID document; this resolver raises
-/// `INVALID_DID_DOCUMENT`, which the binding answers with 500.
+/// resolve.md:101 makes committed document content that is not a
+/// conformant DID document `INVALID_DID_DOCUMENT`, and this resolver raises
+/// it for a beacon endpoint that is not a Beacon Address too (resolve.md:136,
+/// which names no error); the binding answers it with 500.
 /// A status pin over a scripted error: the real resolver path is
 /// `post_non_conformant_genesis_is_500_invalid_did_document` in tests/post.rs.
 #[test]
@@ -1164,7 +1165,7 @@ fn genesis_without_context() -> Value {
 const GENESIS_WITHOUT_CONTEXT_DID: &str =
     "did:btcr2:x1qgepm8glvrt2qfq77pfx8e05fqp8ewe4ppp8mzh66vh338nlrxwagk3rle5";
 
-/// resolve.md:98: a committed genesis document that is not a conformant DID
+/// resolve.md:101: a committed genesis document that is not a conformant DID
 /// document is `INVALID_DID_DOCUMENT`, 500, also when the structure check
 /// that fails is a missing member rather than one of the checks that raise
 /// a spec error themselves. The resolver runs the core's genesis step over

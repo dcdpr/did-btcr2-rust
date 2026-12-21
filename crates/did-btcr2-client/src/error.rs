@@ -366,7 +366,7 @@ pub enum Error {
     /// answered not available instead. The layer that conveys the failure
     /// reports it as `INTERNAL_ERROR`: a resolver that could not reach a
     /// service must not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for the data
-    /// it could not look for (errors.md:14).
+    /// it could not look for (errors.md:16).
     #[error("a content-addressed storage request failed")]
     ContentSource(#[from] ContentSourceError),
 

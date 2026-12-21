@@ -3,7 +3,7 @@
 //! Each file holds one object's exact bytes, with no extension; its name is the
 //! object's CIDv1 in multibase base32 (`b…`, [`Cid`]'s `Display`). The bytes are
 //! never re-serialized: the resolver compares the SHA-256 of the content it is
-//! handed with the hash it asked for (did-btcr2/src/update-data-distribution.md:50),
+//! handed with the hash it asked for (did-btcr2/src/update-data-distribution.md:54),
 //! so a fixture holds what a content-addressed store serves, byte for byte.
 //!
 //! Which objects belong there is derived from the test-suite sets alone
@@ -23,7 +23,7 @@
 //! applies, and its raw bytes must be its canonical (JCS) form, judged with the
 //! core's own parsers. The resolver judges an update and an announcement by
 //! their JSON Document Hash and a genesis document by the DID it mints
-//! (did-btcr2/src/operations/resolve.md:84), so an object that passed the raw
+//! (did-btcr2/src/operations/resolve.md:87), so an object that passed the raw
 //! check but not this one would put a fixture in the tree that no resolve can
 //! use, and the capture refuses it naming its CID.
 
@@ -746,10 +746,10 @@ fn set_needs(
                 needs.push(one(Cid::from(signal_bytes), Role::Update));
             }
             // The signal bytes of an SMT Beacon are the tree's root
-            // (did-btcr2/src/operations/resolve.md:173-177), and its proof
+            // (did-btcr2/src/operations/resolve.md:177-181), and its proof
             // travels only in the sidecar: only the update can come from CAS.
             // The resolver fetches the update the proof's `updateId` names
-            // (resolve.md:177), so a positive set's entry must name that
+            // (resolve.md:181), so a positive set's entry must name that
             // update, and name none when the proof announces none.
             BeaconType::SparseMerkleTree => {
                 if !negative {
@@ -819,7 +819,7 @@ fn sidecar_hashes(
 }
 
 /// What the sidecar's SMT Proofs under `root` announce for `did`, by the
-/// resolver's rule (did-btcr2/src/operations/resolve.md:175-177): the decoded
+/// resolver's rule (did-btcr2/src/operations/resolve.md:179-181): the decoded
 /// `updateId` of the proofs whose decoded `id` is `root` and that verify for
 /// `did`, or `None` when they carry none.
 ///
@@ -2794,7 +2794,7 @@ mod tests {
     }
 
     /// `smt_announcement` is a copy of the resolver's SMT Beacon rule
-    /// (did-btcr2/src/operations/resolve.md:175-177), forced because the
+    /// (did-btcr2/src/operations/resolve.md:179-181), forced because the
     /// resolver keeps its rule private. Over each named sidecar it must
     /// decide as the resolver's own code does (`sidecar_smt_announcement`):
     /// both announce the same thing, or both refuse.

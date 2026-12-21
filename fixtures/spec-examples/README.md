@@ -1,9 +1,10 @@
 # did:btcr2 specification examples
 
 - Source: https://github.com/dcdpr/did-btcr2, commit
-  ac458113cb1bb57266b8d8ce1e0ac47559c86d94 (the `did-btcr2` submodule pin of the parent
+  62b427ef501623d11898bece8c36eed6cdb83770 (the `did-btcr2` submodule pin of the parent
   repository), `src/example-data/`; all three files last changed at `481822bc` (#384,
-  2026-10-05). Copied 2026-11-18 with `git show <commit>:<path>`.
+  2026-10-05), and are unchanged between `ac458113` and `62b427ef`. Copied 2026-11-18 with
+  `git show <commit>:<path>`.
 - Copied verbatim (byte-identical, blob ids checked):
   `sidecar-smt-proof.json` (`027061055894803e396c49204a52467ccbfd168e`),
   `sidecar-smt-proof-empty.json` (`099a9043fa555ed21a15b79bda9ae52c4dc405bd`) and

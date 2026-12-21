@@ -40,7 +40,7 @@ Every `it()` in `tests/4-did-resolution.js` and `tests/10-bindings.js`, and each
 | 150 | If the resolution options are invalid, produces an INVALID_OPTIONS (or FEATURE_NOT_SUPPORTED) error and conformant resolution result | Covered | `invalid_options_rows_are_400` |
 | 173 | If the DID does not exist, produces a NOT_FOUND error and conformant resolution result | Covered | `not_found_maps_to_404` |
 | 187 | If a DID has been deactivated, DID document metadata MUST include the deactivated property with the boolean value true | Covered | `deactivated_document_maps_to_410` |
-| 197 | If the DID has been deactivated, the didDocument is null | Deviates | `deactivated_body_carries_the_document_not_null`. did:btcr2 resolves a deactivated DID to its last document (did-btcr2 `src/operations/resolve.md:186`, Process Next Update step 2) and this binding answers 410 with that document, where DID Resolution §4.4 returns a null `didDocument`; the upstream block runs only for a DID listed under the config's `deactivated` entry, which `w3c/localConfig.cjs` leaves out. |
+| 197 | If the DID has been deactivated, the didDocument is null | Deviates | `deactivated_body_carries_the_document_not_null`. did:btcr2 resolves a deactivated DID to its last document (did-btcr2 `src/operations/resolve.md:190-194`, Process Next Update steps 2 and 3) and this binding answers 410 with that document, where DID Resolution §4.4 returns a null `didDocument`; the upstream block runs only for a DID listed under the config's `deactivated` entry, which `w3c/localConfig.cjs` leaves out. |
 
 ### `tests/10-bindings.js`
 

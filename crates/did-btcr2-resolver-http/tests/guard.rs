@@ -151,7 +151,7 @@ const CURATED: &[Row] = &[
         status: Status::Deviates(
             "deactivated_body_carries_the_document_not_null",
             "did:btcr2 resolves a deactivated DID to its last document (did-btcr2 \
-             `src/operations/resolve.md:186`, Process Next Update step 2) and this binding answers \
+             `src/operations/resolve.md:190-194`, Process Next Update steps 2 and 3) and this binding answers \
              410 with that document, where DID Resolution §4.4 returns a null `didDocument`; the \
              upstream block runs only for a DID listed under the config's `deactivated` entry, \
              which `w3c/localConfig.cjs` leaves out.",

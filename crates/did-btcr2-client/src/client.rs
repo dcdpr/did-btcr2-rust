@@ -370,7 +370,7 @@ impl<T: BtcTransport, C: ContentSource> Client<T, C> {
                     // other source error fails it as `Error::ContentSource`,
                     // never as content that is not available: a resolver must
                     // not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for data
-                    // it could not look for (did-btcr2/src/errors.md:14). A
+                    // it could not look for (did-btcr2/src/errors.md:16). A
                     // client without a source answers every hash not
                     // available, makes no request and spends nothing, and
                     // remembers that it skipped a round, so a failure the
@@ -1462,7 +1462,7 @@ mod tests {
     }
 
     /// [`x1_intermediate_json`] with no beacon service (`"service": []`),
-    /// which the spec allows (did-btcr2/src/data-structures.md:61-68).
+    /// which the spec allows (did-btcr2/src/data-structures.md:64-71).
     fn x1_no_beacon_json() -> serde_json::Value {
         let mut json = x1_intermediate_json();
         json["service"] = serde_json::json!([]);
@@ -1635,7 +1635,7 @@ mod tests {
 
     /// An x1 DID whose sidecar has no genesis document resolves from the
     /// content source: the client asks for the genesis document by the CID of
-    /// the DID's genesis hash (resolve.md:84; update-data-distribution.md:43-57),
+    /// the DID's genesis hash (resolve.md:87; update-data-distribution.md:47-61),
     /// once, and the beacon it declares is scanned after it.
     #[test]
     fn resolve_fetches_an_x1_genesis_document_from_the_content_source() {
@@ -1666,8 +1666,8 @@ mod tests {
     /// A content source that fails fails the resolve as the client's own
     /// error, with no specification code, and no beacon is scanned after it.
     /// A resolver that could not reach a service must not raise `NOT_FOUND`
-    /// for the data it could not look for (errors.md:14), so `NOT_FOUND`
-    /// (resolve.md:84) stays for content the source reports it does not hold.
+    /// for the data it could not look for (errors.md:16), so `NOT_FOUND`
+    /// (resolve.md:84 (ac458113)) stays for content the source reports it does not hold.
     #[test]
     fn a_failing_content_source_fails_the_resolve_without_a_spec_code() {
         let (did, _cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -2978,7 +2978,7 @@ mod tests {
 
     /// Bytes of exactly the per-object bound are not refused by the client:
     /// the core judges them, and since they do not hash to the genesis hash
-    /// the genesis document is not available (`NOT_FOUND`, resolve.md:84).
+    /// the genesis document is not available (`NOT_FOUND`, resolve.md:84 (ac458113)).
     #[test]
     fn content_at_the_bound_is_left_to_the_core() {
         let (did, cid, _bytes) = x1_genesis_from_cas(&x1_intermediate_json());
@@ -4839,7 +4839,7 @@ mod tests {
     }
 
     /// An update the sidecar lacks is retrieved from the content store by the
-    /// CID of the signal's `update_hash` and applied (resolve.md:160).
+    /// CID of the signal's `update_hash` and applied (resolve.md:163).
     #[test]
     fn resolve_fetches_an_update_the_sidecar_lacks_from_the_content_source() {
         let (did, update, beacon) = k1_with_update();
@@ -4860,8 +4860,8 @@ mod tests {
 
     /// An x1 DID with no sidecar resolves its genesis document and an update
     /// both from the content store in one resolution: the genesis document
-    /// first (resolve.md:84), then the update its beacon announces
-    /// (resolve.md:160).
+    /// first (resolve.md:87), then the update its beacon announces
+    /// (resolve.md:163).
     #[test]
     fn resolve_fetches_the_genesis_document_and_an_update_from_the_content_source() {
         let (did, genesis, update, beacon) = x1_with_update();
@@ -4887,7 +4887,7 @@ mod tests {
     }
 
     /// An update the sidecar holds is taken from `update_lookup_table` and
-    /// not retrieved (resolve.md:159-160), though the store holds it too.
+    /// not retrieved (resolve.md:162-163), though the store holds it too.
     #[test]
     fn an_update_the_sidecar_holds_is_not_fetched() {
         let (did, update, beacon) = k1_with_update();
@@ -4907,7 +4907,7 @@ mod tests {
     }
 
     /// An update announced twice in one pass is retrieved once
-    /// (resolve.md:160): the pass's content round asks for each hash once,
+    /// (resolve.md:163): the pass's content round asks for each hash once,
     /// and the second announcement, at or below the current version once the
     /// first applies, is only confirmed to be the same update.
     #[test]
@@ -4991,7 +4991,7 @@ mod tests {
     }
 
     /// Content fetched in one pass is not fetched again in a later pass
-    /// (resolve.md:160). U1, from the sidecar, adds a beacon, so U2, fetched in
+    /// (resolve.md:163). U1, from the sidecar, adds a beacon, so U2, fetched in
     /// the same pass's content round, is parked while the added beacon is
     /// scanned. The added beacon announces U2 again, and the later pass builds
     /// that tuple from the lookup table the fetched U2 joined. (A parked
@@ -5058,7 +5058,7 @@ mod tests {
     }
 
     /// An update in neither the sidecar nor the content store is
-    /// `MISSING_UPDATE_DATA` (resolve.md:161), after the store was asked.
+    /// `MISSING_UPDATE_DATA` (resolve.md:164), after the store was asked.
     #[test]
     fn an_update_the_content_source_lacks_is_missing_update_data() {
         let (did, update, beacon) = k1_with_update();
@@ -5085,8 +5085,8 @@ mod tests {
     }
 
     /// Bytes stored under an update's CID that do not hash to it are not used
-    /// (update-data-distribution.md:50), so the update is not available:
-    /// `MISSING_UPDATE_DATA` (resolve.md:161). The bytes are a valid update of
+    /// (update-data-distribution.md:54), so the update is not available:
+    /// `MISSING_UPDATE_DATA` (resolve.md:164). The bytes are a valid update of
     /// the same document, signed by the same key, with another patch.
     #[test]
     fn an_update_whose_bytes_do_not_hash_to_its_cid_is_missing_update_data() {
@@ -5131,7 +5131,7 @@ mod tests {
     /// An update whose stored bytes are not its JCS text: the signal
     /// announces the raw SHA-256 of the bytes, so the store's answer is used,
     /// but the update's JSON Document Hash is not the announced hash, which
-    /// is `INVALID_DID_UPDATE` naming both hashes (resolve.md:162).
+    /// is `INVALID_DID_UPDATE` naming both hashes (resolve.md:166).
     #[test]
     fn an_update_whose_bytes_are_not_canonical_is_invalid_did_update() {
         let (did, update, beacon) = k1_with_update();
@@ -5227,7 +5227,7 @@ mod tests {
     /// One pass announcing two updates the sidecar lacks makes one content
     /// round of both hashes, fetched in ascending byte order though the
     /// history lists the larger first, one budget spend per fetch
-    /// (resolve.md:156-162). With a budget that runs out after the round's
+    /// (resolve.md:159-166). With a budget that runs out after the round's
     /// first fetch, only the smaller hash's CID is fetched and the resolve
     /// fails `RESOURCE_LIMIT_EXCEEDED`.
     #[test]
@@ -5502,7 +5502,7 @@ mod tests {
     /// A CAS beacon's signal names an announcement the sidecar holds in
     /// `casUpdates`, built into `cas_lookup_table` (resolve.md:79), and the
     /// announcement's entry for the DID names an update the sidecar holds
-    /// (resolve.md:166-170): the update applies, and nothing is fetched.
+    /// (resolve.md:170-174): the update applies, and nothing is fetched.
     #[test]
     fn a_cas_beacon_did_resolves_with_its_announcement_in_the_sidecar() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
@@ -5536,7 +5536,7 @@ mod tests {
 
     /// With no sidecar, the genesis document, the announcement a CAS signal
     /// names and the update its entry names all come from the content store
-    /// (resolve.md:84, :166-170, :160), each fetched by its CID in that
+    /// (resolve.md:87, :170-174, :163), each fetched by its CID in that
     /// order.
     #[test]
     fn a_cas_beacon_did_resolves_with_its_announcement_only_in_cas() {
@@ -5572,7 +5572,7 @@ mod tests {
     }
 
     /// An announcement fetched from the content store joins the announcement
-    /// table (resolve.md:168), so a later pass that meets the same signal
+    /// table (resolve.md:172), so a later pass that meets the same signal
     /// bytes reads it from there and does not fetch it again. The
     /// announcement names v2, which adds a second CAS beacon; that beacon's
     /// history carries the same announcement, scanned in the pass after v2
@@ -5623,7 +5623,7 @@ mod tests {
     }
 
     /// An announcement with no entry for the DID announces no update for it,
-    /// so no tuple is built and resolution continues (resolve.md:170, :155):
+    /// so no tuple is built and resolution continues (resolve.md:174, :158):
     /// the DID stays at version 1, after the announcement was fetched.
     #[test]
     fn a_cas_announcement_with_no_entry_for_the_did_announces_no_update() {
@@ -5669,7 +5669,7 @@ mod tests {
 
     /// A CAS signal names an announcement that the sidecar lacks and the
     /// content store does not hold: `MISSING_UPDATE_DATA` naming the
-    /// announcement's hash (resolve.md:168), after the store was asked.
+    /// announcement's hash (resolve.md:172), after the store was asked.
     #[test]
     fn a_cas_announcement_in_neither_the_sidecar_nor_cas_is_missing_update_data() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
@@ -5698,8 +5698,8 @@ mod tests {
     }
 
     /// Bytes stored under an announcement's CID that do not hash to it are
-    /// not used (update-data-distribution.md:50), so the announcement is not
-    /// available: `MISSING_UPDATE_DATA` (resolve.md:168). The bytes are a
+    /// not used (update-data-distribution.md:54), so the announcement is not
+    /// available: `MISSING_UPDATE_DATA` (resolve.md:172). The bytes are a
     /// valid announcement that also names the DID's update.
     #[test]
     fn cas_announcement_bytes_under_another_hash_are_missing_update_data() {
@@ -5736,7 +5736,7 @@ mod tests {
     /// An announcement whose stored bytes are not its JCS text: the signal
     /// names the raw SHA-256 of the bytes, so the store's answer is used, but
     /// the announcement's JSON Document Hash is not the signal's, which is
-    /// `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:168).
+    /// `INVALID_SIGNAL_DATA` naming both hashes (resolve.md:172).
     #[test]
     fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
@@ -5774,7 +5774,7 @@ mod tests {
     /// The announcement, from the sidecar, names an update in neither the
     /// sidecar nor the content store: the update takes the Singleton path, so
     /// it is asked for by its CID and is `MISSING_UPDATE_DATA` naming the
-    /// update (resolve.md:170, :160-161).
+    /// update (resolve.md:174, :163-164).
     #[test]
     fn an_update_a_cas_announcement_names_that_is_in_neither_store_is_missing_update_data() {
         let (did, genesis, update) = x1_cas_with_update(&[("CASBeacon", SECOND_REGTEST_BEACON)]);
@@ -5903,7 +5903,7 @@ mod tests {
     }
 
     /// A Singleton signal earlier in history than a CAS signal fails on its
-    /// missing update (resolve.md:161) before the update the CAS signal's
+    /// missing update (resolve.md:164) before the update the CAS signal's
     /// announcement names is fetched: no content round is fetched for a tuple
     /// behind one already known to fail. Within one round fetches go in byte
     /// order, not history order, so a budget can run out on a
@@ -5960,7 +5960,7 @@ mod tests {
     /// A CAS signal earlier in history than the Singleton signal: the update
     /// its announcement names is fetched in a second content round, after the
     /// first, and the resolve then fails on the Singleton signal's missing
-    /// update (resolve.md:166-170, :161). No content round is fetched for a
+    /// update (resolve.md:170-174, :164). No content round is fetched for a
     /// tuple behind one already known to fail; within one round fetches go in
     /// byte order, not history order, so a budget can run out on a
     /// later-in-history hash.
@@ -6021,7 +6021,7 @@ mod tests {
     /// not history order, so a budget can run out on a later-in-history hash;
     /// a round holding h3 too would fetch it first and, on a budget of exactly
     /// these fetches, run out before h1. The requests are the tip, three
-    /// history pages, x and h1 (resolve.md:149-163, :166-170).
+    /// history pages, x and h1 (resolve.md:152-167, :170-174).
     #[test]
     fn the_second_content_round_skips_updates_behind_a_tuple_known_to_fail() {
         let (did, genesis, v2) = x1_cas_with_update(&[
@@ -6099,7 +6099,7 @@ mod tests {
     }
 
     /// A genesis document in neither the sidecar nor the content store is
-    /// `NOT_FOUND` (resolve.md:84), after the store was asked for it and
+    /// `NOT_FOUND` (resolve.md:84 (ac458113)), after the store was asked for it and
     /// before any beacon is scanned.
     #[test]
     fn a_genesis_document_the_content_source_lacks_is_not_found() {
@@ -6124,8 +6124,8 @@ mod tests {
     }
 
     /// Bytes stored under the DID's genesis CID that do not hash to it are
-    /// not used (update-data-distribution.md:50), so the genesis document is
-    /// not available: `NOT_FOUND` (resolve.md:84). The bytes are the JCS text
+    /// not used (update-data-distribution.md:54), so the genesis document is
+    /// not available: `NOT_FOUND` (resolve.md:84 (ac458113)). The bytes are the JCS text
     /// of another valid genesis document.
     #[test]
     fn a_genesis_document_whose_bytes_do_not_hash_to_its_cid_is_not_found() {
@@ -6152,8 +6152,8 @@ mod tests {
     /// A DID minted over the raw SHA-256 of a genesis document's
     /// non-canonical text: the store's bytes hash to the CID, so they are
     /// used, but the document's JSON Document Hash is not the DID's genesis
-    /// hash, which is `INVALID_DID` (resolve.md:84). The hash is of the JCS
-    /// text (resolve.md:98), never of the bytes as stored.
+    /// hash, which is `INVALID_DID` (resolve.md:84 (ac458113)). The hash is of the JCS
+    /// text (resolve.md:101), never of the bytes as stored.
     #[test]
     fn a_genesis_document_whose_bytes_are_not_canonical_is_invalid_did() {
         let pretty =
@@ -6185,7 +6185,7 @@ mod tests {
 
     /// The same genesis document resolves to the identical document and
     /// metadata whether it comes from the sidecar or from the content store
-    /// (resolve.md:84, :98). The sidecar holds it with a float, `1.0`; the
+    /// (resolve.md:86-87, :101). The sidecar holds it with a float, `1.0`; the
     /// store holds its JCS text, where the float is written `1`. Both paths
     /// substitute the placeholder on the JCS text, so both give `1`; before
     /// that substitution, the sidecar path kept `1.0` and the content path

@@ -40,13 +40,13 @@ const BTCR2_V1_CONTEXT: &str = "https://btcr2.dev/context/v1";
 // The genesis-document placeholder DID. Externally-prepared intermediate
 // documents are authored with this placeholder in every `id` position; binding
 // to a real DID substitutes it for the encoded `did:btcr2:…` string. Spec:
-// did-btcr2/src/data-structures.md:87-88, terminology.md:148-149.
+// did-btcr2/src/data-structures.md:90-91, terminology.md:148-149.
 const DID_PLACEHOLDER: &str = "did:btcr2:_";
 
 mod version_id_serde {
     //! Custom serde for `NonZeroU64` ↔ ASCII string.
     //!
-    //! Spec: did-btcr2/src/data-structures.md:402 — versionId is an
+    //! Spec: did-btcr2/src/data-structures.md:405 — versionId is an
     //! "ASCII string representation of the version".
     //!
     //! Pattern: matches the `Sha256Hash` manual-serde precedent for
@@ -131,7 +131,7 @@ impl From<Error> for Btcr2Error {
 }
 
 /// A genesis document that fails the DID Core structure checks, as
-/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:98). A
+/// `INVALID_DID_DOCUMENT` with the reason as its source (resolve.md:101). A
 /// parse failure is already `INVALID_DID_DOCUMENT` and is kept as it is.
 fn not_conformant(err: Btcr2Error) -> Btcr2Error {
     if err.code() == ErrorCode::InvalidDidDocument {
@@ -169,7 +169,7 @@ fn check_genesis_id(initial: &InitialDocument, did: &Did) -> Result<(), Btcr2Err
 /// and after the patch, not against the DID: on resolve, the document a
 /// resolution starts from already has the DID as its `id`
 /// ([`check_genesis_id`] on the x1 paths, the rendered template for k1), so an
-/// unchanged `id` is the DID, and resolve.md:233's "`current_document.id`
+/// unchanged `id` is the DID, and resolve.md:238's "`current_document.id`
 /// equals `did`" holds for every version. The comparison is on the raw JSON
 /// values, before any typed parse: the typed parse decodes `id` as a
 /// did:btcr2 identifier, so an `id` rewritten to a DID-Core-valid but
@@ -293,7 +293,7 @@ fn genesis_not_supplied() -> Btcr2Error {
 
 /// The checks an `x1` genesis document gets once it is a JSON value, in the
 /// spec's order: its numbers (I-JSON), then its hash against the identifier's
-/// `genesis_bytes` (resolve.md:84, `INVALID_DID`), then its structure
+/// `genesis_bytes` (resolve.md:84 (ac458113), `INVALID_DID`), then its structure
 /// (`INVALID_DID_DOCUMENT`); then its bridging into the initial document by
 /// substituting the DID for the placeholder.
 fn initial_from_genesis_value(
@@ -301,7 +301,7 @@ fn initial_from_genesis_value(
     hash: Sha256Hash,
     genesis: &Value,
 ) -> Result<InitialDocument, Btcr2Error> {
-    // resolve.md:84: hash `sidecar.genesisDocument` AS SHIPPED and
+    // resolve.md:84 (ac458113): hash `sidecar.genesisDocument` AS SHIPPED and
     // compare it to `genesis_bytes` before anything else reads it, so a
     // document the identifier did not commit to is INVALID_DID whatever
     // its shape. The hash is of the bytes the identifier committed to,
@@ -322,7 +322,7 @@ fn initial_from_genesis_value(
                 .to_string(),
         ));
     }
-    // resolve.md:98 and resolve.md:133: the committed document must be a
+    // resolve.md:101 and resolve.md:136: the committed document must be a
     // conformant DID document whose beacon endpoints are Beacon
     // Addresses; the spec names no error, and committed document
     // content that fails is INVALID_DID_DOCUMENT. The network is this
@@ -391,13 +391,13 @@ impl DocumentMode for String {
 ///
 /// In either mode `capability_invocation` and `service` may be empty or
 /// absent: the spec lists both among the properties a DID document "can
-/// optionally include" (did-btcr2/src/data-structures.md:61-68). The sentence
-/// that follows (did-btcr2/src/data-structures.md:80-82) says when a document
+/// optionally include" (did-btcr2/src/data-structures.md:64-71). The sentence
+/// that follows (did-btcr2/src/data-structures.md:83-85) says when a document
 /// can be updated, not when it is valid, and its "must" is not a BCP 14
 /// keyword (did-btcr2/src/conformance.md:10). A document with no
 /// `capabilityInvocation` entry is resolved, and every update to it is refused
 /// as INVALID_DID_UPDATE by `invoking_public_key`
-/// (did-btcr2/src/operations/resolve.md:257); a document with no beacon is
+/// (did-btcr2/src/operations/resolve.md:262); a document with no beacon is
 /// resolved, and no update to it is ever found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DocumentFields<T: DocumentMode> {
@@ -440,7 +440,7 @@ pub(crate) struct DocumentFields<T: DocumentMode> {
 ///
 /// DID Core 1.1 §JSON-LD: the value is a JSON array whose first item is the
 /// string `https://www.w3.org/ns/did/v1.1` and whose later items are strings
-/// or ordered maps (an embedded context). did-btcr2/src/data-structures.md:56-58:
+/// or ordered maps (an embedded context). did-btcr2/src/data-structures.md:59-61:
 /// the array contains `https://www.w3.org/ns/did/v1.1` and
 /// `https://btcr2.dev/context/v1`, so the btcr2 context is one of the later
 /// items. A bare string, which DID Core also allows, cannot hold both and is
@@ -606,7 +606,7 @@ where
         // an absent field defaults to false for initial documents (which
         // never carry it); the deactivate JSON Patch flips it to true via the
         // normal apply_update re-parse path — no special case here. A present
-        // field MUST be a JSON boolean (data-structures.md:400): a
+        // field MUST be a JSON boolean (data-structures.md:403): a
         // present-but-non-boolean value (e.g. `"true"`, `1`, `null`) is rejected
         // rather than silently coerced to false (active), which would let a
         // crafted `deactivated` mask a deactivated DID as active.
@@ -944,9 +944,9 @@ pub struct ResolutionMetadata {
 /// `didDocumentMetadata` per adrs/0004-did-document-metadata-shape.md
 /// UNION resolution:
 /// - `version_id`: REQUIRED per resolve.md:55-56 and
-///   data-structures.md:402. Always emitted.
+///   data-structures.md:405. Always emitted.
 /// - `confirmations`: REQUIRED per resolve.md:57 and
-///   data-structures.md:399. `0` when no update was applied (the spec's
+///   data-structures.md:402. `0` when no update was applied (the spec's
 ///   starting value). Present on every resolution: the resolver refuses to
 ///   start without a chain tip.
 /// - `deactivated`: REQUIRED per both sources.
@@ -979,7 +979,7 @@ pub struct ResolutionMetadata {
 #[non_exhaustive]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
-    /// Spec wire shape: ASCII string per data-structures.md:402.
+    /// Spec wire shape: ASCII string per data-structures.md:405.
     /// Custom serde — `5` (number) would silently break interop.
     #[serde(rename = "versionId", with = "version_id_serde")]
     pub version_id: std::num::NonZeroU64,
@@ -1123,7 +1123,7 @@ impl AsRef<Value> for SmtProofEntry {
 /// (`smtProofs entry 2: …`), counting ignored entries, because serde_json's
 /// position points at the end of the array, not at the entry; a controller
 /// keeps every SMT Proof for the DID's life
-/// (did-btcr2/src/data-structures.md:276), so a sidecar can hold many. An
+/// (did-btcr2/src/data-structures.md:279), so a sidecar can hold many. An
 /// ignored proof is not an error and gets no index. `null` reads as an
 /// absent member.
 fn deserialize_smt_proofs<'de, D>(deserializer: D) -> Result<Option<Vec<SmtProofEntry>>, D::Error>
@@ -1149,7 +1149,7 @@ where
     .transpose()
 }
 
-/// Spec-form sidecar data per did-btcr2/src/data-structures.md:265-276
+/// Spec-form sidecar data per did-btcr2/src/data-structures.md:268-279
 /// (§sidecar-data). Keyed by JSON Document Hash, NOT by Txid.
 ///
 /// The hot-path lookups are `update_lookup_table.get(&signal_bytes)`,
@@ -1180,13 +1180,13 @@ pub struct SidecarData {
     /// these eagerly at the parse boundary.
     pub(crate) updates: Vec<Update>,
 
-    /// The sidecar's `casUpdates` (did-btcr2/src/data-structures.md:274-275),
+    /// The sidecar's `casUpdates` (did-btcr2/src/data-structures.md:277-278),
     /// each entry judged when the sidecar is parsed: any entry that is not a
     /// CAS Announcement refuses the whole sidecar. Kept for re-serialization;
     /// the resolver reads `cas_lookup_table`.
     pub(crate) cas_updates: Option<Vec<CasAnnouncement>>,
 
-    /// The sidecar's `smtProofs` (did-btcr2/src/data-structures.md:276), every
+    /// The sidecar's `smtProofs` (did-btcr2/src/data-structures.md:279), every
     /// entry in sidecar order, each judged when the sidecar is parsed: a
     /// malformed proof refuses the whole sidecar, and a proof whose `id` has
     /// non-zero pad bits is ignored and kept
@@ -1713,7 +1713,7 @@ impl Document {
     /// For an `x1` DID whose sidecar has no genesis document, the first step
     /// of the returned resolver is a
     /// [`crate::resolver::ResolverState::ContentRequests`] naming
-    /// `genesis_bytes`: the caller is asked for it (resolve.md:84).
+    /// `genesis_bytes`: the caller is asked for it (resolve.md:87).
     pub fn resolve(
         did: &Did,
         resolution_options: ResolutionOptions,
@@ -2212,9 +2212,9 @@ impl InitialDocument {
         //   2. the spec wire-form `genesisDocument` — the intermediate
         //      (placeholder-DID) document — judged in the spec's order: its
         //      numbers (I-JSON), then its hash as shipped against the External
-        //      `genesisBytes` (resolve.md:84, INVALID_DID), and only then its
-        //      structure (resolve.md:98, and the Beacon Address parse of
-        //      resolve.md:133, both INVALID_DID_DOCUMENT), before it is bridged
+        //      `genesisBytes` (resolve.md:84 (ac458113), INVALID_DID), and only then its
+        //      structure (resolve.md:101, and the Beacon Address parse of
+        //      resolve.md:136, both INVALID_DID_DOCUMENT), before it is bridged
         //      into an initial document by substituting this DID's own
         //      identifier. This is the production sidecar path a CLI
         //      `resolve --sidecar <file>` deserializes (`initial_document: None`,
@@ -2375,7 +2375,7 @@ impl InitialDocument {
         }
 
         // Resolve-path apply site: a proof-verification failure MUST surface as
-        // INVALID_DID_UPDATE (resolve.md:277), not the granular ProofVerification
+        // INVALID_DID_UPDATE (resolve.md:282), not the granular ProofVerification
         // code. Every other error apply_update raises is already InvalidDidUpdate,
         // so the whole apply step is spec-uniform. Find-refs confirms apply_update
         // has one production caller — the resolver resolve path — so this collapse
@@ -2395,7 +2395,7 @@ impl InitialDocument {
         let mut patched = self.json_data.clone();
         apply_patch_bounded(&mut patched, &update.patch)?;
 
-        // The post-patch document id MUST equal the DID (resolve.md:233). This
+        // The post-patch document id MUST equal the DID (resolve.md:238). This
         // compares it with the pre-patch id; that one is the DID, because the
         // document a resolution starts from was refused unless its id was the
         // DID (`check_genesis_id`, or the k1 template) and every applied patch
@@ -2478,7 +2478,7 @@ impl IntermediateDocument {
     /// Build the Initial DID Document from this genesis (intermediate)
     /// document by replacing every `did:btcr2:_` placeholder with `did`
     /// (`did-btcr2/src/operations/resolve.md`, "Establish current_document").
-    /// It does what the spec says (did-btcr2/src/operations/resolve.md:98): it
+    /// It does what the spec says (did-btcr2/src/operations/resolve.md:101): it
     /// serializes the Genesis Document with JCS (RFC 8785), replaces every
     /// occurrence of `did:btcr2:_` in that text with the DID, and parses the
     /// result, on the one path the sidecar and the content genesis documents
@@ -2525,7 +2525,7 @@ impl IntermediateDocument {
             )
             .with_source(breach)
         })?;
-        // resolve.md:98: serialize with JCS, then replace on that text. The
+        // resolve.md:101: serialize with JCS, then replace on that text. The
         // mapped error is never reached: `canonicalize` fails only on a number
         // with no finite double value, which a `Value` holds only under
         // serde_json's `arbitrary_precision`, and both callers hash this same
@@ -3638,11 +3638,11 @@ pub(crate) mod tests {
     const OTHER_K1_DID: &str =
         "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 
-    /// resolve.md:98: the Genesis Document, after the placeholder is
-    /// replaced, MUST be conformant to DID Core 1.1. The spec names no error
-    /// for one that is not; this resolver raises `INVALID_DID_DOCUMENT`, and
-    /// the detail names the fault, not the wrapper's summary. Each DID commits
-    /// to the broken document itself, so the hash check (resolve.md:84)
+    /// resolve.md:101: the Genesis Document, after the placeholder is
+    /// replaced, MUST be conformant to DID Core 1.1, else
+    /// `INVALID_DID_DOCUMENT`; this resolver raises it, and the detail names
+    /// the fault, not the wrapper's summary. Each DID commits to the broken
+    /// document itself, so the hash check (resolve.md:86-87)
     /// passes and the structure is what fails: before substitution for most
     /// rows, after it for the `id` that is not a did:btcr2 identifier and the
     /// `id` that is another DID. The last is
@@ -3723,7 +3723,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// resolve.md:133 parses each beacon `serviceEndpoint` as a Beacon
+    /// resolve.md:136 parses each beacon `serviceEndpoint` as a Beacon
     /// Address and names no error for one that does not parse. On the
     /// genesis path the endpoint is committed document content, as at :95,
     /// so it is `INVALID_DID_DOCUMENT`, and the detail carries the address
@@ -3766,7 +3766,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// resolve.md:84 before :95: a `genesisDocument` the DID did not commit to
+    /// resolve.md:84 (ac458113) before :95: a `genesisDocument` the DID did not commit to
     /// is `INVALID_DID`, judged by its hash before anything reads its
     /// structure, although each document below would also fail the
     /// structure checks.
@@ -4058,7 +4058,7 @@ pub(crate) mod tests {
 
     // An x1 sidecar whose genesisDocument carries an empty `service` array
     // resolves: the spec lists `service` among the properties a DID document
-    // "can optionally include" (did-btcr2/src/data-structures.md:61-68). The
+    // "can optionally include" (did-btcr2/src/data-structures.md:64-71). The
     // initial document is the genesis with the placeholder replaced, and it
     // declares no beacon.
     #[test]
@@ -4509,7 +4509,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// resolve.md:84: an x1 DID whose sidecar has no genesis document is
+    /// resolve.md:87: an x1 DID whose sidecar has no genesis document is
     /// not refused when the resolver is built; its first round asks for the
     /// content `genesis_bytes` names, alone.
     #[test]
@@ -4565,7 +4565,7 @@ pub(crate) mod tests {
         genesis
     }
 
-    /// resolve.md:98 serializes the Genesis Document with JCS before the
+    /// resolve.md:101 serializes the Genesis Document with JCS before the
     /// placeholder is replaced, so these numbers resolve to the values RFC
     /// 8785 writes for them: `1.0` is `1` and `1e2` is `100`, in every build
     /// of serde_json. The create path builds the initial document
@@ -4592,7 +4592,7 @@ pub(crate) mod tests {
         assert_eq!(created.as_ref()["y"], json!(100));
     }
 
-    /// resolve.md:98 serializes the Genesis Document with JCS whether it comes
+    /// resolve.md:101 serializes the Genesis Document with JCS whether it comes
     /// from the sidecar or from CAS, so a genesis document holding numbers
     /// that JCS respells resolves to the same document and metadata from the
     /// sidecar as from content the caller supplies.
@@ -4618,7 +4618,7 @@ pub(crate) mod tests {
     }
 
     /// A genesis document the caller does not supply is not found
-    /// (resolve.md:84), after the round instead of when the resolver is
+    /// (resolve.md:84 (ac458113)), after the round instead of when the resolver is
     /// built.
     #[test]
     fn a_genesis_answered_not_available_is_not_found() {
@@ -4629,7 +4629,7 @@ pub(crate) mod tests {
         assert_eq!(err.detail(), genesis_not_available_detail(&did));
     }
 
-    /// update-data-distribution.md:50: bytes whose SHA-256 is not
+    /// update-data-distribution.md:54: bytes whose SHA-256 is not
     /// `genesis_bytes` are not used, even when they are the same JSON in
     /// another form: the pretty-printed genesis has the right JSON Document
     /// Hash but not the right raw hash.
@@ -4824,7 +4824,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The spec retrieves the genesis document (resolve.md:84) before it
+    /// The spec retrieves the genesis document (resolve.md:84 (ac458113)) before it
     /// checks `versionId` against `versionTime` (resolve.md:23-25): a genesis
     /// document that is not available is not found whatever the options.
     #[test]
@@ -5023,7 +5023,7 @@ pub(crate) mod tests {
         Document::from_json_value(json)
     }
 
-    /// DID Core 1.1 §JSON-LD and did-btcr2/src/data-structures.md:56-58: the
+    /// DID Core 1.1 §JSON-LD and did-btcr2/src/data-structures.md:59-61: the
     /// DID Core context first and the btcr2 context after it parse, with any
     /// other string or an embedded context map among the later entries. The
     /// `@context` is kept as given, so the hash covers it.
@@ -5079,7 +5079,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// did-btcr2/src/data-structures.md:56-58: `@context` contains
+    /// did-btcr2/src/data-structures.md:59-61: `@context` contains
     /// `https://btcr2.dev/context/v1`. A document without it as a string
     /// entry after the DID Core context is INVALID_DID_DOCUMENT.
     #[test]
@@ -5122,8 +5122,8 @@ pub(crate) mod tests {
     }
 
     /// An update whose patch removes `https://btcr2.dev/context/v1` leaves a
-    /// document that breaks did-btcr2/src/data-structures.md:56-58, which the
-    /// patched document must meet (data-structures.md:152-155), so it is
+    /// document that breaks did-btcr2/src/data-structures.md:59-61, which the
+    /// patched document must meet (data-structures.md:155-158), so it is
     /// INVALID_DID_UPDATE on construction and on apply, with the document's
     /// failure as its source.
     #[test]
@@ -5388,7 +5388,7 @@ pub(crate) mod tests {
     // A resolved `DocumentFields<Did>` parses with an empty or absent
     // `capabilityInvocation` or `service`, as the intermediate
     // `DocumentFields<String>` does: the spec lists both among the properties a
-    // DID document "can optionally include" (did-btcr2/src/data-structures.md:61-68).
+    // DID document "can optionally include" (did-btcr2/src/data-structures.md:64-71).
     // ──────────────────────────────────────────────────────────────────────
 
     /// Minimum valid resolved-DID JSON document. Used as a base by the
@@ -5405,7 +5405,7 @@ pub(crate) mod tests {
 
     /// A resolved document with an empty `capabilityInvocation` array, or with
     /// none, parses with no entry; such a document can be resolved but never
-    /// updated (did-btcr2/src/operations/resolve.md:257).
+    /// updated (did-btcr2/src/operations/resolve.md:262).
     #[test]
     fn resolved_document_without_capability_invocation_parses() {
         let mut empty = valid_resolved_doc_json();
@@ -5665,7 +5665,7 @@ pub(crate) mod tests {
 
     /// The shape the forward-compat fixture held before `smtProofs` was
     /// parsed, `{fakeProof, rootHash}`, is not an SMT Proof
-    /// (did-btcr2/src/data-structures.md:296-333): it refuses the sidecar as
+    /// (did-btcr2/src/data-structures.md:299-336): it refuses the sidecar as
     /// `INVALID_OPTIONS`, through text and value alike.
     #[test]
     fn the_old_forward_compat_smt_proof_shape_is_invalid_options() {
@@ -5787,7 +5787,7 @@ pub(crate) mod tests {
     }
 
     /// Every `casUpdates` entry must be a CAS Announcement
-    /// (did-btcr2/src/data-structures.md:274-275). Any fault refuses the whole
+    /// (did-btcr2/src/data-structures.md:277-278). Any fault refuses the whole
     /// sidecar as `INVALID_OPTIONS`, through the text and the value entry
     /// points alike, even when the bad entry is another DID's; the
     /// announcement's own reason stays in the rendered detail. Every case that
@@ -5870,7 +5870,7 @@ pub(crate) mod tests {
     /// A member name repeated inside a `casUpdates` entry is refused before
     /// the parse, which would keep only the last occurrence: outside
     /// `genesisDocument`, so `INVALID_OPTIONS`
-    /// (did-btcr2/src/data-structures.md:274-275; RFC 8785 §3.1).
+    /// (did-btcr2/src/data-structures.md:277-278; RFC 8785 §3.1).
     #[test]
     fn a_repeated_member_name_in_cas_updates_is_invalid_options() {
         use base64::Engine as _;
@@ -5891,7 +5891,7 @@ pub(crate) mod tests {
 
     /// `"casUpdates": null` reads as an absent member: no announcements, an
     /// empty table, and no `casUpdates` when serialized
-    /// (did-btcr2/src/data-structures.md:274: the member is OPTIONAL).
+    /// (did-btcr2/src/data-structures.md:277: the member is OPTIONAL).
     #[test]
     fn cas_updates_null_or_absent_is_none() {
         for text in [r#"{"casUpdates": null}"#, "{}"] {
@@ -5914,7 +5914,7 @@ pub(crate) mod tests {
     }
 
     /// `casUpdates` serializes as the JSON each announcement was parsed from
-    /// (did-btcr2/src/data-structures.md:274-275), so the sidecar round-trips.
+    /// (did-btcr2/src/data-structures.md:277-278), so the sidecar round-trips.
     #[test]
     fn cas_updates_reserialize_verbatim() {
         let (vector, other) = two_cas_announcements();
@@ -5951,7 +5951,7 @@ pub(crate) mod tests {
     }
 
     /// Every `smtProofs` entry must be an SMT Proof
-    /// (did-btcr2/src/data-structures.md:296-333). Any fault other than
+    /// (did-btcr2/src/data-structures.md:299-336). Any fault other than
     /// non-zero pad bits in `id` refuses the whole sidecar as
     /// `INVALID_OPTIONS`, through the text and the value entry points alike,
     /// even for a proof no signal uses; the proof's own reason stays in the
@@ -6086,7 +6086,7 @@ pub(crate) mod tests {
 
     /// `"smtProofs": null` reads as an absent member: no proofs, an empty
     /// table, and no `smtProofs` when serialized
-    /// (did-btcr2/src/data-structures.md:276: the member is OPTIONAL).
+    /// (did-btcr2/src/data-structures.md:279: the member is OPTIONAL).
     #[test]
     fn smt_proofs_null_or_absent_is_none() {
         for text in [r#"{"smtProofs": null}"#, "{}"] {
@@ -6809,7 +6809,7 @@ pub(crate) mod tests {
     }
 
     /// Sidecar data is a JSON object of optional properties
-    /// (did-btcr2/src/data-structures.md:267). The derived wire type would also
+    /// (did-btcr2/src/data-structures.md:270). The derived wire type would also
     /// read its members positionally from an array, so `[]` was an empty
     /// sidecar and `[null, [u]]` one carrying `u`; every serde path refuses an
     /// array.
@@ -7027,7 +7027,7 @@ pub(crate) mod tests {
     /// through serde_json::to_string AND the RFC 8785 canonicalizer as the spec ASCII
     /// string form (`"5"`), NOT as a JSON number (`5`).
     ///
-    /// Spec: did-btcr2/src/data-structures.md:402.
+    /// Spec: did-btcr2/src/data-structures.md:405.
     ///
     /// This test pins the contract that the version_id_serde module emits a
     /// JSON string. A regression where the custom serde is replaced with a
@@ -7195,7 +7195,7 @@ pub(crate) mod tests {
     /// address its service id names (the P2PKH, P2WPKH and P2TR addresses of
     /// the genesis key). The literal is
     /// did-btcr2/src/example-data/initial-did-document.json; the template's
-    /// values are listed at did-btcr2/src/operations/resolve.md:102-108.
+    /// values are listed at did-btcr2/src/operations/resolve.md:105-111.
     #[test]
     fn the_spec_example_key_based_did_renders_the_spec_initial_document() {
         let did: Did = "did:btcr2:k1q5pxw76fzmq5fttej05clqr2wlg97zrj7897783pngqwa4kvunm538sev7lgu"
@@ -8187,7 +8187,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// resolve.md:257 — apply_update MUST reject an update whose proof
+    /// resolve.md:262 — apply_update MUST reject an update whose proof
     /// verificationMethod is NOT a member of the document's capabilityInvocation
     /// set (an update signed by a key the document never authorized to invoke its
     /// root capability). The same membership rule the construction side enforces
@@ -8293,7 +8293,7 @@ pub(crate) mod tests {
         err.detail().to_string()
     }
 
-    /// resolve.md:233 — apply_update MUST reject an update whose patch changes the
+    /// resolve.md:238 — apply_update MUST reject an update whose patch changes the
     /// document `id` (a post-patch `id != did`): a patch cannot re-point the
     /// document identity. Mapped to the spec-literal INVALID_DID_UPDATE
     /// (`ErrorCode::InvalidDidUpdate`).
@@ -8354,7 +8354,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// resolve.md:233 — an id rewritten to a DID-Core-valid but non-bech32
+    /// resolve.md:238 — an id rewritten to a DID-Core-valid but non-bech32
     /// did:btcr2 string is reported as the id change it is, not as an encoding
     /// error from parsing the new id.
     #[test]
@@ -9333,12 +9333,12 @@ pub(crate) mod tests {
     }
 
     /// A patch that empties `capabilityInvocation` leaves a conformant DID
-    /// document (did-btcr2/src/data-structures.md:61-68 makes the property
+    /// document (did-btcr2/src/data-structures.md:64-71 makes the property
     /// optional), so construction signs it and apply applies it. The DID then
     /// has no key to authorize anything: a later update, signed by the key
     /// that was removed, is INVALID_DID_UPDATE because no capabilityInvocation
     /// entry identifies its verificationMethod
-    /// (did-btcr2/src/operations/resolve.md:257).
+    /// (did-btcr2/src/operations/resolve.md:262).
     #[test]
     fn an_update_may_empty_capability_invocation_and_no_later_update_applies() {
         let (_did, vm_id, initial, document) = source_documents();
@@ -9393,7 +9393,7 @@ pub(crate) mod tests {
     }
 
     /// A patch that removes every beacon service leaves a conformant DID
-    /// document (did-btcr2/src/data-structures.md:61-68 makes `service`
+    /// document (did-btcr2/src/data-structures.md:64-71 makes `service`
     /// optional): construction signs it, apply applies it, and the result
     /// declares no beacon.
     #[test]
@@ -9585,7 +9585,7 @@ pub(crate) mod tests {
     }
 
     /// the `deactivated` parse boundary distinguishes three cases on
-    /// subject-controlled JSON (data-structures.md:400 — `deactivated` is a
+    /// subject-controlled JSON (data-structures.md:403 — `deactivated` is a
     /// REQUIRED boolean):
     ///   - absent  -> defaults to `false` (legitimate for initial documents,
     ///     which never carry the field),
@@ -9838,7 +9838,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// data-structures.md:245 — proofValue is a base58-btc multibase string
+    /// data-structures.md:248 — proofValue is a base58-btc multibase string
     /// (leading `z`) whose decoded body is exactly the 64-byte Schnorr signature.
     #[test]
     fn proof_value_is_base58btc_64_bytes() {
@@ -9864,7 +9864,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// data-structures.md:156 — `targetVersionId` must be one more than the
+    /// data-structures.md:159 — `targetVersionId` must be one more than the
     /// current versionId. Construction-time enforcement is intentionally
     /// deferred to the resolver round-trip (the round-trip is the guard): an
     /// update built with targetVersionId 1 still produces a valid signed
@@ -10480,7 +10480,7 @@ pub(crate) mod tests {
     /// deeper at BIP340 verification inside `data_integrity_verify_proof`. Prior to
     /// that collapse this surfaced the granular `InvalidUpdateProof` (cryptosuite.rs:228);
     /// the resolve-path `apply_update` site now wraps ANY proof-verification failure
-    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:277), so this security
+    /// into the spec-uniform `INVALID_DID_UPDATE` (resolve.md:282), so this security
     /// regression test asserts `InvalidDidUpdate`. The rejection property (a tampered
     /// signature is refused) is unchanged — only the wire variant is spec-aligned.
     #[test]
@@ -10527,7 +10527,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// resolve.md:277: a proof-verification failure raised on the resolve
+    /// resolve.md:282: a proof-verification failure raised on the resolve
     /// path inside `apply_update` MUST surface as `INVALID_DID_UPDATE`, not the
     /// granular BIP340 `InvalidUpdateProof`. This pins the wire-code collapse at the
     /// `data_integrity_verify_proof` apply site. A find-refs scope check confirmed

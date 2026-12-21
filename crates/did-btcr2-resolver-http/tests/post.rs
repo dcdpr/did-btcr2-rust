@@ -1131,8 +1131,8 @@ const NON_CONFORMANT_GENESIS_DID: &str =
     "did:btcr2:x1qgpydulny7k00y5d3vtduf2vjqw0a8h8002laapujmy7dqc6qj9kq3792w3";
 
 /// A committed genesis document that is not a conformant DID document:
-/// resolve.md:98 names no error for it, and this resolver raises
-/// `INVALID_DID_DOCUMENT` (500) once the document's hash matches the DID.
+/// resolve.md:101 makes it `INVALID_DID_DOCUMENT`, which this resolver
+/// raises (500) once the document's hash matches the DID.
 /// Driven through the real client and resolver; the `controller` is the
 /// document's only fault.
 #[test]
@@ -1168,7 +1168,7 @@ fn post_non_conformant_genesis_is_500_invalid_did_document() {
 }
 
 /// A genesis document the DID did not commit to is judged by its hash first
-/// (resolve.md:84): `INVALID_DID`, 400, although this document also fails
+/// (resolve.md:84 (ac458113)): `INVALID_DID`, 400, although this document also fails
 /// the DID Core structure checks. Driven through the real client and
 /// resolver.
 #[test]

@@ -457,7 +457,7 @@ impl Btcr2Error {
 
     /// A `MISSING_UPDATE_DATA` error for the CAS Announcement whose JSON
     /// Document Hash is `map_update_hash`: in neither the sidecar nor the
-    /// content the caller supplied (did-btcr2/src/operations/resolve.md:168).
+    /// content the caller supplied (did-btcr2/src/operations/resolve.md:172).
     /// The detail is `map_update_hash=` followed by the lowercase hex of the hash.
     pub(crate) fn missing_cas_announcement(map_update_hash: Sha256Hash) -> Self {
         Self::new(
@@ -471,7 +471,7 @@ impl Btcr2Error {
 
     /// A `MISSING_UPDATE_DATA` error for an SMT Beacon Signal whose root
     /// `smt_root` has no SMT Proof in the sidecar
-    /// (did-btcr2/src/operations/resolve.md:175). The detail is `smt_root=`,
+    /// (did-btcr2/src/operations/resolve.md:179). The detail is `smt_root=`,
     /// the lowercase hex of the root, and the reason. When the sidecar held
     /// proofs ignored because their `id` has non-zero pad bits
     /// (resolve.md:82) it counts them, since one may have been meant for this
@@ -493,7 +493,7 @@ impl Btcr2Error {
 
     /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal none of whose
     /// `candidates` SMT Proofs under `smt_root` verifies for `did`
-    /// (did-btcr2/src/operations/resolve.md:177), with the first candidate's
+    /// (did-btcr2/src/operations/resolve.md:181), with the first candidate's
     /// failure as the cause.
     pub(crate) fn unverified_smt_proof(
         smt_root: Sha256Hash,
@@ -860,7 +860,7 @@ mod tests {
     }
 
     /// A CAS Announcement in neither the sidecar nor the caller's content is
-    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:168), its
+    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:172), its
     /// detail naming the announcement's hash.
     #[test]
     fn missing_cas_announcement_names_the_map_update_hash() {
@@ -877,7 +877,7 @@ mod tests {
     }
 
     /// An SMT root with no proof is `MISSING_UPDATE_DATA`
-    /// (did-btcr2/src/operations/resolve.md:175), its detail naming the root
+    /// (did-btcr2/src/operations/resolve.md:179), its detail naming the root
     /// and, when there were any, counting the proofs ignored for non-zero pad
     /// bits in their `id` (resolve.md:82), in the singular for one.
     #[test]
@@ -912,7 +912,7 @@ mod tests {
     }
 
     /// SMT Proofs under a root none of which verifies for the DID are
-    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:177): one
+    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:181): one
     /// candidate is named as such, several are counted, and the first
     /// failure is the cause.
     #[test]

@@ -14,7 +14,7 @@
 //! Every SMT Beacon signal needs its SMT Proof in the sidecar (`smtProofs`),
 //! also a signal that announces nothing for the DID: no endpoint serves
 //! proofs, so a signal whose proof the sidecar lacks fails the resolution
-//! with `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:175).
+//! with `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:179).
 //! Announcing is narrower: the `did-btcr2-client` facade announces updates
 //! only on Singleton beacons, because announcing on a CAS or SMT beacon needs
 //! an Aggregation Service (did-btcr2/src/terminology.md:26-30), which it does
@@ -59,13 +59,13 @@
 //!
 //! A CAS endpoint can withhold content but cannot substitute it: every byte
 //! is checked against the SHA-256 it was requested by, and content that does
-//! not match is not used (did-btcr2/src/update-data-distribution.md:50).
+//! not match is not used (did-btcr2/src/update-data-distribution.md:54).
 //! Withheld content fails the resolution with `NOT_FOUND` (a genesis
 //! document) or `MISSING_UPDATE_DATA` (an update or a CAS Announcement).
 //!
 //! An SMT Beacon signal is read only through the SMT Proof the sidecar
 //! carries for its root: no endpoint serves proofs
-//! (did-btcr2/src/operations/resolve.md:175). Whoever supplies the sidecar
+//! (did-btcr2/src/operations/resolve.md:179). Whoever supplies the sidecar
 //! can withhold that proof, which fails the resolution with
 //! `MISSING_UPDATE_DATA`, also for a signal that announces nothing for the
 //! DID. Until the tagged leaf values of did-btcr2#410 land, it can also

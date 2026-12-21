@@ -321,7 +321,7 @@ fn an_smt_beacon_did_whose_proof_does_not_verify_is_invalid_signal_data() {
 /// The sidecar carries the genesis document and the update but withholds the
 /// SMT Proof for the signal's root: the client fails `MISSING_UPDATE_DATA`,
 /// the vector's expected error. Only a proof could name the update, and SMT
-/// Proofs never come from CAS (did-btcr2/src/operations/resolve.md:175), so
+/// Proofs never come from CAS (did-btcr2/src/operations/resolve.md:179), so
 /// the gateway is asked for nothing.
 #[test]
 fn an_smt_beacon_did_whose_proof_is_withheld_is_missing_update_data() {

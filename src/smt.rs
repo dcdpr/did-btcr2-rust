@@ -1,5 +1,5 @@
 //! SMT Proofs: a DID's leaf in an SMT Beacon's Sparse Merkle Tree
-//! (did-btcr2/src/data-structures.md:296-333), and their verification
+//! (did-btcr2/src/data-structures.md:299-336), and their verification
 //! (did-btcr2/src/algorithms.md:141-240).
 //!
 //! Parsing checks structure and base64url form only; the lengths of the
@@ -126,7 +126,7 @@ pub enum SmtProofError {
 /// `false`, and one for a computed root that is not the proof's `id`. It
 /// carries no specification error code of its own: the specification makes
 /// a resolver raise `INVALID_SIGNAL_DATA` for a proof that does not verify
-/// (did-btcr2/src/operations/resolve.md:177). This crate's resolver does so,
+/// (did-btcr2/src/operations/resolve.md:181). This crate's resolver does so,
 /// with this error as the cause.
 ///
 /// Non-exhaustive: new conditions may be added as the algorithm is specified
@@ -221,7 +221,7 @@ pub enum SmtVerifyError {
     RootMismatch,
 }
 
-/// An SMT Proof, as did-btcr2/src/data-structures.md:296-333 defines it.
+/// An SMT Proof, as did-btcr2/src/data-structures.md:299-336 defines it.
 ///
 /// It keeps the JSON it was parsed from, unknown members included, so it
 /// re-serializes verbatim. Each field holds the bytes its base64url text
@@ -337,7 +337,7 @@ impl SmtProof {
     ///
     /// `Ok` is the algorithm's `true`, carrying what the proof announces for
     /// `did`: its decoded `updateId` as the update hash, or `None` for a
-    /// proof without one (did-btcr2/src/operations/resolve.md:177). The
+    /// proof without one (did-btcr2/src/operations/resolve.md:181). The
     /// length check on `updateId` is the conversion to [`Sha256Hash`], so a
     /// verified proof's update hash needs no second check.
     ///
@@ -1352,7 +1352,7 @@ mod tests {
 
     /// A verified proof announces its decoded `updateId` as the update hash,
     /// and a proof without `updateId` announces none, in a leaf with a
-    /// `nonce` and in one without (did-btcr2/src/operations/resolve.md:177,
+    /// `nonce` and in one without (did-btcr2/src/operations/resolve.md:181,
     /// did-btcr2/src/algorithms.md:185-188).
     #[test]
     fn a_verified_proof_announces_its_decoded_update_id_or_none() {

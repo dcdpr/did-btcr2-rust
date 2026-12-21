@@ -88,7 +88,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script
-  (resolve.md:138). A coinbase input (the null outpoint) has no prevout by
+  (resolve.md:141). A coinbase input (the null outpoint) has no prevout by
   nature; any other input without one makes an otherwise unmatched
   transaction `Undecidable`. `spends_from` is true only for `Spends`.
 - `AnnounceError::NoBeaconInput`: `Update::build_unsigned` was given no
@@ -218,7 +218,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `#initialP2WPKH` against the document's DID before comparing, and yields
   every match.
 - `did-btcr2`: `cid::Cid`, the CIDv1 (raw codec, sha2-256) of content stored
-  by its SHA-256 (update-data-distribution.md:80-104): `From<Sha256Hash>`,
+  by its SHA-256 (update-data-distribution.md:84-108): `From<Sha256Hash>`,
   `Cid::sha256`, `Cid::to_bytes` (36 bytes, `cid::CID_LEN`),
   `TryFrom<Vec<u8>>` refusing a wrong length or prefix byte as
   `cid::CidError`, and `Display` as multibase base32 (`b…`).
@@ -227,8 +227,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   by fetching every requested hash by its CID through the source, in the
   round's order. Content the source does not hold is answered not available,
   and a source that fails fails the resolve as `Error::ContentSource` (no
-  specification code: the client keeps resolve.md:84's `NOT_FOUND` for a
-  genesis document the source reports it does not hold, an implementation
+  specification code: the client keeps `NOT_FOUND`, resolve.md:84 (ac458113),
+  for a genesis document the source reports it does not hold, an implementation
   choice). A source reports its failure as `ContentSourceError`, an opaque
   error wrapping any cause, which converts into `Error::ContentSource`, or,
   for content over the source's bound (`ContentSourceError::too_large`), into
@@ -281,7 +281,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `Accept: application/vnd.ipld.raw`. A success is the bytes (the core checks
   them against the CID); 404 and 410 are not available; any other status, a
   connection failure or a timeout is a failed source, so an unreachable
-  gateway is never reported as missing data (did-btcr2 errors.md:14). A
+  gateway is never reported as missing data (did-btcr2 errors.md:16). A
   success body is read to at most 4 MiB (`MAX_ANNOUNCEMENT_BYTES`), stopping
   after 4 MiB + 1 decoded bytes, so a compressed body is bounded after
   decompression; the body of any other answer is not read. Redirects are
@@ -425,9 +425,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: a DID document with no beacon service or no
   `capabilityInvocation` entry resolves; it was refused as
   `INVALID_DID_DOCUMENT`. The spec lists both among the properties a DID
-  document can optionally include (`did-btcr2/src/data-structures.md:61-68`).
+  document can optionally include (`did-btcr2/src/data-structures.md:64-71`).
   An update to a document with no `capabilityInvocation` entry is
-  `INVALID_DID_UPDATE` (`did-btcr2/src/operations/resolve.md:257`), and a
+  `INVALID_DID_UPDATE` (`did-btcr2/src/operations/resolve.md:262`), and a
   patch may now empty either list. A document with no beacon resolves without
   a beacon request round, so a `ResolverState::Requests` round always names a
   request. `did-btcr2-client`'s `create_external` accepts such a genesis. The
@@ -504,7 +504,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `OP_PUSHDATA1` form of the 32-byte push is captured as the resolver accepts
   it.
 - A beacon signal is read only from a transaction that spends from the Beacon
-  Address (resolve.md:138). A payment to a beacon address, whatever its last
+  Address (resolve.md:141). A payment to a beacon address, whatever its last
   output holds, no longer raises `MISSING_UPDATE_DATA` or moves
   `confirmations`.
 - A driver must pass each history transaction with `prevout` on every input.
@@ -523,7 +523,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   round's histories are read in document order, not map order.
 - Announcements of the same `targetVersionId` in the same block are processed
   in txid order (the hex display byte order Esplora shows), then by beacon
-  address. resolve.md:190 sorts by `targetVersionId` and block height only, so
+  address. resolve.md:195 sorts by `targetVersionId` and block height only, so
   the result no longer depends on the order the histories arrive in.
 - A block above the caller's chain tip counts zero confirmations (was one), in
   the `minConf` check and in `didDocumentMetadata.confirmations`.
@@ -591,7 +591,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `did:btcr2:_` placeholder is replaced by a literal text replacement
   (every occurrence, including inside longer strings).
 - `did-btcr2`: the genesis placeholder is substituted on the genesis
-  document's JCS (RFC 8785) text (resolve.md:98), on the one path the sidecar
+  document's JCS (RFC 8785) text (resolve.md:101), on the one path the sidecar
   and content genesis documents share, so a number in an `x1` genesis
   document resolves, and is created, as the value JCS writes for it (`1.0`
   is the integer `1`, `1e2` is `100`). The sidecar path kept serde_json's
@@ -705,10 +705,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   a hand-built request cannot carry `GET`, `HEAD` or `POST` as `Other` and be
   routed as another method than the one it logs.
 - `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's
-  genesis hash before its structure (resolve.md:84 then :95), so any document
-  the DID did not commit to is `INVALID_DID`. A committed genesis document
-  that is not a conformant DID document, or whose beacon `serviceEndpoint` is
-  not a Beacon Address (:130), is `INVALID_DID_DOCUMENT` with the reason in
+  genesis hash before its structure (resolve.md:84 (ac458113) then :95), so
+  any document the DID did not commit to is `INVALID_DID`. A committed genesis
+  document that is not a conformant DID document, or whose beacon
+  `serviceEndpoint` is not a Beacon Address (:130), is `INVALID_DID_DOCUMENT` with the reason in
   the detail; it was an uncoded parse error (HTTP 500 `INTERNAL_ERROR`).
 - `did-btcr2`: `didResolutionMetadata.contentType` is always
   `application/did`. It used to echo `ResolutionOptions::accept` verbatim, so
@@ -1152,7 +1152,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   single string.
 - A DID document's `@context` must begin with `https://www.w3.org/ns/did/v1.1`
   and include `https://btcr2.dev/context/v1` (DID Core 1.1 §JSON-LD,
-  data-structures.md:56-58); an embedded context map is accepted. A document
+  data-structures.md:59-61); an embedded context map is accepted. A document
   that breaks this is `INVALID_DID_DOCUMENT` (`INVALID_DID_UPDATE` through an
   update).
 - A genesis document, update or CAS Announcement fetched by hash, and sidecar

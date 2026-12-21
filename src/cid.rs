@@ -1,5 +1,5 @@
 //! The IPFS content identifier of content stored by its SHA-256
-//! (did-btcr2/src/update-data-distribution.md:80-104): a CIDv1 with the raw
+//! (did-btcr2/src/update-data-distribution.md:84-108): a CIDv1 with the raw
 //! codec and a sha2-256 multihash, written as multibase base32.
 //!
 //! The resolver asks for content by SHA-256 hash; a caller that fetches it
@@ -17,7 +17,7 @@ use crate::identifier::Sha256Hash;
 pub const CID_LEN: usize = 36;
 
 /// The four bytes in front of the digest
-/// (did-btcr2/src/update-data-distribution.md:82-85):
+/// (did-btcr2/src/update-data-distribution.md:86-89):
 /// - `0x01`, the CID version (CIDv1);
 /// - `0x55`, the multicodec of raw binary content;
 /// - `0x12`, the multihash code of sha2-256;
@@ -62,7 +62,7 @@ impl Cid {
 }
 
 /// The specification's string form: the binary CIDv1 in multibase
-/// (did-btcr2/src/update-data-distribution.md:88-89), in the base32 of its
+/// (did-btcr2/src/update-data-distribution.md:92-93), in the base32 of its
 /// example (:103), that is the prefix `b` and RFC 4648 base32 in lowercase with
 /// no padding.
 impl fmt::Display for Cid {
@@ -288,7 +288,7 @@ mod tests {
         bytes
     }
 
-    /// The specification's example (update-data-distribution.md:101-103):
+    /// The specification's example (update-data-distribution.md:105-107):
     /// the CID of the three bytes `abc`, its hash computed from the input so
     /// the pins are tied to it, in its hash, binary and string forms.
     #[test]
