@@ -1089,6 +1089,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: a conflicting duplicate of the deactivating update is
+  `LATE_PUBLISHING` (resolve.md:190, did-btcr2#422). Once the document is
+  deactivated the resolver drops the updates for later versions and keeps
+  processing the rest, so a different update for the deactivated version
+  reaches Confirm Duplicate Update; it used to stop at the deactivated
+  document and resolve it. A matching duplicate still resolves deactivated,
+  and a later update is still never applied: it is dropped before it is
+  judged, adds no beacon to scan and, in a pool entered after the
+  deactivation, needs no block.
 - `did-btcr2`: a `did:btcr2` whose method-specific-id carries a Bech32
   (BIP173) checksum no longer parses; it fails as `INVALID_DID`. Only Bech32m
   (BIP350) is accepted (did-btcr2 algorithms.md:60). The decoder accepted both

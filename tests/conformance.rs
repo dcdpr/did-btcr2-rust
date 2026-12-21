@@ -1894,12 +1894,16 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "to deactivate a **did:btcr2** identifier, the did controller must add the proper",
         // The deactivate update adds `deactivated: true` to the document. A
         // resolver MUST NOT apply an update to a deactivated document: this
-        // resolver stops at the deactivated document, so a later update is
-        // never applied, even when signals follow it.
+        // resolver drops the updates past the deactivated version and keeps
+        // going, so it applies none of them, even when signals follow it, and
+        // still reports a conflicting duplicate of the deactivating update.
         status: Status::Covered {
             tests: &[
                 "document::tests::deactivate_update_round_trip",
                 "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
+                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+                "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -2403,8 +2407,9 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "any changes to the history, such as may occur if a website edits a file, must be",
         // A second, different update for a version already applied is late
-        // publishing: on the duplicate check itself, on a minted fork, and on
-        // a conflicting announcement at the height a beacon is introduced.
+        // publishing: on the duplicate check itself, on a minted fork, on a
+        // conflicting announcement at the height a beacon is introduced, and
+        // on a conflicting duplicate of a deactivating update.
         // The duplicate arm and the version-gap arm report late publishing as
         // different Rust values that map to one problem-details type, which
         // every cited test compares.
@@ -2413,6 +2418,7 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
                 "resolver::tests::minted_fork_raises_late_publishing",
                 "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2421,6 +2427,7 @@ const CURATED: &[ConformanceRow] = &[
                         "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
                         "resolver::tests::minted_fork_raises_late_publishing",
                         "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                        "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
                     ],
                 )],
             },
@@ -2685,8 +2692,8 @@ fn render_matrix() -> String {
          - did-btcr2#422: a resolver MUST NOT apply an update to a deactivated document\n  \
          (deactivate.md:8) and drops the remaining updates past the deactivated version\n  \
          (resolve.md:190), so a conflicting duplicate of the deactivating update is\n  \
-         `LATE_PUBLISHING`. The crate stops at the deactivated document and does not report that\n  \
-         conflict.\n\
+         `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and\n  \
+         reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.\n\
          - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows\n  \
          below), and sidecar contents checked where resolution uses them. The crate checks the\n  \
          sidecar's contents before resolution starts.\n\n",

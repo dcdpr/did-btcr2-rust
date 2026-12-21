@@ -32,7 +32,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// DID is not reported invalid. Every declared beacon service counts,
 /// including two that name the same address. The limit is checked before
 /// every Find Beacon Signals round, and that round precedes the versionId
-/// and deactivation stops (did-btcr2/src/operations/resolve.md:43-49), so an
+/// stop and the drop of updates past a deactivation
+/// (did-btcr2/src/operations/resolve.md:43-49), so an
 /// update that raises the count past the limit fails resolution even when it
 /// is the requested version or deactivates the DID.
 pub const MAX_BEACONS: usize = 32;
@@ -434,16 +435,16 @@ impl Resolver {
 
             ResolverFsm::Init => {
                 // Find Beacon Signals runs before the first Process Next
-                // Update (resolve.md:46-49), and the versionId and
-                // deactivation stops are that step's steps 1 and 2
-                // (resolve.md:182-189 (ac458113)). So even `versionId=1`, or a genesis
-                // document that is itself deactivated, scans the genesis
-                // beacons first: an announcement there whose update cannot
-                // be found invalidates the DID at every version
+                // Update (resolve.md:46-49), whose step 1 is the versionId
+                // stop and step 2 the drop of updates past a deactivated
+                // version (resolve.md:186-190). So even `versionId=1`, or a
+                // genesis document that is itself deactivated, scans the
+                // genesis beacons first: an announcement there whose update
+                // cannot be found invalidates the DID at every version
                 // (beacons.md:12).
                 //
                 // Since did-btcr2#391, step 1 no longer stops: it copies the
-                // state into `requested_state`, and step 2 restores that
+                // state into `requested_state`, and step 3 restores that
                 // state and resolves it once the history is processed. This
                 // resolver still stops at step 1, so a `versionId` request
                 // does not process the later history.
@@ -454,7 +455,7 @@ impl Resolver {
                 // Step 4. (Assignment)
                 let next_signals = self.find_next_signals(responses)?;
 
-                // Process Next Update step 2 on the MERGED pool: an empty
+                // Process Next Update step 3 on the MERGED pool: an empty
                 // round ends the walk only when nothing is parked behind it
                 // (tuples parked when an applied update introduced the beacon
                 // this round scanned; they and the new round form ONE pool).
@@ -661,13 +662,15 @@ impl Resolver {
     ) -> Result<ResolverState, Btcr2Error> {
         // Process Next Update steps 1 and 2 come before the first tuple is
         // taken, so they run here, ahead of the mediantime prefetch: a pool
-        // reached after the requested version, or after a deactivation, must
-        // not trigger a block request for an update that will never be taken.
-        // This covers the first pool after Init and a pool resumed after a
-        // rescan.
-        if let Some(stop) = self.stop_before_next_update() {
-            return self.stop(stop);
+        // reached after the requested version must not trigger a block
+        // request for an update that will never be taken, and after a
+        // deactivation the updates past the deactivated version are dropped
+        // first, so none of them is judged or needs its block. This covers
+        // the first pool after Init and a pool resumed after a rescan.
+        if self.at_requested_version() {
+            return Ok(ResolverState::Resolved(self.terminal_state()));
         }
+        let signals = self.drop_updates_past_deactivation(signals);
 
         // Two checks read the confirming block's mediantime, which the
         // transaction status does not carry: resolve.md "Check update.proof"
@@ -865,17 +868,19 @@ impl Resolver {
                 // scanned now, and its tuples are merged with the ones still
                 // waiting, before the next tuple is taken. `request_cache`
                 // makes this a no-op unless the beacon set actually grew.
-                // This comes BEFORE the versionId and deactivation stops: a
-                // beacon added by the requested or the deactivating update
-                // is scanned too, and the stops are re-checked when the pool
-                // resumes (at the entry of this function). The beacon limit
-                // is checked here too, so it applies before those stops.
+                // This comes BEFORE the versionId stop and the drop of
+                // updates past a deactivation: a beacon added by the
+                // requested or the deactivating update is scanned too, since
+                // a duplicate of the deactivating update may sit on it, and
+                // both steps run again when the pool resumes (at the entry of
+                // this function). The beacon limit is checked here too, so it
+                // applies before them.
                 let ResolverState::Requests(fsm, requests) = self.next_signals_requests()? else {
                     unreachable!("next_signals_requests only builds Requests")
                 };
                 self = Resolver::from_waiting_for_responses(fsm);
                 if !requests.is_empty() {
-                    self.pending_signals = signals.collect();
+                    self.pending_signals = self.drop_updates_past_deactivation(signals.collect());
                     return Ok(ResolverState::Requests(
                         self.with_state(WaitingForResponses),
                         requests,
@@ -884,9 +889,12 @@ impl Resolver {
 
                 // Nothing new to scan: Process Next Update steps 1 and 2 for
                 // the next iteration.
-                if let Some(stop) = self.stop_before_next_update() {
-                    return self.stop(stop);
+                if self.at_requested_version() {
+                    return Ok(ResolverState::Resolved(self.terminal_state()));
                 }
+                signals = self
+                    .drop_updates_past_deactivation(signals.collect())
+                    .into_iter();
             }
 
             // Step 10.3.
@@ -908,7 +916,7 @@ impl Resolver {
         // Step 12. Every apply above already re-checked the beacon set and
         // parked the remainder when it grew, so by the time the pool drains
         // every beacon has been scanned and the history is exhausted (Process
-        // Next Update step 2). The `Requests` arm is a defensive guard, not a
+        // Next Update step 3). The `Requests` arm is a defensive guard, not a
         // walk step: it cannot be reached under the per-apply re-check, and
         // if it ever were, issuing the round is the safe answer — a release
         // build must never resolve early on an unscanned beacon.
@@ -922,42 +930,46 @@ impl Resolver {
         }
     }
 
-    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:182-189 (ac458113)),
-    /// evaluated before the next tuple is taken and only once every beacon
-    /// declared so far has been scanned. Step 1 precedes step 2: a versionId
-    /// equal to the version a deactivating update produced resolves that
-    /// (deactivated) document.
+    /// resolve.md "Process Next Update" step 1 (resolve.md:186-189), evaluated
+    /// before the next tuple is taken and only once every beacon declared so
+    /// far has been scanned: the requested `versionId` is the current
+    /// version. It precedes step 2, so a versionId equal to the version a
+    /// deactivating update produced resolves that (deactivated) document.
     ///
     /// Since did-btcr2#391, step 1 no longer stops: it copies the state into
-    /// `requested_state`, and step 2 restores that state and resolves it once
+    /// `requested_state`, and step 3 restores that state and resolves it once
     /// the history is processed. This resolver still stops at step 1, so a
     /// `versionId` request does not process the later history.
-    fn stop_before_next_update(&self) -> Option<Stop> {
-        if let TargetCondition::VersionId(version_id) = self.target_condition
-            && version_id == self.current_version_id
-        {
-            return Some(Stop::Resolve);
-        }
+    fn at_requested_version(&self) -> bool {
+        matches!(self.target_condition, TargetCondition::VersionId(version_id)
+            if version_id == self.current_version_id)
+    }
+
+    /// resolve.md "Process Next Update" step 2 (resolve.md:190): once the
+    /// current document is deactivated, remove each tuple whose
+    /// `targetVersionId` is more than `current_version_id`, and keep the
+    /// rest. A resolver MUST NOT apply an update to a deactivated document
+    /// (did-btcr2/src/operations/deactivate.md:8), so a later update is
+    /// dropped unjudged: it neither raises nor adds a beacon to scan. A tuple
+    /// at or below the deactivated version stays, so a conflicting duplicate
+    /// of the deactivating update still reaches Confirm Duplicate Update and
+    /// raises `LATE_PUBLISHING`; the walk ends when the pool is empty.
+    /// `Document::apply_update` still refuses a deactivated document, as
+    /// defense in depth.
+    fn drop_updates_past_deactivation(
+        &self,
+        mut signals: Vec<AppliedSignal>,
+    ) -> Vec<AppliedSignal> {
         if self.doc().fields.deactivated {
-            return Some(Stop::Exhausted);
+            signals.retain(|s| s.update.target_version_id <= self.current_version_id);
         }
-        None
+        signals
     }
 
-    /// Take the stop [`Resolver::stop_before_next_update`] found.
-    fn stop(self, stop: Stop) -> Result<ResolverState, Btcr2Error> {
-        match stop {
-            Stop::Resolve => Ok(ResolverState::Resolved(self.terminal_state())),
-            // Once deactivated, resolve the document as it stands and process
-            // no further beacon signals; a versionId still in force names a
-            // version that will never exist (NOT_FOUND).
-            Stop::Exhausted => self.history_exhausted(),
-        }
-    }
-
-    /// The walk has nothing left to apply — no more signals, or the document
-    /// is deactivated (resolve.md "Process Next Update" step 2). The
-    /// document resolves as it stands, unless a `versionId` was requested:
+    /// The walk has nothing left to apply: the pool is empty and every
+    /// beacon is scanned (resolve.md "Process Next Update" step 3,
+    /// resolve.md:191-194). The document resolves as it stands, unless a
+    /// `versionId` was requested:
     /// step 1 already resolved an equal one, so a `versionId` still in force
     /// here names a version the history never reached, which is `NOT_FOUND`
     /// rather than a silently earlier document.
@@ -1654,19 +1666,6 @@ pub fn esplora_base_url(url: &str) -> Result<String, EsploraUrlError> {
         });
     }
     Ok(base.to_owned())
-}
-
-/// Which of Process Next Update's two early exits applies
-/// (resolve.md:182-189 (ac458113)).
-///
-/// `Resolve` is the step-1 exit as the spec read before did-btcr2#391, which
-/// made step 1 a copy into `requested_state`; this resolver still takes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    /// Step 1: the requested versionId is the current version.
-    Resolve,
-    /// Step 2: the document is deactivated.
-    Exhausted,
 }
 
 /// The spec's `updates` tuple (resolve.md:33,159-167): a beacon signal paired
@@ -8947,6 +8946,172 @@ mod tests {
         assert_eq!(latest.document_metadata.version_id.get(), 2);
     }
 
+    /// A deactivating v2 announced at height 100 and, on the same beacon at
+    /// height 110, `other` (another update targeting version 2, or the same
+    /// one again): resolved with both in the sidecar and no versionId.
+    fn resolve_deactivation_then(other: Update) -> Result<ResolutionResult, Btcr2Error> {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let deactivate = Document::from(initial.clone())
+            .deactivate(
+                &vm_id,
+                chain_secret_key(),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+            )
+            .expect("the deactivation constructs against the initial document");
+        let beacon = chain_first_beacon(&initial);
+        let txs = vec![
+            confirmed_signal_tx(
+                deactivate.json_document_hash(),
+                100,
+                1_700_000_000,
+                0xd1,
+                &beacon,
+            ),
+            confirmed_signal_tx(
+                other.json_document_hash(),
+                110,
+                1_700_000_600,
+                0xd2,
+                &beacon,
+            ),
+        ];
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![deactivate, other], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        try_drive_to_resolved(resolver, txs)
+    }
+
+    /// After a deactivating update, the resolver drops only the updates past
+    /// the deactivated version (resolve.md:190) and keeps processing, so a
+    /// different update also targeting the deactivated version reaches
+    /// Confirm Duplicate Update and is LATE_PUBLISHING (resolve.md:227).
+    #[test]
+    fn a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let conflicting = Document::from(initial)
+            .construct_signed_update(
+                chain_benign_patch(&vm_id),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("a second version-2 update constructs");
+
+        let err = resolve_deactivation_then(conflicting)
+            .expect_err("a conflicting duplicate of the deactivating update");
+        assert_eq!(err.code(), ErrorCode::LatePublishing, "{err:?}");
+        assert_eq!(
+            err.problem_details()["type"],
+            "https://btcr2.dev/ns#LATE_PUBLISHING"
+        );
+    }
+
+    /// The deactivating update announced a second time is a true duplicate:
+    /// Confirm Duplicate Update passes and the DID resolves deactivated at
+    /// version 2.
+    #[test]
+    fn a_matching_duplicate_of_the_deactivating_update_resolves_deactivated() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let same = Document::from(initial)
+            .deactivate(
+                &vm_id,
+                chain_secret_key(),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+            )
+            .expect("the deactivation constructs against the initial document");
+
+        let result = resolve_deactivation_then(same).expect("a matching duplicate resolves");
+        assert!(result.document_metadata.deactivated);
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An update for a later version, announced on the beacon the deactivating
+    /// update added, is dropped (resolve.md:190) and never applied
+    /// (deactivate.md:8) or judged: its proof is tampered, it carries
+    /// `expires` and it would add a second beacon, yet the DID resolves
+    /// deactivated at version 2 with no error, the beacon it would add is
+    /// never scanned, and no block is requested for it (the fixture holds no
+    /// block body; a request panics).
+    #[test]
+    fn an_update_after_deactivation_is_never_applied_or_judged() {
+        let (initial, deactivate) = chained_deactivation_adding_a_beacon();
+        let did = initial.fields.id.clone();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let mut after2 = initial.clone();
+        after2
+            .apply_update(&deactivate, &AnnouncingBlock::fixed())
+            .expect("the deactivation applies to the initial document");
+        assert!(after2.fields.deactivated);
+        after2.fields.deactivated = false;
+        let signed = signed_update_with_expires(
+            &Document::from(after2),
+            &did,
+            &vm_id,
+            &chain_beacon_addition_patch(&did, "secondBeacon", SECOND_ROTATED_BEACON_ADDRESS),
+            NonZeroU64::new(3).expect("3 is non-zero"),
+        );
+        assert!(
+            signed.proof.inner.expires.is_some(),
+            "v3's proof carries expires"
+        );
+        let mut tampered = signed.json.clone();
+        let proof_value = tampered["proof"]["proofValue"]
+            .as_str()
+            .expect("a proofValue string")
+            .to_string();
+        let last = if proof_value.ends_with('z') { 'y' } else { 'z' };
+        tampered["proof"]["proofValue"] =
+            serde_json::json!(format!("{}{last}", &proof_value[..proof_value.len() - 1]));
+        let v3 = Update::from_json_value(tampered).expect("the tampered update still parses");
+
+        let addresses = chain_beacon_addresses(&initial);
+        let announce_v2 = confirmed_signal_tx(
+            deactivate.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x64,
+            &addresses[0],
+        );
+        let announce_v3 = confirmed_signal_tx_in_block(
+            v3.json_document_hash(),
+            210,
+            1_700_000_600,
+            &"cd".repeat(32),
+            0x65,
+            ROTATED_BEACON_ADDRESS,
+        );
+        let fixture = genesis_capture_fixture(
+            &initial,
+            vec![announce_v2],
+            vec![(ROTATED_BEACON_ADDRESS, vec![announce_v3])],
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![deactivate, v3], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) =
+            drive_capture_rounds(resolver, &fixture, "test/update-after-deactivation");
+        let result = result.expect("the update past the deactivation is dropped");
+        assert!(result.document_metadata.deactivated);
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert!(
+            rounds.iter().flatten().all(|path| !path.contains("block/")),
+            "no block is requested for the dropped update: {rounds:?}"
+        );
+        assert_eq!(
+            rounds,
+            vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
+            "the genesis beacons, then the beacon the deactivation added; never the one v3 adds"
+        );
+    }
+
     /// The `minConf` boundary, with the default of six: a signal at height
     /// 100 has five confirmations against tip 104 and is skipped (the walk
     /// resolves to version 1, and skipping a NEEDED signal is not an error),
@@ -9380,8 +9545,8 @@ mod tests {
     /// `test-suite/` submodule, so there is nothing to skip on.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md — "Process Next Update"
-    /// steps 1, 2, 3 and 5 (resolve.md:182-196 (ac458113)).
-    /// The resolver still resolves at steps 1 and 5, while since
+    /// steps 1 to 4 and 6 (resolve.md:186-201).
+    /// The resolver still resolves at steps 1 and 6, while since
     /// did-btcr2#391 the spec copies the state into `requested_state` there
     /// and processes the rest of the history.
     #[test]
@@ -9895,12 +10060,14 @@ mod tests {
         }
     }
 
-    /// once the contemporary document is deactivated, the FSM
-    /// short-circuits — no further beacon signals mutate the document. The
-    /// terminal state reflects `deactivated: true`.
+    /// once the contemporary document is deactivated, no further beacon
+    /// signal mutates the document. The terminal state reflects
+    /// `deactivated: true`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" step 2 (resolve.md:186-189 (ac458113))
-    /// (if current_document.deactivated, resolve current_document as didDocument).
+    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" steps 2
+    /// and 3 (resolve.md:190-194: drop the updates past the deactivated
+    /// version, then resolve `current_document` once `updates` is empty) and
+    /// did-btcr2/src/operations/deactivate.md:8.
     #[test]
     fn deactivated_document_short_circuits_the_walk() {
         // A resolver whose document is already deactivated still scans its
@@ -11048,10 +11215,11 @@ mod tests {
     }
 
     /// A deactivating update that adds a beacon: the added beacon is scanned
-    /// (Find Beacon Signals) before Process Next Update step 2 resolves the
-    /// deactivated document.
+    /// (Find Beacon Signals) before Process Next Update drops the updates past
+    /// the deactivated version and resolves the deactivated document (steps
+    /// 2 and 3).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:186 (ac458113).
+    /// Spec: did-btcr2/src/operations/resolve.md:190-194.
     #[test]
     fn a_deactivating_update_that_adds_a_beacon_scans_it_before_resolving() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
@@ -11086,8 +11254,9 @@ mod tests {
     }
 
     /// The beacon a deactivating update added carries an announcement whose
-    /// update is in no sidecar: scanning it raises MISSING_UPDATE_DATA before
-    /// the deactivation stop is reached.
+    /// update is in no sidecar: scanning it raises MISSING_UPDATE_DATA while
+    /// the tuples are built, before Process Next Update drops the updates
+    /// past the deactivated version.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md:46.
     #[test]
@@ -11349,7 +11518,7 @@ mod tests {
     }
 
     /// The beacon limit is checked in the Find Beacon Signals round that
-    /// precedes the deactivation stop (did-btcr2/src/operations/resolve.md:43-49),
+    /// precedes Process Next Update (did-btcr2/src/operations/resolve.md:43-49),
     /// so a deactivating update that raises the beacon count past the limit
     /// fails instead of resolving the deactivated document with its added
     /// beacons unscanned.
