@@ -1187,6 +1187,29 @@ mod tests {
         assert_eq!(err.detail(), "DID method `unsupported` is not supported");
     }
 
+    /// Through `Did::from_str`, the DID syntax is checked first, then the
+    /// method, and only then is the method-specific id decoded: an uppercase
+    /// method name and a `%` that is not a pct-encoded triplet are not DID
+    /// syntax (`INVALID_DID`), and a DID of another method is
+    /// `METHOD_NOT_SUPPORTED` although its method-specific id is not bech32.
+    #[test]
+    fn the_did_syntax_and_method_are_checked_before_decoding() {
+        use crate::identifier::Did;
+
+        let cases = [
+            (
+                "did:BTCR2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6",
+                ErrorCode::InvalidDid,
+            ),
+            ("did:btc1:not-bech32", ErrorCode::MethodNotSupported),
+            ("did:btcr2:k1%zz", ErrorCode::InvalidDid),
+        ];
+        for (input, code) in cases {
+            let err = input.parse::<Did>().expect_err(input);
+            assert_eq!(err.code(), code, "{input}: {err:?}");
+        }
+    }
+
     /// Pins the wire `type` of the three method errors in the spec error
     /// registry plus the empty-service-genesis `INVALID_DID_DOCUMENT`.
     /// Asserting the full string tripwires both a wrong namespace and a
