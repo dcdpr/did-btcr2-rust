@@ -7,12 +7,15 @@
 //! variables removed from its environment, so no request goes to a real
 //! gateway or Esplora, or to a proxy.
 
+#[path = "support/code_tail.rs"]
+mod code_tail;
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
 
 use std::collections::BTreeSet;
 use std::process::Output;
 
+use code_tail::code_tail;
 use did_btcr2::error::ErrorCode;
 use upstream::{
     CAS_BEACON_IDS, PROXY_VARS, Reply, SMT_CAS_DELIVERED_IDS, SMT_INVALID_PROOF_ID,
@@ -153,7 +156,7 @@ fn resolve_without_a_gateway_names_the_missing_cas_endpoint() {
         "{stderr}"
     );
     assert!(
-        stderr.ends_with("  Code: MISSING_GENESIS_DOCUMENT\n"),
+        stderr.ends_with(&code_tail(ErrorCode::MissingGenesisDocument)),
         "{stderr}"
     );
 }
@@ -199,9 +202,8 @@ fn a_gateway_timing_out_is_reported_as_missing_data() {
         !stderr.contains("a content-addressed storage request failed"),
         "{stderr}"
     );
-    assert_eq!(
-        stderr.lines().last(),
-        Some(format!("  Code: {}", ErrorCode::MissingGenesisDocument.name()).as_str()),
+    assert!(
+        stderr.ends_with(&code_tail(ErrorCode::MissingGenesisDocument)),
         "{stderr}"
     );
     assert!(!gateway.seen().is_empty(), "the gateway was asked");
@@ -261,10 +263,7 @@ fn resolve_of_a_cas_beacon_did_whose_announcement_the_gateway_lacks_prints_missi
     assert!(!out.status.success(), "stdout: {stdout}");
     assert!(stdout.is_empty(), "{stdout}");
     assert!(
-        stderr.ends_with(&format!(
-            "  Code: {}\n",
-            ErrorCode::MissingUpdateData.name()
-        )),
+        stderr.ends_with(&code_tail(ErrorCode::MissingUpdateData)),
         "{stderr}"
     );
     assert!(asked_cids(&gateway).contains(&announcement));
@@ -380,10 +379,7 @@ fn resolve_of_an_smt_beacon_did_whose_proof_does_not_verify_prints_invalid_signa
     assert!(!out.status.success(), "stdout: {stdout}");
     assert!(stdout.is_empty(), "{stdout}");
     assert!(
-        stderr.ends_with(&format!(
-            "  Code: {}\n",
-            ErrorCode::InvalidSignalData.name()
-        )),
+        stderr.ends_with(&code_tail(ErrorCode::InvalidSignalData)),
         "{stderr}"
     );
     assert!(
@@ -429,10 +425,7 @@ fn resolve_of_an_smt_beacon_did_whose_proof_is_withheld_prints_missing_update_da
     assert!(!out.status.success(), "stdout: {stdout}");
     assert!(stdout.is_empty(), "{stdout}");
     assert!(
-        stderr.ends_with(&format!(
-            "  Code: {}\n",
-            ErrorCode::MissingUpdateData.name()
-        )),
+        stderr.ends_with(&code_tail(ErrorCode::MissingUpdateData)),
         "{stderr}"
     );
     assert!(

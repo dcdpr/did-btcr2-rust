@@ -493,6 +493,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   reports the not-available cases as `the gateway did not provide it (HTTP
   404, 410 or 504, or no answer in time)`. This supersedes the status rule of
   the `IpfsGateway` entry under Added.
+- `did-btcr2-cli`: an error that carries a specification code prints, after
+  `  Code: <NAME>`, the code's type URL (`  Type: <URL>`) and its title
+  (`  Title: <title>`), the values the HTTP binding's problem details carry,
+  for example `  Type: https://btcr2.dev/ns#MISSING_UPDATE_DATA` and
+  `  Title: Missing Update Data`. The `Code:` line is no longer the last line.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

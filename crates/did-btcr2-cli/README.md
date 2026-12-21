@@ -108,6 +108,18 @@ code, `MISSING_GENESIS_DOCUMENT` for its genesis document or
 ```
   Caused by: no CAS endpoint (IPFS gateway) is configured for network `regtest`
   Code: MISSING_GENESIS_DOCUMENT
+  Type: https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT
+  Title: Missing Genesis Document
+```
+
+Every error that carries a specification code ends with these three lines:
+the code, its type URL and its title, as the HTTP binding's problem details
+carry them. For an update the sidecar lacks:
+
+```
+  Code: MISSING_UPDATE_DATA
+  Type: https://btcr2.dev/ns#MISSING_UPDATE_DATA
+  Title: Missing Update Data
 ```
 
 `update` and `deactivate` resolve through the gateway, but their
