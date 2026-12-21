@@ -94,16 +94,19 @@ Exactly this, and nothing more:
     ending `` no CAS endpoint (IPFS gateway) is configured for network `<name>` ``. A DID that needs
     no CAS content resolves there as before.
   - **What each gateway answer becomes.** A success is the bytes, which the resolver checks
-    against the requested CID before using them. `404` and `410` are "not available": the same
-    `400 MISSING_GENESIS_DOCUMENT` or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint
-    cause.
-    Every other status (a proxy's `502` and a gateway's `504` included), a connection failure
-    and a timeout fail the resolution as `500 INTERNAL_ERROR` with the fixed detail "the content
-    store could not be reached"; the journal line after it carries the error chain, and the wire
-    never carries the gateway URL. A gateway that cannot answer is a failure, never missing data:
+    against the requested CID before using them. `404`, `410` and `504` (the gateway's own
+    retrieval timed out), and a timeout waiting for the response headers or the body, are "not
+    available": the gateway took the request. They answer the same `400 MISSING_GENESIS_DOCUMENT`
+    or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint cause.
+    `500`, `502` and `503` (what a proxy in front of a gateway that is down answers), every other
+    status, a connection failure, and a timeout resolving the host, connecting or sending the
+    request fail the resolution as `500 INTERNAL_ERROR` with the fixed detail "the content store
+    could not be reached"; the journal line after it carries the error chain, and the wire never
+    carries the gateway URL. A gateway that could not be reached is a failure, never missing data:
     did-btcr2 `errors.md` says a resolver "MUST NOT raise `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT`
     or `MISSING_UPDATE_DATA` for data that it could not look for because the service was
-    unreachable".
+    unreachable", and counts a CAS service that took the request as reachable "even if it finds
+    no copy of the content or the request times out, unless it reports that it is unavailable".
   - **Bounds.** A gateway body is read to at most 4 MiB (decoded, so a compressed body counts
     after decompression); past it the resolution answers `503 RESOURCE_LIMIT_EXCEEDED`, the
     detail naming the CID and the bound. More than 64 MiB of content in one resolution answers
@@ -111,15 +114,26 @@ Exactly this, and nothing more:
   - **Redirects** are followed, up to ten (ureq's default; past that the fetch fails as `500`), so
     a subdomain gateway such as `dweb.link`, which answers a path request with a redirect, works.
     Where the bytes came from does not matter: they count only if they hash to the requested CID.
-  - **Timeouts.** The binary's HTTP client gives every request 30 s end to end (`timeout_global`
-    in `crates/did-btcr2-client/src/transport.rs`, `build_agent`). A gateway that retrieves
-    content from the IPFS network itself has its own limit: Kubo's `Gateway.RetrievalTimeout`,
-    30 s by default, after which Kubo answers `504` if it has not started writing the response
+  - **Timeouts.** Esplora requests have 30 s end to end, as before. Gateway requests go through
+    an agent of their own with a deadline per phase (`UreqTransport::for_content` and
+    `build_agent` in `crates/did-btcr2-client/src/transport.rs`): 5 s each to resolve the host,
+    connect (a proxy's CONNECT and the TLS handshake included) and send the request, 30 s for
+    the response headers, 30 s for the whole body, and a 90 s backstop over the whole request.
+    One gateway request without redirects can therefore take up to 90 s (it was 30 s); ureq
+    restarts the phase deadlines on each redirect but not the backstop, so redirects count
+    against the 90 s, and a request the backstop ends is a failure (`500`). There is no
+    per-resolution deadline, so a resolution that needs several gateway objects can take a
+    multiple of that. A gateway that retrieves content from the IPFS network itself has its own
+    limit: Kubo's `Gateway.RetrievalTimeout`, 30 s by default, after which Kubo answers `504` if
+    it has not started writing the response
     ([Kubo `docs/config.md`](https://github.com/ipfs/kubo/blob/master/docs/config.md),
-    `Gateway.RetrievalTimeout`). Against such a gateway a slow retrieval meets both limits at
-    about the same time, and either way it surfaces as `500 INTERNAL_ERROR`, not as missing data.
-    The test suite's gateway does not fetch from the network: it answers an object it does not
-    hold `404` in well under a second.
+    `Gateway.RetrievalTimeout`). Against such a gateway a slow retrieval meets the response
+    deadline and Kubo's limit at about the same time, and either way it now ends as not
+    available (`400`). With `HTTPS_PROXY` set, the connect deadline covers only the proxy, so a
+    response timeout may be a proxy waiting on a gateway that is down; it still counts as not
+    available. The body deadline bounds the whole body, not each read, so an object still
+    arriving after 30 s is not available rather than read. The test suite's gateway does not
+    fetch from the network: it answers an object it does not hold `404` in well under a second.
   - Each gateway fetch spends one request of `--request-budget` (below), before it is made.
   - Outbound connections to each gateway's host and port: TCP 443 for an `https` gateway, the
     URL's port for an `http` one.

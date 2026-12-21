@@ -180,6 +180,33 @@ fn a_failing_gateway_is_not_reported_as_missing_data() {
     assert!(!gateway.seen().is_empty(), "the gateway was asked");
 }
 
+/// A gateway whose own retrieval timed out (504) took the request, so the
+/// genesis document it did not deliver is not available: the CLI prints
+/// `MISSING_GENESIS_DOCUMENT`, not a failed request.
+#[test]
+fn a_gateway_timing_out_is_reported_as_missing_data() {
+    let fixture = cas_delivered_fixture();
+    let did = fixture_did(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let gateway = Upstream::serve(|_, _| Reply::status(504));
+
+    let out = resolve(&did, &esplora, &["--ipfs-gateway", &gateway.base_url()]);
+
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "stdout: {stdout}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        !stderr.contains("a content-addressed storage request failed"),
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.lines().last(),
+        Some(format!("  Code: {}", ErrorCode::MissingGenesisDocument.name()).as_str()),
+        "{stderr}"
+    );
+    assert!(!gateway.seen().is_empty(), "the gateway was asked");
+}
+
 /// Each DID's genesis document, CAS Announcement and update are held only by
 /// the gateway, and the binary asks it for exactly those three. The printed
 /// result is checked against the vector's `resolve/output.json`, read from

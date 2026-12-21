@@ -1848,10 +1848,16 @@ const CURATED: &[ConformanceRow] = &[
              instead of answering: `Error::ContentSource` or `Error::Transport`, with no specification \
              code (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, \
              `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, \
-             `transport_non_2xx_is_typed_error`); its IPFS gateway source reports every answer other \
-             than 404 or 410 (`gateway_answers_map_by_status`), a connection failure and every timeout \
+             `transport_non_2xx_is_typed_error`). Its IPFS gateway source reports 404, 410 and 504 \
+             (`gateway_answers_map_by_status`, `a_504_is_not_available_and_unread`) and a timeout \
+             waiting for the response or its body (`a_response_or_body_timeout_is_not_available`, \
+             `a_server_silent_after_the_request_is_a_response_timeout`, \
+             `a_body_stalling_midway_is_a_body_timeout`) as not available, since the service took the \
+             request; it reports every other answer (`a_503_is_a_failed_source`), a connection failure \
+             and a resolve, connect or send timeout as a failed source \
              (`a_gateway_transport_failure_is_a_failed_source`, \
-             `a_gateway_with_no_listener_is_a_failed_source`) as a failed source. The HTTP binding answers `INTERNAL_ERROR` 500 \
+             `a_connect_phase_or_unclassified_timeout_is_a_failed_source`, \
+             `a_gateway_with_no_listener_is_a_failed_source`). The HTTP binding answers `INTERNAL_ERROR` 500 \
              (`a_content_source_failure_answers_a_fixed_category`, \
              `an_unreachable_content_store_is_internal_and_a_missing_genesis_document_is_400`, \
              `backend_failures_answer_a_fixed_category`), and does for a gateway that fails \

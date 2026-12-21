@@ -206,7 +206,7 @@ with `N of 18 needed CAS objects were not captured`.
 | `the genesis document mints …, not …` | Either the bytes are not canonical, or the document belongs to another DID: the resolver refuses it (`INVALID_DID_DOCUMENT`). A question for the vector author. |
 | `the CAS Announcement's entry for … is not the update that DID's set signals` | The set's update file and its announcement disagree. A question for the vector author. |
 | `needed by …, but no block holds it` | The blockstore lacks the object: check the archive is the suite's current export. |
-| `the gateway does not hold it (HTTP 404 or 410)` | The gateway lacks that object. Check the CID and the network; for a gateway that fetches from the IPFS network, re-run later. |
+| `the gateway did not provide it (HTTP 404, 410 or 504, or no answer in time)` | The gateway lacks that object, or timed out fetching it. Check the CID and the network; for a gateway that fetches from the IPFS network, re-run later. |
 | `the gateway answered more than 4194304 bytes` | The answer is over the 4 MiB the client reads for one object and was not read past it; no role allows a larger object. A wrong or substituted answer: check the gateway URL. |
 | `the gateway answered HTTP N` / `the gateway request did not complete` | A transport failure, not the object's: re-run the same command later. |
 | `already holds other bytes for this CID; delete it to capture again` | The store holds other bytes under this name, which cannot hash to it. Delete that file and re-run. |

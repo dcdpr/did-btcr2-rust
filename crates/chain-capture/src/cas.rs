@@ -288,9 +288,11 @@ pub enum CasError {
         users: String,
     },
 
-    /// The gateway answered that it does not hold the object (HTTP 404 or
-    /// 410).
-    #[error("{cid}: the gateway does not hold it (HTTP 404 or 410)")]
+    /// The gateway took the request but did not provide the object: it
+    /// answered that it does not hold it or will not serve it (HTTP 404 or
+    /// 410), that its own retrieval timed out (504), or sent no response or
+    /// body in time.
+    #[error("{cid}: the gateway did not provide it (HTTP 404, 410 or 504, or no answer in time)")]
     NotHeld {
         /// The object's CID.
         cid: Cid,
@@ -1155,7 +1157,8 @@ fn import_needed(
 /// no further than the most the client reads for one object. A gateway URL the
 /// client's rule refuses is refused before any request, with the client's
 /// reason as the source and the URL never echoed. Each object's answer is then
-/// recorded and the fetch goes on: a 404 or 410 as not held, any other non-2xx
+/// recorded and the fetch goes on: a 404, 410 or 504, or a response or body
+/// that did not arrive in time, as not held, any other non-2xx
 /// answer, a request that did not complete, a body over the client's read bound
 /// or over the role's bound, or one that fails [`check_object`]. The result is
 /// as for [`import_blocks`].
@@ -2509,7 +2512,9 @@ mod tests {
             ),
             (
                 CasError::NotHeld { cid: c },
-                format!("{c}: the gateway does not hold it (HTTP 404 or 410)"),
+                format!(
+                    "{c}: the gateway did not provide it (HTTP 404, 410 or 504, or no answer in time)"
+                ),
             ),
             (
                 CasError::GatewayTooLarge {

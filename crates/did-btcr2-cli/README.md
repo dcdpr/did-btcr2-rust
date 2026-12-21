@@ -119,9 +119,14 @@ file alone fails `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`. The new
 update itself exists only in that file, since a Singleton beacon signal
 carries only its hash, so keep the file as well.
 
-A gateway that fails (any answer but success, 404 or 410, a connection failure
-or a timeout) prints `a content-addressed storage request failed` and no
-`Code:` line: a failed store is never reported as missing data. Content over
+A gateway that took the request but did not provide the object (404, 410 or
+504, or no response or body in time) leaves it not available, the same codes.
+A gateway that could not be reached (500, 502, 503 or any other answer but
+success, a refused connection, or a timeout resolving, connecting or sending
+the request) prints `a content-addressed storage request failed` and no
+`Code:` line: a failed store is never reported as missing data. Gateway
+requests are bounded per phase: 5 s each to resolve, connect and send, 30 s
+for the response, 30 s for the body, and 90 s in all. Content over
 4 MiB for one object, or over 64 MiB in one resolution, fails as
 `RESOURCE_LIMIT_EXCEEDED`.
 

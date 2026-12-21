@@ -231,8 +231,8 @@ pub enum EsploraUrlRefusal {
 /// content over the bound.
 #[derive(Debug, Error)]
 pub enum GatewayFetchError {
-    /// The gateway answered a status that is neither success nor "not held"
-    /// (404, 410).
+    /// The gateway answered a status that is neither success nor "not
+    /// available" (404, 410, 504).
     #[error("{cid}: the IPFS gateway answered HTTP {status}")]
     Status {
         /// The requested object's CID.
@@ -241,8 +241,10 @@ pub enum GatewayFetchError {
         status: u16,
     },
 
-    /// The request did not complete: no connection, a timeout, or a read
-    /// that failed.
+    /// The request did not complete: no connection, a timeout before the
+    /// gateway took the request (resolving, connecting, sending) or over the
+    /// whole request, or a read that failed. A timeout waiting for the
+    /// response or its body is not this: the content is not available.
     #[error("{cid}: the IPFS gateway request did not complete")]
     Transport {
         /// The requested object's CID.

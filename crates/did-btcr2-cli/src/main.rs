@@ -970,8 +970,10 @@ fn run_resolve(
 }
 
 /// The production client for `did`: Esplora over [`UreqTransport`], and the
-/// IPFS gateway as its content source when one was given. The gateway shares
-/// the Esplora transport's connection pool (a clone of it).
+/// IPFS gateway as its content source when one was given. The gateway goes
+/// through [`UreqTransport::for_content`], an agent of its own that bounds
+/// each request by phase, so a gateway that took the request and timed out is
+/// told apart from one that could not be reached.
 ///
 /// An `--esplora-url` the core's rule refuses is
 /// [`CliRunError::EsploraUrl`], before any request, with a reason that does
@@ -992,7 +994,7 @@ fn client_for(
         .map_err(CliRunError::EsploraUrl)?;
     let transport = UreqTransport::new();
     let gateway = ipfs_gateway
-        .map(|url| IpfsGateway::new(&url, transport.clone()))
+        .map(|url| IpfsGateway::new(&url, transport.for_content()))
         .transpose()
         .map_err(did_btcr2_client::Error::from)?;
     Ok(

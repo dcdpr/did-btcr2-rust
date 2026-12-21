@@ -55,8 +55,11 @@ fn a_cas_delivered_did_resolves_through_a_gateway_with_no_sidecar() {
     )
     .expect("a loopback Esplora URL")
     .with_content_source(
-        IpfsGateway::new(&gateway.base_url(), UreqTransport::without_proxy())
-            .expect("a loopback gateway URL"),
+        IpfsGateway::new(
+            &gateway.base_url(),
+            UreqTransport::without_proxy().for_content(),
+        )
+        .expect("a loopback gateway URL"),
     );
 
     let result = client
@@ -128,8 +131,11 @@ fn client_over(
     )
     .expect("a loopback Esplora URL")
     .with_content_source(
-        IpfsGateway::new(&gateway.base_url(), UreqTransport::without_proxy())
-            .expect("a loopback gateway URL"),
+        IpfsGateway::new(
+            &gateway.base_url(),
+            UreqTransport::without_proxy().for_content(),
+        )
+        .expect("a loopback gateway URL"),
     )
 }
 

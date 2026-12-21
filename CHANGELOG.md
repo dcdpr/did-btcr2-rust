@@ -399,6 +399,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   verifying proofs that announce different updates, `INVALID_SIGNAL_DATA`. A
   document declaring one address under two beacon types is still
   `UNSUPPORTED_BEACON`.
+- `did-btcr2-client`: `UreqTransport::for_content`, the transport for CAS
+  content sources: a new agent with the source transport's proxy choice and a
+  deadline per request phase, so a gateway can tell a request it took from
+  one that never reached it (see Changed).
 
 ### Changed
 
@@ -471,6 +475,24 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   (`MISSING_UPDATE_DATA`); `INVALID_SIGNAL_DATA` is raised for SMT Proofs
   only. This supersedes the did-btcr2#393 entry below that kept
   `INVALID_SIGNAL_DATA` for a CAS Announcement.
+- `did-btcr2-client`, `did-btcr2-cli`, `did-btcr2-resolver-http`,
+  `chain-capture`: an IPFS gateway that took the request is reachable, as
+  errors.md:16 now says, even when the request times out. `IpfsGateway`
+  reports `504` (the gateway's own retrieval timed out) and a timeout waiting
+  for the response headers or the body as not available
+  (`MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`, 400 in the binding),
+  like `404` and `410`; both were a failed source. `500`, `502`, `503`, every
+  other status, a connection failure, and a timeout resolving the host,
+  connecting or sending the request stay a failed source (`INTERNAL_ERROR`,
+  500 in the binding). Gateway requests now use their own agent,
+  `UreqTransport::for_content`, with a deadline per phase: 5 s each to
+  resolve, connect and send the request, 30 s for the response headers, 30 s
+  for the whole body, and a 90 s backstop over the request, redirects
+  included. One gateway request can take up to 90 s (was 30 s). Esplora
+  requests keep their 30 s end-to-end bound. chain-capture's `cas-fetch`
+  reports the not-available cases as `the gateway did not provide it (HTTP
+  404, 410 or 504, or no answer in time)`. This supersedes the status rule of
+  the `IpfsGateway` entry under Added.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json

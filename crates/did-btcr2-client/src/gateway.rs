@@ -4,12 +4,21 @@
 //! the CID, as the trustless gateway spec defines it
 //! (specs.ipfs.tech/http-gateways/trustless-gateway). It reads the answer by
 //! its status, with the meanings of the path gateway spec
-//! (specs.ipfs.tech/http-gateways/path-gateway, Response Status Codes): a
-//! success is the content, 404 and 410 say the gateway does not hold or will
-//! not serve it, and any other answer, a connection failure or a timeout says
-//! the gateway could not answer. Only the first two are told apart from a
-//! failure: a resolver must not report data as missing when the service it
-//! would look in could not be reached (did-btcr2/src/errors.md:16).
+//! (specs.ipfs.tech/http-gateways/path-gateway, Response Status Codes), and a
+//! request that did not complete by the phase it stopped in.
+//!
+//! A resolver must not report data as missing when the service it would look
+//! in could not be reached, and a CAS service that took the request is
+//! reachable even if it holds no copy or the request times out, unless it
+//! reports that it is unavailable (did-btcr2/src/errors.md:16). So:
+//! - a success is the content;
+//! - 404 and 410 (the gateway does not hold or will not serve the content),
+//!   504 (the gateway's own retrieval timed out) and a timeout waiting for the
+//!   response or its body (the gateway took the request) are not available;
+//! - 500, 502 and 503 (what a proxy in front of a gateway that is down
+//!   answers), every other status, a connection failure, and a timeout
+//!   resolving the host, connecting or sending the request (the gateway never
+//!   took it) are a failed source.
 
 use did_btcr2::cid::Cid;
 use did_btcr2::identifier::Sha256Hash;
@@ -88,13 +97,23 @@ pub fn ipfs_gateway_base_url(url: &str) -> Result<String, GatewayUrlError> {
 /// `Accept: application/vnd.ipld.raw`: a client should send both, and a
 /// gateway in strict trustless mode may refuse a request without the header
 /// (specs.ipfs.tech/http-gateways/trustless-gateway). The answer is read by
-/// its status alone:
+/// its status, and a request that did not complete by its phase:
 /// - 2xx: the body, handed back unjudged; the core checks that it hashes to
 ///   the CID and applies each role's own bound;
-/// - 404 and 410: the gateway does not hold the content, or will not serve
-///   it, so it is not available (`Ok(None)`);
-/// - any other status, a connection failure or a timeout: the gateway could
-///   not answer, a failed source ([`GatewayFetchError`]).
+/// - 404, 410 and 504: the gateway does not hold the content, will not serve
+///   it, or timed out retrieving it, so it is not available (`Ok(None)`);
+/// - a timeout waiting for the response headers or the body
+///   (`ureq::Timeout::RecvResponse`, `RecvBody`): the gateway took the
+///   request, so the content is not available (`Ok(None)`);
+/// - any other status (500, 502 and 503 included), a connection failure, and
+///   any other timeout (resolving the host, connecting, sending the request,
+///   and the whole-request backstop): the gateway could not be reached or
+///   could not answer, a failed source ([`GatewayFetchError`]).
+///
+/// Only the phase timeouts of a transport built by
+/// [`UreqTransport::for_content`](crate::UreqTransport::for_content) tell a
+/// response or body timeout apart; the Esplora agent reports every timeout as
+/// `ureq::Timeout::Global`, a failed source.
 ///
 /// The body of a success is read up to [`MAX_ANNOUNCEMENT_BYTES`] (4 MiB),
 /// the largest content any role allows; a longer one is
@@ -125,9 +144,10 @@ impl<T: BtcTransport> IpfsGateway<T> {
     }
 
     /// Fetch the raw block stored under `cid`: `Ok(Some(bytes))` for a
-    /// success, `Ok(None)` for content the gateway does not hold or will not
-    /// serve, and a [`GatewayFetchError`] for every other answer, a request
-    /// that did not complete, or a body over [`MAX_ANNOUNCEMENT_BYTES`].
+    /// success, `Ok(None)` for content the gateway does not hold, will not
+    /// serve, or did not deliver in time after taking the request, and a
+    /// [`GatewayFetchError`] for every other answer, a request the gateway
+    /// never took, or a body over [`MAX_ANNOUNCEMENT_BYTES`].
     pub fn fetch_raw(&self, cid: &Cid) -> Result<Option<Vec<u8>>, GatewayFetchError> {
         let request = http::Request::get(format!("{}/ipfs/{cid}?format=raw", self.base))
             .header(http::header::ACCEPT, RAW_BLOCK)
@@ -136,15 +156,22 @@ impl<T: BtcTransport> IpfsGateway<T> {
                 "the base was checked with an object path appended at construction, and a \
                  CID's text is lowercase base32",
             );
-        let response = self
+        let response = match self
             .transport
             .execute_bounded(request, MAX_ANNOUNCEMENT_BYTES)
-            .map_err(|source| match source {
-                TransportError::BodyTooLarge { limit } => {
-                    GatewayFetchError::TooLarge { cid: *cid, limit }
-                }
-                source => GatewayFetchError::Transport { cid: *cid, source },
-            })?;
+        {
+            Ok(response) => response,
+            // The request was sent, so the gateway took it: errors.md:16
+            // counts it reachable, and the content not available. Every other
+            // timeout kind, those ureq may add included, stays a failure.
+            Err(TransportError::Http(ureq::Error::Timeout(
+                ureq::Timeout::RecvResponse | ureq::Timeout::RecvBody,
+            ))) => return Ok(None),
+            Err(TransportError::BodyTooLarge { limit }) => {
+                return Err(GatewayFetchError::TooLarge { cid: *cid, limit });
+            }
+            Err(source) => return Err(GatewayFetchError::Transport { cid: *cid, source }),
+        };
         let status = response.status().as_u16();
         match answer(status) {
             Answer::Bytes => Ok(Some(response.into_body())),
@@ -174,16 +201,19 @@ enum Answer {
 }
 
 /// The one place a gateway status is read. 404 says the content is not
-/// retrievable from this gateway and 410 that the gateway refuses to serve it
+/// retrievable from this gateway, 410 that the gateway refuses to serve it,
+/// and 504 that the gateway's own retrieval of it timed out
 /// (specs.ipfs.tech/http-gateways/path-gateway, Response Status Codes): the
-/// service answered, so the content is not available. Every other status,
-/// 502 and 504 included (which that spec calls retryable, not a permanent
-/// failure), is a failure, because a failure is never reported as missing
-/// data (did-btcr2/src/errors.md:16).
+/// gateway took the request and answered, so the content is not available
+/// (did-btcr2/src/errors.md:16 counts a service that took the request
+/// reachable even if the request times out). 500, 502 and 503 are what a
+/// proxy in front of a gateway that is down answers, so they, and every other
+/// status, are a failure: a service that could not be reached is never
+/// reported as missing data.
 fn answer(status: u16) -> Answer {
     match status {
         200..=299 => Answer::Bytes,
-        404 | 410 => Answer::NotHeld,
+        404 | 410 | 504 => Answer::NotHeld,
         _ => Answer::Failed,
     }
 }
@@ -203,8 +233,8 @@ mod tests {
         Answer(u16, Vec<u8>),
         /// Fail as a connection reset (an I/O error).
         Reset,
-        /// Fail as a ureq timeout.
-        Timeout,
+        /// Fail as a ureq timeout of this kind.
+        Timeout(ureq::Timeout),
     }
 
     /// A transport keyed by request URI, recording each request's URI and
@@ -254,9 +284,7 @@ mod tests {
                 Scripted::Reset => Err(TransportError::Io(std::io::Error::other(
                     "connection reset",
                 ))),
-                Scripted::Timeout => Err(TransportError::Http(ureq::Error::Timeout(
-                    ureq::Timeout::Global,
-                ))),
+                Scripted::Timeout(kind) => Err(TransportError::Http(ureq::Error::Timeout(kind))),
             }
         }
     }
@@ -277,12 +305,13 @@ mod tests {
         (gateway, fake)
     }
 
-    /// A success is the bytes, unjudged; 404 and 410 are not available; every
-    /// other status is a failed source carrying the status, so an outage or a
-    /// refusal is never read as missing data (did-btcr2/src/errors.md:16).
+    /// A success is the bytes, unjudged; 404, 410 and 504 are not available;
+    /// every other status, 500, 502 and 503 included, is a failed source
+    /// carrying the status, so an outage or a refusal is never read as missing
+    /// data (did-btcr2/src/errors.md:16).
     #[test]
     fn gateway_answers_map_by_status() {
-        for status in [200, 204] {
+        for status in [200, 204, 299] {
             let (gateway, _) = gateway_answering(Scripted::Answer(status, b"bytes".to_vec()));
             assert_eq!(
                 gateway.fetch_raw(&cid(1)).expect("a success"),
@@ -290,7 +319,7 @@ mod tests {
                 "{status}"
             );
         }
-        for status in [404, 410] {
+        for status in [404, 410, 504] {
             let (gateway, _) = gateway_answering(Scripted::Answer(status, b"no".to_vec()));
             assert_eq!(
                 gateway.fetch_raw(&cid(1)).expect("not held"),
@@ -298,7 +327,7 @@ mod tests {
                 "{status}"
             );
         }
-        for status in [400, 429, 451, 500, 502, 503, 504, 301] {
+        for status in [400, 429, 451, 500, 502, 503, 301] {
             let (gateway, _) = gateway_answering(Scripted::Answer(status, b"page".to_vec()));
             let error = gateway.fetch_raw(&cid(1)).expect_err("a failed source");
             assert!(
@@ -311,11 +340,11 @@ mod tests {
         }
     }
 
-    /// A request that does not complete, a connection failure or a timeout,
-    /// is a failed source.
+    /// A request that does not complete, a connection failure or a timeout
+    /// before the gateway took the request, is a failed source.
     #[test]
     fn a_gateway_transport_failure_is_a_failed_source() {
-        for scripted in [Scripted::Reset, Scripted::Timeout] {
+        for scripted in [Scripted::Reset, Scripted::Timeout(ureq::Timeout::Global)] {
             let (gateway, _) = gateway_answering(scripted);
             let error = gateway.fetch_raw(&cid(1)).expect_err("a failed source");
             match &error {
@@ -332,6 +361,47 @@ mod tests {
                 }
                 other => panic!("a transport failure: {other:?}"),
             }
+        }
+    }
+
+    /// A timeout waiting for the response headers or the body comes after the
+    /// gateway took the request: not available (did-btcr2/src/errors.md:16).
+    #[test]
+    fn a_response_or_body_timeout_is_not_available() {
+        for kind in [ureq::Timeout::RecvResponse, ureq::Timeout::RecvBody] {
+            let (gateway, _) = gateway_answering(Scripted::Timeout(kind));
+            assert_eq!(
+                gateway.fetch_raw(&cid(1)).expect("not available"),
+                None,
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// A timeout resolving the host, connecting or sending the request means
+    /// the gateway never took it; the per-call and whole-request bounds say
+    /// nothing of the phase. Each is a failed source carrying the timeout.
+    #[test]
+    fn a_connect_phase_or_unclassified_timeout_is_a_failed_source() {
+        for kind in [
+            ureq::Timeout::Resolve,
+            ureq::Timeout::Connect,
+            ureq::Timeout::SendRequest,
+            ureq::Timeout::Global,
+            ureq::Timeout::PerCall,
+        ] {
+            let (gateway, _) = gateway_answering(Scripted::Timeout(kind));
+            let error = gateway.fetch_raw(&cid(1)).expect_err("a failed source");
+            assert!(
+                matches!(
+                    &error,
+                    GatewayFetchError::Transport {
+                        cid: c,
+                        source: TransportError::Http(ureq::Error::Timeout(k)),
+                    } if *c == cid(1) && *k == kind
+                ),
+                "{kind:?}: {error:?}"
+            );
         }
     }
 
