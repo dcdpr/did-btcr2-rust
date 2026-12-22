@@ -689,7 +689,11 @@ fn not_found_maps_to_404() {
         ),
         (
             "Error::Btcr2(NotFound) — resolver step, bare",
-            failing(|| Error::Btcr2(Btcr2Error::not_found("no genesis document"))),
+            failing(|| {
+                Error::Btcr2(Btcr2Error::not_found(
+                    "versionId 2 was requested but the DID's history ends at version 1",
+                ))
+            }),
         ),
     ];
     let path = format!("{}?versionId=2", resolve_path(VALID_DID));

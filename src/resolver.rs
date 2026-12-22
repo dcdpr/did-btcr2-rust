@@ -2066,10 +2066,11 @@ fn genesis_from_content(
     match raw_content(pending.hash, &bytes, MAX_DOCUMENT_BYTES) {
         RawContent::Other => return Err(not_available()),
         // The document bounds are validity rules (the `limits` module), so a
-        // DID gets one code whatever the source of its genesis document: the
-        // code the same document gets in the sidecar. An update past the
-        // bound is instead a limit on fetched content
-        // (RESOURCE_LIMIT_EXCEEDED).
+        // committed genesis document past one gets the code a sidecar one
+        // whose hash matches gets, INVALID_DID_DOCUMENT. That holds for the
+        // bounds only: a wrong hash, or a number outside I-JSON, has a code
+        // per origin (resolve.md:86-87). An update past the bound is instead
+        // a limit on fetched content (RESOURCE_LIMIT_EXCEEDED).
         RawContent::OverBound { .. } => {
             return Err(Btcr2Error::invalid_did_document(format!(
                 "genesis_bytes={hex}: the genesis document is past a document bound"

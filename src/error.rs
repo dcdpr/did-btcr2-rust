@@ -26,9 +26,13 @@ const DATA_INTEGRITY_NAMESPACE: &str = "https://w3id.org/security";
 /// GitHub generates for the code's `##` heading there.
 const CRATE_ERROR_NAMESPACE: &str = "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md";
 
-/// A spec error code: one of the error types DID Resolution defines, or one
-/// of the method's own. Each code has a fixed wire name, problem-details
-/// `type` URI and `title`, and may refine a DID Resolution code.
+/// An error code, from one of four sources: the error types DID Resolution
+/// defines, the did:btcr2 method's own errors, VC Data Integrity's processing
+/// errors, and the two codes this crate defines in its `ERRORS.md`
+/// (`UNSUPPORTED_BEACON`, `RESOURCE_LIMIT_EXCEEDED`). Each code has a fixed
+/// wire name, problem-details `type` URI in its source's namespace (see
+/// [`ErrorCode::type_uri`]) and `title`, and may refine a DID Resolution
+/// code.
 ///
 /// Non-exhaustive: codes are added as the method specification and DID
 /// Resolution define them, so a match outside this crate needs a wildcard
