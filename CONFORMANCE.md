@@ -277,7 +277,7 @@ implementation's choices and have been raised with the spec editors.
 | Limit | Value | Checked | Failure |
 |-------|-------|---------|---------|
 | Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
-| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (anywhere else in a sidecar), at any depth |
+| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar text whose genesis document nests past its envelope, refused before its hash, and anywhere else in a sidecar), at any depth |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |
@@ -317,9 +317,10 @@ numbers are all expressible as doubles, and §5 requires an application that sig
 verifies to check that before acting on received data. This crate refuses an integer that
 no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed
 update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does
-not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`, a
-sidecar genesis document included, before its hash is compared), and when constructing an
-update (refused before signing). Without the check `9007199254740993` and
+not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a
+sidecar genesis document is checked before its hash is compared, and refused as
+`INVALID_OPTIONS`, since it is not the document the DID committed to), and when
+constructing an update (refused before signing). Without the check `9007199254740993` and
 `9007199254740992` share a canonical form, a hash and a signature, yet resolve to
 different documents.
 
@@ -328,11 +329,11 @@ in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 87
 names, are refused before the text is parsed (a `Value` keeps only the last one): in a
 signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text
 and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read
-through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_DID_DOCUMENT` inside
-its `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and
-chain-capture run the same check on the text they read; inside an HTTP sidecar, a repeat
-under `genesisDocument` is `INVALID_DID_DOCUMENT` and any other is `INVALID_OPTIONS`, and
-the CLI reads `--sidecar` through `SidecarData::from_json_slice`.
+through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_OPTIONS`; inside its
+`genesisDocument` because the document is then not the one the DID committed to,
+resolve.md:86). The HTTP binding, the CLI and chain-capture run the same check on the
+text they read; inside an HTTP sidecar every repeat is `INVALID_OPTIONS`, and the CLI
+reads `--sidecar` through `SidecarData::from_json_slice`.
 
 ## Self-Check Scope
 

@@ -926,13 +926,12 @@ fn load_sidecar(
 /// [`SidecarData::from_json_slice`], which scans them for nesting before it
 /// checks them as UTF-8: a file nested past the document depth bound is
 /// refused first, with the code of the member the nesting sits under
-/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE`
-/// under `updates`, `INVALID_OPTIONS` elsewhere), even when it is not UTF-8.
-/// Otherwise bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text
-/// that is not JSON, JSON that is not sidecar data and a repeated member name
-/// outside `genesisDocument` are `INVALID_OPTIONS`, and a repeat inside
-/// `genesisDocument` when nothing else is wrong with the file is
-/// `INVALID_DID_DOCUMENT`, whatever the order of its members.
+/// (`INVALID_DID_UPDATE` under `updates`, `INVALID_OPTIONS` under
+/// `genesisDocument` and elsewhere), even when it is not UTF-8. Otherwise
+/// bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text that is not
+/// JSON, JSON that is not sidecar data and a repeated member name are
+/// `INVALID_OPTIONS`; a repeat inside `genesisDocument` is reported only when
+/// nothing else is wrong with the file, whatever the order of its members.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     Ok(SidecarData::from_json_slice(bytes).map_err(did_btcr2_client::Error::Btcr2)?)
 }
@@ -1937,14 +1936,14 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
 /// `SidecarData::from_json_slice`, so one nested past the document depth bound
-/// prints the code of the member the nesting sits under
-/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE` under
-/// `updates`) even when it is not UTF-8, and a `--patch` file nested past the
-/// bound prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a
-/// sidecar that is not UTF-8, not JSON or not sidecar data, or that repeats a
-/// member name, prints `INVALID_OPTIONS`, the code the HTTP binding answers
-/// for a malformed sidecar; a repeat inside its `genesisDocument`, or in an
-/// `--intermediate-document` file, prints `INVALID_DID_DOCUMENT`, as does an
+/// prints the code of the member the nesting sits under (`INVALID_DID_UPDATE`
+/// under `updates`, `INVALID_OPTIONS` under `genesisDocument` and elsewhere)
+/// even when it is not UTF-8, and a `--patch` file nested past the bound
+/// prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a sidecar
+/// that is not UTF-8, not JSON or not sidecar data, or that repeats a member
+/// name, its `genesisDocument` included, prints `INVALID_OPTIONS`, the code
+/// the HTTP binding answers for a malformed sidecar; a repeat in an
+/// `--intermediate-document` file prints `INVALID_DID_DOCUMENT`, as does an
 /// `--intermediate-document` that is not a conformant DID document. A
 /// `--patch` file that is not UTF-8, a repeat in a `--patch` file, or an
 /// operation in it that is not a JSON object, prints no `Code:` line. Neither
@@ -6158,22 +6157,26 @@ mod tests {
     /// A `--sidecar` file is read through the core's
     /// `SidecarData::from_json_slice`, which refuses repeated member names (RFC
     /// 8785 §3.1: a parsed value keeps only the last of repeated names). A
-    /// repeat inside `genesisDocument` is committed document content,
-    /// `INVALID_DID_DOCUMENT`; anywhere else the sidecar is a malformed
-    /// resolution option, `INVALID_OPTIONS`. The printed error names the pointer
-    /// and ends with the code.
+    /// repeat inside `genesisDocument` makes it not the document the DID
+    /// committed to, and anywhere else the sidecar is a malformed resolution
+    /// option: `INVALID_OPTIONS` either way. The printed error names the
+    /// pointer and ends with the code.
     #[test]
     fn sidecar_file_reports_the_core_code_for_a_repeated_member() {
         let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)
             .expect_err("a repeat inside genesisDocument is refused");
         assert!(
-            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidOptions),
             "got {err:?}"
         );
         let printed = render_error(&err);
+        assert!(
+            printed.contains("the sidecar genesis document is not I-JSON"),
+            "{printed}"
+        );
         assert!(printed.contains("`/genesisDocument/id`"), "{printed}");
         assert!(
-            printed.ends_with(&code_tail(ErrorCode::InvalidDidDocument)),
+            printed.ends_with(&code_tail(ErrorCode::InvalidOptions)),
             "{printed}"
         );
 
@@ -6986,11 +6989,11 @@ mod tests {
             b"]}",
         ));
         for (label, bytes, error_code) in [
-            ("genesis", genesis, ErrorCode::InvalidDidDocument),
+            ("genesis", genesis, ErrorCode::InvalidOptions),
             (
                 "genesis led by the invalid byte",
                 genesis_led_by_invalid,
-                ErrorCode::InvalidDidDocument,
+                ErrorCode::InvalidOptions,
             ),
             ("updates", updates, ErrorCode::InvalidDidUpdate),
             (

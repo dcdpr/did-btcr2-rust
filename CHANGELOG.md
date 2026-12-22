@@ -429,6 +429,20 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   mismatch is `INVALID_OPTIONS`. In the HTTP binding a sidecar mismatch stays
   400 and a bad CAS Genesis Document is 500 (was 400). A Genesis Document found
   nowhere is still `NOT_FOUND`.
+- `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: sidecar text whose
+  `genesisDocument` repeats a member name, or nests past the sidecar's depth
+  envelope, is `INVALID_OPTIONS` (was `INVALID_DID_DOCUMENT`): a document that
+  is not I-JSON, or that the text cannot be parsed to hash, is never the one
+  the DID committed to, the meaning of a sidecar hash mismatch (resolve.md:86).
+  So the same sidecar read from text (`SidecarData::from_json_str`,
+  `from_json_slice`, the CLI's `--sidecar`, a POST body) and as a parsed value
+  gets one code. The details are unchanged, and the depth refusal keeps its
+  `LimitBreach::Depth` cause. The HTTP binding answers 400 (was 500), also when
+  the body has another fault besides a too-deep genesis document, and
+  `OptionsError::InvalidGenesisDocument` is removed: both refusals are
+  `OptionsError::Invalid`. A genesis document within the envelope is still
+  judged by its hash first, so one the DID committed to that is past the depth
+  bound stays `INVALID_DID_DOCUMENT`, as is CAS content.
 - `did-btcr2`, `did-btcr2-client`, `did-btcr2-cli`, `did-btcr2-resolver-http`:
   an `x1` Genesis Document in neither the sidecar nor available from CAS is
   `MISSING_GENESIS_DOCUMENT` (resolve.md:87, did-btcr2#398), not `NOT_FOUND`:

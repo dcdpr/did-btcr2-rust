@@ -473,18 +473,20 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
 /// A member name repeated anywhere in the body is refused before the
 /// resolver, by where it sits (RFC 8785 §3.1: a parsed value would keep only
 /// the last occurrence, so the text could mean something other than what the
-/// resolver verified). Under `sidecar.genesisDocument` the repeat is committed
-/// document content, 500 `INVALID_DID_DOCUMENT`; in the sidecar envelope or
-/// under an update it makes the sidecar not parse, 400 `INVALID_OPTIONS`. The
-/// detail names the pointer and never the repeated value.
+/// resolver verified), 400 `INVALID_OPTIONS` wherever it sits. Under
+/// `sidecar.genesisDocument` the document is not the one the DID committed to
+/// (did-btcr2 resolve.md:86), and the detail says so; in the sidecar envelope
+/// or under an update it makes the sidecar not parse. The detail names the
+/// pointer and never the repeated value.
 #[test]
 fn post_repeated_member_names_are_refused_where_they_sit() {
     for (payload, status, type_uri, detail_substring) in [
         (
             r#"{"sidecar": {"genesisDocument": {"id": "secret-value", "id": "b"}}}"#,
-            500,
-            INVALID_DID_DOCUMENT,
-            "`/sidecar/genesisDocument/id`",
+            400,
+            INVALID_OPTIONS,
+            "the sidecar genesis document is not I-JSON: the member name at \
+             `/sidecar/genesisDocument/id`",
         ),
         (
             r#"{"sidecar": {"updates": [{"patch": "secret-value", "patch": []}]}}"#,
@@ -523,9 +525,9 @@ fn post_repeated_member_names_are_refused_where_they_sit() {
 /// A fault of the request wins over a repeat under `sidecar.genesisDocument`,
 /// whatever the order of the members (RFC 8259 §4: object members are
 /// unordered). A repeat elsewhere, a bad `versionId` or an unknown option
-/// beside a genesis repeat is 400 `INVALID_OPTIONS`, with the members in
-/// either order; the genesis repeat alone is still 500
-/// `INVALID_DID_DOCUMENT`.
+/// beside a genesis repeat is reported, with the members in either order;
+/// the genesis repeat alone is reported with its own detail. Each is 400
+/// `INVALID_OPTIONS`, so the detail tells them apart.
 #[test]
 fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
     const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
@@ -554,9 +556,10 @@ fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
         (
             format!(r#"{{"versionId": 1, "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
             format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": 1}}"#),
-            500,
-            INVALID_DID_DOCUMENT,
-            "`/sidecar/genesisDocument/id`",
+            400,
+            INVALID_OPTIONS,
+            "the sidecar genesis document is not I-JSON: the member name at \
+             `/sidecar/genesisDocument/id`",
         ),
     ] {
         for payload in [forward, reverse] {
@@ -1299,8 +1302,8 @@ fn deep_document(depth: usize) -> String {
 
 /// POST `body` for `did` through the real client and resolver, and assert
 /// the depth refusal: `status`, `type_uri`, a detail that names the bound and
-/// echoes no body text, and no upstream request at all.
-fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_uri: &str) {
+/// echoes no body text, and no upstream request at all. Returns the detail.
+fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_uri: &str) -> String {
     let transport = CountingTransport::default();
     let resp = handle(
         &post_full(&resolve_path(did), body.as_bytes()),
@@ -1320,31 +1323,38 @@ fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_ur
         paths.is_empty(),
         "{label}: refused before any upstream request: {paths:?}"
     );
+    detail
 }
+
+/// The detail of a sidecar genesis document nested past the bound, before
+/// the bound's own text.
+const GENESIS_TOO_DEEP: &str = "the sidecar genesis document nests past the document depth bound: ";
 
 /// The attack: a sidecar genesis document nested past the document depth
 /// bound, past serde_json's own limit at 128. The body is scanned before it
-/// is parsed, so the answer is the core's for a too-deep genesis document,
-/// 500 `INVALID_DID_DOCUMENT`, at every depth, before any request; the DID
-/// need not commit to the document, since the scan runs before the hash
-/// check. Depth 68, two levels below the body, sits at the body's bound: it
-/// passes the scan and is judged by its hash first, as any genesis is. A
-/// `genesisDocument` member name spelled with a JSON unicode escape is the
-/// same member (RFC 8259 §7) and is answered alike.
+/// is parsed, so the answer is the core's for sidecar text whose genesis
+/// document nests that deep, 400 `INVALID_OPTIONS` (a document past the
+/// bound is not the one the DID committed to), at every depth, before any
+/// request; the DID need not commit to the document, since the scan runs
+/// before the hash check. Depth 68, two levels below the body, sits at the
+/// body's bound: it passes the scan and is judged by its hash first, as any
+/// genesis is. A `genesisDocument` member name spelled with a JSON unicode
+/// escape is the same member (RFC 8259 §7) and is answered alike.
 #[test]
-fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
+fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
     for depth in [69, 126, 127, 128, 10_000] {
         let body = format!(
             r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
             deep_document(depth)
         );
-        assert_depth_refusal(
+        let detail = assert_depth_refusal(
             &format!("genesis at {depth}"),
             NON_CONFORMANT_GENESIS_DID,
             &body,
-            500,
-            INVALID_DID_DOCUMENT,
+            400,
+            INVALID_OPTIONS,
         );
+        assert!(detail.starts_with(GENESIS_TOO_DEEP), "{depth}: {detail}");
     }
 
     let escaped = format!(
@@ -1355,13 +1365,14 @@ fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
         escaped.contains(char::from(92)),
         "the member name is spelled with an escape"
     );
-    assert_depth_refusal(
+    let detail = assert_depth_refusal(
         "escaped genesisDocument",
         NON_CONFORMANT_GENESIS_DID,
         &escaped,
-        500,
-        INVALID_DID_DOCUMENT,
+        400,
+        INVALID_OPTIONS,
     );
+    assert!(detail.starts_with(GENESIS_TOO_DEEP), "{detail}");
 
     let transport = CountingTransport::default();
     let body = format!(
@@ -1483,26 +1494,27 @@ fn post_body_that_nests_past_the_depth_bound_elsewhere_is_400_invalid_options() 
     }
 }
 
-/// Two faults: a malformed `versionId` (a client error, 400 on its own) and
-/// a genesis document nested past the bound. The depth refusal wins in either
-/// member order, so the answer is 500 `INVALID_DID_DOCUMENT`: text past
-/// serde_json's limit cannot be parsed to find the other fault, and one rule
-/// at every depth leaves no cliff. With the genesis document within the
-/// bound, the same `versionId` is the 400 it always was.
+/// Two faults: a malformed `versionId` and a genesis document nested past
+/// the bound. The depth refusal wins in either member order, so the answer is
+/// the genesis document's 400 `INVALID_OPTIONS`, not the `versionId`'s: text
+/// past serde_json's limit cannot be parsed to find the other fault, and one
+/// rule at every depth leaves no cliff. With the genesis document within the
+/// bound, the same `versionId` is reported.
 #[test]
-fn post_deep_genesis_with_a_bad_version_id_is_500_invalid_did_document() {
+fn post_deep_genesis_with_a_bad_version_id_gets_the_depth_refusal() {
     let genesis = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(80));
     for body in [
         format!(r#"{{"versionId":"x",{genesis}}}"#),
         format!(r#"{{{genesis},"versionId":"x"}}"#),
     ] {
-        assert_depth_refusal(
+        let detail = assert_depth_refusal(
             &body[..20],
             NON_CONFORMANT_GENESIS_DID,
             &body,
-            500,
-            INVALID_DID_DOCUMENT,
+            400,
+            INVALID_OPTIONS,
         );
+        assert!(detail.starts_with(GENESIS_TOO_DEEP), "{detail}");
     }
 
     let shallow = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(3));

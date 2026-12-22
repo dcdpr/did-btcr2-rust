@@ -2839,9 +2839,10 @@ fn render_matrix() -> String {
          JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
-         (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or \
-         fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (anywhere else in a \
-         sidecar), at any depth |\n\
+         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, \
+         in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar \
+         text whose genesis document nests past its envelope, refused before its hash, and \
+         anywhere else in a sidecar), at any depth |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
@@ -2910,9 +2911,10 @@ fn render_matrix() -> String {
          verifies to check that before acting on received data. This crate refuses an integer that\n\
          no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed\n\
          update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does\n\
-         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`, a\n\
-         sidecar genesis document included, before its hash is compared), and when constructing an\n\
-         update (refused before signing). Without the check `9007199254740993` and\n\
+         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a\n\
+         sidecar genesis document is checked before its hash is compared, and refused as\n\
+         `INVALID_OPTIONS`, since it is not the document the DID committed to), and when\n\
+         constructing an update (refused before signing). Without the check `9007199254740993` and\n\
          `9007199254740992` share a canonical form, a hash and a signature, yet resolve to\n\
          different documents.\n\n",
     );
@@ -2922,11 +2924,11 @@ fn render_matrix() -> String {
          names, are refused before the text is parsed (a `Value` keeps only the last one): in a\n\
          signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text\n\
          and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read\n\
-         through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_DID_DOCUMENT` inside\n\
-         its `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and\n\
-         chain-capture run the same check on the text they read; inside an HTTP sidecar, a repeat\n\
-         under `genesisDocument` is `INVALID_DID_DOCUMENT` and any other is `INVALID_OPTIONS`, and\n\
-         the CLI reads `--sidecar` through `SidecarData::from_json_slice`.\n\n",
+         through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_OPTIONS`; inside its\n\
+         `genesisDocument` because the document is then not the one the DID committed to,\n\
+         resolve.md:86). The HTTP binding, the CLI and chain-capture run the same check on the\n\
+         text they read; inside an HTTP sidecar every repeat is `INVALID_OPTIONS`, and the CLI\n\
+         reads `--sidecar` through `SidecarData::from_json_slice`.\n\n",
     );
 
     // What the matrix checks about itself.

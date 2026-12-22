@@ -2096,8 +2096,10 @@ fn genesis_from_content(
     // preimage of `genesis_bytes`, so a repeated member name is reachable
     // only for a DID minted over non-canonical text. Parsing keeps the last
     // of two equal names, so the JSON Document Hash comparison refuses it as
-    // INVALID_DID_DOCUMENT, the code the same text gets in a sidecar
-    // `genesisDocument`, where it is checked for repeats before it is parsed.
+    // INVALID_DID_DOCUMENT (resolve.md:87). In a sidecar `genesisDocument`
+    // the same text is checked for repeats before it is parsed and refused
+    // as INVALID_OPTIONS, the code of a sidecar document that is not the one
+    // the DID committed to (resolve.md:86).
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
         Btcr2Error::invalid_did_document(format!(
             "genesis_bytes={hex}: the supplied Genesis Document is not JSON"

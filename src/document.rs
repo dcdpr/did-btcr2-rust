@@ -1444,12 +1444,16 @@ impl SidecarData {
     ///
     /// A parsed JSON value keeps only the last of repeated member names, so the
     /// text is first checked for them with [`crate::json::first_repeats`]
-    /// (RFC 8785 §3.1, §5). The error follows where a repeat sits: anywhere
-    /// outside `genesisDocument` (the envelope, an update, `casUpdates`,
-    /// `smtProofs`) the sidecar is a malformed resolution option,
-    /// [`ErrorCode::InvalidOptions`]; inside `genesisDocument` it is committed
-    /// document content, [`ErrorCode::InvalidDidDocument`]. Text that is not
-    /// JSON, or JSON that is not sidecar data (an array included), is
+    /// (RFC 8785 §3.1, §5). A repeat anywhere is [`ErrorCode::InvalidOptions`],
+    /// and the detail says where it sits. Outside `genesisDocument` (the
+    /// envelope, an update, `casUpdates`, `smtProofs`) the sidecar is a
+    /// malformed resolution option. Inside `genesisDocument` the text is not
+    /// I-JSON, so it is never the document the DID committed to, and a
+    /// sidecar Genesis Document that is not the committed one is
+    /// [`ErrorCode::InvalidOptions`] (did-btcr2/src/operations/resolve.md:86).
+    /// The repeat is refused here, before its hash is computed, because the
+    /// parsed value has already lost it. Text that is not JSON, or JSON that
+    /// is not sidecar data (an array included), is
     /// [`ErrorCode::InvalidOptions`] too
     /// (did-btcr2/src/operations/resolve.md:76).
     ///
@@ -1457,26 +1461,31 @@ impl SidecarData {
     /// ([`crate::limits::text_depth_breach`]). Sidecar text may nest
     /// [`crate::limits::SIDECAR_TEXT_EXTRA_DEPTH`] levels around a document
     /// (the sidecar object, `updates`, an update, its `patch`, an operation),
-    /// so a genesis document 65 to 68 deep passes the scan and is still
-    /// refused by the document bound, with the same code. Text nested past
-    /// that is refused with [`crate::limits::LimitBreach::Depth`] as the
-    /// cause.
+    /// so a genesis document 65 to 68 deep passes the scan. It is judged when
+    /// the DID is resolved, by its hash before its structure:
+    /// [`ErrorCode::InvalidOptions`] when the hash differs, the document
+    /// bound's [`ErrorCode::InvalidDidDocument`] when it matches. Text nested past
+    /// that is refused here with [`crate::limits::LimitBreach::Depth`] as the
+    /// cause, before any hash, since text past serde_json's own nesting limit
+    /// cannot be parsed to be hashed. Under `genesisDocument` that refusal is
+    /// [`ErrorCode::InvalidOptions`], whether or not the document is the one
+    /// the DID committed to; a committed document that deep has no
+    /// resolution from either origin, and content retrieved by its hash gets
+    /// [`ErrorCode::InvalidDidDocument`].
     ///
     /// When the text has more than one fault, a nesting depth past the
     /// document bound wins over every other fault, whatever the order of the
     /// members: it is reported with the code of the member it sits under
-    /// (`genesisDocument`: [`ErrorCode::InvalidDidDocument`]; `updates`:
-    /// [`ErrorCode::InvalidDidUpdate`], the code an applied update that deep
-    /// gets, with the detail naming the entry, `updates entry 2: …`; anywhere
-    /// else: [`ErrorCode::InvalidOptions`]). Text nested past
-    /// serde_json's own limit cannot be parsed to find its other faults, so
-    /// the same order holds at every depth. A sidecar fault together with a
-    /// too-deep `genesisDocument` is therefore
-    /// [`ErrorCode::InvalidDidDocument`], not [`ErrorCode::InvalidOptions`].
-    /// Below that, a fault of the sidecar itself wins over a repeat inside
-    /// `genesisDocument`: text that is not JSON, then a repeat outside the
-    /// genesis document, then JSON that is not sidecar data, and only then a
-    /// repeat inside it.
+    /// (`updates`: [`ErrorCode::InvalidDidUpdate`], the code an applied
+    /// update that deep gets, with the detail naming the entry,
+    /// `updates entry 2: …`; `genesisDocument` and anywhere else:
+    /// [`ErrorCode::InvalidOptions`], with a detail naming the genesis
+    /// document when it sits there). Text nested past serde_json's own limit
+    /// cannot be parsed to find its other faults, so the same order holds at
+    /// every depth. Below that, a fault of the sidecar itself wins over a
+    /// repeat inside `genesisDocument`: text that is not JSON, then a repeat
+    /// outside the genesis document, then JSON that is not sidecar data, and
+    /// only then a repeat inside it.
     ///
     /// The detail can quote serde_json's message about the text. A server that
     /// must not echo client text in an error should classify the text itself,
@@ -1501,7 +1510,7 @@ impl SidecarData {
     pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Btcr2Error> {
         if let Some(breach) = limits::text_depth_breach(bytes, limits::SIDECAR_TEXT_EXTRA_DEPTH) {
             let error = if breach.is_under(&["genesisDocument"]) {
-                Btcr2Error::invalid_did_document(
+                Btcr2Error::invalid_options(
                     "the sidecar genesis document nests past the document depth bound",
                 )
             } else if breach.is_under(&["updates"]) {
@@ -1530,7 +1539,7 @@ impl SidecarData {
             Btcr2Error::invalid_options("the sidecar does not parse as sidecar data").with_source(e)
         })?;
         if let Some(pointer) = repeats.inside {
-            return Err(Btcr2Error::invalid_did_document(format!(
+            return Err(Btcr2Error::invalid_options(format!(
                 "the sidecar genesis document is not I-JSON: the member name at `{pointer}` is given more than once"
             )));
         }
@@ -6381,12 +6390,14 @@ pub(crate) mod tests {
     }
 
     /// Sidecar text is checked for repeated member names before it is parsed
-    /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` is committed
-    /// document content, `INVALID_DID_DOCUMENT`; a repeat anywhere else (the
-    /// envelope member itself, an update) is a malformed resolution option,
-    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:76). Each detail
-    /// names the repeat. Text without a repeat parses, the document's
-    /// structure being judged later by resolve.
+    /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` makes the
+    /// document not the one the DID committed to, `INVALID_OPTIONS`
+    /// (did-btcr2/src/operations/resolve.md:86), with a detail naming the
+    /// genesis document; a repeat anywhere else (the envelope member itself,
+    /// an update) is a malformed resolution option, `INVALID_OPTIONS`
+    /// (did-btcr2/src/operations/resolve.md:76). Each detail names the
+    /// repeat. Text without a repeat parses, the document's structure being
+    /// judged later by resolve.
     #[test]
     fn sidecar_text_is_read_through_the_repeated_member_check() {
         let fixture = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
@@ -6414,12 +6425,16 @@ pub(crate) mod tests {
             ),
         ] {
             let (err, uri, detail) = sidecar_refusal(text);
-            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{text}: {err:?}");
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{text}: {err:?}");
+            assert_eq!(uri, ErrorCode::InvalidOptions.type_uri(), "{text}");
             assert_eq!(
-                uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
+                detail,
+                format!(
+                    "the sidecar genesis document is not I-JSON: the member name at \
+                     `{pointer}` is given more than once"
+                ),
                 "{text}"
             );
-            assert!(detail.contains(&format!("`{pointer}`")), "{text}: {detail}");
         }
 
         for (text, pointer) in [
@@ -6445,8 +6460,9 @@ pub(crate) mod tests {
     /// A fault of the sidecar itself wins over a repeat inside
     /// `genesisDocument`, whatever the order of the members: JSON object
     /// members are unordered (RFC 8259 §4), so moving `genesisDocument` first
-    /// must not turn `INVALID_OPTIONS` into `INVALID_DID_DOCUMENT`. Each case
-    /// is checked with the members in both orders.
+    /// must not change which fault the detail reports. Both are
+    /// `INVALID_OPTIONS`; the detail tells them apart. Each case is checked
+    /// with the members in both orders.
     #[test]
     fn sidecar_text_reports_a_sidecar_fault_before_a_genesis_repeat() {
         const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
@@ -6488,12 +6504,57 @@ pub(crate) mod tests {
             format!(r#"{{{GENESIS_REPEAT}, "updates": []}}"#),
         ] {
             let (err, uri, detail) = sidecar_refusal(&text);
-            assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{text}: {err:?}");
-            assert_eq!(
-                uri, "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT",
-                "{text}"
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{text}: {err:?}");
+            assert_eq!(uri, ErrorCode::InvalidOptions.type_uri(), "{text}");
+            assert!(
+                detail.starts_with("the sidecar genesis document is not I-JSON"),
+                "{text}: {detail}"
             );
             assert!(detail.contains("`/genesisDocument/id`"), "{text}: {detail}");
+        }
+    }
+
+    /// One sidecar `genesisDocument` the DID did not commit to gets
+    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:86) whether the
+    /// sidecar is read from text or as a parsed value. From text, a repeated
+    /// member name or nesting past the sidecar envelope refuses it when the
+    /// sidecar is read; as a value, the repeat has collapsed to its last
+    /// occurrence and the deep document parses, so the hash comparison
+    /// refuses it when the DID is resolved. Through `from_json_str` and
+    /// `from_json_slice` alike.
+    #[test]
+    fn a_sidecar_genesis_the_did_did_not_commit_to_gets_one_code_from_text_or_a_value() {
+        let did = x1_did_over(&genesis_with_placeholder_in_an_endpoint());
+        for (label, genesis_text, text_detail) in [
+            (
+                "a repeated member name",
+                r#"{"a":1,"a":2}"#.to_string(),
+                "the sidecar genesis document is not I-JSON: the member name at \
+                 `/genesisDocument/a` is given more than once",
+            ),
+            (
+                "nesting past the envelope",
+                nested_objects_text(80),
+                SIDECAR_GENESIS_TOO_DEEP,
+            ),
+        ] {
+            let text = format!(r#"{{"genesisDocument":{genesis_text}}}"#);
+            for err in [
+                SidecarData::from_json_str(&text).expect_err(label),
+                SidecarData::from_json_slice(text.as_bytes()).expect_err(label),
+            ] {
+                assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
+                assert_eq!(err.detail(), text_detail, "{label}");
+            }
+
+            let value: Value = serde_json::from_str(&genesis_text).expect("the text is JSON");
+            let err = resolve_genesis(&did, value).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}: {err:?}");
+            assert!(
+                err.detail()
+                    .starts_with("the genesisDocument does not match the DID's genesis hash"),
+                "{label}: {err:?}"
+            );
         }
     }
 
@@ -6562,16 +6623,18 @@ pub(crate) mod tests {
     const SIDECAR_TOO_DEEP: &str = "the sidecar nests past the document depth bound";
 
     /// A sidecar `genesisDocument` nested past the sidecar envelope is
-    /// INVALID_DID_DOCUMENT with the depth breach as its cause at every
-    /// depth: past serde_json's own limit (127) it no longer fails as text
-    /// that is not JSON (INVALID_OPTIONS).
+    /// INVALID_OPTIONS with the genesis document's own detail and the depth
+    /// breach as its cause at every depth: it is refused before its hash, as
+    /// a document that is not the one the DID committed to
+    /// (did-btcr2/src/operations/resolve.md:86), and past serde_json's own
+    /// limit (127) it does not fail as text that is not JSON instead.
     #[test]
-    fn sidecar_genesis_past_the_depth_bound_is_invalid_did_document_at_any_depth() {
+    fn sidecar_genesis_past_the_depth_bound_is_invalid_options_at_any_depth() {
         for depth in [69, 127, 128, 10_000] {
             let text = format!(r#"{{"genesisDocument":{}}}"#, nested_objects_text(depth));
             assert_sidecar_depth_refusal(
                 &text,
-                ErrorCode::InvalidDidDocument,
+                ErrorCode::InvalidOptions,
                 SIDECAR_GENESIS_TOO_DEEP,
                 &format!("genesis at depth {depth}"),
             );
@@ -6654,7 +6717,7 @@ pub(crate) mod tests {
         assert!(std::str::from_utf8(&deep_genesis).is_err());
         assert_slice_depth_refusal(
             &deep_genesis,
-            ErrorCode::InvalidDidDocument,
+            ErrorCode::InvalidOptions,
             SIDECAR_GENESIS_TOO_DEEP,
             "deep genesis with an invalid byte inside",
         );
@@ -6662,7 +6725,7 @@ pub(crate) mod tests {
         led_by_invalid.extend_from_slice(&deep_genesis);
         assert_slice_depth_refusal(
             &led_by_invalid,
-            ErrorCode::InvalidDidDocument,
+            ErrorCode::InvalidOptions,
             SIDECAR_GENESIS_TOO_DEEP,
             "deep genesis led by an invalid byte",
         );
@@ -6723,7 +6786,8 @@ pub(crate) mod tests {
     /// §2.3), as serde reads it. The keys are spelled with a JSON unicode
     /// escape (code points U+0067 and U+0075), which serde reads as
     /// `genesisDocument` and `updates`, so a classifier comparing the raw key
-    /// bytes would report INVALID_OPTIONS.
+    /// bytes would report the sidecar's own depth refusal (its detail for the
+    /// genesis document, its code for the update).
     #[test]
     fn sidecar_depth_breach_reads_an_escaped_member_name() {
         let deep = nested_arrays_text(70);
@@ -6734,7 +6798,7 @@ pub(crate) mod tests {
         );
         assert_sidecar_depth_refusal(
             &escaped_genesis,
-            ErrorCode::InvalidDidDocument,
+            ErrorCode::InvalidOptions,
             SIDECAR_GENESIS_TOO_DEEP,
             "escaped genesisDocument",
         );
@@ -6754,7 +6818,8 @@ pub(crate) mod tests {
     /// The depth breach wins over every other fault of the text, whatever
     /// the order of the members: a genesis document 80 deep, within
     /// serde_json's limit, beside a sidecar fault, an outside repeat or a
-    /// second shallow `genesisDocument` is INVALID_DID_DOCUMENT.
+    /// second shallow `genesisDocument` is INVALID_OPTIONS with the genesis
+    /// document's depth detail.
     #[test]
     fn sidecar_depth_breach_is_reported_first() {
         let genesis = format!(r#""genesisDocument":{}"#, nested_objects_text(80));
@@ -6774,7 +6839,7 @@ pub(crate) mod tests {
             let label = text.replace(&nested_objects_text(80), "<80 deep>");
             assert_sidecar_depth_refusal(
                 text,
-                ErrorCode::InvalidDidDocument,
+                ErrorCode::InvalidOptions,
                 SIDECAR_GENESIS_TOO_DEEP,
                 &label,
             );
@@ -6864,7 +6929,7 @@ pub(crate) mod tests {
         for (text, code, detail) in [
             (
                 format!(r#"{{"genesisDocument":{openers}garbage"#),
-                ErrorCode::InvalidDidDocument,
+                ErrorCode::InvalidOptions,
                 SIDECAR_GENESIS_TOO_DEEP,
             ),
             (
