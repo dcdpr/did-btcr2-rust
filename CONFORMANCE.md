@@ -319,7 +319,7 @@ no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in
 update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does
 not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a
 sidecar genesis document is checked before its hash is compared, and refused as
-`INVALID_OPTIONS`, since it is not the document the DID committed to), and when
+`INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot vouch for it), and when
 constructing an update (refused before signing). Without the check `9007199254740993` and
 `9007199254740992` share a canonical form, a hash and a signature, yet resolve to
 different documents.
@@ -330,7 +330,7 @@ names, are refused before the text is parsed (a `Value` keeps only the last one)
 signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text
 and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read
 through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_OPTIONS`; inside its
-`genesisDocument` because the document is then not the one the DID committed to,
+`genesisDocument` because its hash then cannot vouch for it, as for a hash mismatch,
 resolve.md:86). The HTTP binding, the CLI and chain-capture run the same check on the
 text they read; inside an HTTP sidecar every repeat is `INVALID_OPTIONS`, and the CLI
 reads `--sidecar` through `SidecarData::from_json_slice`.

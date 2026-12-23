@@ -335,14 +335,13 @@ fn initial_from_genesis_value(
         return Err(genesis_not_an_object());
     }
     // Hash the document AS SHIPPED and compare it to `genesis_bytes` before
-    // anything else reads it. The hash is of the bytes the identifier
-    // committed to, before any substitution, so a genesis document that
+    // anything else reads it. The genesis bytes are the hash of the document
+    // as created, before any substitution, so a genesis document that
     // spells its own full DID somewhere is not judged on a
     // reverse-substituted copy. Numbers first: RFC 8785 writes 2^53 + 1 as
-    // 2^53, so a relay could otherwise match the hash. A sidecar document
-    // holding such a number is never the document the DID committed to,
-    // which is what a sidecar hash mismatch means (INVALID_OPTIONS,
-    // resolve.md:86).
+    // 2^53, so a relay could otherwise match the hash. The hash of a sidecar
+    // document holding such a number cannot vouch for it, so it is refused
+    // as a sidecar hash mismatch is (INVALID_OPTIONS, resolve.md:86).
     let not_i_json = match origin {
         GenesisOrigin::Sidecar => "the genesisDocument is not I-JSON",
         GenesisOrigin::Content => "the genesis document is not I-JSON",
@@ -1448,8 +1447,8 @@ impl SidecarData {
     /// and the detail says where it sits. Outside `genesisDocument` (the
     /// envelope, an update, `casUpdates`, `smtProofs`) the sidecar is a
     /// malformed resolution option. Inside `genesisDocument` the text is not
-    /// I-JSON, so it is never the document the DID committed to, and a
-    /// sidecar Genesis Document that is not the committed one is
+    /// I-JSON, so its hash cannot vouch for it, and it is refused as a sidecar
+    /// Genesis Document with the wrong hash is,
     /// [`ErrorCode::InvalidOptions`] (did-btcr2/src/operations/resolve.md:86).
     /// The repeat is refused here, before its hash is computed, because the
     /// parsed value has already lost it. Text that is not JSON, or JSON that
@@ -1468,8 +1467,8 @@ impl SidecarData {
     /// that is refused here with [`crate::limits::LimitBreach::Depth`] as the
     /// cause, before any hash, since text past serde_json's own nesting limit
     /// cannot be parsed to be hashed. Under `genesisDocument` that refusal is
-    /// [`ErrorCode::InvalidOptions`], whether or not the document is the one
-    /// the DID committed to; a committed document that deep has no
+    /// [`ErrorCode::InvalidOptions`], whether or not the document's hash would
+    /// be the DID's genesis bytes; a genesis document that deep has no
     /// resolution from either origin, and content retrieved by its hash gets
     /// [`ErrorCode::InvalidDidDocument`].
     ///
@@ -3551,7 +3550,7 @@ pub(crate) mod tests {
         assert!(err.detail().contains("repeats the member name"), "{err:?}");
     }
 
-    /// A `genesisDocument` whose content is not what the DID committed to is
+    /// A `genesisDocument` whose hash is not the DID's genesis bytes is
     /// `INVALID_OPTIONS` (resolve.md:86), judged before any substitution: here
     /// the endpoint URL differs by one character.
     #[test]
@@ -3574,10 +3573,7 @@ pub(crate) mod tests {
         let result =
             InitialDocument::resolve_external(&did, did.hash_unchecked(), &resolution_options);
         let Err(e) = result else {
-            panic!(
-                "a genesis document the DID did not commit to must be InvalidOptions, got \
-                 {result:?}"
-            );
+            panic!("a genesis document with the wrong hash must be InvalidOptions, got {result:?}");
         };
         assert_eq!(e.code(), ErrorCode::InvalidOptions, "{e:?}");
         let detail = e.detail();
@@ -3589,12 +3585,12 @@ pub(crate) mod tests {
 
     /// RFC 8785 §3.1 and §5: a genesis document holding an integer no double
     /// holds is refused: parsed as a document, `INVALID_DID_DOCUMENT`; as a
-    /// sidecar `genesisDocument`, `INVALID_OPTIONS`, since it is not the
-    /// document the DID committed to (resolve.md:86). The DID below commits to
-    /// a genesis holding 2^53; the relayed copy holds 2^53 + 1, which RFC 8785
-    /// writes as 2^53, so its hash still equals the DID's genesis bytes and
-    /// only the I-JSON check stands between it and a resolved document nobody
-    /// committed to.
+    /// sidecar `genesisDocument`, `INVALID_OPTIONS`, since its hash cannot
+    /// vouch for it and it is refused as a hash mismatch is (resolve.md:86).
+    /// The DID below is created from a genesis holding 2^53; the relayed copy
+    /// holds 2^53 + 1, which RFC 8785 writes as 2^53, so its hash still equals
+    /// the DID's genesis bytes and only the I-JSON check stands between it and
+    /// a resolved document its creator never wrote.
     #[test]
     fn resolve_external_refuses_a_genesis_holding_an_integer_no_double_holds() {
         let mut genesis = genesis_with_placeholder_in_an_endpoint();
@@ -3824,10 +3820,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// resolve.md:86 before :101: a `genesisDocument` the DID did not commit
-    /// to is `INVALID_OPTIONS`, judged by its hash before anything reads its
-    /// shape or structure, although each document below would also fail
-    /// them.
+    /// resolve.md:86 before :101: a `genesisDocument` whose hash is not the
+    /// DID's genesis bytes is `INVALID_OPTIONS`, judged by its hash before
+    /// anything reads its shape or structure, although each document below
+    /// would also fail them.
     #[test]
     fn resolve_external_judges_the_genesis_hash_before_its_structure() {
         let intact = genesis_with_placeholder_in_an_endpoint();
@@ -4270,9 +4266,9 @@ pub(crate) mod tests {
         assert!(!msg.contains("before placeholder substitution"), "{msg}");
     }
 
-    /// A shipped genesis that is both oversized and not the document the DID
-    /// committed to is `INVALID_OPTIONS` (resolve.md:86): the hash is judged
-    /// first.
+    /// A shipped genesis that is both oversized and has a hash other than the
+    /// DID's genesis bytes is `INVALID_OPTIONS` (resolve.md:86): the hash is
+    /// judged first.
     #[test]
     fn from_did_judges_the_genesis_hash_before_the_size_bound() {
         let small = IntermediateDocument::from_json_value(
@@ -4399,7 +4395,7 @@ pub(crate) mod tests {
     /// Genesis bytes a caller supplied, once parsed, go through the checks
     /// the same document in the sidecar gets, with the codes resolve.md:86-87
     /// give each origin: the same document for a valid genesis; for a number
-    /// no double holds and a document the DID did not commit to,
+    /// no double holds and a document with the wrong hash,
     /// `INVALID_DID_DOCUMENT` from content but `INVALID_OPTIONS` from the
     /// sidecar; for a non-conformant document and one past a document bound,
     /// the same code and detail from both.
@@ -4431,7 +4427,7 @@ pub(crate) mod tests {
                 Some((InvalidDidDocument, InvalidOptions)),
             ),
             (
-                "a document the DID did not commit to",
+                "a document with the wrong hash",
                 x1_did_over(&genesis_with_placeholder_in_an_endpoint()),
                 tampered,
                 Some((InvalidDidDocument, InvalidOptions)),
@@ -4838,9 +4834,10 @@ pub(crate) mod tests {
 
     /// A sidecar `genesisDocument` holding an integer no double holds is
     /// `INVALID_OPTIONS`: RFC 8785 writes 2^53 + 1 as 2^53, so the numbers
-    /// are checked before the hash, and a document holding such a number is
-    /// never the one the DID committed to (resolve.md:86). The DID commits
-    /// to the same document holding 2^53, so the hash alone would match.
+    /// are checked before the hash: the hash of a document holding such a
+    /// number cannot vouch for it, so it is refused as a hash mismatch is
+    /// (resolve.md:86). The DID is created from the same document holding
+    /// 2^53, so the hash alone would match.
     #[test]
     fn a_sidecar_genesis_document_that_is_not_i_json_is_invalid_options() {
         let did = x1_did_over(&json!({ "a": 9_007_199_254_740_992u64 }));
@@ -4879,7 +4876,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// One document that is not the one the DID committed to, through both
+    /// One document whose hash is not the DID's genesis bytes, through both
     /// origins: in the sidecar it is `INVALID_OPTIONS` (resolve.md:86), as
     /// content from CAS `INVALID_DID_DOCUMENT` (resolve.md:87). The DID is
     /// minted over the raw bytes `B`, written with a space after a colon, so
@@ -4913,8 +4910,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// Genesis bytes the DID committed to that are not a conformant DID
-    /// document fail the sidecar path's structure check.
+    /// A genesis document whose hash is the DID's genesis bytes but that is
+    /// not a conformant DID document fails the sidecar path's structure check.
     #[test]
     fn a_supplied_genesis_that_is_not_conformant_is_invalid_did_document() {
         let genesis = genesis_with(|g| {
@@ -5063,7 +5060,7 @@ pub(crate) mod tests {
     }
 
     /// A sidecar genesis document is judged when the resolver is built,
-    /// before every other option check: one the DID did not commit to is
+    /// before every other option check: one with the wrong hash is
     /// `INVALID_OPTIONS` for its hash (resolve.md:86) even without a chain
     /// tip.
     #[test]
@@ -6390,14 +6387,14 @@ pub(crate) mod tests {
     }
 
     /// Sidecar text is checked for repeated member names before it is parsed
-    /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` makes the
-    /// document not the one the DID committed to, `INVALID_OPTIONS`
-    /// (did-btcr2/src/operations/resolve.md:86), with a detail naming the
-    /// genesis document; a repeat anywhere else (the envelope member itself,
-    /// an update) is a malformed resolution option, `INVALID_OPTIONS`
-    /// (did-btcr2/src/operations/resolve.md:76). Each detail names the
-    /// repeat. Text without a repeat parses, the document's structure being
-    /// judged later by resolve.
+    /// (RFC 8785 §3.1, §5). A repeat inside `genesisDocument` leaves its hash
+    /// unable to vouch for it, so it is refused as a hash mismatch is,
+    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:86), with a
+    /// detail naming the genesis document; a repeat anywhere else (the envelope
+    /// member itself, an update) is a malformed resolution option,
+    /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:76). Each detail
+    /// names the repeat. Text without a repeat parses, the document's structure
+    /// being judged later by resolve.
     #[test]
     fn sidecar_text_is_read_through_the_repeated_member_check() {
         let fixture = include_str!("../fixtures/spec-form/sidecar-two-updates.json");
@@ -6514,7 +6511,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// One sidecar `genesisDocument` the DID did not commit to gets
+    /// One sidecar `genesisDocument` the DID was not created from gets
     /// `INVALID_OPTIONS` (did-btcr2/src/operations/resolve.md:86) whether the
     /// sidecar is read from text or as a parsed value. From text, a repeated
     /// member name or nesting past the sidecar envelope refuses it when the
@@ -6624,8 +6621,8 @@ pub(crate) mod tests {
 
     /// A sidecar `genesisDocument` nested past the sidecar envelope is
     /// INVALID_OPTIONS with the genesis document's own detail and the depth
-    /// breach as its cause at every depth: it is refused before its hash, as
-    /// a document that is not the one the DID committed to
+    /// breach as its cause at every depth: it is refused before any hash is
+    /// computed, as a hash mismatch is
     /// (did-btcr2/src/operations/resolve.md:86), and past serde_json's own
     /// limit (127) it does not fail as text that is not JSON instead.
     #[test]

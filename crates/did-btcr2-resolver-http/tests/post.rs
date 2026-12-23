@@ -474,8 +474,9 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
 /// resolver, by where it sits (RFC 8785 §3.1: a parsed value would keep only
 /// the last occurrence, so the text could mean something other than what the
 /// resolver verified), 400 `INVALID_OPTIONS` wherever it sits. Under
-/// `sidecar.genesisDocument` the document is not the one the DID committed to
-/// (did-btcr2 resolve.md:86), and the detail says so; in the sidecar envelope
+/// `sidecar.genesisDocument` the hash cannot vouch for the document, which is
+/// refused as a hash mismatch is (did-btcr2 resolve.md:86), and the detail
+/// names the genesis document; in the sidecar envelope
 /// or under an update it makes the sidecar not parse. The detail names the
 /// pointer and never the repeated value.
 #[test]
@@ -977,8 +978,8 @@ fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scrip
 /// The `x1` DID that commits to the 33-beacon genesis built below, as another
 /// implementation's tool mints it (the method allows any number of beacons;
 /// this implementation's creation API refuses to). The 503 the test expects
-/// proves the constant matches that genesis: a genesis the DID did not commit
-/// to is answered `INVALID_OPTIONS` 400 before its beacons are counted (see
+/// proves the constant matches that genesis: a genesis with the wrong hash is
+/// answered `INVALID_OPTIONS` 400 before its beacons are counted (see
 /// `post_genesis_is_judged_by_its_hash_before_its_structure`).
 const OVER_CAP_X1_DID: &str =
     "did:btcr2:x1q2klqvuyn9htjtfl2uwwlp6wdqsz89jvq8j2x9yshtp2rph4tpvwcytwjhj";
@@ -1170,10 +1171,10 @@ fn post_non_conformant_genesis_is_500_invalid_did_document() {
     );
 }
 
-/// A sidecar genesis document the DID did not commit to is judged by its
-/// hash first (resolve.md:86): `INVALID_OPTIONS`, 400, although this document
-/// also fails the DID Core structure checks. Driven through the real client
-/// and resolver.
+/// A sidecar genesis document whose hash is not the DID's genesis bytes is
+/// judged by its hash first (resolve.md:86): `INVALID_OPTIONS`, 400, although
+/// this document also fails the DID Core structure checks. Driven through the
+/// real client and resolver.
 #[test]
 fn post_genesis_is_judged_by_its_hash_before_its_structure() {
     use did_btcr2::document::IntermediateDocument;
@@ -1333,13 +1334,14 @@ const GENESIS_TOO_DEEP: &str = "the sidecar genesis document nests past the docu
 /// The attack: a sidecar genesis document nested past the document depth
 /// bound, past serde_json's own limit at 128. The body is scanned before it
 /// is parsed, so the answer is the core's for sidecar text whose genesis
-/// document nests that deep, 400 `INVALID_OPTIONS` (a document past the
-/// bound is not the one the DID committed to), at every depth, before any
-/// request; the DID need not commit to the document, since the scan runs
-/// before the hash check. Depth 68, two levels below the body, sits at the
-/// body's bound: it passes the scan and is judged by its hash first, as any
-/// genesis is. A `genesisDocument` member name spelled with a JSON unicode
-/// escape is the same member (RFC 8259 §7) and is answered alike.
+/// document nests that deep, 400 `INVALID_OPTIONS` (a document past the bound
+/// has no hash to vouch for it, so it is refused as a hash mismatch is), at
+/// every depth, before any request; its hash need not be the DID's genesis
+/// bytes, since the scan runs before the hash check. Depth 68, two levels
+/// below the body, sits at the body's bound: it passes the scan and is judged
+/// by its hash first, as any genesis is. A `genesisDocument` member name
+/// spelled with a JSON unicode escape is the same member (RFC 8259 §7) and is
+/// answered alike.
 #[test]
 fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
     for depth in [69, 126, 127, 128, 10_000] {

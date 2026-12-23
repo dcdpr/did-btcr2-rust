@@ -6157,10 +6157,10 @@ mod tests {
     /// A `--sidecar` file is read through the core's
     /// `SidecarData::from_json_slice`, which refuses repeated member names (RFC
     /// 8785 §3.1: a parsed value keeps only the last of repeated names). A
-    /// repeat inside `genesisDocument` makes it not the document the DID
-    /// committed to, and anywhere else the sidecar is a malformed resolution
-    /// option: `INVALID_OPTIONS` either way. The printed error names the
-    /// pointer and ends with the code.
+    /// repeat inside `genesisDocument` leaves its hash unable to vouch for it,
+    /// so it is refused as a hash mismatch is, and anywhere else the sidecar
+    /// is a malformed resolution option: `INVALID_OPTIONS` either way. The
+    /// printed error names the pointer and ends with the code.
     #[test]
     fn sidecar_file_reports_the_core_code_for_a_repeated_member() {
         let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)

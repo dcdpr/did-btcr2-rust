@@ -50,9 +50,9 @@
 //! repeat is `INVALID_OPTIONS` wherever it sits. In an option's value, in the
 //! sidecar envelope or under one of its `updates` it makes the options or the
 //! sidecar not parse, as any malformed update in a sidecar does. Under
-//! `sidecar.genesisDocument` the document is not I-JSON, so it is never the
-//! document the DID committed to, which is what a sidecar Genesis Document
-//! with the wrong hash means (did-btcr2 resolve.md:86, `INVALID_OPTIONS`).
+//! `sidecar.genesisDocument` the document is not I-JSON, so its hash cannot
+//! vouch for it, and it is refused as a sidecar Genesis Document with the
+//! wrong hash is (did-btcr2 resolve.md:86, `INVALID_OPTIONS`).
 //! The detail names the JSON Pointer of the repeat, cut from the front to 64
 //! characters so the repeated name survives.
 //!
@@ -127,7 +127,8 @@ pub enum OptionsError {
     /// `INVALID_OPTIONS` — a malformed value, an unknown or duplicated name,
     /// `accept` as a query parameter, or a sidecar genesis document that
     /// repeats a member name (RFC 8785 §3.1) or nests past the document depth
-    /// bound, which is never the document the DID committed to.
+    /// bound: its hash cannot vouch for such a document, so it is refused as
+    /// a hash mismatch is.
     Invalid(Btcr2Error),
     /// `FEATURE_NOT_SUPPORTED` — a registered option this resolver does not
     /// implement.
@@ -1067,9 +1068,10 @@ mod tests {
             INVALID_OPTIONS,
             "sidecar does not parse",
         );
-        // Under the genesis document the repeat makes the document not the
-        // one the DID committed to (did-btcr2 resolve.md:86), so it is
-        // `INVALID_OPTIONS` too, with a detail naming the genesis document.
+        // Under the genesis document the repeat leaves its hash unable to
+        // vouch for it, so it is refused as a hash mismatch is (did-btcr2
+        // resolve.md:86), `INVALID_OPTIONS` too, with a detail naming the
+        // genesis document.
         let genesis = r#"{"sidecar": {"genesisDocument": {"id": "a", "id": "b"}}}"#;
         let err = parse_body_options(genesis.as_bytes()).expect_err("rejected");
         assert!(

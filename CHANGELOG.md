@@ -431,9 +431,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   nowhere is still `NOT_FOUND`.
 - `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: sidecar text whose
   `genesisDocument` repeats a member name, or nests past the sidecar's depth
-  envelope, is `INVALID_OPTIONS` (was `INVALID_DID_DOCUMENT`): a document that
-  is not I-JSON, or that the text cannot be parsed to hash, is never the one
-  the DID committed to, the meaning of a sidecar hash mismatch (resolve.md:86).
+  envelope, is `INVALID_OPTIONS` (was `INVALID_DID_DOCUMENT`): the hash of a
+  document that is not I-JSON cannot vouch for it, and one too deep to parse has
+  no hash, so either is refused as a sidecar hash mismatch is (resolve.md:86).
   So the same sidecar read from text (`SidecarData::from_json_str`,
   `from_json_slice`, the CLI's `--sidecar`, a POST body) and as a parsed value
   gets one code. The details are unchanged, and the depth refusal keeps its
@@ -441,8 +441,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   the body has another fault besides a too-deep genesis document, and
   `OptionsError::InvalidGenesisDocument` is removed: both refusals are
   `OptionsError::Invalid`. A genesis document within the envelope is still
-  judged by its hash first, so one the DID committed to that is past the depth
-  bound stays `INVALID_DID_DOCUMENT`, as is CAS content.
+  judged by its hash first, so one whose hash is the DID's genesis bytes but
+  that is past the depth bound stays `INVALID_DID_DOCUMENT`, as is CAS content.
 - `did-btcr2`, `did-btcr2-client`, `did-btcr2-cli`, `did-btcr2-resolver-http`:
   an `x1` Genesis Document in neither the sidecar nor available from CAS is
   `MISSING_GENESIS_DOCUMENT` (resolve.md:87, did-btcr2#398), not `NOT_FOUND`:
@@ -817,12 +817,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   on it. `Other` holds an `OtherMethod`, which only `Method::from` builds, so
   a hand-built request cannot carry `GET`, `HEAD` or `POST` as `Other` and be
   routed as another method than the one it logs.
-- `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's
-  genesis hash before its structure (resolve.md:84 (ac458113) then :95), so
-  any document the DID did not commit to is `INVALID_DID`. A committed genesis
-  document that is not a conformant DID document, or whose beacon
-  `serviceEndpoint` is not a Beacon Address (:130), is `INVALID_DID_DOCUMENT` with the reason in
-  the detail; it was an uncoded parse error (HTTP 500 `INTERNAL_ERROR`).
+- `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's genesis
+  hash before its structure (resolve.md:84 (ac458113) then :95), so any document
+  whose hash is not the DID's genesis bytes is `INVALID_DID`. A genesis document
+  whose hash matches but that is not a conformant DID document, or whose beacon
+  `serviceEndpoint` is not a Beacon Address (:130), is `INVALID_DID_DOCUMENT`
+  with the reason in the detail; it was an uncoded parse error (HTTP 500
+  `INTERNAL_ERROR`).
 - `did-btcr2`: `didResolutionMetadata.contentType` is always
   `application/did`. It used to echo `ResolutionOptions::accept` verbatim, so
   `image/png` or a raw `Accept` header came back as the document's media type.
