@@ -12,6 +12,11 @@ use std::num::NonZeroU64;
 /// returns.
 #[derive(Debug, Error)]
 pub(crate) enum Error {
+    /// The update is not a JSON object: an array, a string, a number, a
+    /// boolean or null. Checked before any member is read.
+    #[error("the update is not a JSON object")]
+    NotAnObject,
+
     /// The update text, or its proof or patch, does not parse.
     #[error("the update's JSON is malformed")]
     Json(#[from] serde_json::Error),
@@ -189,16 +194,24 @@ impl Update {
     fn parse_json_value(json: Value) -> Result<Self, Error> {
         use json_tools::*;
 
+        // A BTCR2 Signed Update is a Map (did-btcr2/src/data-structures.md:185),
+        // and an update that is not a JSON object is INVALID_DID_UPDATE
+        // (did-btcr2/src/operations/resolve.md:165). Refuse it before reading
+        // a member, so the reason names the shape, not a missing `sourceHash`.
+        if !json.is_object() {
+            return Err(Error::NotAnObject);
+        }
+
         // TODO: Can we replace this with serde?
         let source_hash = hash_from_object(&json, "sourceHash")?;
         let target_hash = hash_from_object(&json, "targetHash")?;
         // `targetVersionId` is a JSON *number*, intentionally NOT the string form
         // used by the sibling `versionId` field in DocumentMetadata
         // (`version_id_serde`). The spec carries it unquoted
-        // (did-btcr2/src/data-structures.md:154-156,
+        // (did-btcr2/src/data-structures.md:157-159,
         // did-btcr2/src/example-data/btcr2-signed-update.json:29) and does integer
         // arithmetic/comparison on it during resolve
-        // (did-btcr2/src/operations/resolve.md:204-222: `targetVersionId - 2`,
+        // (did-btcr2/src/operations/resolve.md:209-227: `targetVersionId - 2`,
         // `== current_version_id + 1`). Do NOT "fix" this asymmetry by accepting a
         // string here — a string-form value must be rejected as UnexpectedJsonType.
         let target_version_id = u64::try_from(int_from_object(&json, "targetVersionId")?)
@@ -307,7 +320,7 @@ impl Update {
         // without checked_sub, 1u64 - 2 would wrap to 0xFFFF_FFFF_FFFF_FFFF in
         // release mode and the index would then go out of bounds on hash_history.
         //
-        // did-btcr2/src/operations/resolve.md:220 (Confirm Duplicate Update):
+        // did-btcr2/src/operations/resolve.md:225 (Confirm Duplicate Update):
         // raise INVALID_DID_UPDATE if `update.targetVersionId` is less than 2.
         // A NonZeroU64 below 2 is 1, the only value `checked_sub(2)` refuses.
         let update_hash_index = u64::from(self.target_version_id)
@@ -387,7 +400,7 @@ impl Update {
     /// when no prevout is locked to `beacon_address`'s script: a transaction
     /// that does not spend from the beacon address is not a Beacon Signal
     /// (did-btcr2/src/operations/update.md:162,
-    /// did-btcr2/src/operations/resolve.md:138). The rule here is "at least
+    /// did-btcr2/src/operations/resolve.md:141). The rule here is "at least
     /// one": other prevouts may be locked elsewhere. A wallet that wants to
     /// fund only from the beacon enforces that itself, and the signer still
     /// rejects any prevout its key does not own
@@ -420,7 +433,7 @@ impl Update {
         }
 
         // At least one input must spend from the beacon address, or the
-        // announcement is not a Beacon Signal (update.md:162, resolve.md:138).
+        // announcement is not a Beacon Signal (update.md:162, resolve.md:141).
         let beacon_script = beacon_address.script_pubkey();
         if !prevouts.iter().any(|p| p.script_pubkey == beacon_script) {
             return Err(AnnounceError::NoBeaconInput);
@@ -645,7 +658,7 @@ mod tests {
         }
     }
 
-    /// resolve.md:220 (Confirm Duplicate Update): an update whose
+    /// resolve.md:225 (Confirm Duplicate Update): an update whose
     /// `targetVersionId` is less than 2 raises INVALID_DID_UPDATE. The message
     /// states that rule, not the internal step that checks it. The case is the
     /// first update of `sidecar-two-updates.json` with its `targetVersionId`
@@ -670,7 +683,7 @@ mod tests {
         );
     }
 
-    /// resolve.md:222 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
+    /// resolve.md:227 (Confirm Duplicate Update, `LATE_PUBLISHING`): when the
     /// Confirm Duplicate Update index (`targetVersionId - 2`) is
     /// IN RANGE but the historical update hash at that index differs from this
     /// update's hash, `confirm_duplicate` MUST raise `LATE_PUBLISHING` (a
@@ -702,7 +715,7 @@ mod tests {
 
         assert_eq!(
             err.problem_details()["type"],
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "a conflicting update at the same version reports the late-publishing problem type"
         );
         match err {
@@ -1050,6 +1063,60 @@ mod tests {
             Error::JsonValue(JsonError::JsonMissingKey(_)) => {}
             other => panic!("expected JsonValue(JsonMissingKey), got {other:?}"),
         }
+    }
+
+    /// An update that is not a JSON object is refused as such before any
+    /// member is read (did-btcr2/src/operations/resolve.md:165), through the
+    /// value and the text entry points alike; an object that lacks
+    /// `sourceHash` keeps the missing-member reason. Every case that is not
+    /// refused as expected is reported, not only the first.
+    #[test]
+    fn an_update_that_is_not_a_json_object_is_refused_as_such() {
+        let mut failures = Vec::new();
+        for value in [
+            serde_json::json!([]),
+            serde_json::json!("x"),
+            serde_json::json!(1),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            for (entry, result) in [
+                ("value", Update::from_json_value(value.clone())),
+                ("text", Update::from_json_string(&value.to_string())),
+            ] {
+                match result {
+                    Ok(_) => failures.push(format!("{value} ({entry}): parsed")),
+                    Err(err)
+                        if err.code() != ErrorCode::InvalidDidUpdate
+                            || !matches!(update_cause(&err), Error::NotAnObject)
+                            || err.rendered_detail()
+                                != "the update is invalid: the update is not a JSON object" =>
+                    {
+                        failures.push(format!(
+                            "{value} ({entry}): {:?}: {}",
+                            err.code(),
+                            err.rendered_detail()
+                        ));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+        let mut no_source_hash = valid_update_value();
+        no_source_hash
+            .as_object_mut()
+            .expect("update is a JSON object")
+            .remove("sourceHash");
+        let err = Update::from_json_value(no_source_hash).expect_err("no sourceHash");
+        assert!(
+            err.rendered_detail().starts_with(
+                "the update is invalid: a member of the update is missing or malformed"
+            ),
+            "{}",
+            err.rendered_detail()
+        );
     }
 
     /// `sourceHash` present but not base64url-no-pad — the `URL_SAFE_NO_PAD`
@@ -2033,7 +2100,7 @@ mod tests {
 
     // -- beacon-input rule: at least one prevout must be locked to the beacon
     //    address, or the transaction would not spend from it and resolvers
-    //    would not count it as a Beacon Signal (update.md:162, resolve.md:138).
+    //    would not count it as a Beacon Signal (update.md:162, resolve.md:141).
 
     #[test]
     fn announce_rejects_prevouts_that_all_spend_from_elsewhere() {
@@ -2119,10 +2186,7 @@ mod tests {
             limit: 1000,
         });
         let details = err.problem_details();
-        assert_eq!(
-            details["type"],
-            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
-        );
+        assert_eq!(details["type"], "https://btcr2.dev/ns#INVALID_DID_UPDATE");
         assert_eq!(
             details["detail"],
             "the update's JSON Patch has 1001 operations; the limit is 1000"
@@ -2271,10 +2335,7 @@ mod tests {
         json["patch"][0]["value"] = serde_json::json!(u64::MAX);
         let err = Update::from_json_value(json).expect_err("u64::MAX is not I-JSON");
         let details = err.problem_details();
-        assert_eq!(
-            details["type"],
-            "https://btcr2.dev/context/v1#INVALID_DID_UPDATE"
-        );
+        assert_eq!(details["type"], "https://btcr2.dev/ns#INVALID_DID_UPDATE");
         let detail = details["detail"].as_str().expect("detail is a string");
         assert!(detail.contains("18446744073709551615"), "{detail}");
     }
@@ -2312,7 +2373,7 @@ mod tests {
             }
             let details = err.problem_details();
             assert_eq!(
-                details["type"], "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                details["type"], "https://btcr2.dev/ns#INVALID_DID_UPDATE",
                 "{label}"
             );
             let detail = details["detail"].as_str().expect("detail is a string");
@@ -2365,7 +2426,7 @@ mod tests {
             );
             assert_eq!(
                 err.problem_details()["type"],
-                "https://btcr2.dev/context/v1#INVALID_DID_UPDATE",
+                "https://btcr2.dev/ns#INVALID_DID_UPDATE",
                 "{patch}"
             );
             assert_eq!(

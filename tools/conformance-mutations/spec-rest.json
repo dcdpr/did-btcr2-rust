@@ -144,6 +144,44 @@
   ]
  },
  {
+  "row": "resolve.md:input-through-decode-and-sidecar",
+  "label": "d",
+  "desc": "`src/identifier.rs` `parse_did_identifier`: the method check accepts any method name (`if false && method != \"btcr2\"`), so a DID of another method goes on to the bech32 decode",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "DidSyntax::Did { method, .. } if method != \"btcr2\" => {",
+    "new": "DidSyntax::Did { method, .. } if false && method != \"btcr2\" => {"
+   }
+  ],
+  "tests": [
+   "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+   "error::tests::the_did_syntax_and_method_are_checked_before_decoding",
+   "identifier::tests::test_invalid_prefix",
+   "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+   "identifier::tests::unsupported_method_is_reported_by_name"
+  ]
+ },
+ {
+  "row": "resolve.md:input-through-decode-and-sidecar",
+  "label": "e",
+  "desc": "`src/identifier.rs` `parse_did_syntax`: the DID syntax's `method-name` rule skipped (only an empty method name is refused), so `did:BTCR2:\u2026` passes the syntax check",
+  "edits": [
+   {
+    "file": "src/identifier.rs",
+    "old": "    if method.is_empty()\n        || !method\n            .bytes()\n            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())\n    {",
+    "new": "    if method.is_empty() {"
+   }
+  ],
+  "tests": [
+   "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+   "error::tests::the_did_syntax_and_method_are_checked_before_decoding",
+   "identifier::tests::test_invalid_prefix",
+   "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+   "identifier::tests::unsupported_method_is_reported_by_name"
+  ]
+ },
+ {
   "row": "resolve.md:process-genesis-document-placeholder",
   "label": "a",
   "desc": "`src/document.rs` `IntermediateDocument::into_initial`: the `check_genesis_id` call dropped",
@@ -245,6 +283,22 @@
    "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
    "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
    "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused"
+  ]
+ },
+ {
+  "row": "resolve.md:process-genesis-document-placeholder",
+  "label": "f",
+  "desc": "`src/document.rs` `check_genesis_id`: returns `Ok(())` at once (`if false && initial.fields.id != *did`), so a genesis document whose `id` is another DID is accepted on every path",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if initial.fields.id != *did {",
+    "new": "    if false && initial.fields.id != *did {"
+   }
+  ],
+  "tests": [
+   "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
+   "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did"
   ]
  },
  {
@@ -455,7 +509,7 @@
   "tests": [
    "document::tests::construct_signed_update_rejects_failing_patch",
    "document::tests::update_rejects_id_change",
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -472,7 +526,7 @@
   "tests": [
    "document::tests::construct_signed_update_rejects_failing_patch",
    "document::tests::update_rejects_id_change",
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -489,7 +543,7 @@
   "tests": [
    "document::tests::construct_signed_update_rejects_failing_patch",
    "document::tests::update_rejects_id_change",
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -572,6 +626,66 @@
   "tests": [
    "document::tests::construct_signed_update_rejects_reference_to_missing_verification_method",
    "document::tests::apply_update_rejects_reference_to_missing_verification_method"
+  ]
+ },
+ {
+  "row": "update.md:invalid-did-update-signing-method-checks",
+  "label": "a",
+  "desc": "`src/document.rs` `check_invoking_method`: the signing method's `type` is not checked",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if type_ != \"Multikey\" {",
+    "new": "    if false && type_ != \"Multikey\" {"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+  ]
+ },
+ {
+  "row": "update.md:invalid-did-update-signing-method-checks",
+  "label": "b",
+  "desc": "`src/document.rs` `check_invoking_method`: the signing method's `controller` is not checked",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    if controller != did {",
+    "new": "    if false && controller != did {"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
+  ]
+ },
+ {
+  "row": "update.md:invalid-did-update-signing-method-checks",
+  "label": "c",
+  "desc": "`src/document.rs` `check_invoking_method`: a key that is missing or not a secp256k1 Multikey is replaced by another secp256k1 key instead of refused",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    decode_invoking_multikey(public_key_multibase)\n}",
+    "new": "    decode_invoking_multikey(public_key_multibase)\n        .or_else(|_| decode_invoking_multikey(Some(\"zQ3shMz7nd5uSD9m3MiWn4JPi5HXsPmy2TARFHVZKaQMosELV\")))\n}"
+   }
+  ],
+  "tests": [
+   "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+   "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+   "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+   "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1"
   ]
  },
  {
@@ -686,7 +800,42 @@
   "tests": [
    "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
    "resolver::tests::minted_fork_raises_late_publishing",
-   "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing"
+   "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
+  ]
+ },
+ {
+  "row": "errors.md:problem-type-is-the-error-type-url",
+  "label": "a",
+  "desc": "`src/error.rs` `METHOD_ERROR_NAMESPACE` goes back to the document `@context` URL `https://btcr2.dev/context/v1`",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "const METHOD_ERROR_NAMESPACE: &str = \"https://btcr2.dev/ns\";",
+    "new": "const METHOD_ERROR_NAMESPACE: &str = \"https://btcr2.dev/context/v1\";"
+   }
+  ],
+  "tests": [
+   "error::tests::error_code_wire_strings_are_pinned",
+   "error::tests::no_problem_details_type_names_the_retired_host",
+   "error::tests::error_wire_codes_match_spec_registry"
+  ]
+ },
+ {
+  "row": "errors.md:problem-type-is-the-error-type-url",
+  "label": "b",
+  "desc": "`src/error.rs` `ErrorCode::title`: `LatePublishing` gets `\"Update payload was published late\"` instead of the specification's title",
+  "edits": [
+   {
+    "file": "src/error.rs",
+    "old": "Self::LatePublishing => \"Late Publishing\",",
+    "new": "Self::LatePublishing => \"Update payload was published late\","
+   }
+  ],
+  "tests": [
+   "error::tests::error_code_wire_strings_are_pinned",
+   "error::tests::no_problem_details_type_names_the_retired_host",
+   "error::tests::error_wire_codes_match_spec_registry"
   ]
  }
 ]

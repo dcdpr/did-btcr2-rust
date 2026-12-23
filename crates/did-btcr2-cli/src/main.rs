@@ -926,13 +926,12 @@ fn load_sidecar(
 /// [`SidecarData::from_json_slice`], which scans them for nesting before it
 /// checks them as UTF-8: a file nested past the document depth bound is
 /// refused first, with the code of the member the nesting sits under
-/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE`
-/// under `updates`, `INVALID_OPTIONS` elsewhere), even when it is not UTF-8.
-/// Otherwise bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text
-/// that is not JSON, JSON that is not sidecar data and a repeated member name
-/// outside `genesisDocument` are `INVALID_OPTIONS`, and a repeat inside
-/// `genesisDocument` when nothing else is wrong with the file is
-/// `INVALID_DID_DOCUMENT`, whatever the order of its members.
+/// (`INVALID_DID_UPDATE` under `updates`, `INVALID_OPTIONS` under
+/// `genesisDocument` and elsewhere), even when it is not UTF-8. Otherwise
+/// bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text that is not
+/// JSON, JSON that is not sidecar data and a repeated member name are
+/// `INVALID_OPTIONS`; a repeat inside `genesisDocument` is reported only when
+/// nothing else is wrong with the file, whatever the order of its members.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     Ok(SidecarData::from_json_slice(bytes).map_err(did_btcr2_client::Error::Btcr2)?)
 }
@@ -970,8 +969,10 @@ fn run_resolve(
 }
 
 /// The production client for `did`: Esplora over [`UreqTransport`], and the
-/// IPFS gateway as its content source when one was given. The gateway shares
-/// the Esplora transport's connection pool (a clone of it).
+/// IPFS gateway as its content source when one was given. The gateway goes
+/// through [`UreqTransport::for_content`], an agent of its own that bounds
+/// each request by phase, so a gateway that took the request and timed out is
+/// told apart from one that could not be reached.
 ///
 /// An `--esplora-url` the core's rule refuses is
 /// [`CliRunError::EsploraUrl`], before any request, with a reason that does
@@ -992,7 +993,7 @@ fn client_for(
         .map_err(CliRunError::EsploraUrl)?;
     let transport = UreqTransport::new();
     let gateway = ipfs_gateway
-        .map(|url| IpfsGateway::new(&url, transport.clone()))
+        .map(|url| IpfsGateway::new(&url, transport.for_content()))
         .transpose()
         .map_err(did_btcr2_client::Error::from)?;
     Ok(
@@ -1803,7 +1804,8 @@ fn is_terminal_control(c: char) -> bool {
 /// error messages, so every [`is_terminal_control`] character is written as
 /// its Rust escape (`\u{1b}`, `\n`, `\u{202e}`, …): a message cannot move the
 /// cursor, clear the screen, reorder the line it is printed on or start a
-/// forged `Code:` line. Other characters, non-ASCII included, are kept.
+/// forged `Code:`, `Type:` or `Title:` line. Other characters, non-ASCII
+/// included, are kept.
 fn escape_control(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1916,8 +1918,13 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 }
 
 /// What `main` prints for a failed command: the error, one `Caused by:` line
-/// per source, and a `Code:` line with the specification error code when an
-/// error in the chain carries one. Every subcommand's failure passes through
+/// per source, and, when an error in the chain carries a specification error
+/// code, a `Code:` line with its name followed by a `Type:` line with its type
+/// URL and a `Title:` line with its title (fixed strings from
+/// [`ErrorCode::type_uri`](did_btcr2::error::ErrorCode::type_uri) and
+/// [`ErrorCode::title`](did_btcr2::error::ErrorCode::title)). The three lines
+/// come together or not at all; where this says a `Code:` line, it means all
+/// three. Every subcommand's failure passes through
 /// here, so a malformed DID reports `INVALID_DID` (or `METHOD_NOT_SUPPORTED`)
 /// whichever subcommand parsed it, while argument (an unparseable
 /// `--min-conf` included), I/O, key, JSON (a `--patch` or
@@ -1929,14 +1936,14 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// unparseable `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
 /// `SidecarData::from_json_slice`, so one nested past the document depth bound
-/// prints the code of the member the nesting sits under
-/// (`INVALID_DID_DOCUMENT` under `genesisDocument`, `INVALID_DID_UPDATE` under
-/// `updates`) even when it is not UTF-8, and a `--patch` file nested past the
-/// bound prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a
-/// sidecar that is not UTF-8, not JSON or not sidecar data, or that repeats a
-/// member name, prints `INVALID_OPTIONS`, the code the HTTP binding answers
-/// for a malformed sidecar; a repeat inside its `genesisDocument`, or in an
-/// `--intermediate-document` file, prints `INVALID_DID_DOCUMENT`, as does an
+/// prints the code of the member the nesting sits under (`INVALID_DID_UPDATE`
+/// under `updates`, `INVALID_OPTIONS` under `genesisDocument` and elsewhere)
+/// even when it is not UTF-8, and a `--patch` file nested past the bound
+/// prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a sidecar
+/// that is not UTF-8, not JSON or not sidecar data, or that repeats a member
+/// name, its `genesisDocument` included, prints `INVALID_OPTIONS`, the code
+/// the HTTP binding answers for a malformed sidecar; a repeat in an
+/// `--intermediate-document` file prints `INVALID_DID_DOCUMENT`, as does an
 /// `--intermediate-document` that is not a conformant DID document. A
 /// `--patch` file that is not UTF-8, a repeat in a `--patch` file, or an
 /// operation in it that is not a JSON object, prints no `Code:` line. Neither
@@ -1957,6 +1964,8 @@ fn render_error(error: &CliRunError) -> String {
     }
     if let Some(code) = did_btcr2_client::spec_code_in_chain(error) {
         out.push_str(&format!("  Code: {}\n", code.name()));
+        out.push_str(&format!("  Type: {}\n", code.type_uri()));
+        out.push_str(&format!("  Title: {}\n", code.title()));
     }
     out
 }
@@ -1980,8 +1989,13 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/code_tail.rs"]
+mod code_tail;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::code_tail::code_tail;
     use did_btcr2::error::ErrorCode;
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsString;
@@ -3744,8 +3758,8 @@ mod tests {
     /// The resolve a write builds on fetches CAS content through the client's
     /// content source, as `resolve` does: with no `--sidecar`, an x1 DID's
     /// genesis document is asked for by its CID, once, and a source that does
-    /// not hold it fails the write `NOT_FOUND` before any funding request or
-    /// broadcast.
+    /// not hold it fails the write `MISSING_GENESIS_DOCUMENT` before any
+    /// funding request or broadcast.
     #[test]
     fn execute_write_resolves_through_the_clients_content_source() {
         let (did, sidecar_path, patch_path) = {
@@ -3787,7 +3801,7 @@ mod tests {
             };
             assert_eq!(
                 did_btcr2_client::spec_code_in_chain(&err),
-                Some(ErrorCode::NotFound),
+                Some(ErrorCode::MissingGenesisDocument),
                 "{label}: {err:?}"
             );
             assert_eq!(
@@ -4841,6 +4855,47 @@ mod tests {
 
     // ── main's error rendering: the specification error code ─────────────────
 
+    /// One code from each namespace (did:btcr2, DID Resolution, VC Data
+    /// Integrity, this crate's own) prints its name, its type URL and its
+    /// title after the cause chain, in that order, as the last three lines.
+    #[test]
+    fn render_error_prints_the_type_and_title_after_the_code() {
+        use did_btcr2::error::Btcr2Error;
+        for (error, tail) in [
+            (
+                Btcr2Error::missing_update_data(did_btcr2::identifier::Sha256Hash::from([1; 32])),
+                "  Code: MISSING_UPDATE_DATA\n  Type: https://btcr2.dev/ns#MISSING_UPDATE_DATA\n  Title: Missing Update Data\n",
+            ),
+            (
+                Btcr2Error::invalid_did("bad"),
+                "  Code: INVALID_DID\n  Type: https://www.w3.org/ns/did#INVALID_DID\n  Title: An invalid DID was detected during DID Resolution\n",
+            ),
+            (
+                Btcr2Error::proof_verification_error("bad"),
+                "  Code: PROOF_VERIFICATION_ERROR\n  Type: https://w3id.org/security#PROOF_VERIFICATION_ERROR\n  Title: Proof verification error\n",
+            ),
+            (
+                Btcr2Error::resource_limit_exceeded("bad"),
+                "  Code: RESOURCE_LIMIT_EXCEEDED\n  Type: https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded\n  Title: Resource limit exceeded\n",
+            ),
+        ] {
+            let code = error.code();
+            let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(error));
+            let printed = render_error(&err);
+            assert!(printed.ends_with(tail), "{code:?}: {printed}");
+            assert_eq!(code_tail(code), tail, "{code:?}");
+            let lines: Vec<&str> = printed.lines().collect();
+            assert_eq!(lines.len(), 1 + caused_by_lines(&printed) + 3, "{printed}");
+            for prefix in ["  Code: ", "  Type: ", "  Title: "] {
+                assert_eq!(
+                    lines.iter().filter(|l| l.starts_with(prefix)).count(),
+                    1,
+                    "{code:?} {prefix:?}: {printed}"
+                );
+            }
+        }
+    }
+
     /// The `Caused by:` lines `render_error` prints, one per source.
     fn caused_by_lines(printed: &str) -> usize {
         printed
@@ -4851,7 +4906,7 @@ mod tests {
 
     /// A resolve that reaches an on-chain update without its sidecar fails
     /// with `MISSING_UPDATE_DATA`, and the rendered error says so on its last
-    /// line, after the cause chain.
+    /// three lines (code, type URL and title), after the cause chain.
     #[test]
     fn render_error_names_missing_update_data_for_a_resolve_without_its_sidecar() {
         let (transport, _state) = GrowingTransport::new();
@@ -4907,12 +4962,11 @@ mod tests {
             "{printed}"
         );
         assert!(
-            printed.contains("\n  Code: MISSING_UPDATE_DATA\n"),
+            printed.contains(&code_tail(ErrorCode::MissingUpdateData)),
             "{printed}"
         );
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: MISSING_UPDATE_DATA"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::MissingUpdateData)),
             "the code follows the cause chain: {printed}"
         );
     }
@@ -4931,9 +4985,8 @@ mod tests {
             printed.starts_with("Error: invalid or unsupported DID\n"),
             "{printed}"
         );
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: INVALID_DID"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::InvalidDid)),
             "{printed}"
         );
 
@@ -4948,7 +5001,7 @@ mod tests {
             "{printed}"
         );
         assert!(
-            printed.ends_with("\n  Code: METHOD_NOT_SUPPORTED\n"),
+            printed.ends_with(&format!("\n{}", code_tail(ErrorCode::MethodNotSupported))),
             "{printed}"
         );
 
@@ -4962,7 +5015,10 @@ mod tests {
             printed.starts_with("Error: invalid or unsupported DID\n"),
             "{printed}"
         );
-        assert!(printed.ends_with("\n  Code: INVALID_DID\n"), "{printed}");
+        assert!(
+            printed.ends_with(&format!("\n{}", code_tail(ErrorCode::InvalidDid))),
+            "{printed}"
+        );
     }
 
     /// The key-based spec example re-checksummed with the Bech32 (BIP 173,
@@ -4992,9 +5048,8 @@ mod tests {
             printed.contains("did:btcr2 requires Bech32m (BIP350)"),
             "the cause names the checksum: {printed}"
         );
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: INVALID_DID"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::InvalidDid)),
             "{printed}"
         );
     }
@@ -5009,7 +5064,10 @@ mod tests {
         let printed = render_error(&err);
         assert_eq!(
             printed,
-            "Error: invalid or unsupported DID\n  Caused by: DID method `example` is not supported\n  Code: METHOD_NOT_SUPPORTED\n"
+            format!(
+                "Error: invalid or unsupported DID\n  Caused by: DID method `example` is not supported\n{}",
+                code_tail(ErrorCode::MethodNotSupported)
+            )
         );
         assert!(printed.contains("not supported"), "{printed}");
     }
@@ -5402,9 +5460,8 @@ mod tests {
                 .any(|l| l.starts_with("  Caused by: ") && l.contains(&message)),
             "a Caused by: line carries the driver error: {printed}"
         );
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: INTERNAL_ERROR"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::InternalError)),
             "the code follows the cause chain: {printed}"
         );
     }
@@ -5612,26 +5669,37 @@ mod tests {
         let printed = render_error(&err);
         assert!(!printed.contains('\x1b'), "{printed:?}");
         assert!(printed.contains("\\u{1b}[2J"), "{printed}");
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: INVALID_DID_UPDATE"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::InvalidDidUpdate)),
             "{printed}"
         );
     }
 
     /// A newline in a message cannot start a line of its own, so the only
-    /// `Code:` line is the one `render_error` writes.
+    /// `Code:`, `Type:` and `Title:` lines are the ones `render_error` writes.
     #[test]
     fn render_error_cannot_forge_a_code_line() {
         let err = CliRunError::Client(did_btcr2_client::Error::Btcr2(
-            did_btcr2::error::Btcr2Error::invalid_did_update("bad\n  Code: INVALID_DID"),
+            did_btcr2::error::Btcr2Error::invalid_did_update(
+                "bad\n  Code: INVALID_DID\n  Type: https://x.example/\n  Title: x",
+            ),
         ));
         let printed = render_error(&err);
-        let codes: Vec<&str> = printed
+        let fixed: Vec<&str> = printed
             .lines()
-            .filter(|l| l.starts_with("  Code:"))
+            .filter(|l| {
+                l.starts_with("  Code:") || l.starts_with("  Type:") || l.starts_with("  Title:")
+            })
             .collect();
-        assert_eq!(codes, ["  Code: INVALID_DID_UPDATE"], "{printed}");
+        assert_eq!(
+            fixed,
+            [
+                "  Code: INVALID_DID_UPDATE",
+                "  Type: https://btcr2.dev/ns#INVALID_DID_UPDATE",
+                "  Title: Invalid BTCR2 Update"
+            ],
+            "{printed}"
+        );
         assert_eq!(
             caused_by_lines(&printed),
             err.sources().skip(1).count(),
@@ -6089,23 +6157,26 @@ mod tests {
     /// A `--sidecar` file is read through the core's
     /// `SidecarData::from_json_slice`, which refuses repeated member names (RFC
     /// 8785 §3.1: a parsed value keeps only the last of repeated names). A
-    /// repeat inside `genesisDocument` is committed document content,
-    /// `INVALID_DID_DOCUMENT`; anywhere else the sidecar is a malformed
-    /// resolution option, `INVALID_OPTIONS`. The printed error names the pointer
-    /// and ends with the code.
+    /// repeat inside `genesisDocument` leaves its hash unable to vouch for it,
+    /// so it is refused as a hash mismatch is, and anywhere else the sidecar
+    /// is a malformed resolution option: `INVALID_OPTIONS` either way. The
+    /// printed error names the pointer and ends with the code.
     #[test]
     fn sidecar_file_reports_the_core_code_for_a_repeated_member() {
         let err = load_sidecar_bytes(br#"{"genesisDocument": {"id": "a", "id": "b"}}"#)
             .expect_err("a repeat inside genesisDocument is refused");
         assert!(
-            is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
+            is_core_error(&err, |e| e.code() == ErrorCode::InvalidOptions),
             "got {err:?}"
         );
         let printed = render_error(&err);
+        assert!(
+            printed.contains("the sidecar genesis document is not I-JSON"),
+            "{printed}"
+        );
         assert!(printed.contains("`/genesisDocument/id`"), "{printed}");
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: INVALID_DID_DOCUMENT"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::InvalidOptions)),
             "{printed}"
         );
 
@@ -6124,9 +6195,8 @@ mod tests {
             let printed = render_error(&err);
             assert!(printed.contains(pointer), "{printed}");
             assert!(printed.contains("is given more than once"), "{printed}");
-            assert_eq!(
-                printed.lines().last(),
-                Some("  Code: INVALID_OPTIONS"),
+            assert!(
+                printed.ends_with(&code_tail(ErrorCode::InvalidOptions)),
                 "{printed}"
             );
         }
@@ -6151,9 +6221,8 @@ mod tests {
             );
             let printed = render_error(&err);
             assert!(printed.contains(names), "{printed}");
-            assert_eq!(
-                printed.lines().last(),
-                Some("  Code: INVALID_OPTIONS"),
+            assert!(
+                printed.ends_with(&code_tail(ErrorCode::InvalidOptions)),
                 "{printed}"
             );
         }
@@ -6232,9 +6301,8 @@ mod tests {
             let err = result.expect_err("a sidecar with a repeated member is refused");
             let printed = render_error(&err);
             assert!(printed.contains("`/updates`"), "{printed}");
-            assert_eq!(
-                printed.lines().last(),
-                Some("  Code: INVALID_OPTIONS"),
+            assert!(
+                printed.ends_with(&code_tail(ErrorCode::InvalidOptions)),
                 "{printed}"
             );
             assert_eq!(
@@ -6308,9 +6376,8 @@ mod tests {
             printed.contains("33") && printed.contains("32"),
             "{printed}"
         );
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::ResourceLimitExceeded)),
             "{printed}"
         );
         assert_eq!(post_count.get(), 0);
@@ -6348,9 +6415,8 @@ mod tests {
             1,
             "{printed}"
         );
-        assert_eq!(
-            printed.lines().last(),
-            Some("  Code: INVALID_DID_DOCUMENT"),
+        assert!(
+            printed.ends_with(&code_tail(ErrorCode::InvalidDidDocument)),
             "{printed}"
         );
         assert_eq!(post_count.get(), 0);
@@ -6391,9 +6457,8 @@ mod tests {
                 printed.contains("33") && printed.contains("32"),
                 "{printed}"
             );
-            assert_eq!(
-                printed.lines().last(),
-                Some("  Code: RESOURCE_LIMIT_EXCEEDED"),
+            assert!(
+                printed.ends_with(&code_tail(ErrorCode::ResourceLimitExceeded)),
                 "{printed}"
             );
             assert_eq!(
@@ -6448,9 +6513,8 @@ mod tests {
                     let err = result.expect_err("a sidecar that is not sidecar data is refused");
                     let printed = render_error(&err);
                     assert!(printed.contains(names), "{printed}");
-                    assert_eq!(
-                        printed.lines().last(),
-                        Some("  Code: INVALID_OPTIONS"),
+                    assert!(
+                        printed.ends_with(&code_tail(ErrorCode::InvalidOptions)),
                         "{printed}"
                     );
                 }
@@ -6494,9 +6558,8 @@ mod tests {
                 printed.contains("`/id` is given more than once"),
                 "{printed}"
             );
-            assert_eq!(
-                printed.lines().last(),
-                Some("  Code: INVALID_DID_DOCUMENT"),
+            assert!(
+                printed.ends_with(&code_tail(ErrorCode::InvalidDidDocument)),
                 "{printed}"
             );
         }
@@ -6672,19 +6735,16 @@ mod tests {
     }
 
     /// The printed refusal of a file nested past the bound: the depth cause,
-    /// the `Code:` line last, and none of the file's text.
-    fn assert_depth_printed(label: &str, err: &CliRunError, code: &str) {
+    /// the `Code:`, `Type:` and `Title:` lines last, and none of the file's
+    /// text.
+    fn assert_depth_printed(label: &str, err: &CliRunError, code: ErrorCode) {
         assert!(
             !matches!(err, CliRunError::Json(_)),
             "{label}: not a JSON error: {err:?}"
         );
         let printed = render_error(err);
         assert!(printed.contains("deeper than 64"), "{label}: {printed}");
-        assert_eq!(
-            printed.lines().last(),
-            Some(format!("  Code: {code}").as_str()),
-            "{label}: {printed}"
-        );
+        assert!(printed.ends_with(&code_tail(code)), "{label}: {printed}");
         assert!(!printed.contains("secret-marker"), "{label}: {printed}");
     }
 
@@ -6711,7 +6771,7 @@ mod tests {
                 is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidDocument),
                 "{label}: got {err:?}"
             );
-            assert_depth_printed(&label, &err, "INVALID_DID_DOCUMENT");
+            assert_depth_printed(&label, &err, ErrorCode::InvalidDidDocument);
             assert!(
                 render_error(&err).contains("--intermediate-document nests past"),
                 "{label}: refused by the scan"
@@ -6780,7 +6840,7 @@ mod tests {
                     is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
                     "{label}: got {err:?}"
                 );
-                assert_depth_printed(&label, &err, "INVALID_DID_UPDATE");
+                assert_depth_printed(&label, &err, ErrorCode::InvalidDidUpdate);
                 assert!(
                     render_error(&err).contains("--patch nests past"),
                     "{label}: refused by the scan"
@@ -6830,7 +6890,7 @@ mod tests {
             !printed.contains("--patch nests past"),
             "refused by the document bound, not the scan: {printed}"
         );
-        assert_depth_printed("value at 64", &err, "INVALID_DID_UPDATE");
+        assert_depth_printed("value at 64", &err, ErrorCode::InvalidDidUpdate);
         assert_eq!(state.post_tx_calls.get(), 0);
 
         let path = temp_file("patch-below-bound", deep_patch_text(63).as_bytes());
@@ -6880,7 +6940,7 @@ mod tests {
                     is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
                     "{label}: got {err:?}"
                 );
-                assert_depth_printed(label, &err, "INVALID_DID_UPDATE");
+                assert_depth_printed(label, &err, ErrorCode::InvalidDidUpdate);
             } else {
                 assert!(matches!(err, CliRunError::Json(_)), "{label}: got {err:?}");
                 let printed = render_error(&err);
@@ -6928,29 +6988,17 @@ mod tests {
             b"",
             b"]}",
         ));
-        for (label, bytes, code, error_code) in [
-            (
-                "genesis",
-                genesis,
-                "INVALID_DID_DOCUMENT",
-                ErrorCode::InvalidDidDocument,
-            ),
+        for (label, bytes, error_code) in [
+            ("genesis", genesis, ErrorCode::InvalidOptions),
             (
                 "genesis led by the invalid byte",
                 genesis_led_by_invalid,
-                "INVALID_DID_DOCUMENT",
-                ErrorCode::InvalidDidDocument,
+                ErrorCode::InvalidOptions,
             ),
-            (
-                "updates",
-                updates,
-                "INVALID_DID_UPDATE",
-                ErrorCode::InvalidDidUpdate,
-            ),
+            ("updates", updates, ErrorCode::InvalidDidUpdate),
             (
                 "updates led by the invalid byte",
                 updates_led_by_invalid,
-                "INVALID_DID_UPDATE",
                 ErrorCode::InvalidDidUpdate,
             ),
         ] {
@@ -6963,7 +7011,7 @@ mod tests {
                 panic!("{label}: expected a core error, got {err:?}");
             };
             assert_eq!(core.code(), error_code, "{label}");
-            assert_depth_printed(label, &err, code);
+            assert_depth_printed(label, &err, error_code);
             assert!(
                 !render_error(&err).contains("UTF-8"),
                 "{label}: the depth breach wins over the UTF-8 fault"
@@ -7005,7 +7053,7 @@ mod tests {
                     is_core_error(&err, |e| e.code() == ErrorCode::InvalidDidUpdate),
                     "{label}: got {err:?}"
                 );
-                assert_depth_printed(&label, &err, "INVALID_DID_UPDATE");
+                assert_depth_printed(&label, &err, ErrorCode::InvalidDidUpdate);
                 assert!(
                     render_error(&err).contains("--patch nests past"),
                     "{label}: refused by the scan"
@@ -7379,7 +7427,7 @@ mod tests {
     /// that file resolves to the new version. Without the proofs the same
     /// file fails `MISSING_UPDATE_DATA`: every SMT Beacon signal needs its
     /// proof in the sidecar, also one that announces nothing for the DID
-    /// (did-btcr2/src/operations/resolve.md:175).
+    /// (did-btcr2/src/operations/resolve.md:179).
     #[test]
     fn sidecar_out_keeps_the_smt_proofs_of_the_input_sidecar() {
         let (transport, state) = GrowingTransport::new();

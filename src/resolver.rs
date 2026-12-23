@@ -32,14 +32,15 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// DID is not reported invalid. Every declared beacon service counts,
 /// including two that name the same address. The limit is checked before
 /// every Find Beacon Signals round, and that round precedes the versionId
-/// and deactivation stops (did-btcr2/src/operations/resolve.md:43-49), so an
+/// stop and the drop of updates past a deactivation
+/// (did-btcr2/src/operations/resolve.md:43-49), so an
 /// update that raises the count past the limit fails resolution even when it
 /// is the requested version or deactivates the DID.
 pub const MAX_BEACONS: usize = 32;
 
 /// The media type of the DID document a resolution returns: did:btcr2
 /// resolvers return a bare document as `application/did`
-/// (did-btcr2/src/data-structures.md:373; DID Core 1.1 registers only this
+/// (did-btcr2/src/data-structures.md:376; DID Core 1.1 registers only this
 /// type). It is the one representation, so `resolutionOptions.accept`, a
 /// preference the resolver SHOULD honor only "if such a representation is
 /// supported", does not change it.
@@ -104,7 +105,7 @@ pub enum DriverError {
     /// by an address the resolver did not request in that round: an address
     /// the document declares no beacon at, or a beacon an earlier round
     /// already scanned. Every tuple must carry the Beacon Address whose
-    /// history announced it (resolve.md:158), and each beacon's history is
+    /// history announced it (resolve.md:161), and each beacon's history is
     /// read once, in the round that requested it. A driver precondition, not
     /// a spec error: the history is not judged, it is refused.
     UnrequestedBeaconHistory {
@@ -117,7 +118,7 @@ pub enum DriverError {
     /// the current block height with at least `minConf` confirmations, none of its supplied
     /// prevouts is locked to the beacon address, and at least one input that
     /// is not a coinbase input came without its prevout. Whether it spends
-    /// from the beacon (resolve.md:138) cannot be decided, and treating it as
+    /// from the beacon (resolve.md:141) cannot be decided, and treating it as
     /// no signal could silently resolve to an older document. A driver
     /// precondition, not a spec error: every history transaction must carry
     /// each input's `prevout`.
@@ -228,8 +229,8 @@ pub struct Resolver<T = ()> {
     min_conf: NonZeroU32,
     /// The spec's `current_block_height` (resolve.md:40): the block height of
     /// the most recently applied update, set in "Apply `update`"
-    /// (resolve.md:239). It is the basis for both `confirmations` and the
-    /// Find Beacon Signals height condition (resolve.md:140). `None` until an
+    /// (resolve.md:244). It is the basis for both `confirmations` and the
+    /// Find Beacon Signals height condition (resolve.md:143). `None` until an
     /// update applies, which the filter reads as the spec's initial `0` and
     /// `terminal_state` reports as `confirmations = 0` — height 0 is a real
     /// block height, hence the `Option`.
@@ -293,9 +294,9 @@ impl Resolver {
     /// so they are checked here, as in [`Resolver::new`], and their refusal
     /// is `INVALID_OPTIONS` before any round. The `versionId`/`versionTime`
     /// conflict is checked once the genesis document is established, because
-    /// the spec retrieves the genesis document (resolve.md:84) before it
+    /// the spec retrieves the genesis document (resolve.md:87) before it
     /// checks those options (resolve.md:23-25): a genesis document that is
-    /// not available is `NOT_FOUND` whatever the options.
+    /// not available is `MISSING_GENESIS_DOCUMENT` whatever the options.
     pub(crate) fn awaiting_genesis(
         did: Did,
         genesis_hash: Sha256Hash,
@@ -407,7 +408,7 @@ impl Resolver {
 
         match fsm {
             ResolverFsm::RequestGenesis(pending) => {
-                // resolve.md:84: the sidecar has no genesis document, so the
+                // resolve.md:87: the sidecar has no genesis document, so the
                 // caller is asked for the content `genesis_bytes` names,
                 // alone, before any beacon is scanned.
                 let hash = pending.hash;
@@ -434,16 +435,16 @@ impl Resolver {
 
             ResolverFsm::Init => {
                 // Find Beacon Signals runs before the first Process Next
-                // Update (resolve.md:46-49), and the versionId and
-                // deactivation stops are that step's steps 1 and 2
-                // (resolve.md:182-189). So even `versionId=1`, or a genesis
-                // document that is itself deactivated, scans the genesis
-                // beacons first: an announcement there whose update cannot
-                // be found invalidates the DID at every version
+                // Update (resolve.md:46-49), whose step 1 is the versionId
+                // stop and step 2 the drop of updates past a deactivated
+                // version (resolve.md:186-190). So even `versionId=1`, or a
+                // genesis document that is itself deactivated, scans the
+                // genesis beacons first: an announcement there whose update
+                // cannot be found invalidates the DID at every version
                 // (beacons.md:12).
                 //
                 // Since did-btcr2#391, step 1 no longer stops: it copies the
-                // state into `requested_state`, and step 2 restores that
+                // state into `requested_state`, and step 3 restores that
                 // state and resolves it once the history is processed. This
                 // resolver still stops at step 1, so a `versionId` request
                 // does not process the later history.
@@ -454,7 +455,7 @@ impl Resolver {
                 // Step 4. (Assignment)
                 let next_signals = self.find_next_signals(responses)?;
 
-                // Process Next Update step 2 on the MERGED pool: an empty
+                // Process Next Update step 3 on the MERGED pool: an empty
                 // round ends the walk only when nothing is parked behind it
                 // (tuples parked when an applied update introduced the beacon
                 // this round scanned; they and the new round form ONE pool).
@@ -465,7 +466,7 @@ impl Resolver {
                 // Find Beacon Signals builds the tuples, retrieving each
                 // CAS Announcement and each update from the sidecar's lookup
                 // tables or, failing that, from the caller
-                // (resolve.md:159-161, :168). Every announcement and update
+                // (resolve.md:162-164, :172). Every announcement and update
                 // the pass's signals name and the sidecar lacks is asked for
                 // in one round before any tuple is built, so
                 // MISSING_UPDATE_DATA is still raised while the tuples are
@@ -516,9 +517,9 @@ impl Resolver {
     /// ask the caller for them in the pass's second content round.
     /// `final_round` is true once that round is answered.
     fn judge_pass(mut self, pass: Pass, final_round: bool) -> Result<ResolverState, Btcr2Error> {
-        // Find Beacon Signals (resolve.md:131-163): build the tuples
+        // Find Beacon Signals (resolve.md:134-167): build the tuples
         // (raises MISSING_UPDATE_DATA here, before the version_time bound —
-        // resolve.md:159-161).
+        // resolve.md:162-164).
         let built = match self.process_beacon_signals(&pass, final_round)? {
             Tuples::Built(built) => built,
             Tuples::NeedUpdates(round) => {
@@ -536,7 +537,7 @@ impl Resolver {
         let mut signals = std::mem::take(&mut self.pending_signals);
         signals.extend(built);
 
-        // Process Next Update step 3 (resolve.md:190): sort the union
+        // Process Next Update step 4 (resolve.md:195): sort the union
         // of parked and new tuples by targetVersionId (ascending), then
         // block height; the spec removes the FIRST tuple, and that is
         // what the version_time bound is evaluated against. The spec
@@ -586,9 +587,9 @@ impl Resolver {
     /// The first of a pass's two content rounds: the update hashes the
     /// Singleton signals of `signals` carry that the update table lacks, the
     /// CAS Announcement hashes the CAS signals carry that the announcement
-    /// table lacks (did-btcr2/src/operations/resolve.md:159-161, :168), and
+    /// table lacks (did-btcr2/src/operations/resolve.md:162-164, :172), and
     /// the update hashes the SMT Proofs of the SMT signals name that the
-    /// update table lacks, decided from the sidecar alone (resolve.md:175-177).
+    /// update table lacks, decided from the sidecar alone (resolve.md:179-181).
     /// `signals` are taken in the order the walk judges them (beacon by beacon
     /// in document order, each beacon's transactions in history order), and
     /// the round stops at the first SMT signal the sidecar shows fails: no
@@ -601,7 +602,7 @@ impl Resolver {
     /// A beacon an applied update adds is requested at the next request
     /// build, after this pass's content rounds, which the spec builds with
     /// every other tuple of the pass before any is processed
-    /// (did-btcr2/src/operations/resolve.md:156-163).
+    /// (did-btcr2/src/operations/resolve.md:159-167).
     fn first_content_round(&self, signals: &[NextSignal]) -> Vec<Sha256Hash> {
         let did = &self.doc().fields.id;
         let mut round: Vec<Sha256Hash> = Vec::new();
@@ -611,10 +612,10 @@ impl Resolver {
                 BeaconType::Singleton => (hash, self.update_lookup_table.contains_key(&hash)),
                 BeaconType::Cas => (hash, self.cas_lookup_table.contains_key(&hash)),
                 // What an SMT signal announces is decided from the sidecar
-                // alone (did-btcr2/src/operations/resolve.md:175-177): the
+                // alone (did-btcr2/src/operations/resolve.md:179-181): the
                 // update its proof names is asked here, and a signal the
                 // sidecar shows fails ends the round, because the walk
-                // raises its error there (resolve.md:149-163) and no tuple
+                // raises its error there (resolve.md:152-167) and no tuple
                 // behind it is processed. Its proof is never asked for.
                 BeaconType::SparseMerkleTree => match self.smt_signal_announced(hash, did) {
                     Ok(Announced::Update(smt_update_hash)) => (
@@ -638,8 +639,8 @@ impl Resolver {
     /// (resolve.md "Process Next Update"), re-checking the beacon set after
     /// every applied update. A tuple whose Beacon Address the document no
     /// longer declares when it is taken — removed by an update applied
-    /// earlier in the pool — is skipped without being judged at all (step 4,
-    /// resolve.md:191). An update that introduced a beacon yields a
+    /// earlier in the pool — is skipped without being judged at all (step 5,
+    /// resolve.md:196). An update that introduced a beacon yields a
     /// [`ResolverState::Requests`] for it, with the tuples not yet processed
     /// parked in `pending_signals` for the next
     /// [`ResolverFsm::FindNextSignals`] to merge. Once the pool is drained
@@ -661,13 +662,15 @@ impl Resolver {
     ) -> Result<ResolverState, Btcr2Error> {
         // Process Next Update steps 1 and 2 come before the first tuple is
         // taken, so they run here, ahead of the mediantime prefetch: a pool
-        // reached after the requested version, or after a deactivation, must
-        // not trigger a block request for an update that will never be taken.
-        // This covers the first pool after Init and a pool resumed after a
-        // rescan.
-        if let Some(stop) = self.stop_before_next_update() {
-            return self.stop(stop);
+        // reached after the requested version must not trigger a block
+        // request for an update that will never be taken, and after a
+        // deactivation the updates past the deactivated version are dropped
+        // first, so none of them is judged or needs its block. This covers
+        // the first pool after Init and a pool resumed after a rescan.
+        if self.at_requested_version() {
+            return Ok(ResolverState::Resolved(self.terminal_state()));
         }
+        let signals = self.drop_updates_past_deactivation(signals);
 
         // Two checks read the confirming block's mediantime, which the
         // transaction status does not carry: resolve.md "Check update.proof"
@@ -736,7 +739,7 @@ impl Resolver {
             txid: _,
         }) = signals.next()
         {
-            // Process Next Update step 4 (resolve.md:191): the tuple's Beacon
+            // Process Next Update step 5 (resolve.md:196): the tuple's Beacon
             // Address must still be a beacon of the document AT THIS MOMENT —
             // an update applied earlier in this pool may have removed it.
             // Ignored outright: no versionTime gate (step 5), no
@@ -771,7 +774,7 @@ impl Resolver {
                 update.confirm_duplicate(&self.update_hash_history)?;
             }
 
-            // Process Next Update step 5 (resolve.md:192-201): the
+            // Process Next Update step 6 (resolve.md:197-206): the
             // versionTime bound applies to ANY tuple whose targetVersionId is
             // more than current_version_id (the targetVersionId bullet), evaluated against
             // THIS tuple's block. The duplicate branch above (`<= current`)
@@ -865,17 +868,19 @@ impl Resolver {
                 // scanned now, and its tuples are merged with the ones still
                 // waiting, before the next tuple is taken. `request_cache`
                 // makes this a no-op unless the beacon set actually grew.
-                // This comes BEFORE the versionId and deactivation stops: a
-                // beacon added by the requested or the deactivating update
-                // is scanned too, and the stops are re-checked when the pool
-                // resumes (at the entry of this function). The beacon limit
-                // is checked here too, so it applies before those stops.
+                // This comes BEFORE the versionId stop and the drop of
+                // updates past a deactivation: a beacon added by the
+                // requested or the deactivating update is scanned too, since
+                // a duplicate of the deactivating update may sit on it, and
+                // both steps run again when the pool resumes (at the entry of
+                // this function). The beacon limit is checked here too, so it
+                // applies before them.
                 let ResolverState::Requests(fsm, requests) = self.next_signals_requests()? else {
                     unreachable!("next_signals_requests only builds Requests")
                 };
                 self = Resolver::from_waiting_for_responses(fsm);
                 if !requests.is_empty() {
-                    self.pending_signals = signals.collect();
+                    self.pending_signals = self.drop_updates_past_deactivation(signals.collect());
                     return Ok(ResolverState::Requests(
                         self.with_state(WaitingForResponses),
                         requests,
@@ -884,9 +889,12 @@ impl Resolver {
 
                 // Nothing new to scan: Process Next Update steps 1 and 2 for
                 // the next iteration.
-                if let Some(stop) = self.stop_before_next_update() {
-                    return self.stop(stop);
+                if self.at_requested_version() {
+                    return Ok(ResolverState::Resolved(self.terminal_state()));
                 }
+                signals = self
+                    .drop_updates_past_deactivation(signals.collect())
+                    .into_iter();
             }
 
             // Step 10.3.
@@ -908,7 +916,7 @@ impl Resolver {
         // Step 12. Every apply above already re-checked the beacon set and
         // parked the remainder when it grew, so by the time the pool drains
         // every beacon has been scanned and the history is exhausted (Process
-        // Next Update step 2). The `Requests` arm is a defensive guard, not a
+        // Next Update step 3). The `Requests` arm is a defensive guard, not a
         // walk step: it cannot be reached under the per-apply re-check, and
         // if it ever were, issuing the round is the safe answer — a release
         // build must never resolve early on an unscanned beacon.
@@ -922,42 +930,46 @@ impl Resolver {
         }
     }
 
-    /// resolve.md "Process Next Update" steps 1 and 2 (resolve.md:182-189),
-    /// evaluated before the next tuple is taken and only once every beacon
-    /// declared so far has been scanned. Step 1 precedes step 2: a versionId
-    /// equal to the version a deactivating update produced resolves that
-    /// (deactivated) document.
+    /// resolve.md "Process Next Update" step 1 (resolve.md:186-189), evaluated
+    /// before the next tuple is taken and only once every beacon declared so
+    /// far has been scanned: the requested `versionId` is the current
+    /// version. It precedes step 2, so a versionId equal to the version a
+    /// deactivating update produced resolves that (deactivated) document.
     ///
     /// Since did-btcr2#391, step 1 no longer stops: it copies the state into
-    /// `requested_state`, and step 2 restores that state and resolves it once
+    /// `requested_state`, and step 3 restores that state and resolves it once
     /// the history is processed. This resolver still stops at step 1, so a
     /// `versionId` request does not process the later history.
-    fn stop_before_next_update(&self) -> Option<Stop> {
-        if let TargetCondition::VersionId(version_id) = self.target_condition
-            && version_id == self.current_version_id
-        {
-            return Some(Stop::Resolve);
-        }
+    fn at_requested_version(&self) -> bool {
+        matches!(self.target_condition, TargetCondition::VersionId(version_id)
+            if version_id == self.current_version_id)
+    }
+
+    /// resolve.md "Process Next Update" step 2 (resolve.md:190): once the
+    /// current document is deactivated, remove each tuple whose
+    /// `targetVersionId` is more than `current_version_id`, and keep the
+    /// rest. A resolver MUST NOT apply an update to a deactivated document
+    /// (did-btcr2/src/operations/deactivate.md:8), so a later update is
+    /// dropped unjudged: it neither raises nor adds a beacon to scan. A tuple
+    /// at or below the deactivated version stays, so a conflicting duplicate
+    /// of the deactivating update still reaches Confirm Duplicate Update and
+    /// raises `LATE_PUBLISHING`; the walk ends when the pool is empty.
+    /// `Document::apply_update` still refuses a deactivated document, as
+    /// defense in depth.
+    fn drop_updates_past_deactivation(
+        &self,
+        mut signals: Vec<AppliedSignal>,
+    ) -> Vec<AppliedSignal> {
         if self.doc().fields.deactivated {
-            return Some(Stop::Exhausted);
+            signals.retain(|s| s.update.target_version_id <= self.current_version_id);
         }
-        None
+        signals
     }
 
-    /// Take the stop [`Resolver::stop_before_next_update`] found.
-    fn stop(self, stop: Stop) -> Result<ResolverState, Btcr2Error> {
-        match stop {
-            Stop::Resolve => Ok(ResolverState::Resolved(self.terminal_state())),
-            // Once deactivated, resolve the document as it stands and process
-            // no further beacon signals; a versionId still in force names a
-            // version that will never exist (NOT_FOUND).
-            Stop::Exhausted => self.history_exhausted(),
-        }
-    }
-
-    /// The walk has nothing left to apply — no more signals, or the document
-    /// is deactivated (resolve.md "Process Next Update" step 2). The
-    /// document resolves as it stands, unless a `versionId` was requested:
+    /// The walk has nothing left to apply: the pool is empty and every
+    /// beacon is scanned (resolve.md "Process Next Update" step 3,
+    /// resolve.md:191-194). The document resolves as it stands, unless a
+    /// `versionId` was requested:
     /// step 1 already resolved an equal one, so a `versionId` still in force
     /// here names a version the history never reached, which is `NOT_FOUND`
     /// rather than a silently earlier document.
@@ -1059,7 +1071,7 @@ impl Resolver {
                     continue;
                 }
 
-                // resolve.md:138: a Beacon Signal is a transaction that spends from the
+                // resolve.md:141: a Beacon Signal is a transaction that spends from the
                 // Beacon Address. Anything else in the address history (a payment to the
                 // beacon, a change output from another address) is not a signal, whatever
                 // its last output holds, and never reaches the `minConf` check. Only a
@@ -1111,7 +1123,7 @@ impl Resolver {
 
     /// The first Find Beacon Signals round over the initial document. A
     /// document with no beacon has nothing to scan (Find Beacon Signals,
-    /// did-btcr2/src/operations/resolve.md:135), so its empty round is
+    /// did-btcr2/src/operations/resolve.md:138), so its empty round is
     /// answered here with no histories instead of being handed to the
     /// caller, as the other two callers of `next_signals_requests` treat an
     /// empty round: nothing to scan. A [`ResolverState::Requests`] round
@@ -1153,7 +1165,7 @@ impl Resolver {
             .collect();
 
         // Find Beacon Signals scans each Beacon Address once
-        // (did-btcr2/src/operations/resolve.md:135) but reads a signal's
+        // (did-btcr2/src/operations/resolve.md:138) but reads a signal's
         // bytes by the Beacon Type (:151-154), and says nothing of an address
         // two beacon types declare. Read as a Singleton signal, the bytes are
         // an update hash; read as a CAS signal, the same bytes must name a
@@ -1180,9 +1192,9 @@ impl Resolver {
             match ty {
                 // CAS and SMT Beacons' signals are found as a Singleton
                 // Beacon's are, as the transactions spending from its address
-                // (did-btcr2/src/operations/resolve.md:138); only how their
+                // (did-btcr2/src/operations/resolve.md:141); only how their
                 // signal bytes are read differs (Process CAS Beacon,
-                // resolve.md:166-170; Process SMT Beacon, resolve.md:175-177).
+                // resolve.md:170-174; Process SMT Beacon, resolve.md:179-181).
                 BeaconType::Singleton | BeaconType::Cas | BeaconType::SparseMerkleTree => {
                     // TODO: Move this to Esploda
                     let req = self.request(&format!("/address/{address}/txs"))?;
@@ -1200,7 +1212,7 @@ impl Resolver {
         Ok(ResolverState::Requests(Resolver::from_init(self), map))
     }
 
-    /// Find Beacon Signals' tuple building (resolve.md:149-163): the pass's
+    /// Find Beacon Signals' tuple building (resolve.md:152-167): the pass's
     /// signals are walked in history order (beacon by beacon in document
     /// order, each beacon's transactions in history order), each yielding
     /// the update it announces for the DID, if any, and that update.
@@ -1238,7 +1250,7 @@ impl Resolver {
         for signal in &pass.signals {
             let judged = match self.announced_update(signal, &did, &pass.answers) {
                 // No update for this DID: on to the next transaction
-                // (resolve.md:155).
+                // (resolve.md:158).
                 Ok(Announced::Nothing) => continue,
                 // An update an announcement names that no round of this pass
                 // asked for is collected for the second round, and the walk
@@ -1282,13 +1294,13 @@ impl Resolver {
         Ok(Tuples::NeedUpdates(second_round))
     }
 
-    /// What `signal` announces for `did` (resolve.md:151-155). A Singleton
-    /// signal's bytes are the update hash (resolve.md:153). A CAS signal's
+    /// What `signal` announces for `did` (resolve.md:154-158). A Singleton
+    /// signal's bytes are the update hash (resolve.md:156). A CAS signal's
     /// bytes are the JSON Document Hash of a CAS Announcement, taken from the
     /// announcement table or from `answers`, and the announcement's entry for
-    /// `did` is the update hash (resolve.md:166-170). An SMT signal's bytes
+    /// `did` is the update hash (resolve.md:170-174). An SMT signal's bytes
     /// are a root, and what it announces is decided from the sidecar alone by
-    /// `smt_signal_announced` (resolve.md:175-177).
+    /// `smt_signal_announced` (resolve.md:179-181).
     fn announced_update(
         &mut self,
         signal: &NextSignal,
@@ -1326,7 +1338,7 @@ impl Resolver {
     }
 
     /// What an SMT Beacon Signal carrying `smt_root` announces for `did`:
-    /// Process SMT Beacon (did-btcr2/src/operations/resolve.md:175-177) over
+    /// Process SMT Beacon (did-btcr2/src/operations/resolve.md:179-181) over
     /// the sidecar's SMT Proofs under that root. It reads only the sidecar's
     /// SMT table, so every caller judges a signal the same way.
     fn smt_signal_announced(
@@ -1343,7 +1355,7 @@ impl Resolver {
     }
 
     /// The update whose JSON Document Hash is `update_hash`, from the update
-    /// table or from `answers` (resolve.md:159-162).
+    /// table or from `answers` (resolve.md:162-166).
     fn update_for(
         &mut self,
         update_hash: Sha256Hash,
@@ -1351,7 +1363,7 @@ impl Resolver {
     ) -> Result<Update, Btcr2Error> {
         // The spec-form sidecar is keyed by JSON Document Hash; the update
         // hash a signal announces IS that hash, so the sidecar is consulted
-        // first (resolve.md:160) and the caller's answer only for what it
+        // first (resolve.md:163) and the caller's answer only for what it
         // lacks.
         //
         // The spec error is raised here, where the missed update hash is in
@@ -1656,24 +1668,11 @@ pub fn esplora_base_url(url: &str) -> Result<String, EsploraUrlError> {
     Ok(base.to_owned())
 }
 
-/// Which of Process Next Update's two early exits applies
-/// (resolve.md:182-189).
-///
-/// `Resolve` is the step-1 exit as the spec read before did-btcr2#391, which
-/// made step 1 a copy into `requested_state`; this resolver still takes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    /// Step 1: the requested versionId is the current version.
-    Resolve,
-    /// Step 2: the document is deactivated.
-    Exhausted,
-}
-
-/// The spec's `updates` tuple (resolve.md:33,156-163): a beacon signal paired
+/// The spec's `updates` tuple (resolve.md:33,159-167): a beacon signal paired
 /// with the sidecar [`Update`] it resolves to, the confirming block's
 /// metadata (height for the confirmations computation, time and hash for the
 /// mediantime checks), and the Beacon Address whose history announced it
-/// (resolve.md:158). Produced by [`Resolver::process_beacon_signals`].
+/// (resolve.md:161). Produced by [`Resolver::process_beacon_signals`].
 #[derive(Debug)]
 struct AppliedSignal {
     update: Update,
@@ -1684,7 +1683,7 @@ struct AppliedSignal {
     block_hash: BlockHash,
     /// The Beacon Address whose history this signal was found in — the
     /// address the round's request named, not anything read off the
-    /// transaction. Process Next Update step 4 (resolve.md:191) checks it
+    /// transaction. Process Next Update step 5 (resolve.md:196) checks it
     /// against the document's beacons when the tuple is taken.
     beacon_address: Address,
     /// The announcing transaction: the tiebreak, after block height, between
@@ -1832,14 +1831,14 @@ enum Tuples {
 }
 
 /// What a Beacon Signal announces for the DID being resolved
-/// (did-btcr2/src/operations/resolve.md:151-155).
+/// (did-btcr2/src/operations/resolve.md:154-158).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Announced {
     /// The JSON Document Hash of the update the signal announces.
     Update(Sha256Hash),
     /// No update for the DID: a CAS Announcement with no entry for it
-    /// (resolve.md:170), or a verified SMT Proof without an `updateId`
-    /// (resolve.md:177).
+    /// (resolve.md:174), or a verified SMT Proof without an `updateId`
+    /// (resolve.md:181).
     Nothing,
 }
 
@@ -1863,7 +1862,7 @@ pub enum ResolverState {
     /// by the address exactly as it appears in each request's path
     /// (`/address/{address}/txs` → `address`) — every tuple the resolver
     /// builds carries the Beacon Address whose history announced it
-    /// (resolve.md:158), and the driver is the only party that knows which
+    /// (resolve.md:161), and the driver is the only party that knows which
     /// history came from which request. A requested address left out of the
     /// map is an empty history; an address no request of this round named
     /// is a driver error ([`DriverError::UnrequestedBeaconHistory`]). Under each key, the
@@ -1871,7 +1870,7 @@ pub enum ResolverState {
     /// returns it, oldest included, with `prevout` on every input — not only
     /// the first page an indexer serves. The driver need not filter it: the
     /// resolver keeps only the transactions that spend from the beacon
-    /// (resolve.md:138), so a payment to the beacon or a change output from
+    /// (resolve.md:141), so a payment to the beacon or a change output from
     /// another address is ignored. Telling the two apart needs each input's
     /// `prevout`: a transaction whose last output has the shape of a signal,
     /// none of whose supplied prevouts is locked to the beacon, and which has
@@ -1912,9 +1911,9 @@ pub enum ResolverState {
     BlockRequests(Resolver<WaitingForBlockTimes>, Vec<esploda::Req>),
 
     /// Content the resolver needs and the sidecar lacks, by SHA-256 hash: a
-    /// CAS Announcement a CAS Beacon Signal names (resolve.md:168), or a
+    /// CAS Announcement a CAS Beacon Signal names (resolve.md:172), or a
     /// signed update a Beacon Signal announces whose `update_hash` is not
-    /// among the sidecar's updates (resolve.md:159-161).
+    /// among the sidecar's updates (resolve.md:162-164).
     ///
     /// A Find Beacon Signals pass asks at most two rounds. The first carries
     /// every CAS Announcement and every update the pass's signals name that
@@ -1932,35 +1931,35 @@ pub enum ResolverState {
     /// the tuples waiting behind it are kept.
     ///
     /// Or the Genesis Document of an `x1` DID whose sidecar has no
-    /// `genesisDocument` (resolve.md:84), always alone in the first round;
-    /// not available raises `NOT_FOUND`; genesis bytes over
+    /// `genesisDocument` (resolve.md:87), always alone in the first round;
+    /// not available raises `MISSING_GENESIS_DOCUMENT`; genesis bytes over
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] raise `INVALID_DID_DOCUMENT`, as
     /// the same document in the sidecar does, and so do genesis bytes nested
     /// past [`crate::limits::MAX_DOCUMENT_DEPTH`], at any depth, checked on
     /// the text before it is parsed ([`crate::limits::text_depth_breach`]);
-    /// genesis bytes that are not JSON
-    /// raise `INVALID_DID`, and parsed ones are judged as a sidecar
-    /// `genesisDocument`, except that bytes repeating a member name raise
-    /// `INVALID_DID` through the JSON Document Hash comparison where the
-    /// sidecar text raises `INVALID_DID_DOCUMENT`.
+    /// genesis bytes that are not JSON, not a JSON object, or whose JSON
+    /// Document Hash is not `genesis_bytes` raise `INVALID_DID_DOCUMENT`
+    /// (resolve.md:87), the last including bytes that repeat a member name,
+    /// and parsed ones get the other checks of a sidecar `genesisDocument`.
     ///
     /// Answer with [`Resolver::<WaitingForContent>::process_content`]: a map
     /// from a requested hash to the raw bytes retrieved for it, for instance
-    /// from a content-addressed store (update-data-distribution.md:43-56). A
+    /// from a content-addressed store (update-data-distribution.md:47-60). A
     /// requested hash left out of the map is not available, and the resolver
     /// raises the spec error for missing data: `MISSING_UPDATE_DATA` for an
-    /// update, `NOT_FOUND` for the genesis document. A driver with no content
+    /// update, `MISSING_GENESIS_DOCUMENT` for the genesis document. A driver
+    /// with no content
     /// source answers with an empty map.
     ///
     /// Every answered byte is checked before use: content whose SHA-256 is
     /// not the requested hash is not used, the same as not available
-    /// (update-data-distribution.md:50); an update over
+    /// (update-data-distribution.md:54); an update over
     /// [`crate::limits::MAX_DOCUMENT_BYTES`] is `RESOURCE_LIMIT_EXCEEDED`; an
     /// update whose text nests past the document depth bound plus its own
     /// envelope ([`crate::limits::UPDATE_TEXT_EXTRA_DEPTH`]), at any depth, is
     /// `INVALID_DID_UPDATE`, checked before it is parsed; an
     /// update that is not JSON, gives a member name twice, is not I-JSON, has
-    /// a JSON Document Hash that is not the requested hash (resolve.md:162)
+    /// a JSON Document Hash that is not the requested hash (resolve.md:166)
     /// or is not a BTCR2 Signed Update is `INVALID_DID_UPDATE`. An update that
     /// passes joins the updates the sidecar supplied, so it is not asked for
     /// again. A CAS
@@ -1970,8 +1969,8 @@ pub enum ResolverState {
     /// one whose text nests past the document depth bound, at any depth, or
     /// that is not JSON, gives a member name twice, is not a CAS
     /// Announcement, or whose JSON Document Hash is not the requested hash is
-    /// `INVALID_SIGNAL_DATA`; one that passes joins the announcements the
-    /// sidecar supplied. A hash no
+    /// `INVALID_DID_UPDATE` (did-btcr2/src/errors.md:21); one that passes
+    /// joins the announcements the sidecar supplied. A hash no
     /// request of this round named is a driver error
     /// ([`DriverError::UnrequestedContent`]), reported by the next
     /// [`Resolver::resolve`] before any answered byte is read.
@@ -1987,7 +1986,7 @@ pub enum ResolverState {
 struct NextSignal {
     beacon_type: BeaconType,
     /// The Beacon Address whose history this signal was found in, carried
-    /// into [`AppliedSignal`] (resolve.md:158).
+    /// into [`AppliedSignal`] (resolve.md:161).
     beacon_address: Address,
     signal_bytes: Sha256Hash,
     block_time: DateTime<Utc>,
@@ -2018,7 +2017,7 @@ fn txid_display_key(txid: &Txid) -> [u8; 32] {
 #[derive(Debug, PartialEq, Eq)]
 enum RawContent {
     /// Their SHA-256 is not the hash: not the content, so not used
-    /// (update-data-distribution.md:50).
+    /// (update-data-distribution.md:54).
     Other,
     /// The content, longer than the size bound for its kind.
     OverBound {
@@ -2046,32 +2045,32 @@ fn raw_content(hash: Sha256Hash, bytes: &[u8], limit: usize) -> RawContent {
     }
 }
 
-/// The genesis document the caller supplied for `pending` (resolve.md:84),
-/// judged in the spec's order: bytes whose SHA-256 is not `genesis_bytes` are
-/// not used (update-data-distribution.md:50), the same as not available
-/// (`NOT_FOUND`); then the document size bound; then the nesting of the text
-/// ([`text_depth_breach`], with no envelope); then the parse; then the checks
-/// a sidecar `genesisDocument` gets.
+/// The genesis document the caller supplied for `pending` (resolve.md:87),
+/// judged in the spec's order: no bytes, or bytes whose SHA-256 is not
+/// `genesis_bytes` (not used, update-data-distribution.md:54), mean the
+/// Genesis Document is not available from CAS, `MISSING_GENESIS_DOCUMENT`
+/// (resolve.md:87); then the document size bound; then the nesting of the
+/// text ([`text_depth_breach`], with no envelope); then the parse, text that
+/// is not JSON being no JSON object (`INVALID_DID_DOCUMENT`); then the checks
+/// resolve.md:87 gives a Genesis Document from CAS: a JSON object, then its
+/// JSON Document Hash, both `INVALID_DID_DOCUMENT`.
 fn genesis_from_content(
     pending: &PendingGenesis,
     bytes: Option<Vec<u8>>,
 ) -> Result<InitialDocument, Btcr2Error> {
     let hex = hex::encode(pending.hash.as_bytes());
-    let not_available = || {
-        Btcr2Error::not_found(format!(
-            "genesis_bytes={hex}: the Genesis Document is in neither the sidecar nor the content the caller supplied"
-        ))
-    };
+    let not_available = || Btcr2Error::missing_genesis_document(pending.hash);
     let Some(bytes) = bytes else {
         return Err(not_available());
     };
     match raw_content(pending.hash, &bytes, MAX_DOCUMENT_BYTES) {
         RawContent::Other => return Err(not_available()),
         // The document bounds are validity rules (the `limits` module), so a
-        // DID gets one code whatever the source of its genesis document: the
-        // code the same document gets in the sidecar. An update past the
-        // bound is instead a limit on fetched content
-        // (RESOURCE_LIMIT_EXCEEDED).
+        // committed genesis document past one gets the code a sidecar one
+        // whose hash matches gets, INVALID_DID_DOCUMENT. That holds for the
+        // bounds only: a wrong hash, or a number outside I-JSON, has a code
+        // per origin (resolve.md:86-87). An update past the bound is instead
+        // a limit on fetched content (RESOURCE_LIMIT_EXCEEDED).
         RawContent::OverBound { .. } => {
             return Err(Btcr2Error::invalid_did_document(format!(
                 "genesis_bytes={hex}: the genesis document is past a document bound"
@@ -2083,9 +2082,9 @@ fn genesis_from_content(
         RawContent::Within => {}
     }
     // Past serde_json's own nesting limit (127) the parse below would fail
-    // as text that is not JSON (INVALID_DID), so the code would change with
-    // depth. The scan decides first and gives the text the code and cause the
-    // document bound gives it at depth 65 to 127.
+    // as text that is not JSON, so the cause would change with depth. The
+    // scan decides first and gives the text the cause the document bound
+    // gives it at depth 65 to 127.
     if text_depth_breach(&bytes, 0).is_some() {
         return Err(Btcr2Error::invalid_did_document(format!(
             "genesis_bytes={hex}: the genesis document nests past the document depth bound"
@@ -2098,11 +2097,12 @@ fn genesis_from_content(
     // preimage of `genesis_bytes`, so a repeated member name is reachable
     // only for a DID minted over non-canonical text. Parsing keeps the last
     // of two equal names, so the JSON Document Hash comparison refuses it as
-    // INVALID_DID. The same text in a sidecar `genesisDocument` is
-    // INVALID_DID_DOCUMENT instead, because the sidecar text is checked for
-    // repeats before it is parsed.
+    // INVALID_DID_DOCUMENT (resolve.md:87). In a sidecar `genesisDocument`
+    // the same text is checked for repeats before it is parsed and refused
+    // as INVALID_OPTIONS, since its hash cannot vouch for it, as for a sidecar
+    // hash mismatch (resolve.md:86).
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-        Btcr2Error::invalid_did(format!(
+        Btcr2Error::invalid_did_document(format!(
             "genesis_bytes={hex}: the supplied Genesis Document is not JSON"
         ))
         .with_source(e)
@@ -2111,7 +2111,7 @@ fn genesis_from_content(
 }
 
 /// An update the caller supplied for `hash`, judged in the spec's order
-/// (resolve.md:159-162). `Ok(None)`: the bytes are not the content, so the
+/// (resolve.md:162-166). `Ok(None)`: the bytes are not the content, so the
 /// update is not available. After the raw hash and the size bound, the
 /// nesting of the text is checked ([`text_depth_breach`] with
 /// [`UPDATE_TEXT_EXTRA_DEPTH`]), before any parse.
@@ -2148,11 +2148,11 @@ fn update_from_content(hash: Sha256Hash, bytes: &[u8]) -> Result<Option<Update>,
 
     // The raw SHA-256 matched, so these are the bytes the controller
     // committed to; what remains is whether their JSON Document Hash is the
-    // signal's `update_hash` (resolve.md:162). The repeated-name and number
+    // signal's `update_hash` (resolve.md:166). The repeated-name and number
     // checks only name the fault earlier: parsing keeps the last of two
     // equal names and JCS rewrites an inexact number, so either would
     // otherwise end in a JSON Document Hash mismatch, the same code.
-    // resolve.md:162 names `INVALID_DID_UPDATE` for the mismatch only; the
+    // resolve.md:166 names `INVALID_DID_UPDATE` for the mismatch only; the
     // specification names no code for content that cannot be hashed at all,
     // which remains an open question to the spec authors. These bytes take
     // the same code because their fault is in the update, not a disagreement
@@ -2207,7 +2207,7 @@ pub(crate) fn smt_root_announced(
     // `smt_lookup_table` is keyed by each proof's decoded `id`
     // (did-btcr2/src/operations/resolve.md:80), so every proof found under
     // the root has a decoded `id` equal to it: the raise for a decoded `id`
-    // that is not `smt_root` (resolve.md:175) cannot occur. A proof whose
+    // that is not `smt_root` (resolve.md:179) cannot occur. A proof whose
     // `id` does not decode to 32 bytes sits under its own key and never
     // matches a root, so its signal has no proof.
     let candidates = smt_lookup_table
@@ -2216,7 +2216,7 @@ pub(crate) fn smt_root_announced(
     smt_announced(smt_root, did, candidates, ignored)
 }
 
-/// Process SMT Beacon (did-btcr2/src/operations/resolve.md:175-177) over the
+/// Process SMT Beacon (did-btcr2/src/operations/resolve.md:179-181) over the
 /// SMT Proofs the sidecar holds under `smt_root`, in sidecar order.
 ///
 /// No candidate is `MISSING_UPDATE_DATA`, naming the root and the `ignored`
@@ -2276,13 +2276,16 @@ fn smt_announced(
 }
 
 /// A CAS Announcement the caller supplied for `map_update_hash`, judged in
-/// this order (did-btcr2/src/operations/resolve.md:168): bytes whose SHA-256
+/// this order (did-btcr2/src/operations/resolve.md:172): bytes whose SHA-256
 /// is not `map_update_hash` are not the content, so `Ok(None)`, not available
-/// (update-data-distribution.md:50); over [`MAX_ANNOUNCEMENT_BYTES`] is
+/// (update-data-distribution.md:54); over [`MAX_ANNOUNCEMENT_BYTES`] is
 /// `RESOURCE_LIMIT_EXCEEDED`; text nested past [`MAX_DOCUMENT_DEPTH`]
 /// ([`text_depth_breach`], with no envelope), text that is not JSON, gives a
-/// member name twice, is not a CAS Announcement, or whose JSON Document Hash
-/// is not `map_update_hash` is `INVALID_SIGNAL_DATA`.
+/// member name twice, is not a CAS Announcement (not a JSON object included,
+/// resolve.md:174), or whose JSON Document Hash is not `map_update_hash` is
+/// `INVALID_DID_UPDATE`: errors.md:21 defines that code for an error in a CAS
+/// Announcement, and keeps `INVALID_SIGNAL_DATA` for data that does not agree
+/// with its Signal Bytes, such as an SMT Proof (errors.md:29).
 fn announcement_from_content(
     map_update_hash: Sha256Hash,
     bytes: &[u8],
@@ -2308,7 +2311,7 @@ fn announcement_from_content(
     // change with depth. The scan decides first and gives the text one code
     // and cause at any depth past the document bound.
     if text_depth_breach(bytes, 0).is_some() {
-        return Err(Btcr2Error::invalid_signal_data(format!(
+        return Err(Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content nests past the document depth bound"
         ))
         .with_source(LimitBreach::Depth {
@@ -2316,22 +2319,20 @@ fn announcement_from_content(
         }));
     }
 
-    // The specification is silent on content that matches the raw hash but is
-    // not an announcement. `INVALID_DID_UPDATE`'s definition covers a BTCR2
-    // Update and not an announcement; `INVALID_SIGNAL_DATA`'s does: the content
-    // does not agree with its Signal Bytes (errors.md:25). So this no longer
-    // parallels an update, whose mismatch did-btcr2#393 moved to
-    // `INVALID_DID_UPDATE` (resolve.md:162). No number check is needed, since
-    // an announcement holds only strings.
+    // The raw SHA-256 matched, so these are the bytes committed to; every
+    // fault left is an error in the CAS Announcement, `INVALID_DID_UPDATE`
+    // (errors.md:21; resolve.md:174 names it for an announcement that is not
+    // a JSON object), as for an update's content (resolve.md:165-166). No
+    // number check is needed, since an announcement holds only strings.
     let not_json = || {
-        Btcr2Error::invalid_signal_data(format!(
+        Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content is not JSON"
         ))
     };
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
-            return Err(Btcr2Error::invalid_signal_data(format!(
+            return Err(Btcr2Error::invalid_did_update(format!(
                 "map_update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
         }
@@ -2340,13 +2341,13 @@ fn announcement_from_content(
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| not_json().with_source(e))?;
     let announcement = CasAnnouncement::from_json_value(value).map_err(|e| {
-        Btcr2Error::invalid_signal_data(format!(
+        Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the supplied content is not a CAS Announcement"
         ))
         .with_source(e)
     })?;
     if announcement.json_document_hash() != map_update_hash {
-        return Err(Btcr2Error::invalid_signal_data(format!(
+        return Err(Btcr2Error::invalid_did_update(format!(
             "map_update_hash={hex}: the JSON Document Hash of the supplied content is {}",
             hex::encode(announcement.json_document_hash().as_bytes())
         )));
@@ -2464,16 +2465,17 @@ mod tests {
     };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
-        DRIVEN_FLOOR, ERROR_CODE_DIVERGENCES, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS,
-        NegativeSetExpectation, Outcome, RowKey, SKIP_OVERRIDES, SkipOverride, SkipReason,
-        UpdateCryptoExpectation, Vector, VectorIdType, confirmations_exact, discover_in,
-        expected_driven_with, expected_emitted_code, field_hex, field_nonzero_version_id,
-        field_str, field_u64, field_version_id, fixture_announcements, negative_set_expectation,
-        network_dirs_with_vectors, parse_outcome, read_cas_store, read_chain_fixture,
+        DIVERGENCES, DRIVEN_FLOOR, Divergences, GenesisDelivery, NEGATIVE_SET_EXPECTATIONS,
+        NegativeSetExpectation, Outcome, OutcomeDivergence, RowKey, SKIP_OVERRIDES, SkipOverride,
+        SkipReason, UpdateCryptoExpectation, UpdateLayout, Vector, VectorIdType,
+        confirmations_exact, discover_in, expected_driven_with, expected_emitted_code, field_hex,
+        field_nonzero_version_id, field_str, field_u64, field_version_id, fixture_announcements,
+        negative_set_expectation, network_dirs_with_vectors, outcome_divergence,
+        outcome_target_hash, parse_outcome, read_cas_store, read_chain_fixture,
         read_chain_fixture_in, read_vendor_copy, reconcile_driven_with, redundant_overrides,
         render_minted_summary, render_summary_with, replayed_confirmations, signals_match,
         stale_overrides, test_suite_checked_out, unclassified_rows_with, unused_divergences,
-        vacuous_substring, version_id_matches,
+        unused_outcome_divergences, vacuous_substring, version_id_matches,
     };
     use std::collections::BTreeMap;
 
@@ -3727,14 +3729,15 @@ mod tests {
     /// `DocumentMetadata` round-trip test in `document.rs`.
     ///
     /// A main pair that records an error asserts its CODE, mapped through
-    /// `ERROR_CODE_DIVERGENCES`. Resolution options are assembled in one place,
+    /// `ERROR_CODE_DIVERGENCES`, or, for a scenario in `OUTCOME_DIVERGENCES`,
+    /// the resolve the specification requires. Resolution options are assembled in one place,
     /// [`case_options`], for the main pair and every `resolve/NN/` case alike.
     #[test]
     fn op_vectors_resolve_matches_output() {
         let Some(vectors) = discovered_vectors_or_skip() else {
             return;
         };
-        drive_resolve_with(&vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, SKIP_OVERRIDES, &DIVERGENCES);
         assert_divergences_used(&vectors);
     }
 
@@ -3746,17 +3749,24 @@ mod tests {
         let Some(vectors) = discovered_vectors_or_skip() else {
             return;
         };
-        drive_resolve_options_with(&vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+        drive_resolve_options_with(&vectors, SKIP_OVERRIDES, &DIVERGENCES);
         assert_divergences_used(&vectors);
     }
 
-    /// Every `ERROR_CODE_DIVERGENCES` entry is used by a driven negative row of
-    /// the checked-out suite, so an entry cannot outlive the vector it excused.
+    /// Every `ERROR_CODE_DIVERGENCES` and `OUTCOME_DIVERGENCES` entry is used
+    /// by a driven negative row of the checked-out suite, so an entry cannot
+    /// outlive the vector it excused.
     fn assert_divergences_used(vectors: &[Vector]) {
-        let unused = unused_divergences(vectors, SKIP_OVERRIDES, ERROR_CODE_DIVERGENCES);
+        let unused = unused_divergences(vectors, SKIP_OVERRIDES, DIVERGENCES.codes);
         assert!(
             unused.is_empty(),
             "unused ERROR_CODE_DIVERGENCES entries:\n{}",
+            unused.join("\n")
+        );
+        let unused = unused_outcome_divergences(vectors, SKIP_OVERRIDES, DIVERGENCES.outcomes);
+        assert!(
+            unused.is_empty(),
+            "unused OUTCOME_DIVERGENCES entries:\n{}",
             unused.join("\n")
         );
     }
@@ -4016,6 +4026,47 @@ mod tests {
         }
     }
 
+    /// Hold a row whose vector records `code` to the resolve outcome
+    /// divergence `d` requires: the resolve succeeds at `d.version_id`, not
+    /// deactivated, and the resolved document's JSON Document Hash equals the
+    /// vector's last update's `signedUpdate.targetHash`
+    /// ([`outcome_target_hash`]). Anything else fails the row naming the
+    /// divergence.
+    fn check_outcome_divergence(
+        vector: &Vector,
+        ctx: &str,
+        code: &str,
+        d: &OutcomeDivergence,
+        result: Result<ResolutionResult, (String, String)>,
+    ) {
+        let what = format!(
+            "{ctx}: the vector records {code}, but {} (outcome divergence {}) requires the \
+             resolve at versionId {}",
+            d.issue, d.scenario, d.version_id
+        );
+        let resolved = result
+            .unwrap_or_else(|(emitted, detail)| panic!("{what}; got error {emitted}: {detail}"));
+        let version = resolved.document_metadata.version_id.get();
+        assert!(
+            version == d.version_id,
+            "{what}; the resolve ended at versionId {version}"
+        );
+        assert!(
+            !resolved.document_metadata.deactivated,
+            "{what}, not deactivated; the resolved document is deactivated"
+        );
+        let target = outcome_target_hash(vector).unwrap_or_else(|e| panic!("{what}; {e}"));
+        let resolved_hash = crate::jcs::hash(&resolved_document_json(&resolved.document, ctx))
+            .unwrap_or_else(|e| panic!("{ctx}: the resolved document hashes: {e}"));
+        assert!(
+            resolved_hash == target,
+            "{what}, to the document the last update commits to; the resolved document's \
+             JSON Document Hash is {}, the last update's targetHash is {}",
+            hash_b64(&resolved_hash),
+            hash_b64(&target)
+        );
+    }
+
     /// Drive one resolve pair — the main `resolve/` pair or one `resolve/NN/`
     /// case — and assert its expected outcome. Returns the resolved
     /// `confirmations` (`None` for an expected error), so a caller can assert
@@ -4027,8 +4078,10 @@ mod tests {
     /// store lacks is not available.
     ///
     /// AN EXPECTED ERROR asserts the CODE: the error code's wire name must
-    /// equal the recorded code mapped through `divergences`
-    /// ([`expected_emitted_code`]). On the main pair of a negative set it also
+    /// equal the recorded code mapped through `divergences.codes`
+    /// ([`expected_emitted_code`]). An expected error that an entry of
+    /// `divergences.outcomes` covers asserts the resolve the specification
+    /// requires instead ([`check_outcome_divergence`]). On the main pair of a negative set it also
     /// asserts the CAUSE through `causes` ([`CauseCheck`]): the detail must
     /// carry the scenario's cause substrings, in this crate's own wording. The
     /// recorded `errorMessage` is another implementation's text and is never
@@ -4057,7 +4110,7 @@ mod tests {
         outcome: &Outcome,
         fixture: Option<&ChainFixture>,
         store: &CasStore,
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
         causes: &mut CauseCheck,
     ) -> Option<u32> {
         use crate::identifier::Did;
@@ -4084,7 +4137,12 @@ mod tests {
 
         match outcome {
             Outcome::Error { code } => {
-                let spec = expected_emitted_code(code, divergences);
+                if let Some(d) = outcome_divergence(divergences.outcomes, vector, code) {
+                    check_outcome_divergence(vector, &ctx, code, d, result);
+                    return None;
+                }
+                let spec =
+                    expected_emitted_code(code, vector.scenario_id.as_deref(), divergences.codes);
                 match result {
                     Err((emitted, detail)) => {
                         assert!(
@@ -4197,7 +4255,7 @@ mod tests {
     fn drive_resolve_with(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
     ) {
         drive_resolve_with_expectations(vectors, overrides, divergences, NEGATIVE_SET_EXPECTATIONS);
     }
@@ -4207,7 +4265,7 @@ mod tests {
     fn drive_resolve_with_expectations(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
         table: &[NegativeSetExpectation],
     ) {
         drive_resolve_rows_from(vectors, overrides, divergences, table, None);
@@ -4221,7 +4279,7 @@ mod tests {
     fn drive_resolve_rows_from(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
         table: &[NegativeSetExpectation],
         stores: Option<&BTreeMap<String, CasStore>>,
     ) {
@@ -4299,11 +4357,10 @@ mod tests {
                 &mut causes,
             );
 
-            if let (Some(f), true) = (&fixture, walk_probes_apply(vector)) {
+            if let (Some(f), true) = (&fixture, walk_probes_apply(vector, divergences.outcomes)) {
                 let did: Did = field_str(&input, "did", id).parse().unwrap_or_else(|e| {
                     panic!("{id}: resolve/input.json.did must parse as a DID: {e}")
                 });
-                let terminal = &output["didDocument"];
 
                 // The walk changed the document. The genesis reference is an
                 // independent producer of the pre-walk state: same DID, same
@@ -4320,11 +4377,25 @@ mod tests {
                     1,
                     "{id}: a resolve with no signals fed is the genesis state"
                 );
-                assert_ne!(
-                    &genesis_json, terminal,
-                    "{id}: the chain-driven walk must change the document; if genesis equals \
-                     the terminal state the replay proved nothing"
-                );
+                // An outcome-divergent set records an error, not a document:
+                // its terminal state is the document its last update commits
+                // to, compared by JSON Document Hash.
+                if vector.is_negative() {
+                    let target = outcome_target_hash(vector).unwrap_or_else(|e| panic!("{e}"));
+                    let genesis_hash = crate::jcs::hash(&genesis_json)
+                        .unwrap_or_else(|e| panic!("{id}: the genesis reference hashes: {e}"));
+                    assert_ne!(
+                        genesis_hash, target,
+                        "{id}: the chain-driven walk must change the document; if genesis \
+                         equals the outcome divergence's target the replay proved nothing"
+                    );
+                } else {
+                    assert_ne!(
+                        genesis_json, output["didDocument"],
+                        "{id}: the chain-driven walk must change the document; if genesis \
+                         equals the terminal state the replay proved nothing"
+                    );
+                }
 
                 // And it stops where asked. One second before the earliest
                 // announcing block's mediantime is inside the walk's reach but
@@ -4375,11 +4446,18 @@ mod tests {
     /// the recorded tip, or on a beacon a later update removed. The genesis
     /// reference would then rightly equal the terminal document, and there is
     /// no first update for a `versionTime` probe to stop before. A negative
-    /// set expects no version at all.
-    fn walk_probes_apply(vector: &Vector) -> bool {
-        vector
-            .expected_version_id()
-            .is_some_and(|version| version > 1)
+    /// set expects no version at all, unless an entry of `outcomes` holds it
+    /// to the specification's resolve: then the entry's version decides, and
+    /// the genesis reference is compared with the entry's target
+    /// ([`outcome_target_hash`]).
+    fn walk_probes_apply(vector: &Vector, outcomes: &[OutcomeDivergence]) -> bool {
+        let version = match &vector.outcome {
+            Outcome::Positive { version_id, .. } => Some(*version_id),
+            Outcome::Error { code } => {
+                outcome_divergence(outcomes, vector, code).map(|d| d.version_id)
+            }
+        };
+        version.is_some_and(|version| version > 1)
     }
 
     /// RESOLVE-OPTION driver: every `resolve/NN/` case of every set, over
@@ -4394,7 +4472,7 @@ mod tests {
     fn drive_resolve_options_with(
         vectors: &[Vector],
         overrides: &[SkipOverride],
-        divergences: &[CodeDivergence],
+        divergences: &Divergences,
     ) {
         let mut causes = CauseCheck::new(NEGATIVE_SET_EXPECTATIONS);
         let mut observed = BTreeSet::new();
@@ -4490,8 +4568,8 @@ mod tests {
     fn synthetic_options_corpus_drives_every_case() {
         let vectors = options_vectors();
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
-        drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
+        drive_resolve_options_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
 
         let cases = expected_driven_with(AssertionKind::ResolveOption, &vectors, &[]);
@@ -4539,7 +4617,7 @@ mod tests {
                     outcome,
                     fixture.as_ref(),
                     &store,
-                    ERROR_CODE_DIVERGENCES,
+                    &DIVERGENCES,
                     &mut causes,
                 )
                 .unwrap_or_else(|| {
@@ -4612,7 +4690,7 @@ mod tests {
             replay_fixture(vector).is_some(),
             "a set with signals.json replays its capture even at genesis"
         );
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
     }
 
@@ -4620,11 +4698,173 @@ mod tests {
     /// other: not at genesis, and not on an expected error.
     #[test]
     fn walk_probes_apply_only_past_genesis() {
-        assert!(walk_probes_apply(&options_vectors()[0]));
+        assert!(walk_probes_apply(&options_vectors()[0], &[]));
         assert!(!walk_probes_apply(
-            &discover_in(&Corpus::synthetic("below-min-conf"))[0]
+            &discover_in(&Corpus::synthetic("below-min-conf"))[0],
+            &[]
         ));
-        assert!(!walk_probes_apply(&fork_vectors("withheld")[0]));
+        assert!(!walk_probes_apply(&fork_vectors("withheld")[0], &[]));
+    }
+
+    /// An expected error held to the specification's resolve by an outcome
+    /// divergence gets the walk probes when the divergence's version is past
+    /// genesis: not at version 1, not for a divergence of another code, and
+    /// not without the table.
+    #[test]
+    fn walk_probes_apply_to_an_outcome_divergent_vector_past_genesis() {
+        const fn table(vector_code: &'static str, version_id: u64) -> [OutcomeDivergence; 1] {
+            [OutcomeDivergence {
+                scenario: "reshaped-withheld-update",
+                vector_code,
+                version_id,
+                issue: "synthetic",
+            }]
+        }
+        let withheld = &fork_vectors("withheld")[0];
+        assert_eq!(
+            withheld.outcome,
+            Outcome::Error {
+                code: "MISSING_UPDATE_DATA".into()
+            }
+        );
+        assert!(walk_probes_apply(
+            withheld,
+            &table("MISSING_UPDATE_DATA", 2)
+        ));
+        assert!(!walk_probes_apply(
+            withheld,
+            &table("MISSING_UPDATE_DATA", 1)
+        ));
+        assert!(!walk_probes_apply(withheld, &table("NOT_FOUND", 2)));
+        assert!(!walk_probes_apply(withheld, &[]));
+    }
+
+    /// A code divergence table with no outcome divergence.
+    const fn codes_only(codes: &'static [CodeDivergence]) -> Divergences {
+        Divergences {
+            codes,
+            outcomes: &[],
+        }
+    }
+
+    /// The scenario id of the options set.
+    const OPTIONS_SCENARIO: &str = "reshaped-clean-rotating-beacons";
+
+    /// One outcome divergence for the options set's scenario, recording
+    /// `INVALID_DID_UPDATE`, resolving at `version_id`.
+    const fn options_outcome(version_id: u64) -> [OutcomeDivergence; 1] {
+        [OutcomeDivergence {
+            scenario: OPTIONS_SCENARIO,
+            vector_code: "INVALID_DID_UPDATE",
+            version_id,
+            issue: "synthetic",
+        }]
+    }
+
+    /// Drive row `case_dir` of `vector` as if it recorded
+    /// `INVALID_DID_UPDATE`, under `outcomes` and no code divergence.
+    fn drive_as_invalid_update(
+        vector: &Vector,
+        case_dir: &str,
+        outcomes: &'static [OutcomeDivergence],
+    ) {
+        let divergences = Divergences {
+            codes: &[],
+            outcomes,
+        };
+        let fixture = replay_fixture(vector);
+        let store = read_cas_store(&vector.corpus, &vector.network_dir);
+        let mut causes = CauseCheck::new(&[]);
+        let outcome = Outcome::Error {
+            code: "INVALID_DID_UPDATE".into(),
+        };
+        let confirmations = drive_case(
+            vector,
+            case_dir,
+            &outcome,
+            fixture.as_ref(),
+            &store,
+            &divergences,
+            &mut causes,
+        );
+        assert_eq!(
+            confirmations, None,
+            "an expected error reports no confirmations"
+        );
+        causes.finish();
+    }
+
+    /// An outcome divergence holds a row that records an error to the resolve
+    /// the specification requires: the version it names, not deactivated, and
+    /// the document the vector's last update commits to.
+    ///
+    /// The options set is cut to its first update (version 2) and its
+    /// `resolve/02` case (`versionId` 2) is driven as if it recorded
+    /// `INVALID_DID_UPDATE`: it passes at version 2. Each departure fails the
+    /// row naming the divergence: another version, a last update committing
+    /// to another document (the layout cut at version 3), a deactivated
+    /// resolve (the main pair at version 4) and an error (`resolve/04`,
+    /// `versionId` 9). Without a matching entry the same row is held to its
+    /// recorded code and fails because the resolve succeeded.
+    #[test]
+    fn an_outcome_divergence_requires_the_specified_resolve() {
+        const AT_2: [OutcomeDivergence; 1] = options_outcome(2);
+        const AT_3: [OutcomeDivergence; 1] = options_outcome(3);
+        const AT_4: [OutcomeDivergence; 1] = options_outcome(4);
+        const AT_9: [OutcomeDivergence; 1] = options_outcome(9);
+        const OTHER_CODE: &[OutcomeDivergence] = &[OutcomeDivergence {
+            scenario: OPTIONS_SCENARIO,
+            vector_code: "NOT_FOUND",
+            version_id: 2,
+            issue: "synthetic",
+        }];
+
+        let full = options_vectors().remove(0);
+        assert_eq!(full.scenario_id.as_deref(), Some(OPTIONS_SCENARIO));
+        let mut at_2 = full.clone();
+        at_2.update_layout = UpdateLayout::Numbered(vec!["01".into()]);
+        let mut at_3 = full.clone();
+        at_3.update_layout = UpdateLayout::Numbered(vec!["01".into(), "02".into()]);
+
+        drive_as_invalid_update(&at_2, "resolve/02", &AT_2);
+        drive_as_invalid_update(&at_3, "resolve/03", &AT_3);
+
+        let named = "synthetic (outcome divergence reshaped-clean-rotating-beacons) requires \
+                     the resolve at versionId";
+        for (vector, case_dir, outcomes, want) in [
+            (
+                &at_2,
+                "resolve/02",
+                &AT_3,
+                "the resolve ended at versionId 2",
+            ),
+            (
+                &at_3,
+                "resolve/02",
+                &AT_2,
+                "to the document the last update commits to",
+            ),
+            (
+                &full,
+                "resolve",
+                &AT_4,
+                "the resolved document is deactivated",
+            ),
+            (&full, "resolve/04", &AT_9, "got error NOT_FOUND"),
+        ] {
+            let message = panic_text(|| drive_as_invalid_update(vector, case_dir, outcomes));
+            assert!(
+                message.contains(case_dir) && message.contains(named) && message.contains(want),
+                "{case_dir}: {message}"
+            );
+        }
+
+        let message = panic_text(|| drive_as_invalid_update(&at_2, "resolve/02", OTHER_CODE));
+        assert!(
+            message.contains("expected error INVALID_DID_UPDATE")
+                && message.contains("but the resolve succeeded at versionId 2"),
+            "{message}"
+        );
     }
 
     /// A replayed main input with no `resolutionOptions.sidecar`, as 20 sets of
@@ -4661,7 +4901,7 @@ mod tests {
     fn synthetic_options_fewer_confirmations_than_recorded_fail() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = Some(7);
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &codes_only(&[])));
         assert!(
             message.contains("confirmations") && message.contains('6') && message.contains('7'),
             "the failure names confirmations and both values: {message}"
@@ -4674,7 +4914,7 @@ mod tests {
     fn synthetic_options_more_confirmations_than_recorded_fail_only_the_exact_check() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = Some(5);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         let message = panic_text(|| {
             check_exact_confirmations(&vectors);
         });
@@ -4696,7 +4936,7 @@ mod tests {
             .as_mut()
             .expect("the options set carries signals.json")
             .recorded_tip += 1;
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains(OPTIONS_SET)
                 && message.contains("must equal")
@@ -4712,8 +4952,7 @@ mod tests {
     fn synthetic_options_case_without_confirmations_fails_by_name() {
         let mut vectors = options_vectors();
         *recorded_confirmations(case_outcome(&mut vectors, "02")) = None;
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("resolve/02")
                 && message.contains("must record didDocumentMetadata.confirmations"),
@@ -4728,7 +4967,7 @@ mod tests {
     fn synthetic_options_main_pair_without_confirmations_fails_by_name() {
         let mut vectors = options_vectors();
         *recorded_confirmations(&mut vectors[0].outcome) = None;
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &codes_only(&[])));
         assert!(
             message.contains(OPTIONS_SET)
                 && message.contains("must record didDocumentMetadata.confirmations"),
@@ -4769,8 +5008,7 @@ mod tests {
         *case_outcome(&mut vectors, "04") = Outcome::Error {
             code: "INVALID_DID".to_string(),
         };
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("NOT_FOUND") && message.contains("INVALID_DID"),
             "the failure names the emitted and the expected code: {message}"
@@ -4785,6 +5023,7 @@ mod tests {
         const LOCAL: &[CodeDivergence] = &[CodeDivergence {
             vector_code: "NOT_FOUND_IN_VECTOR",
             spec_code: "NOT_FOUND",
+            scenario: None,
             issue: "stands in for an upstream thread",
         }];
         let untouched = options_vectors();
@@ -4798,15 +5037,44 @@ mod tests {
         *case_outcome(&mut vectors, "04") = Outcome::Error {
             code: "NOT_FOUND_IN_VECTOR".to_string(),
         };
-        drive_resolve_options_with(&vectors, &[], LOCAL);
+        drive_resolve_options_with(&vectors, &[], &codes_only(LOCAL));
         assert!(unused_divergences(&vectors, &[], LOCAL).is_empty());
 
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("NOT_FOUND_IN_VECTOR") && message.contains("got NOT_FOUND"),
             "without the entry the divergent code fails: {message}"
         );
+    }
+
+    /// A divergence scoped to a scenario maps a `resolve/NN/` case of a set of
+    /// that scenario, which inherits the set's `scenarioId`, and leaves the
+    /// same case of a set of another scenario to fail on the vector's code.
+    #[test]
+    fn synthetic_options_error_code_maps_through_a_scoped_divergence() {
+        const SCOPED: &[CodeDivergence] = &[CodeDivergence {
+            vector_code: "NOT_FOUND_IN_VECTOR",
+            spec_code: "NOT_FOUND",
+            scenario: Some("n99-synthetic"),
+            issue: "stands in for an upstream thread",
+        }];
+        let mut vectors = options_vectors();
+        *case_outcome(&mut vectors, "04") = Outcome::Error {
+            code: "NOT_FOUND_IN_VECTOR".to_string(),
+        };
+
+        vectors[0].scenario_id = Some("n99-synthetic".to_string());
+        drive_resolve_options_with(&vectors, &[], &codes_only(SCOPED));
+        assert!(unused_divergences(&vectors, &[], SCOPED).is_empty());
+
+        vectors[0].scenario_id = Some("n98-synthetic".to_string());
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &codes_only(SCOPED)));
+        assert!(
+            message.contains("NOT_FOUND_IN_VECTOR (emit NOT_FOUND_IN_VECTOR)")
+                && message.contains("got NOT_FOUND"),
+            "another scenario's case keeps the vector's code: {message}"
+        );
+        assert_eq!(unused_divergences(&vectors, &[], SCOPED).len(), 1);
     }
 
     /// A case expecting an error whose resolve succeeds fails, naming the
@@ -4817,8 +5085,7 @@ mod tests {
         *case_outcome(&mut vectors, "02") = Outcome::Error {
             code: "NOT_FOUND".to_string(),
         };
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(
             message.contains("resolve/02") && message.contains("versionId 2"),
             "{message}"
@@ -4836,8 +5103,7 @@ mod tests {
             } => *version_id_string = "02".to_string(),
             Outcome::Error { .. } => panic!("resolve/02 is positive"),
         }
-        let message =
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES));
         assert!(message.contains("\"02\""), "{message}");
     }
 
@@ -4853,8 +5119,8 @@ mod tests {
             .entries
             .pop();
         for message in [
-            panic_text(|| drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES)),
-            panic_text(|| drive_resolve_options_with(&vectors, &[], ERROR_CODE_DIVERGENCES)),
+            panic_text(|| drive_resolve_with(&vectors, &[], &DIVERGENCES)),
+            panic_text(|| drive_resolve_options_with(&vectors, &[], &DIVERGENCES)),
         ] {
             assert!(message.contains("signals.json"), "{message}");
         }
@@ -4874,7 +5140,7 @@ mod tests {
         let driven = expected_driven_with(AssertionKind::ResolveOption, &vectors, OVERRIDE);
         assert_eq!(driven.len(), 10);
         assert!(!driven.contains(&RowKey::case(OPTIONS_SET, "07")));
-        drive_resolve_options_with(&vectors, OVERRIDE, ERROR_CODE_DIVERGENCES);
+        drive_resolve_options_with(&vectors, OVERRIDE, &DIVERGENCES);
         check_ledger_invariants(&vectors, OVERRIDE);
     }
 
@@ -4907,11 +5173,14 @@ mod tests {
         let vectors = fork_vectors("late-code");
         assert!(vectors[0].is_negative());
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
+        let unused = unused_divergences(&vectors, &[], DIVERGENCES.codes);
         assert!(
-            unused_divergences(&vectors, &[], ERROR_CODE_DIVERGENCES).is_empty(),
-            "the late-code Resolve row uses the entry"
+            !unused
+                .iter()
+                .any(|row| row.contains("LATE_PUBLISHING_ERROR")),
+            "the late-code Resolve row uses the late-publishing entry: {unused:?}"
         );
     }
 
@@ -4921,7 +5190,7 @@ mod tests {
     #[test]
     fn synthetic_late_code_fails_without_its_divergence() {
         let vectors = fork_vectors("late-code");
-        let message = panic_text(|| drive_resolve_with(&vectors, &[], &[]));
+        let message = panic_text(|| drive_resolve_with(&vectors, &[], &codes_only(&[])));
         assert!(
             message.contains("expected error LATE_PUBLISHING_ERROR")
                 && message.contains("got LATE_PUBLISHING"),
@@ -4990,7 +5259,7 @@ mod tests {
             "the withheld Resolve row carries no skip reason"
         );
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
 
         // The same drive fails if the resolver's code is not the recorded one.
@@ -4998,7 +5267,7 @@ mod tests {
         wrong[0].outcome = Outcome::Error {
             code: "LATE_PUBLISHING".to_string(),
         };
-        let message = panic_text(|| drive_resolve_with(&wrong, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&wrong, &[], &DIVERGENCES));
         assert!(
             message.contains("got MISSING_UPDATE_DATA"),
             "the failure names the emitted code: {message}"
@@ -5006,13 +5275,14 @@ mod tests {
     }
 
     /// The set of the `withheld-genesis` synthetic corpus: an external set with
-    /// no sidecar `genesisDocument`, expecting `NOT_FOUND`.
+    /// no sidecar `genesisDocument`, expecting `MISSING_GENESIS_DOCUMENT`.
     const WITHHELD_GENESIS_SET: &str = "mutinynet/x1/qh66uy2s";
 
     /// An external set that withholds its genesis document on purpose has the
     /// files of a CAS-genesis set; only its expected error tells them apart.
     /// Its Resolve row is classified negative, driven with no genesis source,
-    /// and asserts the resolver's `NOT_FOUND` — it is not left unclassified.
+    /// and asserts the resolver's `MISSING_GENESIS_DOCUMENT` — it is not left
+    /// unclassified.
     #[test]
     fn synthetic_withheld_genesis_is_driven_not_unclassified() {
         let vectors = discover_in(&Corpus::synthetic("withheld-genesis"));
@@ -5032,7 +5302,7 @@ mod tests {
             "the Resolve row is drivable and carries no skip reason"
         );
         drive_derivation(&vectors, &[]);
-        drive_resolve_with(&vectors, &[], ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, &[], &DIVERGENCES);
         check_ledger_invariants(&vectors, &[]);
 
         // The drive asserts the code: a different recorded code fails.
@@ -5040,9 +5310,9 @@ mod tests {
         wrong[0].outcome = Outcome::Error {
             code: "INVALID_DID".to_string(),
         };
-        let message = panic_text(|| drive_resolve_with(&wrong, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(&wrong, &[], &DIVERGENCES));
         assert!(
-            message.contains("got NOT_FOUND"),
+            message.contains("got MISSING_GENESIS_DOCUMENT"),
             "the failure names the emitted code: {message}"
         );
     }
@@ -5066,20 +5336,30 @@ mod tests {
 
         // A missing object is a named failure, never a skip.
         let only = std::slice::from_ref(cas_genesis);
-        let message = panic_text(|| drive_resolve_with(only, &[], ERROR_CODE_DIVERGENCES));
+        let message = panic_text(|| drive_resolve_with(only, &[], &DIVERGENCES));
         assert!(
-            message.contains(WITHHELD_GENESIS_SET) && message.contains("NOT_FOUND"),
+            message.contains(WITHHELD_GENESIS_SET) && message.contains("MISSING_GENESIS_DOCUMENT"),
             "the failure names the set and the resolver's error: {message}"
         );
     }
 
     /// A divergence entry that no driven negative case records is reported by
-    /// the guard: the options corpus records no `LATE_PUBLISHING_ERROR`.
+    /// the guard: the options corpus records no `LATE_PUBLISHING_ERROR` and
+    /// has no set of the n04 scenario, so every live entry is reported.
     #[test]
     fn synthetic_unused_divergence_is_reported() {
-        let unused = unused_divergences(&options_vectors(), &[], ERROR_CODE_DIVERGENCES);
-        assert_eq!(unused.len(), 1, "{unused:?}");
-        assert!(unused[0].contains("LATE_PUBLISHING_ERROR"), "{unused:?}");
+        let unused = unused_divergences(&options_vectors(), &[], DIVERGENCES.codes);
+        assert_eq!(unused.len(), DIVERGENCES.codes.len(), "{unused:?}");
+        for d in DIVERGENCES.codes {
+            assert!(
+                unused
+                    .iter()
+                    .any(|row| row.contains(d.vector_code) && row.contains(d.issue)),
+                "{} ({}) is reported: {unused:?}",
+                d.vector_code,
+                d.issue
+            );
+        }
     }
 
     /// A hand-written skip of one negative resolve case removes exactly that
@@ -5100,8 +5380,8 @@ mod tests {
         let driven = expected_driven_with(AssertionKind::ResolveOption, &vectors, OVERRIDE);
         assert_eq!(driven.len(), 10, "{driven:?}");
         assert!(!driven.contains(&RowKey::case(OPTIONS_SET, "04")));
-        drive_resolve_with(&vectors, OVERRIDE, ERROR_CODE_DIVERGENCES);
-        drive_resolve_options_with(&vectors, OVERRIDE, ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, OVERRIDE, &DIVERGENCES);
+        drive_resolve_options_with(&vectors, OVERRIDE, &DIVERGENCES);
         check_ledger_invariants(&vectors, OVERRIDE);
 
         let summary = render_summary_with(&vectors, OVERRIDE);
@@ -5215,7 +5495,7 @@ mod tests {
     }
 
     /// The Resolve driver compares a negative set's rejection detail with its
-    /// scenario's cause, on a set with update steps (n24) and on one without
+    /// scenario's cause, on a set with update steps (n23) and on one without
     /// (n04, the genesis-hash comparison): with the scenario's cause replaced
     /// by text no rejection carries, the driver fails on the regtest set,
     /// naming the set, the scenario and the cause check, although the code
@@ -5225,7 +5505,7 @@ mod tests {
         let Some(vectors) = discovered_vectors_or_skip() else {
             return;
         };
-        for scenario in ["n24", "n04"] {
+        for scenario in ["n23", "n04"] {
             let mut wrong = NEGATIVE_SET_EXPECTATIONS.to_vec();
             let at = wrong
                 .iter()
@@ -5244,15 +5524,9 @@ mod tests {
                 .collect();
             assert_eq!(subset.len(), 1, "{scenario} has one regtest set");
 
-            drive_resolve_with_expectations(
-                &subset,
-                &[],
-                ERROR_CODE_DIVERGENCES,
-                NEGATIVE_SET_EXPECTATIONS,
-            );
-            let message = panic_text(|| {
-                drive_resolve_with_expectations(&subset, &[], ERROR_CODE_DIVERGENCES, &wrong)
-            });
+            drive_resolve_with_expectations(&subset, &[], &DIVERGENCES, NEGATIVE_SET_EXPECTATIONS);
+            let message =
+                panic_text(|| drive_resolve_with_expectations(&subset, &[], &DIVERGENCES, &wrong));
             assert!(
                 message.contains(&subset[0].id)
                     && message.contains(scenario)
@@ -6144,8 +6418,8 @@ mod tests {
         // set and the ledger stays valid.
         drive_derivation(&vectors, LIVE_OVERRIDE);
         drive_genesis_key(&vectors, LIVE_OVERRIDE);
-        drive_resolve_with(&vectors, LIVE_OVERRIDE, ERROR_CODE_DIVERGENCES);
-        drive_resolve_options_with(&vectors, LIVE_OVERRIDE, ERROR_CODE_DIVERGENCES);
+        drive_resolve_with(&vectors, LIVE_OVERRIDE, &DIVERGENCES);
+        drive_resolve_options_with(&vectors, LIVE_OVERRIDE, &DIVERGENCES);
         drive_update_crypto(&vectors, LIVE_OVERRIDE);
         drive_end_state(&vectors, LIVE_OVERRIDE);
         check_ledger_invariants(&vectors, LIVE_OVERRIDE);
@@ -6764,7 +7038,7 @@ mod tests {
     /// types, and `application/did` itself. The caller's text never becomes
     /// the reported media type.
     ///
-    /// Spec: did-btcr2/src/data-structures.md:373 (a resolver returning a
+    /// Spec: did-btcr2/src/data-structures.md:376 (a resolver returning a
     /// bare DID document MUST use the media type `application/did`;
     /// `contentType` records the media type of the DID document itself).
     #[test]
@@ -6790,7 +7064,7 @@ mod tests {
             assert_eq!(
                 result.resolution_metadata.content_type.as_deref(),
                 Some("application/did"),
-                "accept {accept:?}: data-structures.md:373 makes a bare document application/did"
+                "accept {accept:?}: data-structures.md:376 makes a bare document application/did"
             );
         }
     }
@@ -6965,7 +7239,7 @@ mod tests {
     /// This resolver-level test asserts the version_id that the
     /// FSM actually produces serializes to the string form.
     ///
-    /// Spec: did-btcr2/src/data-structures.md:402 (versionId is ASCII string).
+    /// Spec: did-btcr2/src/data-structures.md:405 (versionId is ASCII string).
     #[test]
     fn metadata_version_id_is_an_ascii_string() {
         let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
@@ -6982,7 +7256,7 @@ mod tests {
     /// `confirmations(tip, height)` in its three regimes: below the tip,
     /// at the tip, above the tip.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:145.
+    /// Spec: did-btcr2/src/operations/resolve.md:148.
     #[test]
     fn confirmations_count_from_the_tip_and_zero_above_it() {
         assert_eq!(confirmations(100, 90), 11);
@@ -6996,7 +7270,7 @@ mod tests {
     /// skipped as not yet part of the settled history: the walk resolves the
     /// genesis document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:145.
+    /// Spec: did-btcr2/src/operations/resolve.md:148.
     #[test]
     fn a_block_above_the_chain_tip_is_not_yet_a_signal_at_min_conf_one() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -7986,7 +8260,7 @@ mod tests {
             &vector.outcome,
             None,
             &store,
-            ERROR_CODE_DIVERGENCES,
+            &DIVERGENCES,
             &mut causes,
         );
         causes.finish();
@@ -8016,7 +8290,7 @@ mod tests {
             &vector.outcome,
             Some(&fixture),
             &store,
-            ERROR_CODE_DIVERGENCES,
+            &DIVERGENCES,
             &mut causes,
         );
         causes.finish();
@@ -8040,10 +8314,10 @@ mod tests {
     }
 
     /// The same CAS-beacon set replayed with an empty store stops at its
-    /// genesis document, not available (did-btcr2/src/operations/resolve.md:84):
+    /// genesis document, not available (did-btcr2/src/operations/resolve.md:87):
     /// the store is what answers the content rounds.
     #[test]
-    fn without_the_store_a_cas_genesis_set_is_not_found() {
+    fn without_the_store_a_cas_genesis_set_is_missing_genesis_document() {
         use crate::identifier::Did;
 
         let Some(vector) = suite_vector_or_skip(CAS_BEACON_SET) else {
@@ -8066,7 +8340,7 @@ mod tests {
         )
         .0
         .expect_err("without its genesis document the set does not resolve");
-        assert_eq!(err.code(), ErrorCode::NotFound, "{err}");
+        assert_eq!(err.code(), ErrorCode::MissingGenesisDocument, "{err}");
         let genesis = vector_genesis_hash(&vector);
         assert_eq!(empty.requested(), HashSet::from([genesis]));
         assert_eq!(empty.missing(), HashSet::from([genesis]));
@@ -8143,7 +8417,7 @@ mod tests {
                 drive_resolve_rows_from(
                     std::slice::from_ref(vector),
                     SKIP_OVERRIDES,
-                    ERROR_CODE_DIVERGENCES,
+                    &DIVERGENCES,
                     NEGATIVE_SET_EXPECTATIONS,
                     Some(&stores),
                 );
@@ -8672,7 +8946,7 @@ mod tests {
         assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
             e.code().type_uri(),
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
         );
     }
@@ -8724,7 +8998,7 @@ mod tests {
         );
         assert_eq!(
             gap.problem_details()["type"],
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING"
+            "https://btcr2.dev/ns#LATE_PUBLISHING"
         );
     }
 
@@ -8901,6 +9175,172 @@ mod tests {
         };
         assert!(latest.document_metadata.deactivated);
         assert_eq!(latest.document_metadata.version_id.get(), 2);
+    }
+
+    /// A deactivating v2 announced at height 100 and, on the same beacon at
+    /// height 110, `other` (another update targeting version 2, or the same
+    /// one again): resolved with both in the sidecar and no versionId.
+    fn resolve_deactivation_then(other: Update) -> Result<ResolutionResult, Btcr2Error> {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let deactivate = Document::from(initial.clone())
+            .deactivate(
+                &vm_id,
+                chain_secret_key(),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+            )
+            .expect("the deactivation constructs against the initial document");
+        let beacon = chain_first_beacon(&initial);
+        let txs = vec![
+            confirmed_signal_tx(
+                deactivate.json_document_hash(),
+                100,
+                1_700_000_000,
+                0xd1,
+                &beacon,
+            ),
+            confirmed_signal_tx(
+                other.json_document_hash(),
+                110,
+                1_700_000_600,
+                0xd2,
+                &beacon,
+            ),
+        ];
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![deactivate, other], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        try_drive_to_resolved(resolver, txs)
+    }
+
+    /// After a deactivating update, the resolver drops only the updates past
+    /// the deactivated version (resolve.md:190) and keeps processing, so a
+    /// different update also targeting the deactivated version reaches
+    /// Confirm Duplicate Update and is LATE_PUBLISHING (resolve.md:227).
+    #[test]
+    fn a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let conflicting = Document::from(initial)
+            .construct_signed_update(
+                chain_benign_patch(&vm_id),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+                &vm_id,
+                chain_secret_key(),
+            )
+            .expect("a second version-2 update constructs");
+
+        let err = resolve_deactivation_then(conflicting)
+            .expect_err("a conflicting duplicate of the deactivating update");
+        assert_eq!(err.code(), ErrorCode::LatePublishing, "{err:?}");
+        assert_eq!(
+            err.problem_details()["type"],
+            "https://btcr2.dev/ns#LATE_PUBLISHING"
+        );
+    }
+
+    /// The deactivating update announced a second time is a true duplicate:
+    /// Confirm Duplicate Update passes and the DID resolves deactivated at
+    /// version 2.
+    #[test]
+    fn a_matching_duplicate_of_the_deactivating_update_resolves_deactivated() {
+        let (did, initial) = chain_initial_document();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let same = Document::from(initial)
+            .deactivate(
+                &vm_id,
+                chain_secret_key(),
+                NonZeroU64::new(2).expect("2 is non-zero"),
+            )
+            .expect("the deactivation constructs against the initial document");
+
+        let result = resolve_deactivation_then(same).expect("a matching duplicate resolves");
+        assert!(result.document_metadata.deactivated);
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+    }
+
+    /// An update for a later version, announced on the beacon the deactivating
+    /// update added, is dropped (resolve.md:190) and never applied
+    /// (deactivate.md:8) or judged: its proof is tampered, it carries
+    /// `expires` and it would add a second beacon, yet the DID resolves
+    /// deactivated at version 2 with no error, the beacon it would add is
+    /// never scanned, and no block is requested for it (the fixture holds no
+    /// block body; a request panics).
+    #[test]
+    fn an_update_after_deactivation_is_never_applied_or_judged() {
+        let (initial, deactivate) = chained_deactivation_adding_a_beacon();
+        let did = initial.fields.id.clone();
+        let vm_id = format!("{}#initialKey", did.encode());
+        let mut after2 = initial.clone();
+        after2
+            .apply_update(&deactivate, &AnnouncingBlock::fixed())
+            .expect("the deactivation applies to the initial document");
+        assert!(after2.fields.deactivated);
+        after2.fields.deactivated = false;
+        let signed = signed_update_with_expires(
+            &Document::from(after2),
+            &did,
+            &vm_id,
+            &chain_beacon_addition_patch(&did, "secondBeacon", SECOND_ROTATED_BEACON_ADDRESS),
+            NonZeroU64::new(3).expect("3 is non-zero"),
+        );
+        assert!(
+            signed.proof.inner.expires.is_some(),
+            "v3's proof carries expires"
+        );
+        let mut tampered = signed.json.clone();
+        let proof_value = tampered["proof"]["proofValue"]
+            .as_str()
+            .expect("a proofValue string")
+            .to_string();
+        let last = if proof_value.ends_with('z') { 'y' } else { 'z' };
+        tampered["proof"]["proofValue"] =
+            serde_json::json!(format!("{}{last}", &proof_value[..proof_value.len() - 1]));
+        let v3 = Update::from_json_value(tampered).expect("the tampered update still parses");
+
+        let addresses = chain_beacon_addresses(&initial);
+        let announce_v2 = confirmed_signal_tx(
+            deactivate.json_document_hash(),
+            200,
+            1_700_000_000,
+            0x64,
+            &addresses[0],
+        );
+        let announce_v3 = confirmed_signal_tx_in_block(
+            v3.json_document_hash(),
+            210,
+            1_700_000_600,
+            &"cd".repeat(32),
+            0x65,
+            ROTATED_BEACON_ADDRESS,
+        );
+        let fixture = genesis_capture_fixture(
+            &initial,
+            vec![announce_v2],
+            vec![(ROTATED_BEACON_ADDRESS, vec![announce_v3])],
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![deactivate, v3], None, None)),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+
+        let (result, rounds) =
+            drive_capture_rounds(resolver, &fixture, "test/update-after-deactivation");
+        let result = result.expect("the update past the deactivation is dropped");
+        assert!(result.document_metadata.deactivated);
+        assert_eq!(result.document_metadata.version_id.get(), 2);
+        assert!(
+            rounds.iter().flatten().all(|path| !path.contains("block/")),
+            "no block is requested for the dropped update: {rounds:?}"
+        );
+        assert_eq!(
+            rounds,
+            vec![addresses, vec![ROTATED_BEACON_ADDRESS.to_string()]],
+            "the genesis beacons, then the beacon the deactivation added; never the one v3 adds"
+        );
     }
 
     /// The `minConf` boundary, with the default of six: a signal at height
@@ -9336,8 +9776,8 @@ mod tests {
     /// `test-suite/` submodule, so there is nothing to skip on.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md — "Process Next Update"
-    /// steps 1, 2, 3 and 5 (resolve.md:182-196).
-    /// The resolver still resolves at steps 1 and 5, while since
+    /// steps 1 to 4 and 6 (resolve.md:186-201).
+    /// The resolver still resolves at steps 1 and 6, while since
     /// did-btcr2#391 the spec copies the state into `requested_state` there
     /// and processes the rest of the history.
     #[test]
@@ -9664,7 +10104,7 @@ mod tests {
     /// The chain is read from the fixture, so this test covers whichever chain
     /// the scenario was last minted on.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:222 (Confirm Duplicate Update,
+    /// Spec: did-btcr2/src/operations/resolve.md:227 (Confirm Duplicate Update,
     /// `LATE_PUBLISHING` when the hashes differ).
     #[test]
     fn minted_fork_raises_late_publishing() {
@@ -9773,7 +10213,7 @@ mod tests {
         );
         assert_eq!(
             btcr2_error.code().type_uri(),
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "{id}: the forked history reports the late-publishing problem type"
         );
 
@@ -9851,12 +10291,14 @@ mod tests {
         }
     }
 
-    /// once the contemporary document is deactivated, the FSM
-    /// short-circuits — no further beacon signals mutate the document. The
-    /// terminal state reflects `deactivated: true`.
+    /// once the contemporary document is deactivated, no further beacon
+    /// signal mutates the document. The terminal state reflects
+    /// `deactivated: true`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" step 2 (resolve.md:186-189)
-    /// (if current_document.deactivated, resolve current_document as didDocument).
+    /// Spec: did-btcr2/src/operations/resolve.md §"Process Next Update" steps 2
+    /// and 3 (resolve.md:190-194: drop the updates past the deactivated
+    /// version, then resolve `current_document` once `updates` is empty) and
+    /// did-btcr2/src/operations/deactivate.md:8.
     #[test]
     fn deactivated_document_short_circuits_the_walk() {
         // A resolver whose document is already deactivated still scans its
@@ -9880,7 +10322,7 @@ mod tests {
     /// `update_lookup_table` raises `ErrorCode::MissingUpdateData`
     /// directly — not a sidecar-not-found sentinel and not a panic.
     ///
-    /// Spec: did-btcr2/src/errors.md:35-37 (MISSING_UPDATE_DATA: data needed to
+    /// Spec: did-btcr2/src/errors.md:51-53 (MISSING_UPDATE_DATA: data needed to
     /// find what a Beacon Signal announces is in neither the Sidecar Data nor CAS).
     #[test]
     fn unknown_signal_hash_raises_missing_update_data() {
@@ -9993,7 +10435,7 @@ mod tests {
 
     /// An SMT Beacon Signal whose root has no SMT Proof in the sidecar is
     /// `MISSING_UPDATE_DATA` naming the root, in both walks
-    /// (did-btcr2/src/operations/resolve.md:175).
+    /// (did-btcr2/src/operations/resolve.md:179).
     #[test]
     fn an_smt_root_with_no_proof_is_missing_update_data() {
         for final_round in [true, false] {
@@ -10024,7 +10466,7 @@ mod tests {
 
     /// The proof of an SMT Beacon Signal is never asked of the caller: an SMT
     /// Proof is not content-addressed by its own hash, and the spec raises
-    /// for a missing one (did-btcr2/src/operations/resolve.md:175).
+    /// for a missing one (did-btcr2/src/operations/resolve.md:179).
     #[test]
     fn an_smt_signal_asks_no_content_for_its_proof() {
         let resolver = resolver_with(SidecarData::default(), TEST_CHAIN_TIP);
@@ -10106,7 +10548,7 @@ mod tests {
     }
 
     /// A verified SMT Proof with an `updateId` announces its decoded
-    /// `updateId` as the update hash (did-btcr2/src/operations/resolve.md:177);
+    /// `updateId` as the update hash (did-btcr2/src/operations/resolve.md:181);
     /// an update the table lacks is collected by the walk.
     #[test]
     fn an_smt_proof_with_an_update_id_announces_the_decoded_update_id() {
@@ -10131,7 +10573,7 @@ mod tests {
     }
 
     /// A verified SMT Proof without an `updateId`, with a nonce or without
-    /// either, announces no update (did-btcr2/src/operations/resolve.md:177):
+    /// either, announces no update (did-btcr2/src/operations/resolve.md:181):
     /// the walk builds no tuple.
     #[test]
     fn an_smt_proof_without_an_update_id_announces_no_update() {
@@ -10160,7 +10602,7 @@ mod tests {
     }
 
     /// The only SMT Proof under a root, failing verification for the DID, is
-    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:177) with
+    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:181) with
     /// the verifier's failure as the cause: each injected fault under its own
     /// root, and another cohort member's proof under the tree's root.
     #[test]
@@ -10397,7 +10839,7 @@ mod tests {
     /// The first content round stops at an SMT signal the sidecar shows
     /// fails: a Singleton signal behind it whose update the sidecar lacks is
     /// not asked for, and the walk raises the SMT signal's error, not a
-    /// second round (did-btcr2/src/operations/resolve.md:149-163, :175-177).
+    /// second round (did-btcr2/src/operations/resolve.md:152-167, :179-181).
     /// For each failing sidecar: no proof under the root, only another
     /// cohort member's proof, the proof beside its `updateId`-only rewrite.
     #[test]
@@ -10529,7 +10971,7 @@ mod tests {
 
     /// An SMT Beacon's signals are found as a Singleton Beacon's are, from the
     /// transactions spending from its address
-    /// (did-btcr2/src/operations/resolve.md:138): with or without
+    /// (did-btcr2/src/operations/resolve.md:141): with or without
     /// `versionId=1`, the request build gives it the same
     /// `/address/{address}/txs` request, grouped under its own type.
     #[test]
@@ -10571,7 +11013,7 @@ mod tests {
 
     /// A CAS Beacon's signals are found as a Singleton Beacon's are, from the
     /// transactions spending from its address
-    /// (did-btcr2/src/operations/resolve.md:138): with or without
+    /// (did-btcr2/src/operations/resolve.md:141): with or without
     /// `versionId=1`, the request build gives it the same
     /// `/address/{address}/txs` request, grouped under its own type.
     #[test]
@@ -10632,7 +11074,7 @@ mod tests {
     /// request build as `UNSUPPORTED_BEACON`, for every pair of Singleton,
     /// CAS and SMT, in either declaration order and with or without
     /// `versionId=1`: the specification scans each address
-    /// once (did-btcr2/src/operations/resolve.md:135) but reads a signal's
+    /// once (did-btcr2/src/operations/resolve.md:138) but reads a signal's
     /// bytes by the Beacon Type (:151-154), and does not say which type an
     /// address two types declare takes.
     #[test]
@@ -10955,7 +11397,7 @@ mod tests {
     /// `versionId=1` over an empty history resolves the genesis document after
     /// exactly one round, the genesis beacon set.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
+    /// Spec: did-btcr2/src/operations/resolve.md:186-189.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -10981,7 +11423,7 @@ mod tests {
     /// `expires`: the versionId stop is taken before the mediantime prefetch,
     /// so no block is requested (the fixture holds none; a request panics).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
+    /// Spec: did-btcr2/src/operations/resolve.md:186-189.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -11004,10 +11446,11 @@ mod tests {
     }
 
     /// A deactivating update that adds a beacon: the added beacon is scanned
-    /// (Find Beacon Signals) before Process Next Update step 2 resolves the
-    /// deactivated document.
+    /// (Find Beacon Signals) before Process Next Update drops the updates past
+    /// the deactivated version and resolves the deactivated document (steps
+    /// 2 and 3).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:186.
+    /// Spec: did-btcr2/src/operations/resolve.md:190-194.
     #[test]
     fn a_deactivating_update_that_adds_a_beacon_scans_it_before_resolving() {
         let (initial, deactivate) = chained_deactivation_adding_a_beacon();
@@ -11042,8 +11485,9 @@ mod tests {
     }
 
     /// The beacon a deactivating update added carries an announcement whose
-    /// update is in no sidecar: scanning it raises MISSING_UPDATE_DATA before
-    /// the deactivation stop is reached.
+    /// update is in no sidecar: scanning it raises MISSING_UPDATE_DATA while
+    /// the tuples are built, before Process Next Update drops the updates
+    /// past the deactivated version.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md:46.
     #[test]
@@ -11088,7 +11532,7 @@ mod tests {
     /// `versionId=2` where v2 adds a beacon: the added beacon is scanned before
     /// Process Next Update step 1 returns version 2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
+    /// Spec: did-btcr2/src/operations/resolve.md:186-189.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -11195,7 +11639,7 @@ mod tests {
                 let details = err.problem_details();
                 assert_eq!(
                     details["type"],
-                    "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED"
+                    "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded"
                 );
                 let detail = details["detail"].as_str().expect("detail is a string");
                 assert!(
@@ -11305,7 +11749,7 @@ mod tests {
     }
 
     /// The beacon limit is checked in the Find Beacon Signals round that
-    /// precedes the deactivation stop (did-btcr2/src/operations/resolve.md:43-49),
+    /// precedes Process Next Update (did-btcr2/src/operations/resolve.md:43-49),
     /// so a deactivating update that raises the beacon count past the limit
     /// fails instead of resolving the deactivated document with its added
     /// beacons unscanned.
@@ -11341,7 +11785,7 @@ mod tests {
     /// scanned, then Process Next Update step 2 runs before the first tuple is
     /// taken, so the known v2 waiting in the pool is never applied.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:186.
+    /// Spec: did-btcr2/src/operations/resolve.md:190.
     #[test]
     fn a_deactivated_genesis_document_stops_before_applying_any_update() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -11381,7 +11825,7 @@ mod tests {
     /// the versionId stop at its entry, before the mediantime prefetch, so no
     /// block is requested (the fixture holds no block body; a request panics).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:182-185.
+    /// Spec: did-btcr2/src/operations/resolve.md:186-189.
     /// The resolver still resolves at this step, while since did-btcr2#391
     /// the spec copies the state into `requested_state` and processes the
     /// rest of the history.
@@ -11720,7 +12164,7 @@ mod tests {
     /// `confirmations` derive from the applied v2's block.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140) and "Apply `update`" (resolve.md:239).
+    /// (resolve.md:143) and "Apply `update`" (resolve.md:244).
     #[test]
     fn a_lower_duplicate_on_the_added_beacon_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -11817,7 +12261,7 @@ mod tests {
     /// cannot rewrite the history before H.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140).
+    /// (resolve.md:143).
     #[test]
     fn a_conflicting_announcement_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -11867,7 +12311,7 @@ mod tests {
     /// the version gap raises no LATE_PUBLISHING.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140).
+    /// (resolve.md:143).
     #[test]
     fn a_version_gap_below_the_current_height_is_not_found() {
         let (initial, update_v2, _update_v3, update_v4) = chained_rotation_then_two_more();
@@ -11907,7 +12351,7 @@ mod tests {
     /// the absent update raises no MISSING_UPDATE_DATA.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140, :161).
+    /// (resolve.md:143, :164).
     #[test]
     fn an_unknown_hash_below_the_current_height_is_not_missing_update_data() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -11946,7 +12390,7 @@ mod tests {
     /// `current_block_height` keeps it, so v3 applies.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140).
+    /// (resolve.md:143).
     #[test]
     fn a_later_update_at_the_introducing_height_is_found_and_applied() {
         let (initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -11986,7 +12430,7 @@ mod tests {
     /// Confirm Duplicate Update, and raises LATE_PUBLISHING.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140) and Confirm Duplicate Update (resolve.md:222).
+    /// (resolve.md:143) and Confirm Duplicate Update (resolve.md:227).
     #[test]
     fn a_conflicting_announcement_at_the_introducing_height_is_late_publishing() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -12023,7 +12467,7 @@ mod tests {
         );
         assert_eq!(
             err.problem_details()["type"],
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "the conflicting announcement reports the late-publishing problem type"
         );
         assert_eq!(
@@ -12084,7 +12528,7 @@ mod tests {
     /// block, not v2's.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140) and "Apply `update`" (resolve.md:239).
+    /// (resolve.md:143) and "Apply `update`" (resolve.md:244).
     #[test]
     fn a_signal_below_a_later_introducing_height_is_not_found() {
         let (initial, update_v2, v3_adds_e) = chained_rotation_then_second_rotation();
@@ -12180,8 +12624,8 @@ mod tests {
     /// it is not scanned again at the lower height.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md state (resolve.md:34), "Find
-    /// Beacon Signals" (resolve.md:135, :140) and "Apply `update`"
-    /// (resolve.md:239).
+    /// Beacon Signals" (resolve.md:138, :143) and "Apply `update`"
+    /// (resolve.md:244).
     #[test]
     fn a_parked_update_below_the_introducing_height_still_applies() {
         let (initial, update_v2, update_v3, update_v4) = chained_rotation_then_two_more();
@@ -12242,7 +12686,7 @@ mod tests {
     /// nothing.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:140, :145).
+    /// (resolve.md:143, :148).
     #[test]
     fn find_next_signals_skips_transactions_below_the_current_block_height() {
         let (_initial, update_v2, update_v3, _update_v4) = chained_rotation_then_two_more();
@@ -12303,7 +12747,7 @@ mod tests {
     /// wrong update. The matching update resolves as usual.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals"
-    /// (resolve.md:159-162), sidecar arm.
+    /// (resolve.md:162-166), sidecar arm.
     #[test]
     fn a_sidecar_update_not_hashing_to_the_signal_bytes_is_missing_update_data() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -12571,7 +13015,7 @@ mod tests {
         assert_eq!(e.code(), ErrorCode::LatePublishing, "{e:?}");
         assert_eq!(
             e.code().type_uri(),
-            "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+            "https://btcr2.dev/ns#LATE_PUBLISHING",
             "the version gap reports the late-publishing problem type at the resolution boundary"
         );
         assert_eq!(
@@ -12692,7 +13136,7 @@ mod tests {
     /// choice of txids: under the old two-field key the tie fell to
     /// collection order (A before B, so the benign update first).
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:190.
+    /// Spec: did-btcr2/src/operations/resolve.md:195.
     #[test]
     fn a_same_block_tie_between_two_beacons_resolves_the_same_in_either_history_order() {
         let (initial, benign_v2, _benign_v3) = chained_two_updates();
@@ -12818,8 +13262,8 @@ mod tests {
     /// apply (its sourceHash matches) and the key that controlled A would
     /// have advanced a document that rotated away from it.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:191).
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// (resolve.md:196).
     #[test]
     fn a_signal_from_a_removed_beacon_is_ignored() {
         let (initial, update_v2, update_v3, _update_v4) = chained_replacement_then_two_more();
@@ -12882,8 +13326,8 @@ mod tests {
     /// The block round asks for both blocks (the mediantime pre-pass does not
     /// filter on beacon presence), and no beacon round follows.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:191) before step 5 (resolve.md:192-196).
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// (resolve.md:196) before step 6 (resolve.md:197-201).
     #[test]
     fn an_ignored_tuple_does_not_stop_a_version_time_walk() {
         let (initial, update_v2, update_v3) = chained_removal_then_one_more();
@@ -12963,8 +13407,8 @@ mod tests {
     /// Parked path: v4 is parked behind D's empty round and re-enters through
     /// `pending_signals`.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:191) before step 6 (resolve.md:197).
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// (resolve.md:196) before step 7 (resolve.md:202).
     #[test]
     fn a_removed_beacons_version_gap_is_ignored_not_late_publishing() {
         let (initial, update_v2, _update_v3, update_v4) = chained_replacement_then_two_more();
@@ -13026,9 +13470,9 @@ mod tests {
     ///
     /// Parked path: v2' is parked behind D's empty round.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 4
-    /// (resolve.md:191) before step 6 and Confirm Duplicate Update
-    /// (resolve.md:216).
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// (resolve.md:196) before step 7 and Confirm Duplicate Update
+    /// (resolve.md:221).
     #[test]
     fn a_removed_beacons_conflicting_announcement_never_reaches_confirm_duplicate() {
         let (initial, update_v2, _update_v3, _update_v4) = chained_replacement_then_two_more();
@@ -13140,7 +13584,7 @@ mod tests {
     /// Signal: its unknown bytes do not raise MISSING_UPDATE_DATA, and the
     /// real announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_third_party_payment_with_an_unknown_signal_is_not_a_beacon_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13215,7 +13659,7 @@ mod tests {
     /// Beacon Signal, so it is not the announcement the update is applied
     /// from, and confirmations count from the real announcement's block.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_third_party_copy_of_a_known_announcement_does_not_set_confirmations() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13260,7 +13704,7 @@ mod tests {
     /// signal of the beacon it spends from, not of this one. Served only
     /// under the first beacon, it announces nothing.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_signal_spending_from_another_beacon_is_not_a_signal_of_this_one() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13342,7 +13786,7 @@ mod tests {
     /// signal-shaped transaction whose only input is a coinbase input is not
     /// a Beacon Signal, and its missing prevout is not a driver error.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_coinbase_input_does_not_make_a_beacon_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13367,7 +13811,7 @@ mod tests {
     /// holds an update, so the resolver refuses the history and names the
     /// transaction.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_signal_whose_beacon_prevout_was_left_out_is_a_driver_error() {
         let (initial, _update_v2, _update_v3) = chained_two_updates();
@@ -13414,7 +13858,7 @@ mod tests {
     /// A missing prevout does not matter once another supplied prevout shows
     /// the transaction spends from the beacon: it is a signal and applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_left_out_prevout_beside_a_beacon_prevout_does_not_hide_the_signal() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13437,7 +13881,7 @@ mod tests {
     /// locked to the beacon is a payment to it, not a signal: skipped, not an
     /// error.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn a_signal_shaped_payment_with_every_prevout_supplied_is_skipped() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13458,7 +13902,7 @@ mod tests {
     /// driver that strips them from such an entry does not fail the
     /// resolution, and the real announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138-139.
+    /// Spec: did-btcr2/src/operations/resolve.md:141-142.
     #[test]
     fn a_non_signal_history_entry_without_prevouts_is_not_an_error() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13487,7 +13931,7 @@ mod tests {
     /// with its beacon prevout left out is skipped too, and the settled
     /// announcement beside it still applies.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138 (spends from the beacon)
+    /// Spec: did-btcr2/src/operations/resolve.md:141 (spends from the beacon)
     /// and "Find Beacon Signals" (unconfirmed transactions and those below
     /// `minConf` are not processed).
     #[test]
@@ -13537,7 +13981,7 @@ mod tests {
     /// first applies, the second reaches the duplicate check with the same
     /// hash and passes. One update, confirmations from that transaction.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:138.
+    /// Spec: did-btcr2/src/operations/resolve.md:141.
     #[test]
     fn one_transaction_spending_from_two_beacons_is_one_update_with_its_confirmations() {
         let (initial, update_v2, _update_v3) = chained_two_updates();
@@ -13863,7 +14307,7 @@ mod tests {
     /// raises INVALID_DID_UPDATE for a `targetVersionId` below 2, before any
     /// proof is verified.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:208-209, 220.
+    /// Spec: did-btcr2/src/operations/resolve.md:213-214, 225.
     #[test]
     fn an_announced_update_targeting_version_one_is_an_invalid_update() {
         let (did, initial) = chain_initial_document();
@@ -13903,7 +14347,7 @@ mod tests {
     /// skipped, never indexed into, and the walk resolves the genesis
     /// document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:139.
+    /// Spec: did-btcr2/src/operations/resolve.md:142.
     #[test]
     fn a_beacon_transaction_with_no_outputs_is_not_a_signal() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -13927,7 +14371,7 @@ mod tests {
     /// Beacon Signal. The script is parsed with `instructions()`, which does
     /// not enforce minimal pushes. The specification does not decide whether
     /// a non-minimal push is Signal Bytes (terminology.md "Signal Bytes",
-    /// resolve.md:139), so a spec answer may flip this test.
+    /// resolve.md:142), so a spec answer may flip this test.
     #[test]
     fn a_non_minimal_32_byte_push_is_accepted_as_a_signal() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -13959,7 +14403,7 @@ mod tests {
     /// known update; both are skipped and the walk resolves the genesis
     /// document.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md:139.
+    /// Spec: did-btcr2/src/operations/resolve.md:142.
     #[test]
     fn op_return_pushes_of_31_or_33_bytes_are_not_signals() {
         let (initial, update_v2, _v3) = chained_two_updates();
@@ -14104,7 +14548,7 @@ mod tests {
 
     /// A Singleton Beacon Signal whose update the sidecar does not hold is
     /// asked for by its `update_hash`: the first Find Beacon Signals step
-    /// returns a content round naming exactly that hash (resolve.md:159-161).
+    /// returns a content round naming exactly that hash (resolve.md:162-164).
     #[test]
     fn an_update_the_sidecar_lacks_is_requested_by_hash() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -14126,7 +14570,7 @@ mod tests {
         assert_eq!(rounds, vec![vec![h2]], "one content round, naming v2");
     }
 
-    /// Sidecar first (resolve.md:160): an update the sidecar holds is never
+    /// Sidecar first (resolve.md:163): an update the sidecar holds is never
     /// asked for.
     #[test]
     fn the_sidecar_is_consulted_before_the_caller() {
@@ -14151,7 +14595,7 @@ mod tests {
     }
 
     /// A requested update the caller leaves out of its answer is not
-    /// available: MISSING_UPDATE_DATA naming its hash (resolve.md:161).
+    /// available: MISSING_UPDATE_DATA naming its hash (resolve.md:164).
     #[test]
     fn an_update_answered_not_available_is_missing_update_data() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -14407,7 +14851,7 @@ mod tests {
     /// The genesis document and an update the sidecar lacks are each asked
     /// for in their own content round, in that order, and the answers of the
     /// first round stay in force through the second
-    /// (did-btcr2/src/operations/resolve.md:84 and :160-161).
+    /// (did-btcr2/src/operations/resolve.md:87 and :163-164).
     #[test]
     fn a_genesis_round_then_an_update_round_resolve_in_one_resolution() {
         let (did, genesis_jcs, genesis_bytes, update, tx) = x1_genesis_and_one_update();
@@ -14542,8 +14986,8 @@ mod tests {
     /// A genesis document with no beacon service resolves at version 1,
     /// through the sidecar and through content, without a beacon request
     /// round: there is nothing to scan (Find Beacon Signals,
-    /// did-btcr2/src/operations/resolve.md:135), and the spec makes `service`
-    /// optional (did-btcr2/src/data-structures.md:61-68).
+    /// did-btcr2/src/operations/resolve.md:138), and the spec makes `service`
+    /// optional (did-btcr2/src/data-structures.md:64-71).
     #[test]
     fn a_genesis_with_no_beacon_resolves_without_a_beacon_round() {
         let mut genesis = x1_genesis_signed_by_the_chain_key();
@@ -14657,11 +15101,11 @@ mod tests {
 
     /// A genesis document with no `capabilityInvocation` entry resolves at
     /// version 1, since the spec makes the property optional
-    /// (did-btcr2/src/data-structures.md:61-68). An update announced from
+    /// (did-btcr2/src/data-structures.md:64-71). An update announced from
     /// its beacon, signed by the key the document still lists as a
     /// verification method, is INVALID_DID_UPDATE: no capabilityInvocation
     /// entry identifies the proof's verificationMethod
-    /// (did-btcr2/src/operations/resolve.md:257).
+    /// (did-btcr2/src/operations/resolve.md:262).
     #[test]
     fn a_document_with_no_capability_invocation_resolves_and_refuses_an_announced_update() {
         let mut genesis = x1_genesis_signed_by_the_chain_key();
@@ -14815,7 +15259,7 @@ mod tests {
     }
 
     /// Bytes whose SHA-256 is not the requested hash are not the content and
-    /// are not used (update-data-distribution.md:50): the update is not
+    /// are not used (update-data-distribution.md:54): the update is not
     /// available.
     #[test]
     fn content_whose_raw_hash_differs_is_not_used() {
@@ -14866,7 +15310,7 @@ mod tests {
     }
 
     /// Supplied content that is not JSON cannot have the signal's JSON
-    /// Document Hash (resolve.md:162), and the fault is in the update.
+    /// Document Hash (resolve.md:166), and the fault is in the update.
     #[test]
     fn an_answered_update_that_is_not_json_is_invalid_did_update() {
         let (hash, err) = judged_content_error(b"not json");
@@ -14891,6 +15335,31 @@ mod tests {
         assert_invalid_did_update(hash, &err, "is not I-JSON");
     }
 
+    /// Content that is JSON, I-JSON and has the announced JSON Document Hash
+    /// but is not a JSON object is refused as such (resolve.md:165). Bytes
+    /// that are also not I-JSON report that first: the numbers and the hash
+    /// are checked before the update is parsed, and both are
+    /// `INVALID_DID_UPDATE`.
+    #[test]
+    fn an_answered_update_that_is_not_a_json_object_is_invalid_did_update() {
+        let (_hash, err) = judged_content_error(b"[1]");
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
+        assert!(
+            matches!(
+                crate::update::update_cause(&err),
+                crate::update::Error::NotAnObject
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.rendered_detail(),
+            "the update is invalid: the update is not a JSON object"
+        );
+
+        let (hash, err) = judged_content_error(b"[9007199254740993]");
+        assert_invalid_did_update(hash, &err, "is not I-JSON");
+    }
+
     /// The update's own JSON, pretty-printed: the raw hash matches the bytes,
     /// but their JSON Document Hash is v2's, not the announced hash.
     #[test]
@@ -14907,7 +15376,7 @@ mod tests {
     }
 
     /// Content whose hashes both match but which is not a BTCR2 Signed Update
-    /// is judged like any update (resolve.md:248).
+    /// is judged like any update (resolve.md:253).
     #[test]
     fn an_answered_document_that_is_not_a_signed_update_is_invalid_did_update() {
         let (_hash, err) = judged_content_error(br#"{"a":1}"#);
@@ -15211,7 +15680,7 @@ mod tests {
 
     /// A CAS signal whose announcement is in `casUpdates` and whose update is
     /// in `updates` resolves from the sidecar alone
-    /// (did-btcr2/src/operations/resolve.md:79, :168-170).
+    /// (did-btcr2/src/operations/resolve.md:79, :172-174).
     #[test]
     fn a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -15232,7 +15701,7 @@ mod tests {
     }
 
     /// An announcement the sidecar lacks is asked for by the signal bytes,
-    /// its `map_update_hash` (resolve.md:168); the update it names is then
+    /// its `map_update_hash` (resolve.md:172); the update it names is then
     /// taken from the sidecar.
     #[test]
     fn a_cas_announcement_the_sidecar_lacks_is_asked_for_by_the_signal_bytes() {
@@ -15256,7 +15725,7 @@ mod tests {
 
     /// An announcement with no entry for the DID announces no update for it:
     /// no tuple is built and resolution goes on with the next transaction
-    /// (resolve.md:155, :170). A later CAS signal whose announcement does
+    /// (resolve.md:158, :174). A later CAS signal whose announcement does
     /// name the DID is still processed.
     #[test]
     fn a_cas_announcement_with_no_entry_for_the_did_announces_no_update() {
@@ -15293,7 +15762,7 @@ mod tests {
     }
 
     /// An announcement in neither the sidecar nor the caller's content is
-    /// MISSING_UPDATE_DATA naming the signal bytes (resolve.md:168).
+    /// MISSING_UPDATE_DATA naming the signal bytes (resolve.md:172).
     #[test]
     fn a_cas_announcement_in_neither_the_sidecar_nor_the_content_is_missing_update_data() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -15349,10 +15818,10 @@ mod tests {
         )
     }
 
-    /// An `INVALID_SIGNAL_DATA` whose detail names the requested
+    /// An `INVALID_DID_UPDATE` whose detail names the requested
     /// announcement and contains `phrase`.
-    fn assert_invalid_cas_signal_data(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
-        assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{err:?}");
+    fn assert_invalid_cas_announcement(hash: Sha256Hash, err: &Btcr2Error, phrase: &str) {
+        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");
         let detail = err.detail();
         assert!(
             detail.starts_with(&format!(
@@ -15365,8 +15834,8 @@ mod tests {
     }
 
     /// Bytes whose SHA-256 is not the requested `map_update_hash` are not the
-    /// announcement and are not used (update-data-distribution.md:50): it is
-    /// not available, MISSING_UPDATE_DATA (resolve.md:168).
+    /// announcement and are not used (update-data-distribution.md:54): it is
+    /// not available, MISSING_UPDATE_DATA (resolve.md:172).
     #[test]
     fn cas_content_under_another_hash_is_missing_update_data() {
         let (initial, v2, v3) = chained_two_updates();
@@ -15483,7 +15952,7 @@ mod tests {
     /// A genesis document answered in a content round and nested past the
     /// document bound is INVALID_DID_DOCUMENT with the depth breach as its
     /// cause at every depth: past serde_json's own limit (127) it no longer
-    /// fails as text that is not JSON (INVALID_DID).
+    /// fails as text that is not JSON.
     #[test]
     fn a_content_genesis_past_the_depth_bound_is_invalid_did_document_at_any_depth() {
         for depth in DEPTHS_PAST_THE_BOUND {
@@ -15509,14 +15978,19 @@ mod tests {
     }
 
     /// The scan runs after the raw hash: deep bytes that are not the genesis
-    /// document are not used, so the genesis document is not found.
+    /// document are not used, so the genesis document is not available
+    /// (`MISSING_GENESIS_DOCUMENT`).
     #[test]
-    fn a_deep_content_genesis_that_is_not_the_content_is_not_found() {
+    fn a_deep_content_genesis_that_is_not_the_content_is_missing_genesis_document() {
         let did = crate::document::tests::x1_did_over_bytes(b"some other genesis document");
         for depth in DEPTHS_PAST_THE_BOUND {
             let err =
                 crate::document::tests::supplied_genesis_error(&did, genesis_bytes_at_depth(depth));
-            assert_eq!(err.code(), ErrorCode::NotFound, "depth {depth}: {err:?}");
+            assert_eq!(
+                err.code(),
+                ErrorCode::MissingGenesisDocument,
+                "depth {depth}: {err:?}"
+            );
             assert_eq!(
                 err.detail(),
                 crate::document::tests::genesis_not_available_detail(&did),
@@ -15527,7 +16001,8 @@ mod tests {
 
     /// Genesis text that is malformed and too deep: the depth breach wins
     /// when the openers pass the bound first, whatever else is wrong; an
-    /// unterminated string before them hides them, and the text is not JSON.
+    /// unterminated string before them hides them, and the text is not JSON,
+    /// so no JSON object (`INVALID_DID_DOCUMENT` either way, resolve.md:87).
     #[test]
     fn a_malformed_and_deep_content_genesis_is_pinned() {
         for text in [
@@ -15551,7 +16026,7 @@ mod tests {
         let genesis_hex = hex::encode(sha256_of(&bytes).as_bytes());
         let did = crate::document::tests::x1_did_over_bytes(&bytes);
         let err = crate::document::tests::supplied_genesis_error(&did, bytes);
-        assert_eq!(err.code(), ErrorCode::InvalidDid, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::InvalidDidDocument, "{err:?}");
         assert_eq!(
             err.detail(),
             format!("genesis_bytes={genesis_hex}: the supplied Genesis Document is not JSON")
@@ -15662,16 +16137,16 @@ mod tests {
     }
 
     /// A CAS Announcement answered in a content round and nested past the
-    /// document bound is INVALID_SIGNAL_DATA with the depth breach as its
+    /// document bound is INVALID_DID_UPDATE with the depth breach as its
     /// cause at every depth; deep bytes that are not the content are not
     /// available.
     #[test]
-    fn a_content_announcement_past_the_depth_bound_is_invalid_signal_data_at_any_depth() {
+    fn a_content_announcement_past_the_depth_bound_is_invalid_did_update_at_any_depth() {
         for depth in DEPTHS_PAST_THE_BOUND {
             let label = format!("announcement at depth {depth}");
             let bytes = nested_object_text(depth).into_bytes();
             let (hash, err) = judged_cas_content_error(&bytes);
-            assert_invalid_cas_signal_data(hash, &err, "nests past the document depth bound");
+            assert_invalid_cas_announcement(hash, &err, "nests past the document depth bound");
             assert_depth_cause(&err, &label);
 
             let wanted = Sha256Hash::from([0x6e; 32]);
@@ -15734,7 +16209,7 @@ mod tests {
     #[test]
     fn cas_content_at_the_announcement_bound_is_parsed() {
         let (hash, err) = judged_cas_content_error(&vec![b' '; MAX_ANNOUNCEMENT_BYTES]);
-        assert_invalid_cas_signal_data(hash, &err, "is not JSON");
+        assert_invalid_cas_announcement(hash, &err, "is not JSON");
 
         let (_, err) = judged_cas_content_error(&vec![b' '; MAX_ANNOUNCEMENT_BYTES + 1]);
         assert_eq!(err.code(), ErrorCode::ResourceLimitExceeded, "{err:?}");
@@ -15776,28 +16251,74 @@ mod tests {
         assert_eq!(result.document_metadata.version_id.get(), 2);
     }
 
-    /// Supplied content that is not JSON does not agree with its Signal
-    /// Bytes (errors.md:25).
+    /// Every fault of fetched CAS Announcement content whose raw SHA-256 is
+    /// the requested hash is an error in the announcement, INVALID_DID_UPDATE
+    /// (did-btcr2/src/errors.md:21, resolve.md:174), never
+    /// INVALID_SIGNAL_DATA; the same bytes answered for another hash are not
+    /// the content, so not available, MISSING_UPDATE_DATA (resolve.md:172).
     #[test]
-    fn cas_content_that_is_not_json_is_invalid_signal_data() {
-        let (hash, err) = judged_cas_content_error(b"not json");
-        assert_invalid_cas_signal_data(hash, &err, "is not JSON");
+    fn every_fault_of_fetched_cas_announcement_content_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
+        let pretty =
+            serde_json::to_vec_pretty(announcement.as_ref()).expect("the announcement serializes");
+        let cases: [(&str, Vec<u8>, String); 6] = [
+            ("not JSON", b"not json".to_vec(), "is not JSON".into()),
+            (
+                "a repeated member name",
+                br#"{"a":"x","a":"y"}"#.to_vec(),
+                "more than once".into(),
+            ),
+            (
+                "nested past the depth bound",
+                nested_object_text(DEPTHS_PAST_THE_BOUND[0]).into_bytes(),
+                "nests past the document depth bound".into(),
+            ),
+            (
+                "not a JSON object",
+                b"[1]".to_vec(),
+                "is not a CAS Announcement".into(),
+            ),
+            (
+                "an object that is not an announcement",
+                br#"{"k":1}"#.to_vec(),
+                "is not a CAS Announcement".into(),
+            ),
+            (
+                "a JSON Document Hash that differs",
+                pretty,
+                format!(
+                    "the JSON Document Hash of the supplied content is {}",
+                    hex::encode(announcement.json_document_hash().as_bytes())
+                ),
+            ),
+        ];
+        for (name, bytes, phrase) in cases {
+            let (hash, err) = judged_cas_content_error(&bytes);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+            assert_invalid_cas_announcement(hash, &err, &phrase);
+
+            let other = Sha256Hash::from([0x6e; 32]);
+            let (result, _rounds) = answer_one_cas_signal(other, bytes);
+            let err = result.expect_err(name);
+            assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{name}: {err:?}");
+        }
     }
 
     /// A repeated member name is named at its pointer before the parse keeps
     /// only the last value.
     #[test]
-    fn cas_content_repeating_a_member_name_is_invalid_signal_data() {
+    fn cas_content_repeating_a_member_name_is_invalid_did_update() {
         let (hash, err) = judged_cas_content_error(br#"{"a":"x","a":"y"}"#);
-        assert_invalid_cas_signal_data(hash, &err, "more than once");
+        assert_invalid_cas_announcement(hash, &err, "more than once");
         assert!(err.detail().contains("`/a`"), "names the pointer: {err:?}");
     }
 
-    /// JSON that is not a CAS Announcement (data-structures.md:422-424) is
-    /// INVALID_SIGNAL_DATA, keeping the announcement's own refusal as its
-    /// cause.
+    /// JSON that is not a CAS Announcement (data-structures.md:425-427), a
+    /// JSON array included (resolve.md:174), is INVALID_DID_UPDATE, keeping
+    /// the announcement's own refusal as its cause.
     #[test]
-    fn cas_content_that_is_not_an_announcement_is_invalid_signal_data() {
+    fn cas_content_that_is_not_an_announcement_is_invalid_did_update() {
         use crate::aggregate::CasAnnouncementError;
         use base64::Engine as _;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15825,30 +16346,10 @@ mod tests {
                 .expect("the case canonicalizes")
                 .into_bytes();
             let (hash, err) = judged_cas_content_error(&bytes);
-            assert_invalid_cas_signal_data(hash, &err, "is not a CAS Announcement");
+            assert_invalid_cas_announcement(hash, &err, "is not a CAS Announcement");
             let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
             assert_eq!(*cause, expected, "{value}");
         }
-    }
-
-    /// The announcement's own JSON, pretty-printed: the raw hash matches the
-    /// bytes, but their JSON Document Hash is the announcement's, not the
-    /// requested hash.
-    #[test]
-    fn a_non_canonical_cas_announcement_is_invalid_signal_data() {
-        let (initial, v2, _v3) = chained_two_updates();
-        let announcement = announcement_naming(&chained_did(&initial), v2.json_document_hash());
-        let pretty =
-            serde_json::to_vec_pretty(announcement.as_ref()).expect("the announcement serializes");
-        let (hash, err) = judged_cas_content_error(&pretty);
-        assert_invalid_cas_signal_data(
-            hash,
-            &err,
-            &format!(
-                "the JSON Document Hash of the supplied content is {}",
-                hex::encode(announcement.json_document_hash().as_bytes())
-            ),
-        );
     }
 
     /// `hashes` sorted by their bytes: the order of one content round.
@@ -15863,7 +16364,7 @@ mod tests {
 
     /// The update a sidecar announcement names, in no store: asked for in
     /// the pass's second content round and, left out, MISSING_UPDATE_DATA
-    /// naming the update (did-btcr2/src/operations/resolve.md:159-161,
+    /// naming the update (did-btcr2/src/operations/resolve.md:162-164,
     /// :170).
     #[test]
     fn an_update_a_cas_announcement_names_that_is_not_available_is_missing_update_data() {
@@ -15890,10 +16391,10 @@ mod tests {
     }
 
     /// An announcement's entry is read as the update's JSON Document Hash
-    /// (did-btcr2/src/data-structures.md:426). An entry naming the raw
+    /// (did-btcr2/src/data-structures.md:429). An entry naming the raw
     /// SHA-256 of a non-canonical text of v2 fetches that text, whose raw
     /// hash matches, but its JSON Document Hash is v2's, not the entry, so
-    /// the update is refused as INVALID_DID_UPDATE (resolve.md:162). The
+    /// the update is refused as INVALID_DID_UPDATE (resolve.md:166). The
     /// sidecar's v2, keyed by its JSON Document Hash, is not that entry
     /// either.
     #[test]
@@ -15929,7 +16430,7 @@ mod tests {
 
     /// An announcement in the sidecar naming an update only the caller holds:
     /// the first round is empty and skipped, so the pass makes one round,
-    /// for the update (resolve.md:159-161, :170).
+    /// for the update (resolve.md:162-164, :174).
     #[test]
     fn an_update_a_sidecar_announcement_names_is_asked_for_in_one_content_round() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -15952,7 +16453,7 @@ mod tests {
 
     /// An announcement and the update it names both only with the caller: the
     /// update is known once the announcement is in hand, so the pass asks two
-    /// rounds, the announcement first (resolve.md:166-170).
+    /// rounds, the announcement first (resolve.md:170-174).
     #[test]
     fn an_announcement_and_its_update_only_in_content_take_two_content_rounds() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -15978,7 +16479,7 @@ mod tests {
 
     /// A Singleton signal earlier in history than a CAS signal, its update
     /// left out of the first round: that tuple fails first in history order
-    /// (resolve.md:149-163), so its MISSING_UPDATE_DATA is the result and the
+    /// (resolve.md:152-167), so its MISSING_UPDATE_DATA is the result and the
     /// update the later announcement names is never asked for.
     #[test]
     fn a_missing_update_earlier_in_history_fails_before_the_second_content_round() {
@@ -16041,7 +16542,7 @@ mod tests {
     /// v2, answered in the first round for a Singleton signal, joins the
     /// update table, and the second round asks only for v3, named by a
     /// sidecar announcement. Both apply, v2 first by targetVersionId
-    /// (resolve.md:190). The final walk finds v2 in the update table, so this
+    /// (resolve.md:195). The final walk finds v2 in the update table, so this
     /// test passes whether or not the first round's answers are kept;
     /// `a_first_round_answer_that_fails_is_judged_again_in_the_final_walk`
     /// pins that they are.
@@ -16071,7 +16572,7 @@ mod tests {
     /// round asks for; a later Singleton signal's update is answered in the
     /// first round with bytes that are not JSON. The first walk collects v2
     /// and stops at the Singleton tuple; the final walk judges those bytes
-    /// again and raises the same INVALID_DID_UPDATE (resolve.md:162). Had
+    /// again and raises the same INVALID_DID_UPDATE (resolve.md:166). Had
     /// the second round's answers replaced the first's, the bytes would be
     /// gone and the result MISSING_UPDATE_DATA.
     #[test]
@@ -16105,7 +16606,7 @@ mod tests {
 
     /// A CAS signal whose announcement is in neither store, earlier in
     /// history than one whose announcement names an update only the caller
-    /// holds: the earlier tuple fails first (resolve.md:168), so no second
+    /// holds: the earlier tuple fails first (resolve.md:172), so no second
     /// round is asked.
     #[test]
     fn a_missing_announcement_earlier_in_history_fails_before_the_second_content_round() {
@@ -16240,7 +16741,7 @@ mod tests {
     /// The second content round ends at the first tuple known to fail. In
     /// history order, S1 (CAS) names h1, S2 (Singleton) announces an update
     /// the first round left out, S3 (CAS) names h3. The result is S1's
-    /// outcome or S2's MISSING_UPDATE_DATA (resolve.md:149-163); h3 can never
+    /// outcome or S2's MISSING_UPDATE_DATA (resolve.md:152-167); h3 can never
     /// decide it, so the second round is exactly [h1]. With h1 answered, S1
     /// is sound and S2 fails.
     #[test]
@@ -16288,7 +16789,7 @@ mod tests {
     /// An SMT signal whose proof and update are both in the sidecar resolves
     /// from the sidecar alone: the proof is found by the signal's root,
     /// verifies for the DID, and its `updateId` names the sidecar's update
-    /// (did-btcr2/src/operations/resolve.md:80, :175-177).
+    /// (did-btcr2/src/operations/resolve.md:80, :179-181).
     #[test]
     fn an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -16311,7 +16812,7 @@ mod tests {
 
     /// An SMT signal whose proof is in the sidecar but whose update is not
     /// has the update asked for by the hash the proof's `updateId` names, in
-    /// one content round (did-btcr2/src/operations/resolve.md:159-161, :177).
+    /// one content round (did-btcr2/src/operations/resolve.md:162-164, :181).
     #[test]
     fn an_smt_signal_whose_update_is_only_in_content_takes_one_content_round() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -16334,7 +16835,7 @@ mod tests {
 
     /// An update an SMT Proof's `updateId` names is hashed with the JSON
     /// Document Hashing algorithm and compared to that hash
-    /// (did-btcr2/src/operations/resolve.md:159-162, :177). Content whose raw
+    /// (did-btcr2/src/operations/resolve.md:162-166, :181). Content whose raw
     /// SHA-256 is the named hash but which is not in JCS form has another
     /// JSON Document Hash, so it is `INVALID_DID_UPDATE`.
     #[test]
@@ -16372,7 +16873,7 @@ mod tests {
     /// alone in the sidecar, a content round that answers nothing fails the
     /// resolution with `MISSING_UPDATE_DATA`, and one that serves the
     /// preimage fails it with `INVALID_DID_UPDATE`
-    /// (did-btcr2/src/operations/resolve.md:159-162).
+    /// (did-btcr2/src/operations/resolve.md:162-166).
     #[test]
     fn an_update_id_only_rewrite_alone_names_no_signed_update() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -16455,7 +16956,7 @@ mod tests {
     }
 
     /// An SMT signal whose root no sidecar proof has as its id is
-    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:175), even
+    /// `MISSING_UPDATE_DATA` (did-btcr2/src/operations/resolve.md:179), even
     /// with the update in the sidecar, and the proof is never asked of the
     /// caller: it is not content-addressed by its own hash.
     #[test]
@@ -16514,7 +17015,7 @@ mod tests {
 
     /// A proof under the signal's root that does not verify for the DID (here
     /// another cohort member's) fails the resolution as `INVALID_SIGNAL_DATA`
-    /// (did-btcr2/src/operations/resolve.md:177), the verifier's failure kept
+    /// (did-btcr2/src/operations/resolve.md:181), the verifier's failure kept
     /// as the cause, and no content is asked.
     #[test]
     fn an_smt_proof_that_does_not_verify_fails_the_resolution_as_invalid_signal_data() {
@@ -16549,7 +17050,7 @@ mod tests {
     }
 
     /// A verified proof without an `updateId` announces no update
-    /// (did-btcr2/src/operations/resolve.md:177): the DID stays at its
+    /// (did-btcr2/src/operations/resolve.md:181): the DID stays at its
     /// genesis version and no content is asked.
     #[test]
     fn an_smt_proof_without_an_update_id_leaves_the_did_at_version_1() {
@@ -16678,7 +17179,7 @@ mod tests {
     /// genesis beacon at height 100, adds the beacon; its history carries, at
     /// height 110, a root whose sidecar proof names U2, so the SMT arm decides
     /// the outcome, not the height filter
-    /// (did-btcr2/src/operations/resolve.md:139).
+    /// (did-btcr2/src/operations/resolve.md:142).
     #[test]
     fn an_smt_beacon_an_update_adds_is_scanned_and_its_signal_applies() {
         let (did, initial, u1, u2) = chained_smt_beacon_addition();

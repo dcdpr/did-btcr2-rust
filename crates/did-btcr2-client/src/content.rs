@@ -2,7 +2,7 @@
 //!
 //! [`ContentSource`] fetches content by its IPFS CID: the genesis documents
 //! and signed updates the resolver asks for when the sidecar lacks them
-//! (did-btcr2/src/update-data-distribution.md:43-57, :80-104). The client
+//! (did-btcr2/src/update-data-distribution.md:47-61, :84-108). The client
 //! builds each CID from the SHA-256 hash the resolver requested and hands the
 //! bytes back unjudged; the core checks every answered byte. An in-process
 //! store implementing the trait is injected for offline tests. A client built
@@ -42,8 +42,9 @@ pub trait ContentSource {
     ///   answered with neither content nor its absence), and the resolve fails as
     ///   [`Error::ContentSource`](crate::Error::ContentSource), with that
     ///   error as its source and no specification code. The specification
-    ///   forbids `NOT_FOUND` and `MISSING_UPDATE_DATA` for data a resolver
-    ///   could not look for because a service was unreachable (errors.md:14,
+    ///   forbids `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT` and
+    ///   `MISSING_UPDATE_DATA` for data a resolver
+    ///   could not look for because a service was unreachable (errors.md:16,
     ///   did-btcr2#393), so the client keeps those for content the source says
     ///   it does not hold. The HTTP binding conveys this failure as
     ///   `INTERNAL_ERROR`.

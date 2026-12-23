@@ -91,23 +91,44 @@
   ],
   "tests": [
    "document::tests::deactivate_update_round_trip",
-   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update"
+   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
+   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+   "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+   "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged"
   ]
  },
  {
   "row": "deactivate.md:add-deactivated-true",
   "label": "b",
-  "desc": "`src/resolver.rs` `stop_before_next_update`: the walk no longer stops at a deactivated document",
+  "desc": "`src/resolver.rs` `drop_updates_past_deactivation`: the walk no longer drops the updates past a deactivated version",
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "        if self.doc().fields.deactivated {\n            return Some(Stop::Exhausted);",
-    "new": "        if false && self.doc().fields.deactivated {\n            return Some(Stop::Exhausted);"
+    "old": "        if self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id <= self.current_version_id);",
+    "new": "        if false && self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id <= self.current_version_id);"
    }
   ],
   "tests": [
    "document::tests::deactivate_update_round_trip",
-   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update"
+   "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
+   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+   "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+   "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged"
+  ]
+ },
+ {
+  "row": "deactivate.md:add-deactivated-true",
+  "label": "c",
+  "desc": "`src/resolver.rs` `drop_updates_past_deactivation`: after a deactivation the walk also drops the duplicates of the deactivated version, so none reaches Confirm Duplicate Update",
+  "edits": [
+   {
+    "file": "src/resolver.rs",
+    "old": "            signals.retain(|s| s.update.target_version_id <= self.current_version_id);",
+    "new": "            signals.retain(|s| s.update.target_version_id < self.current_version_id);"
+   }
+  ],
+  "tests": [
+   "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing"
   ]
  },
  {
@@ -365,16 +386,16 @@
  {
   "row": "data-structures.md:patch-result-conformant-doc",
   "label": "a",
-  "desc": "`src/document.rs` `DocumentFields::try_from`: the `Multikey`-type check on `publicKeyMultibase` entries disabled",
+  "desc": "`src/document.rs` `relationship_from_value`: an embedded verification method's missing or non-string `type` read as an empty string",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": ".find(|method| method.public_key_multibase.is_some() && method.type_ != \"Multikey\")",
-    "new": ".find(|method| false && method.public_key_multibase.is_some() && method.type_ != \"Multikey\")"
+    "old": "                type_: required(\"type\")?.to_string(),",
+    "new": "                type_: required(\"type\").unwrap_or_default().to_string(),"
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -389,7 +410,7 @@
    }
   ],
   "tests": [
-   "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method"
+   "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update"
   ]
  },
  {
@@ -411,7 +432,7 @@
  {
   "row": "data-structures.md:source-hash-applied-to",
   "label": "a",
-  "desc": "`src/resolver.rs` `apply_signals`: `if update.source_hash != contemporary_hash` becomes `if false && \u2026`",
+  "desc": "`src/resolver.rs` `apply_signals`: `if update.source_hash != contemporary_hash` becomes `if false && …`",
   "edits": [
    {
     "file": "src/resolver.rs",
@@ -426,7 +447,7 @@
  {
   "row": "data-structures.md:target-hash-result-of-patch",
   "label": "a",
-  "desc": "`src/document.rs` `apply_update`: `candidate_hash != update.target_hash` becomes `false && \u2026`",
+  "desc": "`src/document.rs` `apply_update`: `candidate_hash != update.target_hash` becomes `false && …`",
   "edits": [
    {
     "file": "src/document.rs",

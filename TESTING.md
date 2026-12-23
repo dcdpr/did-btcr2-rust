@@ -284,15 +284,57 @@ both directions: an unlisted mismatch fails by name as a new divergence, and an
 entry no driven negative row uses fails, telling the reader to delete it. Equal
 codes and a vector code listed twice are rejected as malformed.
 
-The table holds one entry: the suite records the late-publishing error as
-`LATE_PUBLISHING_ERROR` where the specification names it `LATE_PUBLISHING`,
-tracked in dcdpr/did-btcr2-js#204. It is used by the main rows of n21
-(`invalid-update-version-skip`) and n28 (`late-publishing`) on every network,
-eight driven rows that assert `LATE_PUBLISHING`;
-`negative_vectors_carry_their_expected_error` pins that set. Once the suite is
-regenerated with the specification's code, the unused-entry guard fails and the
-entry is deleted. The `late-code` synthetic corpus below proves the mechanism
-on its own.
+An entry applies to every vector recording its code, or, when it names a
+`scenario` (the full `other.json` `scenarioId`), only to that scenario's
+sets, their `resolve/NN/` cases included. A scoped entry is for a code the
+specification changed in one scenario while its siblings keep it: other
+scenarios recording the same code are still expected to emit it. A scoped entry
+counts as used only by a driven row of its scenario; one code listed twice for
+the same scenario, or scoped while an unscoped entry for it exists, is rejected
+as malformed.
+
+The table holds two entries. Unscoped: the suite records the late-publishing
+error as `LATE_PUBLISHING_ERROR` where the specification names it
+`LATE_PUBLISHING`, tracked in dcdpr/did-btcr2-js#204. It is used by the main
+rows of n21 (`invalid-update-version-skip`) and n28 (`late-publishing`) on
+every network, eight driven rows that assert `LATE_PUBLISHING`;
+`negative_vectors_carry_their_expected_error` pins that set. Scoped to
+`n04-x1-genesis-hash-mismatch`: its four sets, one per network, record
+`INVALID_DID` for a sidecar Genesis Document of the wrong hash, which
+did-btcr2#398 made `INVALID_OPTIONS`; n01–n03 record `INVALID_DID` for a DID
+that does not decode and still emit it. Once the suite is regenerated with the
+specification's codes, the unused-entry guard fails and the entry is deleted.
+The `late-code` synthetic corpus below proves the mechanism on its own.
+
+A vector may also record an error the current specification no longer raises
+at all, where the specification resolves the DID. `OUTCOME_DIVERGENCES`
+(`src/test_vectors.rs`) lists such scenarios by full `scenarioId`, each with
+the recorded code, the `versionId` the specification resolves at and the
+upstream thread. A Resolve row of the scenario that records the code stays
+**driven** and must resolve at that version, not deactivated, to the document
+the vector's last update commits to: the resolved document's JSON Document Hash
+must equal that update's `signedUpdate.targetHash` (`update/output.json`, or the
+last numbered step's). An error, another version, a deactivated document or
+another hash fails the row naming the divergence; checking the version and the
+document, not only the absence of an error, keeps a wrong document from
+passing. When the version is past genesis the main pair also gets the two walk
+probes, with the genesis reference compared against the target hash, since the
+vector's `resolve/output.json` holds no document. The guards mirror the code
+table's: an entry no driven Resolve row of its scenario recording its code uses
+fails, telling the reader to delete it once the vectors are re-recorded, and a
+scenario listed twice, or also listed as a scoped code divergence, is
+malformed. It is never a skip. `an_outcome_divergence_requires_the_specified_resolve`
+proves the mechanism on the `options` synthetic corpus.
+
+The table holds one entry, `n24-k1-invalid-update-patch-invalid-document`
+(did-btcr2#396). Its four sets, one per network, record `INVALID_DID_UPDATE`
+for an update that retypes `#initialKey` to `JsonWebKey2020`. Under #396 a
+verification method is not checked against its `type` unless it signs, and the
+update is signed by `#initialKey` as the source document declares it, a
+`Multikey`, so the update applies and each set resolves at version 2: four
+driven rows, with the walk probes, held to each network's own `targetHash`.
+`the_live_outcome_divergences_are_used_and_well_formed` prints the count. The
+entry goes once the test suite re-records n24.
 
 ### Negative-set expectation table
 
@@ -341,8 +383,12 @@ n29's cause names the failed verification and its cause (the proof's computed
 root is not its `id`); n30's and n31's name the missing proof for the signal's
 root. The list is empty exactly when the set's `resolve` row is not driven,
 which no live negative set is; `negative_set_table_matches_the_corpus` enforces
-that in both directions, with no waiver. `a_wrong_expected_cause_fails_naming_the_set` keeps
-the comparison live: with n24's cause replaced (a set with update steps), and
+that in both directions. The one exception is a set an outcome divergence holds
+to the specification's resolve: its row is driven but resolves, so there is no
+rejection to describe and its list must be empty. n24 is that set: its update
+builds and applies under did-btcr2#396, so its `update-crypto` entry is `Passes`
+and its cause list is empty. `a_wrong_expected_cause_fails_naming_the_set` keeps
+the comparison live: with n23's cause replaced (a set with update steps), and
 again with n04's (a set without), the regtest set fails
 naming the set, the scenario and the cause check, although its code still
 matches. Cause mismatches are collected and reported together, so a wrong entry
@@ -412,7 +458,7 @@ records every set's provenance and what was copied, derived or hand-written.
 | `late-code` | `regtest/k1/qgph42l3` | a negative set recording `LATE_PUBLISHING_ERROR`: passes with the divergence table, fails without it | `synthetic_late_code_*`, `synthetic_unused_divergence_is_reported` |
 | `withheld` | `regtest/k1/qgph42l3` | update steps present, sidecar without them, expected `MISSING_UPDATE_DATA`: classified negative, not CAS | `synthetic_withheld_update_is_negative_not_cas`, `synthetic_negative_sets_skip_update_rows_as_expected_error` |
 | `below-min-conf` | `mutinynet/k1/q5pew2jc` | a positive set with `signals.json` whose main pair expects v1 (every signal below the default `minConf` at its recorded tip): its capture is replayed and cross-checked, and the walk probes, which need a version past genesis, do not run | `synthetic_signals_below_min_conf_resolve_at_genesis`, `walk_probes_apply_only_past_genesis` |
-| `withheld-genesis` | `mutinynet/x1/qh66uy2s` | an external set with no sidecar `genesisDocument` expecting `NOT_FOUND`: classified negative, its Resolve row driven with no genesis source, not left unclassified | `synthetic_withheld_genesis_is_driven_not_unclassified`, `a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store` |
+| `withheld-genesis` | `mutinynet/x1/qh66uy2s` | an external set with no sidecar `genesisDocument` expecting `MISSING_GENESIS_DOCUMENT`: classified negative, its Resolve row driven with no genesis source, not left unclassified | `synthetic_withheld_genesis_is_driven_not_unclassified`, `a_positive_external_set_without_a_sidecar_genesis_is_drivable_from_the_cas_store` |
 | `shapes` | four sets | classification from files alone: a CAS genesis, a CAS-announced update, and a two-member cohort, one member cohort-only with no `update/` | `shapes_corpus_classifies_from_files` |
 | `shapes-unknown-resolve-child` | one set | an unknown `resolve/` child fails discovery | `shapes_unknown_resolve_child_fails_discovery` |
 | `shapes-malformed-signals` | one set | a `signals.json` that is an object, not a bare array, fails discovery | `shapes_malformed_signals_fail_discovery` |
@@ -461,7 +507,7 @@ under `test-suite/`. `resolve/NN` counts the numbered resolve cases.
 | 11a/b | v2 | `SMTBeacon`, CAS-delivered genesis and update, captured | driven off the capture and the CAS store | driven |
 | 12a/b, 25a | v2 | `SMTBeacon`, captured | driven off the capture | driven |
 | 25b, 25c | v1 | `SMTBeacon`, genesis-only, captured | driven off the capture | none |
-| n01–n04 | `INVALID_DID` | genesis-only, raised before any request | driven, code and cause | none (`NoUpdateSteps` in the expectation table) |
+| n01–n04 | `INVALID_DID` (n04 emits `INVALID_OPTIONS` through its scoped divergence) | genesis-only, raised before any request | driven, code and cause | none (`NoUpdateSteps` in the expectation table) |
 | n05, n10–n28 | `MISSING_UPDATE_DATA`, `INVALID_DID_UPDATE`, `LATE_PUBLISHING_ERROR` | Singleton beacons, captured | driven off the capture | update-crypto driven against the expectation table; end-state `ExpectedError` |
 | n29–n31 | `INVALID_SIGNAL_DATA`, `MISSING_UPDATE_DATA` | `SMTBeacon`, captured | driven off the capture, code and cause | update-crypto driven against the expectation table; end-state `ExpectedError` |
 
@@ -812,14 +858,16 @@ does not read the submodule):
 - **`tests/schema.rs`** — compiles the suite's `did-schema.json` (draft-04, the
   schema the suite's `checkConformantDidDocument` feeds to Ajv) and validates a
   resolved `did:btcr2` document against it; three malformed shapes must fail.
-- **`tests/fixtures.rs`** — the fixture guard. It parses the two mainnet DIDs
+- **`tests/fixtures.rs`** — the fixture guard. It parses the `k1` mainnet DID
   out of `crates/did-btcr2-resolver-http/w3c/localConfig.cjs` (compiled in with
-  `include_str!`) and asserts mainnet / version 1 / `k1` for `valid` and
-  mainnet / version 1 / `x1` for `notFound`, that `notFound` is the README's
-  one-entry array carrying the `x1` under a `did` key (the shape the pinned
-  suite iterates), that the endpoint is the resolver
-  path, and that both DIDs appear verbatim in `FIXTURES.md`, whose mainnet part
-  must hold no 64-hex token. Its `FIXTURES.md` §7 rows cover the funded
+  `include_str!`), where it is the only DID and appears twice, under `valid` and
+  under `notFound`, and the `x1` mainnet DID out of `FIXTURES.md` above §7, the
+  400 `MISSING_GENESIS_DOCUMENT` example kept outside the suite config. It
+  asserts mainnet / version 1 / `k1` and mainnet / version 1 / `x1`, that
+  `notFound` is the README's one-entry array carrying the `k1` under a `did`
+  key with `resolutionOptions` `{"versionId": "2"}` (the shape the pinned suite
+  iterates), that the endpoint is the resolver path, and that both DIDs appear
+  verbatim in `FIXTURES.md`, whose mainnet part must hold no 64-hex token. Its `FIXTURES.md` §7 rows cover the funded
   mutinynet demo DIDs: exactly two, mutinynet / version 1 / `k1`, every 64-hex
   token on a line labelled `txid`; `demo/updated-v2.sidecar.json` parses as
   `SidecarData`, holds one update and names the §7.1 DID; and the minted

@@ -197,5 +197,65 @@
    "document::tests::target_hash_is_the_jcs_hash_of_a_document_with_a_float_and_a_non_bmp_key",
    "jcs::tests::rfc8785_vectors_canonicalize_byte_exactly"
   ]
+ },
+ {
+  "row": "data-structures.md:sidecar-object-shape",
+  "label": "a",
+  "desc": "`src/document.rs` `SidecarData::deserialize`: the wire type is read by its derived `Deserialize`, which also reads the members positionally from a JSON array",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "        let wire = deserializer.deserialize_map(ObjectOnly)?;",
+    "new": "        let _ = ObjectOnly;\n        let wire = SidecarDataWire::deserialize(deserializer)?;"
+   }
+  ],
+  "tests": [
+   "document::tests::sidecar_data_is_an_object_not_an_array"
+  ]
+ },
+ {
+  "row": "data-structures.md:sidecar-object-shape",
+  "label": "b",
+  "desc": "`src/document.rs` `deserialize_updates`: an `updates` member that is not an array reads as no updates",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    let raw: Vec<Value> = Vec::deserialize(deserializer)?;",
+    "new": "    let raw: Vec<Value> = Value::deserialize(deserializer)?\n        .as_array()\n        .cloned()\n        .unwrap_or_default();"
+   }
+  ],
+  "tests": [
+   "document::tests::sidecar_update_refusal_keeps_its_reason"
+  ]
+ },
+ {
+  "row": "data-structures.md:sidecar-object-shape",
+  "label": "c",
+  "desc": "`src/document.rs` `deserialize_cas_updates`: a `casUpdates` member that is not an array reads as absent",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(|(index, value)| {\n                CasAnnouncement",
+    "new": "    let raw: Option<Vec<Value>> =\n        Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_array().cloned());\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(|(index, value)| {\n                CasAnnouncement"
+   }
+  ],
+  "tests": [
+   "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options"
+  ]
+ },
+ {
+  "row": "data-structures.md:sidecar-object-shape",
+  "label": "d",
+  "desc": "`src/document.rs` `deserialize_smt_proofs`: an `smtProofs` member that is not an array reads as absent",
+  "edits": [
+   {
+    "file": "src/document.rs",
+    "old": "    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(\n                |(index, value)| match SmtProof",
+    "new": "    let raw: Option<Vec<Value>> =\n        Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_array().cloned());\n    raw.map(|entries| {\n        entries\n            .into_iter()\n            .enumerate()\n            .map(\n                |(index, value)| match SmtProof"
+   }
+  ],
+  "tests": [
+   "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
+  ]
  }
 ]

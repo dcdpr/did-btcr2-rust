@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 const VALID_DID: &str = "did:btcr2:k1qgpakaw4lwemekywf0lyth9hf6j8r2td7gqtrs4aztqfky50jnx7s8gfapup6";
 const FULL: &str = "application/did-resolution";
 
-const INVALID_DID: &str = "https://www.w3.org/ns/did#INVALID_DID";
 const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
 const INVALID_DID_DOCUMENT: &str = "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT";
 const FEATURE_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED";
@@ -474,18 +473,21 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
 /// A member name repeated anywhere in the body is refused before the
 /// resolver, by where it sits (RFC 8785 §3.1: a parsed value would keep only
 /// the last occurrence, so the text could mean something other than what the
-/// resolver verified). Under `sidecar.genesisDocument` the repeat is committed
-/// document content, 500 `INVALID_DID_DOCUMENT`; in the sidecar envelope or
-/// under an update it makes the sidecar not parse, 400 `INVALID_OPTIONS`. The
-/// detail names the pointer and never the repeated value.
+/// resolver verified), 400 `INVALID_OPTIONS` wherever it sits. Under
+/// `sidecar.genesisDocument` the hash cannot vouch for the document, which is
+/// refused as a hash mismatch is (did-btcr2 resolve.md:86), and the detail
+/// names the genesis document; in the sidecar envelope
+/// or under an update it makes the sidecar not parse. The detail names the
+/// pointer and never the repeated value.
 #[test]
 fn post_repeated_member_names_are_refused_where_they_sit() {
     for (payload, status, type_uri, detail_substring) in [
         (
             r#"{"sidecar": {"genesisDocument": {"id": "secret-value", "id": "b"}}}"#,
-            500,
-            INVALID_DID_DOCUMENT,
-            "`/sidecar/genesisDocument/id`",
+            400,
+            INVALID_OPTIONS,
+            "the sidecar genesis document is not I-JSON: the member name at \
+             `/sidecar/genesisDocument/id`",
         ),
         (
             r#"{"sidecar": {"updates": [{"patch": "secret-value", "patch": []}]}}"#,
@@ -524,9 +526,9 @@ fn post_repeated_member_names_are_refused_where_they_sit() {
 /// A fault of the request wins over a repeat under `sidecar.genesisDocument`,
 /// whatever the order of the members (RFC 8259 §4: object members are
 /// unordered). A repeat elsewhere, a bad `versionId` or an unknown option
-/// beside a genesis repeat is 400 `INVALID_OPTIONS`, with the members in
-/// either order; the genesis repeat alone is still 500
-/// `INVALID_DID_DOCUMENT`.
+/// beside a genesis repeat is reported, with the members in either order;
+/// the genesis repeat alone is reported with its own detail. Each is 400
+/// `INVALID_OPTIONS`, so the detail tells them apart.
 #[test]
 fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
     const GENESIS_REPEAT: &str = r#""genesisDocument": {"id": "x", "id": "y"}"#;
@@ -555,9 +557,10 @@ fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
         (
             format!(r#"{{"versionId": 1, "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
             format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": 1}}"#),
-            500,
-            INVALID_DID_DOCUMENT,
-            "`/sidecar/genesisDocument/id`",
+            400,
+            INVALID_OPTIONS,
+            "the sidecar genesis document is not I-JSON: the member name at \
+             `/sidecar/genesisDocument/id`",
         ),
     ] {
         for payload in [forward, reverse] {
@@ -817,8 +820,8 @@ fn clean_fixture_sidecar_resolves_through_the_binding() {
 /// A well-formed sidecar that does not verify keeps the GET mapping: an
 /// update the resolver could not locate is `MISSING_UPDATE_DATA`, which
 /// refines `INVALID_OPTIONS` (did-btcr2#393), so a 400 with the type URI
-/// verbatim and the hash in the detail; a genesis document that does not
-/// match the identifier is `INVALID_DID`, 400.
+/// verbatim and the hash in the detail; a sidecar genesis document that does
+/// not match the identifier is `INVALID_OPTIONS` (resolve.md:86), 400.
 #[test]
 fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
@@ -843,13 +846,13 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), br#"{"sidecar": {}}"#),
         &failing(|| {
-            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_did(
+            did_btcr2_client::Error::Btcr2(Btcr2Error::invalid_options(
                 "genesis document hash does not match the identifier",
             ))
         }),
     );
     assert_eq!(resp.status, 400);
-    assert_error_result(&resp, INVALID_DID);
+    assert_error_result(&resp, INVALID_OPTIONS);
     assert_eq!(
         error_detail(&resp),
         "genesis document hash does not match the identifier"
@@ -860,7 +863,8 @@ fn post_error_from_the_resolver_keeps_the_get_mapping() {
 // Resource limits on attacker-chosen input
 // ---------------------------------------------------------------------------
 
-const RESOURCE_LIMIT_EXCEEDED: &str = "https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED";
+const RESOURCE_LIMIT_EXCEEDED: &str =
+    "https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded";
 
 /// An in-memory Esplora that records every request path. The chain tip is
 /// height 200; an address history is empty, or, when `endless`, every page is
@@ -974,8 +978,8 @@ fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scrip
 /// The `x1` DID that commits to the 33-beacon genesis built below, as another
 /// implementation's tool mints it (the method allows any number of beacons;
 /// this implementation's creation API refuses to). The 503 the test expects
-/// proves the constant matches that genesis: a genesis the DID did not commit
-/// to is answered `INVALID_DID` 400 before its beacons are counted (see
+/// proves the constant matches that genesis: a genesis with the wrong hash is
+/// answered `INVALID_OPTIONS` 400 before its beacons are counted (see
 /// `post_genesis_is_judged_by_its_hash_before_its_structure`).
 const OVER_CAP_X1_DID: &str =
     "did:btcr2:x1q2klqvuyn9htjtfl2uwwlp6wdqsz89jvq8j2x9yshtp2rph4tpvwcytwjhj";
@@ -1126,13 +1130,13 @@ fn conformant_genesis() -> Value {
 /// The regtest `x1` DID whose genesis bytes are the JCS SHA-256 of
 /// `non_conformant_genesis()`, computed once with the core: `create_external`
 /// refuses the document, and this crate has no hash function. A wrong value
-/// answers 400 `INVALID_DID`, so the test catches it.
+/// answers 400 `INVALID_OPTIONS`, so the test catches it.
 const NON_CONFORMANT_GENESIS_DID: &str =
     "did:btcr2:x1qgpydulny7k00y5d3vtduf2vjqw0a8h8002laapujmy7dqc6qj9kq3792w3";
 
 /// A committed genesis document that is not a conformant DID document:
-/// resolve.md:98 names no error for it, and this resolver raises
-/// `INVALID_DID_DOCUMENT` (500) once the document's hash matches the DID.
+/// resolve.md:101 makes it `INVALID_DID_DOCUMENT`, which this resolver
+/// raises (500) once the document's hash matches the DID.
 /// Driven through the real client and resolver; the `controller` is the
 /// document's only fault.
 #[test]
@@ -1167,10 +1171,10 @@ fn post_non_conformant_genesis_is_500_invalid_did_document() {
     );
 }
 
-/// A genesis document the DID did not commit to is judged by its hash first
-/// (resolve.md:84): `INVALID_DID`, 400, although this document also fails
-/// the DID Core structure checks. Driven through the real client and
-/// resolver.
+/// A sidecar genesis document whose hash is not the DID's genesis bytes is
+/// judged by its hash first (resolve.md:86): `INVALID_OPTIONS`, 400, although
+/// this document also fails the DID Core structure checks. Driven through the
+/// real client and resolver.
 #[test]
 fn post_genesis_is_judged_by_its_hash_before_its_structure() {
     use did_btcr2::document::IntermediateDocument;
@@ -1191,7 +1195,7 @@ fn post_genesis_is_judged_by_its_hash_before_its_structure() {
         &client_resolver(transport.clone(), None),
     );
     assert_eq!(resp.status, 400, "{}", error_detail(&resp));
-    assert_error_result(&resp, INVALID_DID);
+    assert_error_result(&resp, INVALID_OPTIONS);
     let detail = error_detail(&resp);
     assert!(
         detail.contains("does not match the DID's genesis hash"),
@@ -1282,7 +1286,7 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
     assert_eq!(resp.status, 200);
 }
 
-const INVALID_DID_UPDATE: &str = "https://btcr2.dev/context/v1#INVALID_DID_UPDATE";
+const INVALID_DID_UPDATE: &str = "https://btcr2.dev/ns#INVALID_DID_UPDATE";
 
 /// A document `depth` levels deep, as text: an object whose one member (named
 /// by a marker no refusal may echo) opens `depth - 1` arrays, the innermost
@@ -1299,8 +1303,8 @@ fn deep_document(depth: usize) -> String {
 
 /// POST `body` for `did` through the real client and resolver, and assert
 /// the depth refusal: `status`, `type_uri`, a detail that names the bound and
-/// echoes no body text, and no upstream request at all.
-fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_uri: &str) {
+/// echoes no body text, and no upstream request at all. Returns the detail.
+fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_uri: &str) -> String {
     let transport = CountingTransport::default();
     let resp = handle(
         &post_full(&resolve_path(did), body.as_bytes()),
@@ -1320,31 +1324,39 @@ fn assert_depth_refusal(label: &str, did: &str, body: &str, status: u16, type_ur
         paths.is_empty(),
         "{label}: refused before any upstream request: {paths:?}"
     );
+    detail
 }
+
+/// The detail of a sidecar genesis document nested past the bound, before
+/// the bound's own text.
+const GENESIS_TOO_DEEP: &str = "the sidecar genesis document nests past the document depth bound: ";
 
 /// The attack: a sidecar genesis document nested past the document depth
 /// bound, past serde_json's own limit at 128. The body is scanned before it
-/// is parsed, so the answer is the core's for a too-deep genesis document,
-/// 500 `INVALID_DID_DOCUMENT`, at every depth, before any request; the DID
-/// need not commit to the document, since the scan runs before the hash
-/// check. Depth 68, two levels below the body, sits at the body's bound: it
-/// passes the scan and is judged by its hash first, as any genesis is. A
-/// `genesisDocument` member name spelled with a JSON unicode escape is the
-/// same member (RFC 8259 §7) and is answered alike.
+/// is parsed, so the answer is the core's for sidecar text whose genesis
+/// document nests that deep, 400 `INVALID_OPTIONS` (a document past the bound
+/// has no hash to vouch for it, so it is refused as a hash mismatch is), at
+/// every depth, before any request; its hash need not be the DID's genesis
+/// bytes, since the scan runs before the hash check. Depth 68, two levels
+/// below the body, sits at the body's bound: it passes the scan and is judged
+/// by its hash first, as any genesis is. A `genesisDocument` member name
+/// spelled with a JSON unicode escape is the same member (RFC 8259 §7) and is
+/// answered alike.
 #[test]
-fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
+fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
     for depth in [69, 126, 127, 128, 10_000] {
         let body = format!(
             r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
             deep_document(depth)
         );
-        assert_depth_refusal(
+        let detail = assert_depth_refusal(
             &format!("genesis at {depth}"),
             NON_CONFORMANT_GENESIS_DID,
             &body,
-            500,
-            INVALID_DID_DOCUMENT,
+            400,
+            INVALID_OPTIONS,
         );
+        assert!(detail.starts_with(GENESIS_TOO_DEEP), "{depth}: {detail}");
     }
 
     let escaped = format!(
@@ -1355,13 +1367,14 @@ fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
         escaped.contains(char::from(92)),
         "the member name is spelled with an escape"
     );
-    assert_depth_refusal(
+    let detail = assert_depth_refusal(
         "escaped genesisDocument",
         NON_CONFORMANT_GENESIS_DID,
         &escaped,
-        500,
-        INVALID_DID_DOCUMENT,
+        400,
+        INVALID_OPTIONS,
     );
+    assert!(detail.starts_with(GENESIS_TOO_DEEP), "{detail}");
 
     let transport = CountingTransport::default();
     let body = format!(
@@ -1373,7 +1386,7 @@ fn post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document() {
         &client_resolver(transport.clone(), None),
     );
     assert_eq!(resp.status, 400, "{}", error_detail(&resp));
-    assert_error_result(&resp, INVALID_DID);
+    assert_error_result(&resp, INVALID_OPTIONS);
     assert!(
         error_detail(&resp).contains("does not match the DID's genesis hash"),
         "{}",
@@ -1483,26 +1496,27 @@ fn post_body_that_nests_past_the_depth_bound_elsewhere_is_400_invalid_options() 
     }
 }
 
-/// Two faults: a malformed `versionId` (a client error, 400 on its own) and
-/// a genesis document nested past the bound. The depth refusal wins in either
-/// member order, so the answer is 500 `INVALID_DID_DOCUMENT`: text past
-/// serde_json's limit cannot be parsed to find the other fault, and one rule
-/// at every depth leaves no cliff. With the genesis document within the
-/// bound, the same `versionId` is the 400 it always was.
+/// Two faults: a malformed `versionId` and a genesis document nested past
+/// the bound. The depth refusal wins in either member order, so the answer is
+/// the genesis document's 400 `INVALID_OPTIONS`, not the `versionId`'s: text
+/// past serde_json's limit cannot be parsed to find the other fault, and one
+/// rule at every depth leaves no cliff. With the genesis document within the
+/// bound, the same `versionId` is reported.
 #[test]
-fn post_deep_genesis_with_a_bad_version_id_is_500_invalid_did_document() {
+fn post_deep_genesis_with_a_bad_version_id_gets_the_depth_refusal() {
     let genesis = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(80));
     for body in [
         format!(r#"{{"versionId":"x",{genesis}}}"#),
         format!(r#"{{{genesis},"versionId":"x"}}"#),
     ] {
-        assert_depth_refusal(
+        let detail = assert_depth_refusal(
             &body[..20],
             NON_CONFORMANT_GENESIS_DID,
             &body,
-            500,
-            INVALID_DID_DOCUMENT,
+            400,
+            INVALID_OPTIONS,
         );
+        assert!(detail.starts_with(GENESIS_TOO_DEEP), "{detail}");
     }
 
     let shallow = format!(r#""sidecar":{{"genesisDocument":{}}}"#, deep_document(3));
@@ -1527,7 +1541,7 @@ fn post_deep_genesis_with_a_bad_version_id_is_500_invalid_did_document() {
 // Missing update data, through the real client
 // ---------------------------------------------------------------------------
 
-const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/context/v1#MISSING_UPDATE_DATA";
+const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/ns#MISSING_UPDATE_DATA";
 
 /// A DID whose beacon carries a signal, resolved with no sidecar, so the
 /// update the signal announces is nowhere to be found. `MISSING_UPDATE_DATA`

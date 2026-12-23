@@ -77,27 +77,137 @@ pub trait BtcTransport {
     }
 }
 
+/// The whole-request bound of an Esplora request: 30 s from the DNS lookup to
+/// the last byte of the body, redirects included.
+const ESPLORA_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The deadlines of one content request (an IPFS gateway fetch), by phase.
+///
+/// Each phase budget starts when the phase before it completes and ends the
+/// request with that phase's `ureq::Timeout` kind; `global` runs from the
+/// start of the request, across redirects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContentTimeouts {
+    /// The DNS lookup (`ureq::Timeout::Resolve`).
+    resolve: Duration,
+    /// Opening the connection, the proxy's CONNECT and the TLS handshake
+    /// included (`ureq::Timeout::Connect`).
+    connect: Duration,
+    /// Sending the request headers (`ureq::Timeout::SendRequest`).
+    send_request: Duration,
+    /// Sending a request body; a gateway GET sends none
+    /// (`ureq::Timeout::SendBody`).
+    send_body: Duration,
+    /// Waiting for the response headers once the request was sent
+    /// (`ureq::Timeout::RecvResponse`).
+    recv_response: Duration,
+    /// Reading the whole response body, a total and not a per-read bound
+    /// (`ureq::Timeout::RecvBody`).
+    recv_body: Duration,
+    /// The backstop over the whole request, redirects included
+    /// (`ureq::Timeout::Global`).
+    global: Duration,
+}
+
+impl ContentTimeouts {
+    /// The sum of the phase budgets: the longest one hop can take before a
+    /// phase deadline fires.
+    #[cfg(test)]
+    fn phase_sum(&self) -> Duration {
+        self.resolve
+            + self.connect
+            + self.send_request
+            + self.send_body
+            + self.recv_response
+            + self.recv_body
+    }
+}
+
+/// The content agent's budgets. Before the request is sent (resolve, connect,
+/// send the request or a body) a phase has 5 s: a gateway that takes longer
+/// to accept a connection is treated as down. Once it was sent, the response
+/// headers and then the body each have 30 s, the whole-request bound content
+/// requests had before, so a gateway that answered then still answers. Kubo's
+/// default `Gateway.RetrievalTimeout` is 30 s, after which it answers 504, so
+/// a slow retrieval ends as not available whichever deadline fires first.
+/// `global` (90 s) is strictly above the 80 s sum of the phases, so on a
+/// single hop a phase deadline always fires before it and names its phase.
+const CONTENT_TIMEOUTS: ContentTimeouts = ContentTimeouts {
+    resolve: Duration::from_secs(5),
+    connect: Duration::from_secs(5),
+    send_request: Duration::from_secs(5),
+    send_body: Duration::from_secs(5),
+    recv_response: Duration::from_secs(30),
+    recv_body: Duration::from_secs(30),
+    global: Duration::from_secs(90),
+};
+
+/// Which deadlines an agent applies.
+#[derive(Clone, Copy, Debug)]
+enum Deadlines {
+    /// Esplora: [`ESPLORA_TIMEOUT`] end to end, no phase deadline.
+    Esplora,
+    /// Content: a deadline per phase and a backstop.
+    Content(ContentTimeouts),
+}
+
 /// Build a configured HTTP agent.
 ///
 /// The User-Agent is REQUIRED — the mutinynet endpoint returns 403 to UA-less
-/// requests — and a 30s global timeout bounds a slow or hostile server.
-/// `http_status_as_error(false)` makes a non-2xx response surface as a
-/// [`http::Response`] (status + body preserved) rather than a `ureq::Error`,
+/// requests. `http_status_as_error(false)` makes a non-2xx response surface as
+/// a [`http::Response`] (status + body preserved) rather than a `ureq::Error`,
 /// so the facade can type non-2xx deterministically.
+///
+/// Two configurations bound a slow or hostile server:
+/// - [`Deadlines::Esplora`]: [`ESPLORA_TIMEOUT`] (30 s) end to end, reported
+///   as `ureq::Timeout::Global` whatever the phase. A per-phase split would
+///   either raise the worst case of an Esplora request above 30 s or cut the
+///   wait for a slow but working answer, and nothing reads the phase of an
+///   Esplora timeout.
+/// - [`Deadlines::Content`]: a deadline per phase ([`ContentTimeouts`]), so a
+///   timeout says whether the service took the request. A resolve, connect
+///   or send timeout means it did not; a response or body timeout means it
+///   did, and did-btcr2/src/errors.md:16 counts a CAS service that took the
+///   request as reachable even if the request times out. ureq reports
+///   whichever configured deadline expires first among the current phase's,
+///   Global and PerCall (ureq-3.4.2 `src/timings.rs:151-176`), and starts a
+///   phase's budget when the phase before it completes (`:158-166`).
+///   `global` is the backstop, above the sum of the phases.
+///
+/// Redirects: for each redirect hop ureq calls `CallTimings::new_call`
+/// (`src/run.rs:94`), which keeps only the Global start and restarts PerCall
+/// (`src/timings.rs:107-116`), so every hop gets fresh phase budgets while
+/// Global counts from the first request. Across redirects Global may fire
+/// first; a Global timeout is a failed source, so that case fails closed.
+///
+/// Proxies: with a proxy, the connect phase covers only the connection to the
+/// proxy and its CONNECT; a response timeout may then be a proxy waiting on a
+/// gateway that is down. errors.md still counts the service reachable: the
+/// request was taken.
 ///
 /// With [`ProxyChoice::FromEnvironment`] the agent keeps ureq's default: a proxy
 /// named by `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` (or their lowercase
 /// forms) carries every request to a host `NO_PROXY` does not list, loopback
 /// included. With [`ProxyChoice::Direct`] it connects directly.
-fn build_agent(proxy: ProxyChoice) -> ureq::Agent {
+fn build_agent(proxy: ProxyChoice, deadlines: Deadlines) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
         .user_agent(concat!(
             env!("CARGO_PKG_NAME"),
             "/",
             env!("CARGO_PKG_VERSION")
         ))
         .http_status_as_error(false);
+    let config = match deadlines {
+        Deadlines::Esplora => config.timeout_global(Some(ESPLORA_TIMEOUT)),
+        Deadlines::Content(t) => config
+            .timeout_resolve(Some(t.resolve))
+            .timeout_connect(Some(t.connect))
+            .timeout_send_request(Some(t.send_request))
+            .timeout_send_body(Some(t.send_body))
+            .timeout_recv_response(Some(t.recv_response))
+            .timeout_recv_body(Some(t.recv_body))
+            .timeout_global(Some(t.global)),
+    };
     match proxy {
         ProxyChoice::FromEnvironment => config.build().into(),
         ProxyChoice::Direct => config.proxy(None).build().into(),
@@ -105,7 +215,7 @@ fn build_agent(proxy: ProxyChoice) -> ureq::Agent {
 }
 
 /// Whether an agent takes its proxy from the environment.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProxyChoice {
     /// ureq's default: the proxy the environment names, if any.
     FromEnvironment,
@@ -120,17 +230,16 @@ enum ProxyChoice {
 #[derive(Clone, Debug)]
 pub struct UreqTransport {
     agent: ureq::Agent,
+    proxy: ProxyChoice,
 }
 
 impl UreqTransport {
-    /// Create a production transport with the configured agent. A proxy named
-    /// in the environment (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, or their
-    /// lowercase forms) carries every request to a host `NO_PROXY` does not
-    /// list.
+    /// Create a production transport for Esplora requests: each request is
+    /// bounded to 30 s end to end. A proxy named in the environment
+    /// (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, or their lowercase forms)
+    /// carries every request to a host `NO_PROXY` does not list.
     pub fn new() -> Self {
-        Self {
-            agent: build_agent(ProxyChoice::FromEnvironment),
-        }
+        Self::with(ProxyChoice::FromEnvironment, Deadlines::Esplora)
     }
 
     /// As [`UreqTransport::new`], except that every request goes directly to
@@ -138,8 +247,39 @@ impl UreqTransport {
     /// this host, such as a test's loopback fake, which a proxy from the
     /// environment would otherwise intercept.
     pub fn without_proxy() -> Self {
+        Self::with(ProxyChoice::Direct, Deadlines::Esplora)
+    }
+
+    /// The transport for CAS content sources, such as an
+    /// [`IpfsGateway`](crate::IpfsGateway): a new agent, with its own
+    /// connection pool, that takes its proxy as this transport does and keeps
+    /// its User-Agent and status handling, but bounds each request by phase.
+    ///
+    /// A gateway that took the request and then did not answer in time is
+    /// reachable under did-btcr2/src/errors.md:16, and one that could not be
+    /// reached is not, so the gateway must learn in which phase a request
+    /// timed out. The budgets: 5 s each to resolve the host, connect (a
+    /// proxy's CONNECT and the TLS handshake included), send the request
+    /// headers and send a body; 30 s for the response headers once the request
+    /// was sent; 30 s for the whole body; and a 90 s backstop over the whole
+    /// request, redirects included. On one hop a phase deadline fires first
+    /// and names its phase; across redirects the backstop may fire first,
+    /// which the gateway counts as a failure.
+    pub fn for_content(&self) -> UreqTransport {
+        Self::with(self.proxy, Deadlines::Content(CONTENT_TIMEOUTS))
+    }
+
+    /// A direct content transport with the given budgets, for tests that
+    /// make a phase deadline fire against a loopback server.
+    #[cfg(test)]
+    fn content_with(timeouts: ContentTimeouts) -> Self {
+        Self::with(ProxyChoice::Direct, Deadlines::Content(timeouts))
+    }
+
+    fn with(proxy: ProxyChoice, deadlines: Deadlines) -> Self {
         Self {
-            agent: build_agent(ProxyChoice::Direct),
+            agent: build_agent(proxy, deadlines),
+            proxy,
         }
     }
 }
@@ -231,14 +371,31 @@ mod tests {
         assert_eq!(transport.agent.config().proxy(), None);
     }
 
+    /// The phase timeouts an agent configures, in phase order.
+    fn phases(timeouts: ureq::config::Timeouts) -> [Option<Duration>; 7] {
+        [
+            timeouts.per_call,
+            timeouts.resolve,
+            timeouts.connect,
+            timeouts.send_request,
+            timeouts.send_body,
+            timeouts.recv_response,
+            timeouts.recv_body,
+        ]
+    }
+
+    /// The Esplora agent, with or without a proxy, bounds a request to 30 s
+    /// end to end and sets no phase deadline.
     #[test]
-    fn without_proxy_keeps_the_rest_of_the_configuration() {
+    fn the_esplora_agent_keeps_one_30_second_bound_and_no_phase_deadline() {
         let (with, without) = (UreqTransport::new(), UreqTransport::without_proxy());
         let (with, without) = (with.agent.config(), without.agent.config());
-        assert_eq!(with.timeouts().global, Some(Duration::from_secs(30)));
-        assert_eq!(without.timeouts().global, with.timeouts().global);
-        assert!(!with.http_status_as_error());
-        assert!(!without.http_status_as_error());
+        for config in [with, without] {
+            assert_eq!(config.timeouts().global, Some(Duration::from_secs(30)));
+            assert_eq!(config.timeouts().recv_response, None);
+            assert_eq!(phases(config.timeouts()), [None; 7]);
+            assert!(!config.http_status_as_error());
+        }
         assert_eq!(
             format!("{:?}", without.user_agent()),
             format!("{:?}", with.user_agent())
@@ -248,5 +405,165 @@ mod tests {
             "{:?}",
             with.user_agent()
         );
+    }
+
+    /// The content agent sets every phase deadline and a backstop above
+    /// their sum, takes its proxy choice from the transport it came from, and
+    /// keeps the User-Agent and status handling.
+    #[test]
+    fn the_content_agent_bounds_each_phase_under_a_larger_backstop() {
+        let secs = |s| Some(Duration::from_secs(s));
+        for source in [UreqTransport::new(), UreqTransport::without_proxy()] {
+            let content = source.for_content();
+            assert_eq!(content.proxy, source.proxy);
+            let config = content.agent.config();
+            let timeouts = config.timeouts();
+            assert_eq!(
+                phases(timeouts),
+                [None, secs(5), secs(5), secs(5), secs(5), secs(30), secs(30)]
+            );
+            assert_eq!(timeouts.global, secs(90));
+            assert!(!config.http_status_as_error());
+            assert_eq!(
+                format!("{:?}", config.user_agent()),
+                format!("{:?}", source.agent.config().user_agent())
+            );
+        }
+        assert!(CONTENT_TIMEOUTS.global > CONTENT_TIMEOUTS.phase_sum());
+        assert_eq!(CONTENT_TIMEOUTS.phase_sum(), Duration::from_secs(80));
+        assert_eq!(
+            UreqTransport::without_proxy()
+                .for_content()
+                .agent
+                .config()
+                .proxy(),
+            None
+        );
+        assert_eq!(UreqTransport::new().proxy, ProxyChoice::FromEnvironment);
+    }
+
+    /// Budgets for a loopback test: `phase` gets 50 ms through `set`, every
+    /// other phase 5 s, and the backstop 20 s, so only `phase` can fire.
+    fn budgets_with(set: impl FnOnce(&mut ContentTimeouts, Duration)) -> ContentTimeouts {
+        let mut timeouts = ContentTimeouts {
+            resolve: Duration::from_secs(5),
+            connect: Duration::from_secs(5),
+            send_request: Duration::from_secs(5),
+            send_body: Duration::from_secs(5),
+            recv_response: Duration::from_secs(5),
+            recv_body: Duration::from_secs(5),
+            global: Duration::from_secs(20),
+        };
+        set(&mut timeouts, Duration::from_millis(50));
+        timeouts
+    }
+
+    /// A loopback server that reads one request, writes `reply`, and then
+    /// holds the connection open, silent, until the test is done with it.
+    struct Stalling {
+        url: String,
+        done: std::sync::mpsc::Sender<()>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Stalling {
+        fn serve(reply: Vec<u8>) -> Self {
+            use std::io::{BufRead as _, Write as _};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+            let url = format!(
+                "http://{}/ipfs/x",
+                listener.local_addr().expect("a local address")
+            );
+            let (done, until_done) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("a connection");
+                let mut reader = std::io::BufReader::new(stream.try_clone().expect("a clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).expect("the request") > 2 {
+                    line.clear();
+                }
+                let mut stream = stream;
+                stream.write_all(&reply).expect("the reply");
+                stream.flush().expect("the reply");
+                let _ = until_done.recv_timeout(Duration::from_secs(30));
+            });
+            Self {
+                url,
+                done,
+                thread: Some(thread),
+            }
+        }
+
+        fn get(
+            &self,
+            transport: &UreqTransport,
+        ) -> Result<http::Response<Vec<u8>>, TransportError> {
+            let request = http::Request::get(&self.url)
+                .body(Vec::new())
+                .expect("a valid request");
+            transport.execute_bounded(request, 1024)
+        }
+    }
+
+    impl Drop for Stalling {
+        fn drop(&mut self) {
+            let _ = self.done.send(());
+            if let Some(thread) = self.thread.take() {
+                let outcome = thread.join();
+                if !std::thread::panicking() {
+                    outcome.expect("the server thread");
+                }
+            }
+        }
+    }
+
+    fn assert_timeout(
+        outcome: Result<http::Response<Vec<u8>>, TransportError>,
+        expected: ureq::Timeout,
+    ) {
+        match outcome {
+            Err(TransportError::Http(ureq::Error::Timeout(kind))) => assert_eq!(kind, expected),
+            other => panic!("a {expected:?} timeout: {other:?}"),
+        }
+    }
+
+    /// A server that takes the request and sends nothing fires the response
+    /// deadline, not the backstop.
+    #[test]
+    fn a_server_silent_after_the_request_is_a_response_timeout() {
+        let server = Stalling::serve(Vec::new());
+        let transport = UreqTransport::content_with(budgets_with(|t, d| t.recv_response = d));
+        assert_timeout(server.get(&transport), ureq::Timeout::RecvResponse);
+    }
+
+    /// A server that sends the headers and part of the body, then stalls,
+    /// fires the body deadline, surfaced through the bounded body read.
+    #[test]
+    fn a_body_stalling_midway_is_a_body_timeout() {
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".to_vec();
+        reply.extend_from_slice(&[b'x'; 10]);
+        let server = Stalling::serve(reply);
+        let transport = UreqTransport::content_with(budgets_with(|t, d| t.recv_body = d));
+        assert_timeout(server.get(&transport), ureq::Timeout::RecvBody);
+    }
+
+    /// As above through the gzip decoder: a truncated gzip stream that stalls
+    /// is still the body deadline.
+    #[test]
+    fn a_gzip_body_stalling_midway_is_a_body_timeout() {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&[b'x'; 4096]).expect("compress");
+        let gzip = encoder.finish().expect("compress");
+        let sent = &gzip[..gzip.len() / 2];
+        let mut reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            gzip.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(sent);
+        let server = Stalling::serve(reply);
+        let transport = UreqTransport::content_with(budgets_with(|t, d| t.recv_body = d));
+        assert_timeout(server.get(&transport), ureq::Timeout::RecvBody);
     }
 }

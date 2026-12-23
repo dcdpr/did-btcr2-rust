@@ -1,23 +1,30 @@
-//! The guard for the two mainnet fixtures the W3C suite is pointed at.
+//! The guard for the two mainnet fixtures behind the W3C suite's cases.
 //!
-//! `w3c/localConfig.cjs` names the deployed host and two identifiers; `FIXTURES.md`
-//! is their provenance record. Neither file is compiled, so a typo in either would
-//! surface only when the weekly interop report runs — as a red row with no local
-//! reproduction. This guard pins what the two files say at build time:
+//! `w3c/localConfig.cjs` names the deployed host and one identifier twice;
+//! `FIXTURES.md` is the provenance record of that identifier and of a second one
+//! kept outside the suite config. Neither file is compiled, so a typo in either
+//! would surface only when the weekly interop report runs — as a red row with no
+//! local reproduction. This guard pins what the two files say at build time:
 //!
-//! - the config names exactly two `did:btcr2:` identifiers, both of which parse;
-//! - the `valid` one is key-based (`k1`) and the `notFound` one external (`x1`);
+//! - the config names the key-based (`k1`) identifier twice, `valid` with no
+//!   options and `notFound` with `versionId` "2" (a version its history never
+//!   reaches, so `NOT_FOUND`), and no other DID;
+//! - the external (`x1`) identifier is recorded in `FIXTURES.md` above the demo
+//!   heading as the example that answers 400 `MISSING_GENESIS_DOCUMENT`, outside
+//!   the suite config, and is the only external DID there;
 //! - both are mainnet, version 1 (the layout byte is `0x00` under either nibble
-//!   ordering, so no identifier-layout change can reach them);
+//!   ordering, so no identifier-layout change can reach them), and both parse;
 //! - `notFound` is the README's array of `{did, resolutionOptions}` objects, the
 //!   shape the pinned suite iterates; the guard holds it to one entry, carrying
-//!   the x1 under a `did` key, so a dropped key or a swapped identifier fails here;
+//!   the k1 under a `did` key and `{"versionId": "2"}` as its options, so a
+//!   dropped key, a swapped identifier or a dropped option fails here;
 //! - the `endpoint` has the resolver-path shape (`https://…/1.0/identifiers`, no
 //!   trailing slash) — the shape, not a literal host, so a host move is a config
 //!   edit with nothing to change here. The config is compiled in (`include_str!`),
 //!   so the test binary does carry whatever host the config names;
 //! - the record names both identifiers verbatim, carries the two custody
-//!   statements and the exact `NOT_FOUND` type URI, and holds no 64-hex token
+//!   statements, the exact `NOT_FOUND` type URI and the
+//!   `MISSING_GENESIS_DOCUMENT` code and type URI, and holds no 64-hex token
 //!   above the `## 7.` heading; below it (the funded mutinynet demo DIDs) a
 //!   64-hex token is a transaction id and must sit on a line that says `txid`;
 //! - the demo section records exactly two DIDs, both mutinynet / version 1 / `k1`,
@@ -94,42 +101,66 @@ fn endpoint(source: &str) -> &str {
     &rest[..rest.find('"').expect("endpoint string closes")]
 }
 
-/// The two config tokens as `(k1, x1)`, each parsed and round-tripped.
+/// `token` parsed and round-tripped.
+fn parsed(token: &'static str) -> (&'static str, Did) {
+    let did: Did = token
+        .parse()
+        .unwrap_or_else(|e| panic!("`{token}` parses: {e}"));
+    assert_eq!(did.encode(), token, "`{token}` round-trips through Did");
+    (token, did)
+}
+
+/// The record above `DEMO_HEADING`: the unfunded mainnet fixtures.
+fn mainnet_section() -> &'static str {
+    RECORD
+        .split_once(DEMO_HEADING)
+        .expect("the demo heading is present")
+        .0
+}
+
+/// The two fixtures as `(k1, x1)`, each parsed and round-tripped: the k1 from the
+/// config, which names it twice and no other DID, and the x1 from the mainnet part of
+/// the record, which names it as the 400 example outside the suite config.
 fn fixtures() -> ((&'static str, Did), (&'static str, Did)) {
     let tokens = btcr2_dids(CONFIG);
     assert_eq!(
         tokens.len(),
         2,
-        "the config names exactly two DIDs: {tokens:?}"
+        "the config names a DID twice, under `valid` and `notFound`: {tokens:?}"
     );
-    let parsed: Vec<(&str, Did)> = tokens
-        .iter()
-        .map(|t| {
-            let did: Did = t.parse().unwrap_or_else(|e| panic!("`{t}` parses: {e}"));
-            assert_eq!(did.encode(), *t, "`{t}` round-trips through Did");
-            (*t, did)
-        })
+    assert_eq!(tokens[0], tokens[1], "both config entries name one DID");
+    let k1 = parsed(tokens[0]);
+    assert!(
+        matches!(k1.1.components().id_type(), IdType::Key(_)),
+        "the config's DID is key-based"
+    );
+
+    let mut external: Vec<&'static str> = btcr2_dids(mainnet_section())
+        .into_iter()
+        .filter(|t| t.starts_with("did:btcr2:x"))
         .collect();
-    let k1 = parsed
-        .iter()
-        .find(|(_, d)| matches!(d.components().id_type(), IdType::Key(_)))
-        .cloned()
-        .expect("one key-based DID");
-    let x1 = parsed
-        .iter()
-        .find(|(_, d)| matches!(d.components().id_type(), IdType::External(_)))
-        .cloned()
-        .expect("one external DID");
+    external.sort_unstable();
+    external.dedup();
+    assert_eq!(
+        external.len(),
+        1,
+        "the mainnet part of the record names exactly one external DID: {external:?}"
+    );
+    let x1 = parsed(external[0]);
+    assert!(
+        matches!(x1.1.components().id_type(), IdType::External(_)),
+        "the record's x1 is external"
+    );
     (k1, x1)
 }
 
 #[test]
-fn config_names_exactly_two_dids_one_k1_one_x1() {
+fn config_names_the_k1_twice_and_no_other_did() {
     let tokens = btcr2_dids(CONFIG);
     assert_eq!(
         tokens.len(),
         2,
-        "exactly two DIDs in the config: {tokens:?}"
+        "exactly two DID entries in the config: {tokens:?}"
     );
     let parsed: Vec<Did> = tokens
         .iter()
@@ -138,19 +169,17 @@ fn config_names_exactly_two_dids_one_k1_one_x1() {
                 .unwrap_or_else(|e| panic!("`{t}` parses: {e}"))
         })
         .collect();
-    let keyed = parsed
-        .iter()
-        .filter(|d| matches!(d.components().id_type(), IdType::Key(_)))
-        .count();
-    let external = parsed
-        .iter()
-        .filter(|d| matches!(d.components().id_type(), IdType::External(_)))
-        .count();
-    assert_eq!(keyed, 1, "exactly one k1");
-    assert_eq!(external, 1, "exactly one x1");
     for (token, did) in tokens.iter().zip(&parsed) {
+        assert!(
+            matches!(did.components().id_type(), IdType::Key(_)),
+            "`{token}` is a k1"
+        );
         assert_eq!(did.encode(), *token, "`{token}` round-trips");
     }
+    assert_eq!(tokens[0], tokens[1], "both entries are the same k1");
+    let ((k1_token, _), (x1_token, _)) = fixtures();
+    assert_eq!(tokens[0], k1_token);
+    assert!(!CONFIG.contains(x1_token), "the x1 is not in the config");
 }
 
 #[test]
@@ -168,27 +197,36 @@ fn both_fixtures_are_mainnet_version_one() {
 }
 
 #[test]
-fn valid_is_the_k1_and_not_found_is_the_x1() {
+fn valid_is_the_k1_and_not_found_is_the_k1_past_its_history() {
     let ((k1_token, _), (x1_token, _)) = fixtures();
     let valid_at = CONFIG.find("\"valid\"").expect("`valid` key");
     let not_found_at = CONFIG.find("\"notFound\"").expect("`notFound` key");
-    let k1_at = CONFIG.find(k1_token).expect("the k1 token");
-    let x1_at = CONFIG.find(x1_token).expect("the x1 token");
     assert!(valid_at < not_found_at, "`valid` precedes `notFound`");
+    let k1_at: Vec<usize> = CONFIG.match_indices(k1_token).map(|(at, _)| at).collect();
+    assert_eq!(k1_at.len(), 2, "the k1 appears twice in the config");
     assert!(
-        valid_at < k1_at && k1_at < not_found_at,
+        valid_at < k1_at[0] && k1_at[0] < not_found_at,
         "the k1 lies between `valid` and `notFound`"
     );
-    assert!(not_found_at < x1_at, "the x1 lies after `notFound`");
+    assert!(
+        not_found_at < k1_at[1],
+        "the k1 lies again after `notFound`"
+    );
+    assert!(
+        !CONFIG.contains(x1_token),
+        "the x1 is absent from the config"
+    );
 }
 
-/// A drift guard on the `notFound` entry's identifier and shape, not a JSON-syntax
-/// check: the suite iterates the entry and destructures `{did, resolutionOptions}`,
-/// so dropping the `did` key, adding a second entry or swapping in the k1 would each
-/// change which DID the 404 row requests while leaving the file valid JavaScript.
+/// A drift guard on the `notFound` entry's identifier, options and shape, not a
+/// JSON-syntax check: the suite iterates the entry, destructures
+/// `{did, resolutionOptions}` and adds the options to the request as query
+/// parameters, so dropping the `did` key, adding a second entry, swapping in the x1
+/// or dropping `versionId` would each change what the 404 row requests while leaving
+/// the file valid JavaScript.
 #[test]
 fn not_found_is_the_readme_array_of_did_objects() {
-    let (_, (x1_token, _)) = fixtures();
+    let ((k1_token, _), _) = fixtures();
     let rest = after(CONFIG, "\"notFound\":").trim_start();
     assert!(
         rest.starts_with('['),
@@ -200,8 +238,8 @@ fn not_found_is_the_readme_array_of_did_objects() {
     let dids = btcr2_dids(entries);
     assert_eq!(
         dids,
-        vec![x1_token],
-        "the `notFound` array holds exactly one DID, the x1"
+        vec![k1_token],
+        "the `notFound` array holds exactly one DID, the k1"
     );
     assert_eq!(
         entries.matches("\"did\":").count(),
@@ -214,9 +252,20 @@ fn not_found_is_the_readme_array_of_did_objects() {
         .strip_prefix('"')
         .expect("the entry's `did` value is a string");
     assert!(
-        value.starts_with(x1_token) && value[x1_token.len()..].starts_with('"'),
-        "the x1 is the entry's `did` value, not some other field: {:?}",
+        value.starts_with(k1_token) && value[k1_token.len()..].starts_with('"'),
+        "the k1 is the entry's `did` value, not some other field: {:?}",
         &value[..value.len().min(80)]
+    );
+
+    let options = after(entries, "\"resolutionOptions\":").trim_start();
+    let options = &options[..=options
+        .find('}')
+        .expect("the entry's `resolutionOptions` object closes")];
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(options)
+            .unwrap_or_else(|e| panic!("`resolutionOptions` is JSON: {e}: {options}")),
+        serde_json::json!({ "versionId": "2" }),
+        "the `notFound` entry asks for version 2, past the k1's history"
     );
 }
 
@@ -256,6 +305,8 @@ fn record_names_both_dids_verbatim() {
     }
     for needle in [
         "https://www.w3.org/ns/did#NOT_FOUND",
+        "MISSING_GENESIS_DOCUMENT",
+        "https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT",
         "Nobody holds this secret",
         "Nobody holds the genesis document",
     ] {

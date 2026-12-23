@@ -231,8 +231,8 @@ pub enum EsploraUrlRefusal {
 /// content over the bound.
 #[derive(Debug, Error)]
 pub enum GatewayFetchError {
-    /// The gateway answered a status that is neither success nor "not held"
-    /// (404, 410).
+    /// The gateway answered a status that is neither success nor "not
+    /// available" (404, 410, 504).
     #[error("{cid}: the IPFS gateway answered HTTP {status}")]
     Status {
         /// The requested object's CID.
@@ -241,8 +241,10 @@ pub enum GatewayFetchError {
         status: u16,
     },
 
-    /// The request did not complete: no connection, a timeout, or a read
-    /// that failed.
+    /// The request did not complete: no connection, a timeout before the
+    /// gateway took the request (resolving, connecting, sending) or over the
+    /// whole request, or a read that failed. A timeout waiting for the
+    /// response or its body is not this: the content is not available.
     #[error("{cid}: the IPFS gateway request did not complete")]
     Transport {
         /// The requested object's CID.
@@ -263,8 +265,9 @@ pub enum GatewayFetchError {
     },
 }
 
-/// The cause a client with no content source attaches to a `NOT_FOUND` or
-/// `MISSING_UPDATE_DATA` raised after it skipped a content round: the content
+/// The cause a client with no content source attaches to a
+/// `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA` raised after it skipped
+/// a content round: the content
 /// may exist, but this client has nowhere to look. The code is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoCasEndpoint {
@@ -365,8 +368,8 @@ pub enum Error {
     /// carries no specification code; content a source does not hold is
     /// answered not available instead. The layer that conveys the failure
     /// reports it as `INTERNAL_ERROR`: a resolver that could not reach a
-    /// service must not raise `NOT_FOUND` or `MISSING_UPDATE_DATA` for the data
-    /// it could not look for (errors.md:14).
+    /// service must not raise `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT` or
+    /// `MISSING_UPDATE_DATA` for the data it could not look for (errors.md:16).
     #[error("a content-addressed storage request failed")]
     ContentSource(#[from] ContentSourceError),
 

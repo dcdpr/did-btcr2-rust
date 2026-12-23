@@ -1,7 +1,7 @@
-# did-btcr2-resolver-http FIXTURES — the two mainnet fixtures the W3C suite is pointed at
+# did-btcr2-resolver-http FIXTURES — the two mainnet fixtures behind the W3C suite's cases
 
 > See also: `CONFORMANCE.md` (the assertion ledger), `DEPLOY.md` (§9 validate a deployment),
-> `w3c/localConfig.cjs` (the suite config that names these two identifiers), and
+> `w3c/localConfig.cjs` (the suite config, which names the `k1` identifier), and
 > `crates/did-btcr2-cli/RUNBOOK.md` (the CLI whose `create` minted them).
 
 This file is the provenance record for two `did:btcr2` identifiers: where each came from, what
@@ -18,14 +18,18 @@ weekly against them and nothing can change what they resolve to.**
 | name | DID | kind | HTTP | `type` | chain cost |
 |------|-----|------|------|--------|------------|
 | `valid` | `did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv` | `k1` key-based | `200` | — | chain tip + 3 address lookups, all empty |
-| `notFound` | `did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq` | `x1` external | `404` | `https://www.w3.org/ns/did#NOT_FOUND` | chain tip only; no beacon scan |
+| `notFound` | the same `k1`, `resolutionOptions` `{"versionId": "2"}` | `k1` past its history | `404` | `https://www.w3.org/ns/did#NOT_FOUND` | chain tip + 3 address lookups, all empty |
+| not in the suite config | `did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq` | `x1` external | `400` | `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT` | chain tip only; no beacon scan |
 
 §7 lists two **funded** mutinynet demo DIDs used by `DEPLOY.md` §10; they are not in the suite config.
 
-Both are mainnet, version 1. The `valid` DID resolves to its deterministic initial document with
-zero confirmations because no beacon address derived from its key has ever received a payment.
-The `notFound` DID fails before any beacon scan because its Genesis Document was never published
-anywhere and no longer exists.
+Both DIDs are mainnet, version 1. The `k1` DID resolves to its deterministic initial document with
+zero confirmations because no beacon address derived from its key has ever received a payment, so
+its history ends at version 1 and a request for version 2 is `NOT_FOUND` (§4). The `x1` DID fails
+before any beacon scan because its Genesis Document was never published anywhere and no longer
+exists, which is `MISSING_GENESIS_DOCUMENT`, a 400 (§4.1). It was the suite's `notFound` case
+until the resolver raised that code instead of `NOT_FOUND`; it stays recorded here as the
+400 example.
 
 ## 2. Provenance
 
@@ -74,9 +78,30 @@ request costs one chain-tip fetch and three address lookups (one per beacon), al
 Verification line: status `200`, `Content-Type: application/did-resolution`, and the five body
 fragments above are present verbatim.
 
-## 4. notFound — `did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq`
+## 4. notFound — `did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv` with `versionId: "2"`
 
-Recipe. An intermediate ("genesis") document was authored in placeholder form — `did:btcr2:_`
+The suite's `notFound` case is the §3 DID asked for version 2, as the upstream test suite lists it
+(`did-methods/btcr2.json` in `w3c/did-resolution-test-suite`, commit `9ba09fdc`). The DID has
+exactly one version: no beacon address derived from its key has ever been paid, and with the
+secret shredded (§3) none can ever announce an update. A `versionId` the history never reaches is
+`NOT_FOUND` (did-btcr2 resolve.md:193).
+
+```sh
+# laptop
+H='Accept: application/did-resolution'
+curl -sS -i -H "$H" "https://rust.resolver.btcr2.dev/1.0/identifiers/did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv?versionId=2"   # 404
+```
+Expected body: `"didDocument":null`, `"didDocumentMetadata":{}`, and under
+`didResolutionMetadata.error` the exact URI `"type":"https://www.w3.org/ns/did#NOT_FOUND"` —
+the string `tests/10-bindings.js` compares — with a `title` and a `detail` saying the DID's
+history ends at version 1. The request costs what the §3 request costs.
+
+Verification line: status `404`, `Content-Type: application/did-resolution`, `"didDocument":null`
+and the `NOT_FOUND` type URI present verbatim.
+
+### 4.1 The x1 — `did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq`
+
+Not in the suite config. Recipe. An intermediate ("genesis") document was authored in placeholder form — `did:btcr2:_`
 in every `id` and `controller` position — with:
 
 - one `Multikey` verification method `#key-0` holding the public key
@@ -98,26 +123,25 @@ cargo run -q -p did-btcr2-cli -- create --intermediate-document <file> --network
 - Cost: one chain-tip fetch (the client reads the tip before the core resolver runs) and no
   beacon scan — resolution stops in Process Sidecar Data.
 
-> **Nobody holds the genesis document.** The intermediate document, the key behind its verification method and the key behind its beacon address were shredded after minting; the beacon address is omitted from this record so the document cannot be rebuilt from this page. Resolution therefore fails in Process Sidecar Data (did-btcr2 resolve.md, before any beacon scan) with NOT_FOUND. This is deliberate: a published genesis document could be pinned to CAS or handed to a sidecar-accepting resolver, and once CAS retrieval ships the fixture could flip from 404 to 200 without anyone here acting. With the preimage gone it cannot.
+> **Nobody holds the genesis document.** The intermediate document, the key behind its verification method and the key behind its beacon address were shredded after minting; the beacon address is omitted from this record so the document cannot be rebuilt from this page. Resolution therefore fails in Process Sidecar Data (did-btcr2 resolve.md:87, before any beacon scan) with MISSING_GENESIS_DOCUMENT. This is deliberate: a published genesis document could be pinned to CAS or handed to a sidecar-accepting resolver, and with a CAS gateway configured the fixture could flip from 400 to 200 without anyone here acting. With the preimage gone it cannot.
 
 ```sh
 # laptop
 H='Accept: application/did-resolution'
-curl -sS -i -H "$H" "https://rust.resolver.btcr2.dev/1.0/identifiers/did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq"   # 404
+curl -sS -i -H "$H" "https://rust.resolver.btcr2.dev/1.0/identifiers/did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq"   # 400
 ```
 Expected body: `"didDocument":null`, `"didDocumentMetadata":{}`, and under
-`didResolutionMetadata.error` the exact URI `"type":"https://www.w3.org/ns/did#NOT_FOUND"` —
-the string `tests/10-bindings.js` compares — with a `title` and a `detail`. From this version
-the resolver asks the client for the genesis document by hash, the binding gives the client no
-content source, so it answers it not available, and the `detail` reads
-`genesis_bytes=<hex>: the Genesis Document is in neither the sidecar nor the content the
-caller supplied`. An endpoint still running an older build gives the older detail, which says
-that no sidecar `genesisDocument` was supplied and that the Genesis Document cannot be
-retrieved; it changes once the endpoint runs this version. Neither the status nor the type
-differs.
+`didResolutionMetadata.error` the exact URI
+`"type":"https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT"` with the `title` "Missing Genesis
+Document" and a `detail`. The resolver asks the client for the genesis document by hash; with no
+gateway configured for mainnet the binding gives the client no content source, so it answers it
+not available, and the `detail` reads `genesis_bytes=<hex>: the Genesis Document is in neither
+the sidecar nor available from CAS`, followed by the cause naming the missing CAS endpoint. An
+endpoint still running an older build answers `404` with the type
+`https://www.w3.org/ns/did#NOT_FOUND`; it changes once the endpoint runs this version.
 
-Verification line: status `404`, `Content-Type: application/did-resolution`, `"didDocument":null`
-and the `NOT_FOUND` type URI present verbatim.
+Verification line: status `400`, `Content-Type: application/did-resolution`, `"didDocument":null`
+and the `MISSING_GENESIS_DOCUMENT` type URI present verbatim.
 
 ## 5. How the suite sees them
 
@@ -129,11 +153,13 @@ and the `NOT_FOUND` type URI present verbatim.
 in place would throw and take out the whole binding column rather than one row — which is why
 the pin bump and this entry's shape have to move together, with a `CONFORMANCE.md` re-curation.
 
-`tests/fixtures.rs` parses both DIDs out of the config and asserts mainnet / version 1 / `k1`
-and mainnet / version 1 / `x1`, that both appear verbatim in this file, that `notFound` is a
-one-entry array carrying the `x1` under a `did` key, and that the endpoint has the
-resolver-path shape (`https://…/1.0/identifiers`, no trailing slash). A typo in either file
-fails the build, not the weekly report.
+`tests/fixtures.rs` parses the `k1` out of the config, where it is the only DID and appears
+twice (under `valid` and under `notFound`), and the `x1` out of this file above §7, and asserts
+mainnet / version 1 / `k1` and mainnet / version 1 / `x1`, that both appear verbatim in this
+file, that `notFound` is a one-entry array carrying the `k1` under a `did` key with
+`resolutionOptions` `{"versionId": "2"}`, and that the endpoint has the resolver-path shape
+(`https://…/1.0/identifiers`, no trailing slash). A typo in either file fails the build, not the
+weekly report.
 
 ## 6. What must never happen
 

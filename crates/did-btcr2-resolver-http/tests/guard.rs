@@ -151,7 +151,7 @@ const CURATED: &[Row] = &[
         status: Status::Deviates(
             "deactivated_body_carries_the_document_not_null",
             "did:btcr2 resolves a deactivated DID to its last document (did-btcr2 \
-             `src/operations/resolve.md:186`, Process Next Update step 2) and this binding answers \
+             `src/operations/resolve.md:190-194`, Process Next Update steps 2 and 3) and this binding answers \
              410 with that document, where DID Resolution §4.4 returns a null `didDocument`; the \
              upstream block runs only for a DID listed under the config's `deactivated` entry, \
              which `w3c/localConfig.cjs` leaves out.",
@@ -445,10 +445,10 @@ const POST_TESTS: &[&str] = &[
     "post_beacon_cap_is_503_before_any_history_request",
     "post_request_budget_exhaustion_is_503",
     "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",
-    "post_genesis_that_nests_past_the_depth_bound_is_500_invalid_did_document",
+    "post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options",
     "post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update",
     "post_body_that_nests_past_the_depth_bound_elsewhere_is_400_invalid_options",
-    "post_deep_genesis_with_a_bad_version_id_is_500_invalid_did_document",
+    "post_deep_genesis_with_a_bad_version_id_gets_the_depth_refusal",
     "resolve_without_the_sidecar_is_400_missing_update_data",
 ];
 
@@ -520,13 +520,15 @@ fn render() -> String {
          `did_url_segment_is_501_feature_not_supported`).\n",
     );
     out.push_str(&format!(
-        "- `RESOURCE_LIMIT_EXCEEDED` (`https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`: a \
+        "- `RESOURCE_LIMIT_EXCEEDED` (`https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded`: a \
          document declaring more beacons than the resolver scans, or a resolution needing more \
          upstream requests than `--request-budget`, default 1000) answers 503 with no \
          `Retry-After`; DID Resolution leaves the status of a type absent from its table to the \
-         implementation (w3c/did-resolution#358). `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` \
-         answer 400, the status of `INVALID_OPTIONS`, the DID Resolution error they refine \
-         (did-btcr2#381, did-btcr2#393). Every other did:btcr2 error type answers 500. \
+         implementation (w3c/did-resolution#358). `MISSING_GENESIS_DOCUMENT`, \
+         `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` (SMT Proofs only) answer 400, the \
+         status of `INVALID_OPTIONS`, the DID Resolution error they refine (did-btcr2#381, \
+         did-btcr2#393, did-btcr2#398). Every other did:btcr2 error type answers 500, a fault of \
+         a fetched CAS Announcement (`INVALID_DID_UPDATE`, did-btcr2#429) included. \
          Test `{RESOURCE_LIMIT_TEST}`.\n"
     ));
     out.push_str(&format!(

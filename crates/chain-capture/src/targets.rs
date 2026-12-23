@@ -1090,7 +1090,7 @@ fn is_hex64(value: &str) -> bool {
 /// - an entry carrying a cohort is read like any other, and may name no
 ///   update: its signal bytes are the cohort's CAS Announcement hash for a CAS
 ///   Beacon and the root of the cohort's tree for an SMT Beacon
-///   (did-btcr2/src/operations/resolve.md:173-177), and the gate compares them
+///   (did-btcr2/src/operations/resolve.md:177-181), and the gate compares them
 ///   with the chain the same way;
 /// - duplicates are keyed on `update`, never on `signalBytes`: an entry repeating
 ///   an earlier entry's `update` needs `duplicate: true`, the same

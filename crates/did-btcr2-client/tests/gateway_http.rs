@@ -1,10 +1,11 @@
 //! The IPFS gateway source over the production transport, against loopback
 //! servers: the bound holds while the body is read (gzip-encoded bodies
 //! included), the body of an answer that is not a success is never read, and
-//! every request asks for a raw block. Also checks that the shared loopback
-//! fakes serve their fixtures. The transport is built `without_proxy`, the
-//! production configuration except that a proxy named in the environment
-//! cannot take the requests.
+//! every request asks for a raw block, and a 504 is not available while a 503
+//! is a failed source. Also checks that the shared loopback fakes serve their
+//! fixtures. A gateway's transport is `without_proxy().for_content()`, the
+//! production gateway configuration except that a proxy named in the
+//! environment cannot take the requests.
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -31,8 +32,13 @@ fn answering(reply: impl Fn() -> Reply + Send + 'static) -> Upstream {
     Upstream::serve(move |_path, _query| reply())
 }
 
+/// The production gateway transport, direct to loopback.
+fn content_transport() -> UreqTransport {
+    UreqTransport::without_proxy().for_content()
+}
+
 fn gateway_at(server: &Upstream) -> IpfsGateway<UreqTransport> {
-    IpfsGateway::new(&server.base_url(), UreqTransport::without_proxy()).expect("a loopback URL")
+    IpfsGateway::new(&server.base_url(), content_transport()).expect("a loopback URL")
 }
 
 fn assert_too_large(error: &GatewayFetchError) {
@@ -86,7 +92,7 @@ fn a_gzip_body_that_decodes_past_the_bound_is_refused() {
     let request = http::Request::get(format!("{}/ipfs/x", server.base_url()))
         .body(Vec::new())
         .expect("a valid request");
-    let error = UreqTransport::without_proxy()
+    let error = content_transport()
         .execute_bounded(request, MAX_ANNOUNCEMENT_BYTES)
         .expect_err("decodes past the bound");
     assert!(
@@ -120,6 +126,33 @@ fn an_oversized_404_is_not_available_and_unread() {
     );
 }
 
+/// A 504 is the gateway's own retrieval timing out: it took the request, so
+/// the content is not available, and the body is not read.
+#[test]
+fn a_504_is_not_available_and_unread() {
+    let server = answering(|| Reply::status(504).with_body(vec![1; 5 * MIB]));
+    assert_eq!(
+        gateway_at(&server)
+            .fetch_raw(&some_cid())
+            .expect("not available"),
+        None
+    );
+}
+
+/// A 503 is what a proxy in front of a gateway that is down answers: a
+/// failed source, never missing content.
+#[test]
+fn a_503_is_a_failed_source() {
+    let server = answering(|| Reply::status(503));
+    let error = gateway_at(&server)
+        .fetch_raw(&some_cid())
+        .expect_err("a failed source");
+    assert!(
+        matches!(error, GatewayFetchError::Status { cid, status: 503 } if cid == some_cid()),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn an_oversized_502_is_a_failed_source_and_unread() {
     let server = answering(|| Reply::status(502).with_body(vec![1; 5 * MIB]));
@@ -135,8 +168,8 @@ fn an_oversized_502_is_a_failed_source_and_unread() {
 /// Nothing listens on port 1 (privileged), so the connection is refused.
 #[test]
 fn a_gateway_with_no_listener_is_a_failed_source() {
-    let gateway = IpfsGateway::new("http://127.0.0.1:1", UreqTransport::without_proxy())
-        .expect("a loopback URL");
+    let gateway =
+        IpfsGateway::new("http://127.0.0.1:1", content_transport()).expect("a loopback URL");
     let error = gateway.fetch_raw(&some_cid()).expect_err("no listener");
     assert!(
         matches!(error, GatewayFetchError::Transport { cid, .. } if cid == some_cid()),

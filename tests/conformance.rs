@@ -433,7 +433,7 @@ struct ConformanceRow {
 
 /// The curated Singleton conformance table.
 ///
-/// One row per method-spec MUST/SHALL line in the vendored snapshot (94 rows).
+/// One row per method-spec MUST/SHALL line in the vendored snapshot (98 rows).
 /// `prefix` values are the normalized 80-char join keys; they MUST match the
 /// INDEX guard's `normalize_prefix` output for the corresponding snippet (the
 /// `index_guard` + `curated_len_matches_parsed_must_rows` tests enforce this).
@@ -801,7 +801,7 @@ const CURATED: &[ConformanceRow] = &[
         // `hashes` entries and `1` bits of `collapsed` not numbering 256; and
         // a `0` bit of `collapsed` whose `hashes` entry is that level's cached
         // zero. The resolver raises INVALID_SIGNAL_DATA for a proof that does
-        // not verify (resolve.md:177). The vector driver resolves the positive
+        // not verify (resolve.md:181). The vector driver resolves the positive
         // SMT test vectors through these checks, and the n29 sets, whose
         // proof's computed root is not the signal's root, to
         // INVALID_SIGNAL_DATA.
@@ -924,7 +924,7 @@ const CURATED: &[ConformanceRow] = &[
             rejection: Rejection::Rejects {
                 errors: &[
                     (
-                        "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                        "https://btcr2.dev/ns#LATE_PUBLISHING",
                         &[
                             "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                         ],
@@ -1027,7 +1027,7 @@ const CURATED: &[ConformanceRow] = &[
         // (`beacons.md:resolvers-support-beacon-types`).
         //
         // What Find Beacon Signals finds is only a transaction that spends
-        // from the Beacon Address (resolve.md:138): the four acceptance tests
+        // from the Beacon Address (resolve.md:141): the four acceptance tests
         // pin that a payment to the beacon, a copy of a known announcement by
         // a third party, a signal spending from another beacon and a coinbase
         // input are not found, while an announcement whose spend a missing
@@ -1035,7 +1035,7 @@ const CURATED: &[ConformanceRow] = &[
         // beacon prevout hides nothing. One transaction spending from two
         // beacons is one update. The tie test pins that the processing order
         // does not depend on the order the driver supplies the histories in;
-        // resolve.md:190's sort has no MUST row of its own, so it is cited here.
+        // resolve.md:195's sort has no MUST row of its own, so it is cited here.
         // The parked-update test pins that every found signal is processed,
         // not only the first: an update found below the height at which its
         // beacon was introduced is still applied once its turn comes.
@@ -1263,16 +1263,17 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "result of applying the patch must be a conformant did document according to the",
         // A patch whose result is not a conformant document, signed by hand so
-        // resolution sees it: it retypes a Multikey method.
+        // resolution sees it: it adds an embedded verification method without a
+        // string `type` or `controller`.
         status: Status::Covered {
             tests: &[
-                "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidDidUpdate",
                     &[
-                        "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -1294,7 +1295,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
                         "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
@@ -1438,10 +1439,10 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `smtproofs`: optional array of [smt proofs][smt proof (data structure)]. it mu",
-        // "One for each" Beacon Signal of an SMT Beacon (data-structures.md:276)
+        // "One for each" Beacon Signal of an SMT Beacon (data-structures.md:279)
         // is a completeness rule, and the resolver's half of it is the
         // missing-proof raise: an SMT signal whose root no sidecar proof has
-        // as its `id` is MISSING_UPDATE_DATA (resolve.md:175), with no content
+        // as its `id` is MISSING_UPDATE_DATA (resolve.md:179), with no content
         // round, since a proof is not content-addressed by its own hash. A
         // proof whose `id` is not 32 bytes never matches a root. The vector
         // driver resolves the n31 sets (no `smtProofs`) and the n30 sets (the
@@ -1633,6 +1634,68 @@ const CURATED: &[ConformanceRow] = &[
         },
     },
     ConformanceRow {
+        id: "data-structures.md:version-id-lexical-form",
+        file: "did-btcr2/src/data-structures.md",
+        keyword: "MUST",
+        prefix: "- `versionid`: optional ascii string representation of the specific version of a",
+        status: Status::Gap(
+            "the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero \
+             (`007`) and a value above 2^53 - 1 (up to 2^64 - 1), and in a POST body a JSON number too; \
+             the core's `version_id: Option<NonZeroU64>` carries a value above 2^53 - 1",
+        ),
+    },
+    ConformanceRow {
+        id: "data-structures.md:version-time-lexical-form",
+        file: "did-btcr2/src/data-structures.md",
+        keyword: "MUST",
+        prefix: "- `versiontime`: optional xml datetime normalized to utc without sub-second deci",
+        status: Status::Gap(
+            "the HTTP binding accepts any RFC 3339 timestamp and normalizes it to UTC, so a UTC offset \
+             other than `Z` and fractional seconds are accepted",
+        ),
+    },
+    ConformanceRow {
+        id: "data-structures.md:min-conf-lexical-form",
+        file: "did-btcr2/src/data-structures.md",
+        keyword: "MUST",
+        prefix: "- `minconf`: optional positive integer (minimum `1`). it must be either a string",
+        status: Status::Gap(
+            "the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number \
+             written with a fraction (`6.0`) and a value above 2^32 - 1, which the specification allows; \
+             the core's `min_conf: Option<NonZeroU32>` cannot carry a value above 2^32 - 1",
+        ),
+    },
+    ConformanceRow {
+        id: "data-structures.md:sidecar-object-shape",
+        file: "did-btcr2/src/data-structures.md",
+        keyword: "MUST",
+        prefix: "- `sidecar`: [sidecar data (data structure)]. it must be a json object with no `",
+        // Sidecar data that is not a JSON object, and an `updates`,
+        // `casUpdates` or `smtProofs` member that is not an array, are
+        // refused as INVALID_OPTIONS.
+        status: Status::Partial {
+            tests: &[
+                "document::tests::sidecar_data_is_an_object_not_an_array",
+                "document::tests::sidecar_update_refusal_keeps_its_reason",
+                "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options",
+                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+            ],
+            missing: "the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is \
+                      read as absent (`cas_updates_null_or_absent_is_none`, \
+                      `smt_proofs_null_or_absent_is_none`)",
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &[
+                        "document::tests::sidecar_update_refusal_keeps_its_reason",
+                        "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options",
+                        "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                    ],
+                )],
+            },
+        },
+    },
+    ConformanceRow {
         id: "data-structures.md:resolver-media-types",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
@@ -1681,7 +1744,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "the root capability must be a map containing only the following properties:",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:255); `proof.capability` is compared by string equality with the \
+             (resolve.md:260); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
@@ -1693,7 +1756,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `@context`: must be the context string `\"https://w3id.org/zcap/v1\"`",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:255); `proof.capability` is compared by string equality with the \
+             (resolve.md:260); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
@@ -1722,7 +1785,7 @@ const CURATED: &[ConformanceRow] = &[
         status: Status::Gap(
             "did-btcr2#379 requires the Data Integrity Config of an update proof to carry \
              `invocationTarget` equal to the DID: `construct_signed_update` does not write it and \
-             `apply_update` does not check it (resolve.md:253). Blocked on the re-recorded test \
+             `apply_update` does not check it (resolve.md:258). Blocked on the re-recorded test \
              suite, whose update vectors carry no `invocationTarget`",
         ),
     },
@@ -1733,7 +1796,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `invocationtarget`: must be the `did`.",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:255); `proof.capability` is compared by string equality with the \
+             (resolve.md:260); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`); the proof-level \
              `invocationTarget` is the Gap row \
@@ -1747,29 +1810,56 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `controller`: must be the `did`.",
         status: Status::NotApplicable(
             "the crate builds no Root Capability object: deriving one is a MAY \
-             (resolve.md:255); `proof.capability` is compared by string equality with the \
+             (resolve.md:260); `proof.capability` is compared by string equality with the \
              derived URN (cited on `data-structures.md:root-capability-id-urn` and \
              `data-structures.md:proof-purpose-capability-invocation`)",
         ),
     },
     // ---- errors.md ---------------------------------------------------------
     ConformanceRow {
+        id: "errors.md:problem-type-is-the-error-type-url",
+        file: "did-btcr2/src/errors.md",
+        keyword: "MUST",
+        prefix: "each error below also has a type url in the namespace `https://btcr2.dev/ns#` an",
+        // The type and the title of every did:btcr2 error are pinned as full
+        // strings, and every code's type is in the namespace of the
+        // specification that defines it; the binding's problem details read
+        // them (`problem_response_takes_status_from_the_code`).
+        status: Status::Covered {
+            tests: &[
+                "error::tests::error_code_wire_strings_are_pinned",
+                "error::tests::no_problem_details_type_names_the_retired_host",
+                "error::tests::error_wire_codes_match_spec_registry",
+            ],
+            rejection: Rejection::NotARejection,
+        },
+    },
+    ConformanceRow {
         id: "errors.md:unreachable-service-not-reported-as-missing",
         file: "did-btcr2/src/errors.md",
         keyword: "MUST NOT",
         prefix: "a resolver that cannot reach a service it uses, such as a bitcoin rpc service or",
         status: Status::NotApplicable(
-            "the core makes no network calls, so it cannot tell a service it could not reach from \
-             content its caller left out of an answer. `did-btcr2-client` fails the resolve instead of \
-             answering: `Error::ContentSource` or `Error::Transport`, with no specification code \
-             (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, \
+            "the specification forbids `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT` and `MISSING_UPDATE_DATA` \
+             for data the resolver could not look for, and counts a CAS service that takes the request \
+             as reachable even when it holds no copy or the request times out, unless it reports that it \
+             is unavailable. The core makes no network calls, so it cannot tell a service it could not \
+             reach from content its caller left out of an answer. `did-btcr2-client` fails the resolve \
+             instead of answering: `Error::ContentSource` or `Error::Transport`, with no specification \
+             code (`a_failing_content_source_fails_the_resolve_without_a_spec_code`, \
              `a_content_source_failing_on_an_update_fails_the_resolve_without_a_spec_code`, \
-             `transport_non_2xx_is_typed_error`); its IPFS gateway source reports every answer other \
-             than 404 or 410 (`gateway_answers_map_by_status`), a connection failure and a timeout \
+             `transport_non_2xx_is_typed_error`). Its IPFS gateway source reports 404, 410 and 504 \
+             (`gateway_answers_map_by_status`, `a_504_is_not_available_and_unread`) and a timeout \
+             waiting for the response or its body (`a_response_or_body_timeout_is_not_available`, \
+             `a_server_silent_after_the_request_is_a_response_timeout`, \
+             `a_body_stalling_midway_is_a_body_timeout`) as not available, since the service took the \
+             request; it reports every other answer (`a_503_is_a_failed_source`), a connection failure \
+             and a resolve, connect or send timeout as a failed source \
              (`a_gateway_transport_failure_is_a_failed_source`, \
-             `a_gateway_with_no_listener_is_a_failed_source`) as a failed source. The HTTP binding answers `INTERNAL_ERROR` 500 \
+             `a_connect_phase_or_unclassified_timeout_is_a_failed_source`, \
+             `a_gateway_with_no_listener_is_a_failed_source`). The HTTP binding answers `INTERNAL_ERROR` 500 \
              (`a_content_source_failure_answers_a_fixed_category`, \
-             `an_unreachable_content_store_is_internal_and_a_missing_object_is_not_found`, \
+             `an_unreachable_content_store_is_internal_and_a_missing_genesis_document_is_400`, \
              `backend_failures_answer_a_fixed_category`), and does for a gateway that fails \
              (`a_gateway_failure_answers_internal_error_without_the_gateway_url`)",
         ),
@@ -1807,15 +1897,20 @@ const CURATED: &[ConformanceRow] = &[
     ConformanceRow {
         id: "deactivate.md:add-deactivated-true",
         file: "did-btcr2/src/operations/deactivate.md",
-        keyword: "MUST",
+        keyword: "MUST NOT",
         prefix: "to deactivate a **did:btcr2** identifier, the did controller must add the proper",
-        // The deactivate update adds `deactivated: true` to the document, and
-        // the resolver stops at a deactivated document even when signals
-        // follow it.
+        // The deactivate update adds `deactivated: true` to the document. A
+        // resolver MUST NOT apply an update to a deactivated document: this
+        // resolver drops the updates past the deactivated version and keeps
+        // going, so it applies none of them, even when signals follow it, and
+        // still reports a conflicting duplicate of the deactivating update.
         status: Status::Covered {
             tests: &[
                 "document::tests::deactivate_update_round_trip",
                 "resolver::tests::a_deactivated_genesis_document_stops_before_applying_any_update",
+                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
+                "resolver::tests::a_matching_duplicate_of_the_deactivating_update_resolves_deactivated",
+                "resolver::tests::an_update_after_deactivation_is_never_applied_or_judged",
             ],
             rejection: Rejection::NotARejection,
         },
@@ -1825,10 +1920,14 @@ const CURATED: &[ConformanceRow] = &[
         id: "resolve.md:input-through-decode-and-sidecar",
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
-        prefix: "input values must first go through decoding the did and [processing sidecar data",
+        prefix: "the resolver must first check `did` as the did resolution algorithm does . raise",
+        // `Did::from_str` checks the DID syntax, then the method, and only
+        // then decodes the method-specific id: input that is not DID syntax
+        // is INVALID_DID and a DID of another method METHOD_NOT_SUPPORTED,
+        // whatever its method-specific id.
         // Resolution reads its updates from the sidecar lookup table and its
         // genesis document from the sidecar, refusing one whose hash is not
-        // the DID's genesis bytes.
+        // the DID's genesis bytes as INVALID_OPTIONS (resolve.md:86).
         // For an `x1` DID whose sidecar lacks the genesis document, the chain
         // tip and `esplora_url` are checked when the resolver is built, before
         // the genesis document is established, so a resolution missing either
@@ -1841,27 +1940,35 @@ const CURATED: &[ConformanceRow] = &[
         // `document::tests::a_sidecar_genesis_is_judged_before_the_options`.
         status: Status::Covered {
             tests: &[
+                "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+                "error::tests::the_did_syntax_and_method_are_checked_before_decoding",
+                "identifier::tests::test_invalid_prefix",
+                "identifier::tests::did_syntax_rows_follow_the_did_core_abnf",
+                "identifier::tests::unsupported_method_is_reported_by_name",
                 "resolver::tests::sidecar_lookup_table_keyed_by_jcs_hash",
                 "resolver::tests::pending_announcement_resolves_to_the_confirmed_version",
                 "document::tests::resolve_external_rejects_a_genesis_document_the_did_did_not_commit_to",
             ],
-            rejection: Rejection::NotARejection,
+            rejection: Rejection::Rejects {
+                errors: &[
+                    (
+                        "ErrorCode::InvalidDid",
+                        &[
+                            "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+                            "error::tests::the_did_syntax_and_method_are_checked_before_decoding",
+                        ],
+                    ),
+                    (
+                        "ErrorCode::MethodNotSupported",
+                        &[
+                            "error::tests::suite_inputs_split_into_invalid_did_and_method_not_supported",
+                            "error::tests::the_did_syntax_and_method_are_checked_before_decoding",
+                            "identifier::tests::unsupported_method_is_reported_by_name",
+                        ],
+                    ),
+                ],
+            },
         },
-    },
-    ConformanceRow {
-        id: "resolve.md:version-id-parsed-as-integer-invalid-options",
-        file: "did-btcr2/src/operations/resolve.md",
-        keyword: "MUST",
-        prefix: "when provided, `resolutionoptions.versionid` must be parsed as an integer and `r",
-        status: Status::NotApplicable(
-            "the core takes typed options (`version_id: Option<NonZeroU64>`, \
-             `version_time: Option<DateTime>`), so it parses no text; the HTTP binding parses \
-             `versionId` and `versionTime` and answers `INVALID_OPTIONS` for a value that does \
-             not parse, 0 or a negative number (did-btcr2-resolver-http tests \
-             `invalid_options_rows_are_400`, `post_rejections_are_400_or_501_before_the_resolver`). \
-             The companion rule, both options together, is covered by \
-             `resolver::tests::version_id_and_version_time_together_are_invalid_options`",
-        ),
     },
     ConformanceRow {
         id: "resolve.md:parse-did-with-decoding-algorithm",
@@ -1937,7 +2044,11 @@ const CURATED: &[ConformanceRow] = &[
         // bytes. The client fetches the genesis document by its CID from a
         // content source when it has one (tested against an in-process
         // content store); the CLI, the HTTP binding and chain-capture give it
-        // none, so they answer not available and the resolution is NOT_FOUND.
+        // none, so they answer not available and the resolution is
+        // MISSING_GENESIS_DOCUMENT.
+        // A genesis document whose `id` is not the DID once the placeholder is
+        // replaced is INVALID_DID_DOCUMENT, on create, on resolve and through
+        // the sidecar's initial-document shortcut.
         status: Status::Covered {
             tests: &[
                 "document::tests::test_from_external_intermediate",
@@ -1947,6 +2058,7 @@ const CURATED: &[ConformanceRow] = &[
                 "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                 "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                 "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
+                "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -1955,6 +2067,7 @@ const CURATED: &[ConformanceRow] = &[
                         "document::tests::a_genesis_whose_id_is_another_did_is_refused_on_create_and_resolve",
                         "document::tests::resolve_external_reports_a_non_conformant_genesis_as_invalid_did_document",
                         "document::tests::an_escaped_placeholder_key_that_collides_with_the_did_is_refused",
+                        "document::tests::sidecar_initial_validation_refuses_an_initial_document_whose_id_is_another_did",
                     ],
                 )],
             },
@@ -2026,7 +2139,7 @@ const CURATED: &[ConformanceRow] = &[
         // (`update_from_content`), proven by the pretty-printed update whose
         // raw hash matches; the vector driver applies the updates of the CAS
         // test vectors retrieved from CAS through that comparison. SMT arm: an
-        // SMT Proof's decoded `updateId` names the update (resolve.md:177). A
+        // SMT Proof's decoded `updateId` names the update (resolve.md:181). A
         // sidecar update is found under its JSON Document Hash, and content
         // is held to it: an SMT-named update whose JSON Document Hash differs
         // is INVALID_DID_UPDATE. The unit tests resolve an SMT-named update
@@ -2077,7 +2190,7 @@ const CURATED: &[ConformanceRow] = &[
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "resolver::tests::version_time_after_a_skipped_version_is_late_publishing",
                         "resolver::tests::a_genuine_version_gap_still_raises_late_publishing_after_a_rotation",
@@ -2121,7 +2234,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "document::tests::construct_signed_update_rejects_failing_patch",
                 "document::tests::update_rejects_id_change",
-                "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
@@ -2129,7 +2242,7 @@ const CURATED: &[ConformanceRow] = &[
                     &[
                         "document::tests::construct_signed_update_rejects_failing_patch",
                         "document::tests::update_rejects_id_change",
-                        "document::tests::apply_update_rejects_a_patch_that_retypes_a_multikey_method",
+                        "document::tests::an_update_adding_an_embedded_method_without_a_string_type_or_controller_is_an_invalid_did_update",
                     ],
                 )],
             },
@@ -2229,14 +2342,32 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/update.md",
         keyword: "MUST",
         prefix: "an [`invalid_did_update`] error must be raised if any of the following condition",
-        status: Status::Gap(
-            "did-btcr2#389 requires the method that signs an update, embedded or referenced, to have \
-             `type` `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase` \
-             (update.md:94-98). `construct_signed_update` and `apply_update` (held to the same checks at resolve.md:261-265) both \
-             reject a key that is not a secp256k1 Multikey, and the document parse rejects a top-level \
-             method that carries `publicKeyMultibase` under another type, so a referenced method is a \
-             `Multikey`; neither checks the `controller`, nor the `type` of an embedded method",
-        ),
+        // The signing method, referenced and embedded, on build and on apply
+        // (held to the same checks at resolve.md:266-270): its type, its
+        // controller and its key.
+        status: Status::Covered {
+            tests: &[
+                "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidDidUpdate",
+                    &[
+                        "document::tests::apply_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::construct_signed_update_rejects_a_signing_method_that_is_not_a_multikey",
+                        "document::tests::apply_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::construct_signed_update_rejects_a_signing_method_controlled_by_another_did",
+                        "document::tests::apply_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                        "document::tests::construct_signed_update_rejects_a_signing_method_whose_key_is_not_secp256k1",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "update.md:data-integrity-config-conformant",
@@ -2301,8 +2432,9 @@ const CURATED: &[ConformanceRow] = &[
         keyword: "MUST",
         prefix: "any changes to the history, such as may occur if a website edits a file, must be",
         // A second, different update for a version already applied is late
-        // publishing: on the duplicate check itself, on a minted fork, and on
-        // a conflicting announcement at the height a beacon is introduced.
+        // publishing: on the duplicate check itself, on a minted fork, on a
+        // conflicting announcement at the height a beacon is introduced, and
+        // on a conflicting duplicate of a deactivating update.
         // The duplicate arm and the version-gap arm report late publishing as
         // different Rust values that map to one problem-details type, which
         // every cited test compares.
@@ -2311,14 +2443,16 @@ const CURATED: &[ConformanceRow] = &[
                 "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
                 "resolver::tests::minted_fork_raises_late_publishing",
                 "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
             ],
             rejection: Rejection::Rejects {
                 errors: &[(
-                    "https://btcr2.dev/context/v1#LATE_PUBLISHING",
+                    "https://btcr2.dev/ns#LATE_PUBLISHING",
                     &[
                         "update::tests::confirm_duplicate_in_range_mismatch_is_late_publishing",
                         "resolver::tests::minted_fork_raises_late_publishing",
                         "resolver::tests::a_conflicting_announcement_at_the_introducing_height_is_late_publishing",
+                        "resolver::tests::a_conflicting_duplicate_of_the_deactivating_update_is_late_publishing",
                     ],
                 )],
             },
@@ -2351,7 +2485,7 @@ const CURATED: &[ConformanceRow] = &[
             tests: &[
                 "resolver::tests::content_whose_raw_hash_differs_is_not_used",
                 "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
-                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_not_found",
+                "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document",
                 "resolver::tests::op_vectors_resolve_matches_output",
             ],
             rejection: Rejection::NotARejection,
@@ -2399,7 +2533,7 @@ fn bless_or_assert(produced: &str, golden_path: &str) {
 
 /// The did-btcr2 commit the matrix was triaged against; the parent repository's
 /// `did-btcr2` gitlink. A pin bump updates it with the re-triage.
-const SPEC_PIN: &str = "ac458113";
+const SPEC_PIN: &str = "62b427ef";
 
 /// `tests` as a comma-separated list of code spans.
 fn backticked(tests: &[&str]) -> String {
@@ -2511,21 +2645,22 @@ fn render_matrix() -> String {
     ));
     out.push_str(
         "- did-btcr2#379: an update proof's Data Integrity Config carries `invocationTarget`, the\n  \
-         DID (data-structures.md:220, checked at resolve.md:253). Listed as a Gap below; the two Data\n  \
+         DID (data-structures.md:223, checked at resolve.md:258). Listed as a Gap below; the two Data\n  \
          Integrity Config rows are Partial until it lands.\n\
          - did-btcr2#380: `didDocumentMetadata.updated` is the mediantime of the block that\n  \
          contains the Beacon Signal of the last applied update (resolve.md:62,\n  \
-         data-structures.md:401). The resolver does not emit `updated` yet; the line carries no\n  \
+         data-structures.md:404). The resolver does not emit `updated` yet; the line carries no\n  \
          RFC 2119 keyword, so it has no row.\n\n",
     );
     out.push_str(
-        "`53fc640c` and `de584dc9` add two more that the crate does not implement yet:\n\n\
+        "`53fc640c` and `de584dc9` add two more:\n\n\
          - did-btcr2#389: the method that signs an update, embedded or referenced, has `type`\n  \
          `Multikey`, `controller` equal to the DID and a secp256k1 `publicKeyMultibase`\n  \
-         (update.md:94-98, checked at resolve.md:261-265). The update.md line is listed as a Gap\n  \
-         below; the resolve.md checks carry no RFC 2119 keyword.\n\
+         (update.md:94-98, checked at resolve.md:266-270). The crate checks all three when it builds\n  \
+         an update and when it applies one (the update.md line is Covered below); the resolve.md\n  \
+         checks carry no RFC 2119 keyword.\n\
          - did-btcr2#391: a `versionId` or `versionTime` request processes the whole history and keeps\n  \
-         the requested version in `requested_state` (resolve.md:41, :182-189, :192-196), so a\n  \
+         the requested version in `requested_state` (resolve.md:41, :186-194, :197-201), so a\n  \
          conflicting update announced later still ends resolution. The resolver still resolves as\n  \
          soon as it reaches the requested version. The lines carry no RFC 2119 keyword, so they have\n  \
          no row.\n\n",
@@ -2533,28 +2668,62 @@ fn render_matrix() -> String {
     out.push_str(
         "`cc96c580` adds two more:\n\n\
          - did-btcr2#387: the Genesis Document is serialized with JCS and every `did:btcr2:_` in that\n  \
-         text is replaced (resolve.md:98). The crate replaces in that JCS text (Covered below). A\n  \
+         text is replaced (resolve.md:101). The crate replaces in that JCS text (Covered below). A\n  \
          genesis document the sidecar lacks is asked of the caller by hash; the client fetches it from\n  \
          a content source when it has one, and the CLI, the HTTP binding and chain-capture give it\n  \
-         none, so for them it is `NOT_FOUND` (resolve.md:84, :86).\n\
+         none, so for them it is `MISSING_GENESIS_DOCUMENT` (resolve.md:87).\n\
          - did-btcr2#390: the SMT proof lookup is keyed by the decoded proof `id`, a proof whose `id` has\n  \
          non-zero pad bits is ignored, and the CAS and SMT update hashes are decoded values\n  \
-         (resolve.md:80-82, :170, :175, :177). The resolver keys SMT Proofs by the decoded `id` and\n  \
+         (resolve.md:80-82, :174, :179, :181). The resolver keys SMT Proofs by the decoded `id` and\n  \
          ignores a proof with non-zero pad bits; the pad-bit MUST is Covered below. The other lines\n  \
          carry no RFC 2119 keyword.\n\n",
     );
 
     out.push_str(
         "`ac458113` (did-btcr2#393) changes three things:\n\n\
-         - `MISSING_UPDATE_DATA` refines `INVALID_OPTIONS` (errors.md:39), so the HTTP binding answers\n  \
+         - `MISSING_UPDATE_DATA` refines `INVALID_OPTIONS` (errors.md:57), so the HTTP binding answers\n  \
          400.\n\
          - An update whose JSON Document Hash is not `update_hash` raises `INVALID_DID_UPDATE`\n  \
-         (resolve.md:162, errors.md:19). The crate raises it too for content whose raw hash matches but\n  \
-         which cannot be hashed; the specification names no code for that. A CAS Announcement keeps\n  \
-         `INVALID_SIGNAL_DATA` (errors.md:25); the specification is silent on it.\n\
+         (resolve.md:166, errors.md:21). The crate raises it too for content whose raw hash matches but\n  \
+         which cannot be hashed; the specification names no code for that. A CAS Announcement kept\n  \
+         `INVALID_SIGNAL_DATA` (errors.md:25 (ac458113)); the specification was silent on it. Superseded\n  \
+         by did-btcr2#429 below: a CAS Announcement's faults are `INVALID_DID_UPDATE`.\n\
          - A resolver that cannot reach a service SHOULD raise `INTERNAL_ERROR` and MUST NOT raise\n  \
-         `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:14). The core\n  \
+         `NOT_FOUND` or `MISSING_UPDATE_DATA` for data it could not look for (errors.md:16). The core\n  \
          makes no network calls; the client and the binding carry it (NotApplicable below).\n\n",
+    );
+    out.push_str(
+        "`62b427ef` adds seven merges:\n\n\
+         - did-btcr2#426: each did:btcr2 error has a type URL in `https://btcr2.dev/ns#` and a title\n  \
+         (errors.md:14). The crate emits that type URL and title for each did:btcr2 error (Covered\n  \
+         below). It gives VC Data Integrity's codes `https://w3id.org/security#<CODE>` and its own two\n  \
+         codes a type URL at its ERRORS.md.\n\
+         - did-btcr2#398: the Genesis Document outcomes of Process Sidecar Data (resolve.md:86-87): a\n  \
+         sidecar Genesis Document whose hash is not `genesis_bytes` is `INVALID_OPTIONS`, one found\n  \
+         nowhere is `MISSING_GENESIS_DOCUMENT`, and CAS content that is not a JSON object or does not\n  \
+         hash to `genesis_bytes` is `INVALID_DID_DOCUMENT`. The crate raises each of these Genesis\n  \
+         Document outcomes.\n\
+         - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is\n  \
+         `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises\n  \
+         `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object\n  \
+         and for every other fault of fetched CAS Announcement content. A sidecar `updates` or\n  \
+         `casUpdates` entry that is not a JSON object still fails the whole sidecar as\n  \
+         `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.\n\
+         - did-btcr2#396: a DID document's conformance does not include checking a verification\n  \
+         method against its `type`, and only the signing method's material is checked\n  \
+         (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing\n  \
+         method. Vector n24, recorded before #396, records `INVALID_DID_UPDATE` for an update that\n  \
+         retypes a method; its rows are held to the resolve #396 requires.\n\
+         - did-btcr2#421: `INVALID_DID` for input that is not DID syntax and `METHOD_NOT_SUPPORTED` for\n  \
+         another method, before decoding (resolve.md:23). The crate does so (Covered below).\n\
+         - did-btcr2#422: a resolver MUST NOT apply an update to a deactivated document\n  \
+         (deactivate.md:8) and drops the remaining updates past the deactivated version\n  \
+         (resolve.md:190), so a conflicting duplicate of the deactivating update is\n  \
+         `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and\n  \
+         reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.\n\
+         - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows\n  \
+         below), and sidecar contents checked where resolution uses them. The crate checks the\n  \
+         sidecar's contents before resolution starts.\n\n",
     );
 
     // Matrix table
@@ -2670,9 +2839,10 @@ fn render_matrix() -> String {
          JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
-         (genesis, in the sidecar or fetched), `INVALID_DID_UPDATE` (update, in the sidecar or \
-         fetched), `INVALID_SIGNAL_DATA` (a fetched CAS Announcement), `INVALID_OPTIONS` \
-         (anywhere else in a sidecar), at any depth |\n\
+         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, \
+         in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar \
+         text whose genesis document nests past its envelope, refused before its hash, and \
+         anywhere else in a sidecar), at any depth |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \
@@ -2720,11 +2890,14 @@ fn render_matrix() -> String {
         "The first three limits decide validity and are fixed, so two resolvers built from this\n\
          crate never disagree about a DID. The beacon cap, the request budget and the bounds on\n\
          fetched content are resolver policy: past them the DID is not invalid, and the\n\
-         resolution fails with `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED`, which the\n\
-         HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type absent\n\
-         from its table to the implementation). `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA`\n\
-         answer 400, the status of `INVALID_OPTIONS`, the DID Resolution error they refine\n\
-         (did-btcr2#381, did-btcr2#393). Every other method-specific `https://btcr2.dev/` error type answers 500.\n\n",
+         resolution fails with `RESOURCE_LIMIT_EXCEEDED`, a code of this crate defined in its\n\
+         ERRORS.md (type\n\
+         `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded`),\n\
+         which the HTTP binding answers with 503 (w3c/did-resolution#358 leaves the status of a type\n\
+         absent from its table to the implementation). `MISSING_GENESIS_DOCUMENT`,\n\
+         `MISSING_UPDATE_DATA` and `INVALID_SIGNAL_DATA` answer 400, the status of `INVALID_OPTIONS`,\n\
+         the DID Resolution error they refine (did-btcr2#381, did-btcr2#393, did-btcr2#398). Every\n\
+         other code that DID Resolution does not define answers 500.\n\n",
     );
 
     // RFC 8785 is normative through the bip340-jcs-2025 cryptosuite; its I-JSON
@@ -2738,9 +2911,10 @@ fn render_matrix() -> String {
          verifies to check that before acting on received data. This crate refuses an integer that\n\
          no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed\n\
          update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does\n\
-         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`, a\n\
-         sidecar genesis document included, before its hash is compared), and when constructing an\n\
-         update (refused before signing). Without the check `9007199254740993` and\n\
+         not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a\n\
+         sidecar genesis document is checked before its hash is compared, and refused as\n\
+         `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot vouch for it), and when\n\
+         constructing an update (refused before signing). Without the check `9007199254740993` and\n\
          `9007199254740992` share a canonical form, a hash and a signature, yet resolve to\n\
          different documents.\n\n",
     );
@@ -2750,11 +2924,11 @@ fn render_matrix() -> String {
          names, are refused before the text is parsed (a `Value` keeps only the last one): in a\n\
          signed update read from text (`INVALID_DID_UPDATE`), in a DID document read from text\n\
          and after placeholder substitution (`INVALID_DID_DOCUMENT`), and in sidecar text read\n\
-         through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_DID_DOCUMENT` inside\n\
-         its `genesisDocument`, `INVALID_OPTIONS` elsewhere). The HTTP binding, the CLI and\n\
-         chain-capture run the same check on the text they read; inside an HTTP sidecar, a repeat\n\
-         under `genesisDocument` is `INVALID_DID_DOCUMENT` and any other is `INVALID_OPTIONS`, and\n\
-         the CLI reads `--sidecar` through `SidecarData::from_json_slice`.\n\n",
+         through `SidecarData::from_json_str` or `from_json_slice` (`INVALID_OPTIONS`; inside its\n\
+         `genesisDocument` because its hash then cannot vouch for it, as for a hash mismatch,\n\
+         resolve.md:86). The HTTP binding, the CLI and chain-capture run the same check on the\n\
+         text they read; inside an HTTP sidecar every repeat is `INVALID_OPTIONS`, and the CLI\n\
+         reads `--sidecar` through `SidecarData::from_json_slice`.\n\n",
     );
 
     // What the matrix checks about itself.
@@ -4110,13 +4284,13 @@ fn names_token_respects_identifier_boundaries_and_skips_comments_and_strings() {
         assert!(!names(source, T), "{source}");
     }
 
-    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
-    let compared = r#"assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");"#;
-    let raw = r##"let t = r#"https://btcr2.dev/context/v1#LATE_PUBLISHING"#;"##;
+    const URI: &str = "https://btcr2.dev/ns#LATE_PUBLISHING";
+    let compared = r#"assert_eq!(d["type"], "https://btcr2.dev/ns#LATE_PUBLISHING");"#;
+    let raw = r##"let t = r#"https://btcr2.dev/ns#LATE_PUBLISHING"#;"##;
     assert!(names(compared, URI));
     assert!(names(raw, URI));
     assert!(!names(
-        r#"let s = "see https://btcr2.dev/context/v1#LATE_PUBLISHING";"#,
+        r#"let s = "see https://btcr2.dev/ns#LATE_PUBLISHING";"#,
         URI
     ));
     assert!(!names(compared, "LATE_PUBLISHING"));
@@ -4445,12 +4619,12 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
 
     #[test]
     fn uri_literal() {
-        assert_eq!(d["type"], "https://btcr2.dev/context/v1#LATE_PUBLISHING");
+        assert_eq!(d["type"], "https://btcr2.dev/ns#LATE_PUBLISHING");
     }
 
     #[test]
     fn uri_in_message() {
-        assert!(ok, "expected https://btcr2.dev/context/v1#LATE_PUBLISHING");
+        assert!(ok, "expected https://btcr2.dev/ns#LATE_PUBLISHING");
     }
 }
 "##;
@@ -4504,7 +4678,7 @@ fn rejection_problems_flag_a_token_only_in_a_message_or_a_comment() {
         "{problems:?}"
     );
 
-    const URI: &str = "https://btcr2.dev/context/v1#LATE_PUBLISHING";
+    const URI: &str = "https://btcr2.dev/ns#LATE_PUBLISHING";
     let rows = [
         rejects_row(
             "synthetic.md:uri-literal",

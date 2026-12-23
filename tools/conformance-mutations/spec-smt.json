@@ -121,7 +121,7 @@
  {
   "row": "algorithms.md:smt-proof-fields-decoded-before-hashing",
   "label": "smt-ac",
-  "desc": "`SmtProof::verify` announces as the update hash the hash of the `updateId` text instead of its base64url-decoded bytes, which `smt_announced` takes (did-btcr2/src/operations/resolve.md:177, did-btcr2/src/algorithms.md:147): `hash(updateId text)`",
+  "desc": "`SmtProof::verify` announces as the update hash the hash of the `updateId` text instead of its base64url-decoded bytes, which `smt_announced` takes (did-btcr2/src/operations/resolve.md:181, did-btcr2/src/algorithms.md:147): `hash(updateId text)`",
   "tests": [
    "smt::tests::a_verified_proof_announces_its_decoded_update_id_or_none",
    "resolver::tests::an_smt_proof_with_an_update_id_announces_the_decoded_update_id"
@@ -213,7 +213,7 @@
  {
   "row": "algorithms.md:smt-proof-verification-false-conditions",
   "label": "smt-v",
-  "desc": "`smt_announced` uses an SMT Proof without verifying it for the DID instead of raising INVALID_SIGNAL_DATA when verification fails (did-btcr2/src/operations/resolve.md:177): every candidate counts as verified",
+  "desc": "`smt_announced` uses an SMT Proof without verifying it for the DID instead of raising INVALID_SIGNAL_DATA when verification fails (did-btcr2/src/operations/resolve.md:181): every candidate counts as verified",
   "tests": [
    "resolver::tests::an_smt_proof_that_does_not_verify_is_invalid_signal_data",
    "resolver::tests::op_vectors_resolve_matches_output"
@@ -418,7 +418,7 @@
  {
   "row": "data-structures.md:smt-proof-nonce-base64url",
   "label": "smt-al",
-  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `nonce` (did-btcr2/src/data-structures.md:303)",
+  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `nonce` (did-btcr2/src/data-structures.md:306)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
    "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
@@ -510,7 +510,7 @@
  {
   "row": "data-structures.md:smt-proof-collapsed-bitmap",
   "label": "smt-am",
-  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `collapsed` (did-btcr2/src/data-structures.md:305)",
+  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `collapsed` (did-btcr2/src/data-structures.md:308)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
    "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
@@ -541,7 +541,7 @@
  {
   "row": "data-structures.md:smt-proof-hashes-sibling-nodes",
   "label": "smt-an",
-  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:300, :306)",
+  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
    "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
@@ -572,7 +572,7 @@
  {
   "row": "data-structures.md:smt-proof-hashes-base64url",
   "label": "smt-ao",
-  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `id` (did-btcr2/src/data-structures.md:300)",
+  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `id` (did-btcr2/src/data-structures.md:303)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
    "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
@@ -588,7 +588,7 @@
  {
   "row": "data-structures.md:smt-proof-hashes-base64url",
   "label": "smt-ap",
-  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `updateId` (did-btcr2/src/data-structures.md:300)",
+  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `updateId` (did-btcr2/src/data-structures.md:303)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant"
   ],
@@ -603,7 +603,7 @@
  {
   "row": "data-structures.md:smt-proof-hashes-base64url",
   "label": "smt-an",
-  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:300, :306)",
+  "desc": "`SmtProof::from_json_value` accepts a padded or standard-alphabet `hashes` entry (did-btcr2/src/data-structures.md:303, :309)",
   "tests": [
    "smt::tests::every_smt_proof_parse_fault_is_its_own_variant",
    "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options"
@@ -634,7 +634,7 @@
  {
   "row": "data-structures.md:smt-proofs-one-per-smt-signal",
   "label": "smt-u",
-  "desc": "`smt_announced` announces nothing for a root with no SMT Proof instead of raising MISSING_UPDATE_DATA (did-btcr2/src/operations/resolve.md:175): `return Ok(Announced::Nothing)`",
+  "desc": "`smt_announced` announces nothing for a root with no SMT Proof instead of raising MISSING_UPDATE_DATA (did-btcr2/src/operations/resolve.md:179): `return Ok(Announced::Nothing)`",
   "tests": [
    "resolver::tests::an_smt_root_with_no_proof_is_missing_update_data",
    "resolver::tests::a_proof_whose_id_is_not_32_bytes_never_matches_a_root",
@@ -652,7 +652,7 @@
  {
   "row": "data-structures.md:smt-proofs-one-per-smt-signal",
   "label": "smt-ae",
-  "desc": "`first_content_round` asks the caller for the root of an SMT signal it cannot judge, as if its proof could be fetched, instead of raising MISSING_UPDATE_DATA with no request (did-btcr2/src/operations/resolve.md:175): the root joins the round",
+  "desc": "`first_content_round` asks the caller for the root of an SMT signal it cannot judge, as if its proof could be fetched, instead of raising MISSING_UPDATE_DATA with no request (did-btcr2/src/operations/resolve.md:179): the root joins the round",
   "tests": [
    "resolver::tests::an_smt_signal_with_no_proof_in_the_sidecar_is_missing_update_data_without_a_content_round"
   ],
@@ -731,7 +731,7 @@
  {
   "row": "beacons.md:resolvers-support-beacon-types",
   "label": "smt-ad",
-  "desc": "`next_signals_requests` refuses an SMT beacon as UNSUPPORTED_BEACON at request build instead of requesting its address like a Singleton or CAS beacon (did-btcr2/src/operations/resolve.md:133-154, :175-177): a refusing SMT arm",
+  "desc": "`next_signals_requests` refuses an SMT beacon as UNSUPPORTED_BEACON at request build instead of requesting its address like a Singleton or CAS beacon (did-btcr2/src/operations/resolve.md:136-157, :179-181): a refusing SMT arm",
   "tests": [
    "resolver::tests::an_smt_beacon_is_requested_like_a_singleton_beacon",
    "resolver::tests::an_smt_signal_whose_proof_and_update_are_in_the_sidecar_resolves_without_content",
@@ -749,7 +749,7 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "smt-ai",
-  "desc": "`update_from_content` accepts an SMT-named update whose JSON Document Hash is not the hash the SMT Proof's updateId names (did-btcr2/src/operations/resolve.md:159-162)",
+  "desc": "`update_from_content` accepts an SMT-named update whose JSON Document Hash is not the hash the SMT Proof's updateId names (did-btcr2/src/operations/resolve.md:162-166)",
   "tests": [
    "resolver::tests::an_answered_smt_named_update_not_in_jcs_form_is_invalid_did_update"
   ],
@@ -847,7 +847,7 @@
  {
   "row": "note:smt-resolve",
   "label": "smt-aa",
-  "desc": "`smt_announced` takes the first verifying SMT Proof when verifying proofs under one root announce different updates, so the result depends on the order of `smtProofs` (did-btcr2/src/operations/resolve.md:80, :175): the disagreement refusal never fires",
+  "desc": "`smt_announced` takes the first verifying SMT Proof when verifying proofs under one root announce different updates, so the result depends on the order of `smtProofs` (did-btcr2/src/operations/resolve.md:80, :179): the disagreement refusal never fires",
   "tests": [
    "resolver::tests::an_update_id_only_rewrite_beside_the_proof_is_invalid_signal_data_in_either_order"
   ],
@@ -862,7 +862,7 @@
  {
   "row": "note:smt-resolve",
   "label": "smt-ab",
-  "desc": "`smt_announced` announces the root as an update for a verified SMT Proof without `updateId` instead of no update (did-btcr2/src/operations/resolve.md:177): `Announced::Update(smt_root)`",
+  "desc": "`smt_announced` announces the root as an update for a verified SMT Proof without `updateId` instead of no update (did-btcr2/src/operations/resolve.md:181): `Announced::Update(smt_root)`",
   "tests": [
    "resolver::tests::an_smt_proof_without_an_update_id_announces_no_update",
    "resolver::tests::an_smt_proof_without_an_update_id_leaves_the_did_at_version_1"
@@ -878,7 +878,7 @@
  {
   "row": "note:smt-resolve",
   "label": "smt-ag",
-  "desc": "`first_content_round` keeps collecting past an SMT signal the sidecar shows fails, though the walk raises its error there and processes nothing behind it (did-btcr2/src/operations/resolve.md:149-163, :175-177): `continue` instead of stopping",
+  "desc": "`first_content_round` keeps collecting past an SMT signal the sidecar shows fails, though the walk raises its error there and processes nothing behind it (did-btcr2/src/operations/resolve.md:152-167, :179-181): `continue` instead of stopping",
   "tests": [
    "resolver::tests::the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails",
    "resolver::tests::a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it"
@@ -894,7 +894,7 @@
  {
   "row": "note:smt-resolve",
   "label": "smt-ah",
-  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:175-177): `true` instead of the update table lookup",
+  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:179-181): `true` instead of the update table lookup",
   "tests": [
    "resolver::tests::the_first_content_round_asks_for_an_update_an_smt_proof_names",
    "resolver::tests::a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round"

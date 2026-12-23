@@ -18,8 +18,14 @@
 // and generates no rows (tests/10-bindings.js:37-39,
 // tests/4-did-resolution.js:183), which leaves out the 410 row of
 // 10-bindings.js and both deactivation rows of 4-did-resolution.js; a mainnet
-// deactivation needs an on-chain update. Both fixtures are documented in
-// FIXTURES.md.
+// deactivation needs an on-chain update.
+//
+// `valid` and `notFound` name the same k1 DID, as the upstream test suite's
+// did-methods/btcr2.json lists it: `valid` with no options, `notFound` with
+// versionId "2". The DID has one version and can never have another (nobody
+// holds its key), so a versionId it never reached is NOT_FOUND, 404. The x1
+// DID FIXTURES.md also records answers 400 MISSING_GENESIS_DOCUMENT, not 404,
+// so it is not a notFound case. Both DIDs are documented in FIXTURES.md.
 module.exports = {
   "implementations": [{
     "name": "DCD did-btcr2-rust",
@@ -33,7 +39,7 @@ module.exports = {
           {"did": "did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv", "resolutionOptions": {}}
         ],
         "notFound": [
-          {"did": "did:btcr2:x1qp98pkkg4mp3e4k2yj9a5z5uu4x8jxkr0cqcvkt0s58k7fe87uh3v63tlqq", "resolutionOptions": {}}
+          {"did": "did:btcr2:k1qqphzydl2apenfzenkm8lcs4cnxz4nryeetpvhqwlgs6k0ul8p95u8q5tzlsv", "resolutionOptions": {"versionId": "2"}}
         ]
       }
     }]

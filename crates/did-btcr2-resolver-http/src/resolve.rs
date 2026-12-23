@@ -327,15 +327,16 @@ impl GatewayConfigError {
 }
 
 /// Production resolver: one `did-btcr2-client` per request, for the DID's own
-/// network. Cloning shares the `ureq` agent (connection pool). The override
+/// network. Cloning shares the `ureq` agents (connection pools). The override
 /// and gateway maps are small and immutable, so cloning them per worker is
-/// fine, and a cloned gateway shares the transport's pool.
+/// fine, and a cloned gateway shares the content transport's pool.
 #[derive(Clone, Debug)]
 pub struct ClientResolver {
     /// `network_name()` string -> Esplora base URL, from `--esplora-url`.
     overrides: HashMap<String, String>,
     /// `network_name()` string -> IPFS gateway, built from `--ipfs-gateway`;
-    /// each shares the resolver's transport pool.
+    /// all share one content transport, built from the resolver's by
+    /// [`UreqTransport::for_content`], and its pool.
     gateways: HashMap<String, IpfsGateway<UreqTransport>>,
     transport: UreqTransport,
     /// Upstream requests one resolution may make; from `--request-budget`.
@@ -354,10 +355,11 @@ impl ClientResolver {
     }
 
     /// As [`ClientResolver::new`], over `transport` instead of
-    /// [`UreqTransport::new`]: Esplora requests, and the gateways
-    /// [`with_gateways`](Self::with_gateways) builds, all go through it. A
-    /// test reaching loopback fakes passes [`UreqTransport::without_proxy`],
-    /// so a proxy named in the environment cannot divert its requests.
+    /// [`UreqTransport::new`]: Esplora requests go through it, and the
+    /// gateways [`with_gateways`](Self::with_gateways) builds go through
+    /// `transport.for_content()`, which keeps its proxy choice. A test
+    /// reaching loopback fakes passes [`UreqTransport::without_proxy`], so a
+    /// proxy named in the environment cannot divert its requests.
     pub fn new_with_transport(
         overrides: HashMap<String, String>,
         transport: UreqTransport,
@@ -373,8 +375,12 @@ impl ClientResolver {
     /// Give each network in `gateways` (keys as for [`ClientResolver::new`],
     /// values the gateway's base URL) an IPFS gateway as its CAS endpoint,
     /// replacing any set before. Each URL is checked by the client's gateway
-    /// rule and built now, from a clone of this resolver's transport, so the
-    /// gateways share its connection pool and no request can fail on a URL. A
+    /// rule and built now, so no request can fail on a URL. The gateways share
+    /// one content transport, built once here by
+    /// [`UreqTransport::for_content`] from this resolver's transport: an agent
+    /// with its own connection pool that bounds each request by phase, so a
+    /// gateway that took the request and timed out is told apart from one
+    /// that could not be reached. A
     /// network with no entry has no CAS endpoint. The first refused URL, in
     /// network name order, is the error; it names the network, not the URL.
     pub fn with_gateways(
@@ -384,8 +390,9 @@ impl ClientResolver {
         let mut entries: Vec<(String, String)> = gateways.into_iter().collect();
         entries.sort();
         let mut built = HashMap::with_capacity(entries.len());
+        let content = self.transport.for_content();
         for (network, url) in entries {
-            match IpfsGateway::new(&url, self.transport.clone()) {
+            match IpfsGateway::new(&url, content.clone()) {
                 Ok(gateway) => {
                     built.insert(network, gateway);
                 }

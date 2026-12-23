@@ -13,7 +13,7 @@
   "tests": [
    "resolver::tests::content_whose_raw_hash_differs_is_not_used",
    "resolver::tests::cas_content_under_another_hash_is_missing_update_data",
-   "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_not_found"
+   "document::tests::a_supplied_genesis_whose_raw_hash_differs_is_missing_genesis_document"
   ]
  },
  {

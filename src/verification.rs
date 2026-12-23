@@ -20,27 +20,24 @@ impl FromStr for VerificationMethodId {
 
 /// One entry of the top-level `verificationMethod` array.
 ///
-/// Entries are retained as opaque DID Core 1.1 §5.2 objects: any controller
-/// DID, any key encoding. A document may carry an Ed25519 Multikey with a
-/// `did:key` controller or a JWK with no `publicKeyMultibase` next to its
-/// secp256k1 key, and it still parses. The one parse-time rule is that an
-/// entry carrying `publicKeyMultibase` declares `type` `Multikey`, this
-/// crate's reading of resolve.md's DID Core conformance check rather than a
-/// rule the spec names (see `DocumentFields` parsing). Nothing is decoded here
-/// because did-btcr2/src/operations/resolve.md
-/// ("Check `update.proof`") reads `publicKeyMultibase` only from the entry a
-/// proof invokes; the key is decoded at that point
-/// (`DocumentFields<Did>::invoking_public_key`), never at parse time.
+/// Entries are retained as opaque DID Core 1.1 §5.2 objects: any `type`, any
+/// controller DID, any key encoding. A document may carry an Ed25519 Multikey
+/// with a `did:key` controller, a `JsonWebKey2020` or a JWK with no
+/// `publicKeyMultibase` next to its secp256k1 key, and it still parses: a
+/// method is not checked against the definition of its `type`
+/// (did-btcr2/src/data-structures.md:55). Nothing is decoded here. Only the
+/// method a proof invokes is checked, when it is invoked
+/// (`DocumentFields<Did>::invoking_public_key`): its `type` must be
+/// `Multikey`, its `controller` the DID and its key a secp256k1 Multikey
+/// (did-btcr2/src/operations/resolve.md, "Check `update.proof`").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationMethod {
     /// Identifier for the verification method
     pub id: VerificationMethodId,
 
     /// Type of verification method, carried as the raw parsed `type` string
-    /// (e.g. `"Multikey"`). Document parsing requires `"Multikey"` when
-    /// `public_key_multibase` is present; beyond that it does not select a
-    /// key: the resolve path reads `publicKeyMultibase` from the invoked
-    /// entry and verifies with the BIP340 cryptosuite.
+    /// (e.g. `"Multikey"`). Parsing accepts any type; a method that signs an
+    /// update must be a `Multikey`.
     pub type_: String,
 
     /// The controller DID, verbatim; not parsed as a did:btcr2 identifier (a
@@ -52,23 +49,26 @@ pub struct VerificationMethod {
 }
 
 /// A verification method object carried inside a relationship array
-/// (DID Core 1.1 §5.3.1). Any DID Core verification method may appear
-/// here — any `type`, any `controller`, any key encoding — so the
-/// object is retained by its `id` and its raw `publicKeyMultibase`, if
-/// present. Only the entry that a proof invokes is read as a key, and
-/// it is decoded at that point (did-btcr2/src/operations/resolve.md,
-/// "Check update.proof").
+/// (DID Core 1.1 §5.3.1).
 ///
-/// Its `type` is not retained, so the rule that a top-level entry carrying
-/// `publicKeyMultibase` declares `Multikey` does not reach an embedded one:
-/// an embedded secp256k1 key typed `JsonWebKey2020` is accepted and can
-/// sign. That asymmetry is intentional — the spec names neither rule, and
-/// the top-level rule is kept to the narrowest reading until the spec
-/// authors answer the open question about it.
+/// It is a verification method like a top-level [`VerificationMethod`], read
+/// by the same rule: `id`, `type` and `controller` are required strings, as
+/// Controlled Identifiers v1.0 requires of every verification method, and
+/// `publicKeyMultibase` is kept verbatim when present. Any `type`, any
+/// `controller` and any key encoding parse; only the method a proof invokes is
+/// checked and its key decoded, at that point
+/// (did-btcr2/src/operations/resolve.md, "Check `update.proof`").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbeddedVerificationMethod {
     /// The object's `id`; may be a relative DID URL.
     pub id: VerificationMethodId,
+    /// Type of verification method, carried as the raw parsed `type` string
+    /// (e.g. `"Multikey"`). Parsing accepts any type; a method that signs an
+    /// update must be a `Multikey`.
+    pub type_: String,
+    /// The controller DID, verbatim; not parsed as a did:btcr2 identifier (a
+    /// foreign method may name a `did:key`).
+    pub controller: String,
     /// The object's `publicKeyMultibase`, verbatim, when it has one.
     pub public_key_multibase: Option<String>,
 }
@@ -105,8 +105,8 @@ impl VerificationMethod {
     /// Create a verification method from its parsed fields, verbatim.
     ///
     /// Used by the document parser to retain an entry's declared type,
-    /// controller and `publicKeyMultibase` as they appear. The type string
-    /// does not affect whether the key is used.
+    /// controller and `publicKeyMultibase` as they appear. Only a method that
+    /// signs an update is checked against them.
     pub fn with_type(
         id: VerificationMethodId,
         controller: String,

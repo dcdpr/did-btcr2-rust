@@ -55,8 +55,11 @@ fn a_cas_delivered_did_resolves_through_a_gateway_with_no_sidecar() {
     )
     .expect("a loopback Esplora URL")
     .with_content_source(
-        IpfsGateway::new(&gateway.base_url(), UreqTransport::without_proxy())
-            .expect("a loopback gateway URL"),
+        IpfsGateway::new(
+            &gateway.base_url(),
+            UreqTransport::without_proxy().for_content(),
+        )
+        .expect("a loopback gateway URL"),
     );
 
     let result = client
@@ -99,7 +102,7 @@ fn without_a_gateway_the_same_did_names_the_missing_cas_endpoint() {
     let Error::Btcr2(e) = &err else {
         panic!("expected Error::Btcr2(_), got {err:?}");
     };
-    assert_eq!(e.code(), ErrorCode::NotFound, "{err:?}");
+    assert_eq!(e.code(), ErrorCode::MissingGenesisDocument, "{err:?}");
     let cause = std::error::Error::source(e)
         .and_then(|cause| cause.downcast_ref::<NoCasEndpoint>())
         .expect("the cause is the missing endpoint");
@@ -128,8 +131,11 @@ fn client_over(
     )
     .expect("a loopback Esplora URL")
     .with_content_source(
-        IpfsGateway::new(&gateway.base_url(), UreqTransport::without_proxy())
-            .expect("a loopback gateway URL"),
+        IpfsGateway::new(
+            &gateway.base_url(),
+            UreqTransport::without_proxy().for_content(),
+        )
+        .expect("a loopback gateway URL"),
     )
 }
 
@@ -321,7 +327,7 @@ fn an_smt_beacon_did_whose_proof_does_not_verify_is_invalid_signal_data() {
 /// The sidecar carries the genesis document and the update but withholds the
 /// SMT Proof for the signal's root: the client fails `MISSING_UPDATE_DATA`,
 /// the vector's expected error. Only a proof could name the update, and SMT
-/// Proofs never come from CAS (did-btcr2/src/operations/resolve.md:175), so
+/// Proofs never come from CAS (did-btcr2/src/operations/resolve.md:179), so
 /// the gateway is asked for nothing.
 #[test]
 fn an_smt_beacon_did_whose_proof_is_withheld_is_missing_update_data() {

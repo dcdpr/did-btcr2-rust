@@ -2,8 +2,8 @@
 //!
 //! A CAS Beacon Signal's bytes are the JSON Document Hash of a CAS
 //! Announcement, which maps DIDs to the JSON Document Hashes of their BTCR2
-//! Signed Updates (did-btcr2/src/data-structures.md:422-424;
-//! did-btcr2/src/operations/resolve.md:166-170).
+//! Signed Updates (did-btcr2/src/data-structures.md:425-427;
+//! did-btcr2/src/operations/resolve.md:170-174).
 #![warn(clippy::unwrap_used)]
 
 use crate::identifier::{Did, HashTextError, Sha256Hash, decode_hash_text};
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// Why a JSON value is not a CAS Announcement. It carries no specification
 /// error code of its own: the sidecar parse reports it as `INVALID_OPTIONS`,
 /// and an announcement the resolver's caller supplies by its hash as the
-/// source of `INVALID_SIGNAL_DATA`.
+/// source of `INVALID_DID_UPDATE`.
 ///
 /// Non-exhaustive: new refusals may be added as the announcement's data
 /// structure is specified further, so a match outside this crate needs a
@@ -81,7 +81,7 @@ pub enum CasAnnouncementError {
 
 /// A CAS Announcement: a JSON object mapping DIDs to the JSON Document Hashes
 /// of their BTCR2 Signed Updates, each written as base64url without padding
-/// (did-btcr2/src/data-structures.md:422-424, :14-15).
+/// (did-btcr2/src/data-structures.md:425-427, :14-15).
 ///
 /// It keeps the JSON it was parsed from, so it re-serializes verbatim, and its
 /// JSON Document Hash, computed when it was parsed.
@@ -136,7 +136,7 @@ impl CasAnnouncement {
 
     /// The decoded value of the entry keyed by `did`: the JSON Document Hash
     /// of the BTCR2 Signed Update the announcement names for `did`
-    /// (did-btcr2/src/operations/resolve.md:170).
+    /// (did-btcr2/src/operations/resolve.md:174).
     ///
     /// The key is compared with `did`'s encoding as an exact string. A
     /// method-specific-id is lowercase (did-btcr2/src/algorithms.md:58), so a
@@ -191,7 +191,7 @@ mod tests {
         CasAnnouncement::from_json_value(value).unwrap_err()
     }
 
-    /// Each DID maps to its decoded update hash (resolve.md:170), the key
+    /// Each DID maps to its decoded update hash (resolve.md:174), the key
     /// compared as an exact string, and the JSON Document Hash is the Signal
     /// Bytes the vector's CAS Beacon Signal carries.
     #[test]

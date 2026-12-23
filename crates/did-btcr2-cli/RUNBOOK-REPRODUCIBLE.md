@@ -147,10 +147,10 @@ source (`--key-file`/`--key-stdin`/`DIDBTCR2_KEY`); combining them is an error a
 no key is read. With no sidecar and no `--ipfs-gateway`, resolving an `x1` DID
 errors: the resolver asks the client for the genesis document by hash, the CLI
 gives the client no content source, so it answers it not available, and the
-resolver raises `NOT_FOUND` (problem-details type
-`https://www.w3.org/ns/did#NOT_FOUND`) with the detail `genesis_bytes=<hex>:
-the Genesis Document is in neither the sidecar nor the content the caller
-supplied`, and the cause `` no CAS endpoint (IPFS gateway) is configured for
+resolver raises `MISSING_GENESIS_DOCUMENT` (problem-details type
+`https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT`) with the detail
+`genesis_bytes=<hex>: the Genesis Document is in neither the sidecar nor
+available from CAS`, and the cause `` no CAS endpoint (IPFS gateway) is configured for
 network `signet` ``. A genesis document published to IPFS is fetched instead
 with `--ipfs-gateway <url>` (see the [README](./README.md)).
 

@@ -46,32 +46,34 @@
 //! core's `did_btcr2::json::first_repeats` over the body text: a parsed
 //! value keeps only the last occurrence, so two sidecar texts that differ in
 //! an earlier one would hash and verify alike (RFC 8785 §3.1 and §5 require
-//! I-JSON, which has no repeated names, wherever JCS backs a signature). The
-//! error follows where the repeat sits. Under `sidecar.genesisDocument` it is
-//! committed document content, `INVALID_DID_DOCUMENT`. In an option's value,
-//! in the sidecar envelope or under one of its `updates` it makes the options
-//! or the sidecar not parse, `INVALID_OPTIONS`, as any malformed update in a
-//! sidecar does. The detail names the JSON Pointer of the repeat, cut from
-//! the front to 64 characters so the repeated name survives.
+//! I-JSON, which has no repeated names, wherever JCS backs a signature). A
+//! repeat is `INVALID_OPTIONS` wherever it sits. In an option's value, in the
+//! sidecar envelope or under one of its `updates` it makes the options or the
+//! sidecar not parse, as any malformed update in a sidecar does. Under
+//! `sidecar.genesisDocument` the document is not I-JSON, so its hash cannot
+//! vouch for it, and it is refused as a sidecar Genesis Document with the
+//! wrong hash is (did-btcr2 resolve.md:86, `INVALID_OPTIONS`).
+//! The detail names the JSON Pointer of the repeat, cut from the front to 64
+//! characters so the repeated name survives.
 //!
 //! A body nested past the document depth bound (plus the levels a sidecar
 //! adds around a document) is refused before anything else, whatever its
 //! other faults and the order of its members, with the code of where the
-//! breach sits: `sidecar.genesisDocument` → `INVALID_DID_DOCUMENT`,
-//! `sidecar.updates` → `INVALID_DID_UPDATE`, anywhere else `INVALID_OPTIONS`,
-//! the same codes the core gives that document or update. Text nested past
-//! serde_json's own limit cannot be parsed to find its other faults, so this
-//! order holds at every depth, and a client error can become a server-side
-//! code: a body with a bad `versionId` and a too-deep
-//! `sidecar.genesisDocument` answers 500 `INVALID_DID_DOCUMENT`, not 400
-//! `INVALID_OPTIONS`. Below that rung, a fault of the request wins over a
-//! repeat under `sidecar.genesisDocument`,
+//! breach sits: `sidecar.updates` → `INVALID_DID_UPDATE`, the code the core
+//! gives an update that deep; `sidecar.genesisDocument` and anywhere else →
+//! `INVALID_OPTIONS`, as the core refuses sidecar text whose genesis
+//! document nests that deep, before its hash. Text nested past serde_json's
+//! own limit cannot be parsed to find its other faults, so this order holds
+//! at every depth, and a client error can become a server-side code: a body
+//! with a bad `versionId` and a too-deep sidecar update answers 500
+//! `INVALID_DID_UPDATE`, not 400 `INVALID_OPTIONS`. Below that rung, a fault
+//! of the request wins over a repeat under `sidecar.genesisDocument`,
 //! whatever the order of the members (JSON object members are unordered,
 //! RFC 8259 §4). A repeat anywhere else is reported before any member is
 //! interpreted; a repeat under the genesis document only once every member
 //! has passed its checks. So a body that also carries a bad `versionId`, an
 //! unknown option, an unknown sidecar member, a declined option or a repeat
-//! elsewhere gets that answer, not `INVALID_DID_DOCUMENT`.
+//! elsewhere gets that answer, not the genesis document's.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -102,8 +104,7 @@ use crate::path::percent_decode;
 ///     match value {
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
-///         OptionsError::InvalidGenesisDocument(_) => 2,
-///         OptionsError::InvalidUpdate(_) => 3,
+///         OptionsError::InvalidUpdate(_) => 2,
 ///     }
 /// }
 /// ```
@@ -115,9 +116,8 @@ use crate::path::percent_decode;
 ///     match value {
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
-///         OptionsError::InvalidGenesisDocument(_) => 2,
-///         OptionsError::InvalidUpdate(_) => 3,
-///         _ => 4,
+///         OptionsError::InvalidUpdate(_) => 2,
+///         _ => 3,
 ///     }
 /// }
 /// ```
@@ -125,15 +125,14 @@ use crate::path::percent_decode;
 #[derive(Debug)]
 pub enum OptionsError {
     /// `INVALID_OPTIONS` — a malformed value, an unknown or duplicated name,
-    /// or `accept` as a query parameter.
+    /// `accept` as a query parameter, or a sidecar genesis document that
+    /// repeats a member name (RFC 8785 §3.1) or nests past the document depth
+    /// bound: its hash cannot vouch for such a document, so it is refused as
+    /// a hash mismatch is.
     Invalid(Btcr2Error),
     /// `FEATURE_NOT_SUPPORTED` — a registered option this resolver does not
     /// implement.
     Unsupported(Btcr2Error),
-    /// `INVALID_DID_DOCUMENT` — the sidecar's genesis document repeats a
-    /// member name (RFC 8785 §3.1), or nests past the document depth bound:
-    /// committed document content, not a malformed request.
-    InvalidGenesisDocument(Btcr2Error),
     /// `INVALID_DID_UPDATE` — a sidecar update nests past the document depth
     /// bound: the code an applied update that deep gets. The detail names the
     /// entry as the core does (`updates entry 2: …`).
@@ -144,10 +143,7 @@ impl OptionsError {
     /// The coded error this failure reports.
     pub fn error(&self) -> &Btcr2Error {
         match self {
-            Self::Invalid(e)
-            | Self::Unsupported(e)
-            | Self::InvalidGenesisDocument(e)
-            | Self::InvalidUpdate(e) => e,
+            Self::Invalid(e) | Self::Unsupported(e) | Self::InvalidUpdate(e) => e,
         }
     }
 }
@@ -399,11 +395,11 @@ pub struct BodyOptions {
 /// given more than once is rejected, as in the query form; the members are
 /// read in document order and checked before any is interpreted, so the
 /// detail names the duplicate whatever else the body carries. A member
-/// repeated deeper in the body is rejected too. Outside
-/// `sidecar.genesisDocument` the repeat is `INVALID_OPTIONS`, reported before
-/// any member is interpreted. Under it the repeat is `INVALID_DID_DOCUMENT`,
-/// reported only after every member has passed its checks, so any other
-/// fault in the body is reported instead (see the module doc).
+/// repeated deeper in the body is rejected too, as `INVALID_OPTIONS`. Outside
+/// `sidecar.genesisDocument` the repeat is reported before any member is
+/// interpreted. Under it the repeat is reported only after every member has
+/// passed its checks, so any other fault in the body is reported instead
+/// (see the module doc).
 pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     let mut opts = ResolutionOptions::default();
     let mut sidecar_updates = None;
@@ -416,15 +412,15 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     // The body sits one level above a sidecar, so its envelope is the
     // sidecar's plus one. A breach is decided before the body is parsed:
     // serde_json refuses nesting past 127 levels, and without this scan a
-    // deep genesis document would be answered `INVALID_OPTIONS` "not valid
-    // JSON" instead of the code the core gives it.
+    // deep genesis document or update would be answered "not valid JSON"
+    // instead of the core's refusal of it.
     if let Some(breach) = limits::text_depth_breach(body, limits::SIDECAR_TEXT_EXTRA_DEPTH + 1) {
         let depth = limits::LimitBreach::Depth {
             limit: limits::MAX_DOCUMENT_DEPTH,
         };
         return Err(if breach.is_under(&["sidecar", "genesisDocument"]) {
-            OptionsError::InvalidGenesisDocument(
-                Btcr2Error::invalid_did_document(
+            OptionsError::Invalid(
+                Btcr2Error::invalid_options(
                     "the sidecar genesis document nests past the document depth bound",
                 )
                 .with_source(depth),
@@ -597,12 +593,10 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
         ));
     }
     if let Some(pointer) = repeats.inside {
-        return Err(OptionsError::InvalidGenesisDocument(
-            Btcr2Error::invalid_did_document(format!(
-                "the sidecar genesis document is not I-JSON: the member name at `{}` is given more than once",
-                shown_pointer(&pointer)
-            )),
-        ));
+        return Err(invalid(format!(
+            "the sidecar genesis document is not I-JSON: the member name at `{}` is given more than once",
+            shown_pointer(&pointer)
+        )));
     }
     Ok(BodyOptions {
         opts,
@@ -952,7 +946,7 @@ mod tests {
             ),
             (
                 r#"{"sidecar": {"genesisDocument": {"id": "a", "id": "b"}}}"#,
-                ErrorCode::InvalidDidDocument,
+                ErrorCode::InvalidOptions,
             ),
         ];
         let errors = errors.chain(body_rows.iter().map(|(body, code)| {
@@ -1074,25 +1068,26 @@ mod tests {
             INVALID_OPTIONS,
             "sidecar does not parse",
         );
-        // Under the genesis document the repeat is committed document
-        // content, so it is `INVALID_DID_DOCUMENT`, not a malformed request.
+        // Under the genesis document the repeat leaves its hash unable to
+        // vouch for it, so it is refused as a hash mismatch is (did-btcr2
+        // resolve.md:86), `INVALID_OPTIONS` too, with a detail naming the
+        // genesis document.
         let genesis = r#"{"sidecar": {"genesisDocument": {"id": "a", "id": "b"}}}"#;
         let err = parse_body_options(genesis.as_bytes()).expect_err("rejected");
         assert!(
             matches!(
                 &err,
-                OptionsError::InvalidGenesisDocument(e)
-                    if e.code() == ErrorCode::InvalidDidDocument
+                OptionsError::Invalid(e) if e.code() == ErrorCode::InvalidOptions
             ),
             "{err:?}"
         );
         let details = err.error().problem_details();
+        assert_eq!(details["type"], ErrorCode::InvalidOptions.type_uri());
         assert_eq!(
-            details["type"],
-            "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT"
+            details["detail"],
+            "the sidecar genesis document is not I-JSON: the member name at \
+             `/sidecar/genesisDocument/id` is given more than once"
         );
-        let detail = details["detail"].as_str().expect("detail is a string");
-        assert!(detail.contains("`/sidecar/genesisDocument/id`"), "{detail}");
         // The detail names where the repeat sits, never its value.
         for payload in [
             r#"{"sidecar": {"genesisDocument": {"id": "secret-value", "id": "b"}}}"#,
@@ -1334,11 +1329,10 @@ mod tests {
     /// `sidecar.genesisDocument`, in either member order: a repeat elsewhere,
     /// a malformed option, an unknown option or sidecar member, a sidecar that
     /// does not parse, the `versionId`/`versionTime` pair and a declined
-    /// option. With nothing else wrong the genesis repeat is
-    /// `INVALID_DID_DOCUMENT`, in either order.
+    /// option. With nothing else wrong the genesis repeat is reported, as
+    /// `INVALID_OPTIONS` with its own detail, in either order.
     #[test]
     fn a_request_fault_wins_over_a_genesis_repeat_whatever_the_member_order() {
-        const INVALID_DID_DOCUMENT: &str = "https://www.w3.org/ns/did#INVALID_DID_DOCUMENT";
         for (top, in_sidecar, type_uri, names) in [
             (
                 None,
@@ -1403,12 +1397,16 @@ mod tests {
                 assert!(
                     matches!(
                         &err,
-                        OptionsError::InvalidGenesisDocument(e)
-                            if e.code() == ErrorCode::InvalidDidDocument
+                        OptionsError::Invalid(e) if e.code() == ErrorCode::InvalidOptions
                     ),
                     "{body}: {err:?}"
                 );
-                assert_body_rejected(&body, INVALID_DID_DOCUMENT, "`/sidecar/genesisDocument/id`");
+                assert_body_rejected(
+                    &body,
+                    INVALID_OPTIONS,
+                    "the sidecar genesis document is not I-JSON: the member name at \
+                     `/sidecar/genesisDocument/id`",
+                );
             }
         }
     }
@@ -1450,25 +1448,34 @@ mod tests {
         err
     }
 
+    /// The refusal of a sidecar genesis document nested past the bound.
+    const GENESIS_TOO_DEEP: &str =
+        "the sidecar genesis document nests past the document depth bound";
+
     /// Past the bound the body is refused with the code of where the breach
     /// sits, at every depth: a genesis document (first breaching at document
-    /// depth 69, two levels below the body) is `INVALID_DID_DOCUMENT`, an
-    /// update (first breaching at 65, six levels below) `INVALID_DID_UPDATE`,
-    /// anything else `INVALID_OPTIONS`. Just inside the envelope the scan
-    /// passes and the parse goes on.
+    /// depth 69, two levels below the body) is `INVALID_OPTIONS` with its own
+    /// detail, an update (first breaching at 65, six levels below)
+    /// `INVALID_DID_UPDATE`, anything else `INVALID_OPTIONS` with the body's
+    /// detail. Just inside the envelope the scan passes and the parse goes
+    /// on.
     #[test]
     fn a_body_past_the_depth_bound_is_refused_where_the_breach_sits() {
         for depth in [69, 126, 127, 128, 10_000] {
-            let body = format!(
-                r#"{{"sidecar":{{"genesisDocument":{}}}}}"#,
-                deep_document(depth)
-            );
+            let sidecar = format!(r#"{{"genesisDocument":{}}}"#, deep_document(depth));
+            let body = format!(r#"{{"sidecar":{sidecar}}}"#);
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::InvalidGenesisDocument(e)
-                    if e.code() == ErrorCode::InvalidDidDocument),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions && e.detail() == GENESIS_TOO_DEEP),
                 "genesis at {depth}: {err:?}"
             );
+            // The code and detail the core gives the same sidecar read on its
+            // own.
+            let core = did_btcr2::document::SidecarData::from_json_slice(sidecar.as_bytes())
+                .expect_err("the core refuses the sidecar");
+            assert_eq!(err.error().code(), core.code(), "genesis at {depth}");
+            assert_eq!(err.error().detail(), core.detail(), "genesis at {depth}");
         }
         for depth in [65, 127, 128, 10_000] {
             let body = format!(
@@ -1499,7 +1506,9 @@ mod tests {
         ] {
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::Invalid(e) if e.code() == ErrorCode::InvalidOptions),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions
+                        && e.detail() == "the request body nests past the document depth bound"),
                 "{label}: {err:?}"
             );
         }
@@ -1552,8 +1561,8 @@ mod tests {
         ] {
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::InvalidGenesisDocument(e)
-                    if e.code() == ErrorCode::InvalidDidDocument),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions && e.detail() == GENESIS_TOO_DEEP),
                 "{err:?}"
             );
         }

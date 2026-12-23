@@ -104,7 +104,7 @@ impl CryptoSuite {
         match update.as_ref()["@context"].as_array() {
             Some(context) => {
                 if context.len() != update.proof.inner.context.len() {
-                    return Err(Btcr2Error::invalid_update_proof(
+                    return Err(Btcr2Error::proof_verification_error(
                         "proof context length does not match update context length",
                     ));
                 }
@@ -118,14 +118,14 @@ impl CryptoSuite {
                 );
 
                 if !contexts_are_equal {
-                    return Err(Btcr2Error::invalid_update_proof(
+                    return Err(Btcr2Error::proof_verification_error(
                         "proof context does not match update context",
                     ));
                 }
             }
             None => {
                 if !update.proof.inner.context.is_empty() {
-                    return Err(Btcr2Error::invalid_update_proof(
+                    return Err(Btcr2Error::proof_verification_error(
                         "update has no @context but proof carries a non-empty @context",
                     ));
                 }
@@ -157,8 +157,10 @@ impl CryptoSuite {
         // typed rejection for an opaque signature mismatch and drop the invariant
         // announcement the old `.expect("JSON is always valid JCS")` gave. A
         // malformed update must be reported, not smuggled through.
+        // VC Data Integrity names PARSING_ERROR here, which this crate does not
+        // carry; PROOF_VERIFICATION_ERROR is the nearest code it does.
         let serde_json::Value::Object(map) = &mut proof_options else {
-            return Err(Btcr2Error::invalid_update_proof(
+            return Err(Btcr2Error::proof_verification_error(
                 "update proof is absent or not a JSON object",
             ));
         };
@@ -284,7 +286,7 @@ fn bip340_verify(
     // verify_schnorr reports every failure as InvalidSignature ("malformed signature"), including a
     // valid signature under another key, so its error is dropped rather than shown.
     secp.verify_schnorr(&signature, &message, public_key)
-        .map_err(|_| Btcr2Error::invalid_update_proof("verification failed"))
+        .map_err(|_| Btcr2Error::proof_verification_error("verification failed"))
 }
 
 /// Encode binary data using Multibase (base58-btc)
@@ -579,14 +581,14 @@ mod tests {
             .verify_proof(dummy_public_key(), &update)
             .expect_err("prefix-context forgery must be rejected");
         match err {
-            e if e.code() == ErrorCode::InvalidUpdateProof => {
+            e if e.code() == ErrorCode::ProofVerificationError => {
                 let msg = e.detail();
                 assert!(
                     msg.contains("length"),
                     "expected length-mismatch message, got: {msg}"
                 );
             }
-            other => panic!("expected InvalidUpdateProof, got {other:?}"),
+            other => panic!("expected ProofVerificationError, got {other:?}"),
         }
     }
 
@@ -674,7 +676,11 @@ mod tests {
         let err = suite
             .verify_proof(dummy_public_key(), &update)
             .expect_err("proof with @context but update without must be rejected");
-        assert_eq!(err.code(), ErrorCode::InvalidUpdateProof, "{err:?}");
+        assert_eq!(err.code(), ErrorCode::ProofVerificationError, "{err:?}");
+        assert_eq!(
+            err.detail(),
+            "update has no @context but proof carries a non-empty @context"
+        );
     }
 
     // The BIP340 sign/verify core. `bip340_sign`/`bip340_verify` are
@@ -699,12 +705,8 @@ mod tests {
         // Flipping one byte of the 64-byte signature must fail verification. Byte
         // index 32 is in the `s` scalar half; the mutation still parses through
         // Signature::from_slice (length is unchanged) but fails the Schnorr check
-        // — so this is a VERIFY rejection, not a parse rejection.
-        //
-        // NOTE (deviation from plan): bip340_verify returns the CONCRETE variant
-        // ErrorCode::InvalidUpdateProof on verify failure (cryptosuite.rs:228),
-        // not ProofVerification as the plan text stated. The behavior (rejection)
-        // is what matters; we assert the variant the code actually returns.
+        // — so this is a VERIFY rejection, not a parse rejection: the detail is
+        // the signature check's, not a decoding one's.
         let sk = test_secret_key();
         let secp = Secp256k1::new();
         let xonly = sk.as_inner().public_key(&secp).x_only_public_key().0;
@@ -719,8 +721,10 @@ mod tests {
         let err = bip340_verify(msg, bad, &xonly)
             .expect_err("a flipped signature byte must fail verification");
         match err {
-            e if e.code() == ErrorCode::InvalidUpdateProof => {}
-            other => panic!("expected InvalidUpdateProof, got {other:?}"),
+            e if e.code() == ErrorCode::ProofVerificationError => {
+                assert_eq!(e.detail(), "verification failed", "{e:?}");
+            }
+            other => panic!("expected ProofVerificationError, got {other:?}"),
         }
     }
 
@@ -1012,7 +1016,12 @@ mod tests {
             .expect_err("a proofValue with one flipped byte must not verify");
         assert_eq!(
             err.code(),
-            ErrorCode::InvalidUpdateProof,
+            ErrorCode::ProofVerificationError,
+            "{ctx}: {err:?}"
+        );
+        assert_eq!(
+            err.detail(),
+            "verification failed",
             "{ctx}: a flipped signature byte must fail the BIP340 check itself, not an earlier \
              structural check, got {err:?}"
         );
@@ -1151,8 +1160,10 @@ mod tests {
             .proof_verify(hash, flipped, key)
             .expect_err("a flipped signature byte must fail verification");
         match err {
-            e if e.code() == ErrorCode::InvalidUpdateProof => {}
-            other => panic!("expected InvalidUpdateProof, got {other:?}"),
+            e if e.code() == ErrorCode::ProofVerificationError => {
+                assert_eq!(e.detail(), "verification failed", "{e:?}");
+            }
+            other => panic!("expected ProofVerificationError, got {other:?}"),
         }
 
         // One character added to the credential's name.
@@ -1164,8 +1175,10 @@ mod tests {
             .proof_verify(hash, sig, key)
             .expect_err("a changed document must fail verification");
         match err {
-            e if e.code() == ErrorCode::InvalidUpdateProof => {}
-            other => panic!("expected InvalidUpdateProof, got {other:?}"),
+            e if e.code() == ErrorCode::ProofVerificationError => {
+                assert_eq!(e.detail(), "verification failed", "{e:?}");
+            }
+            other => panic!("expected ProofVerificationError, got {other:?}"),
         }
     }
 }

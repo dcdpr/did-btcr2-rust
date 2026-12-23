@@ -90,18 +90,23 @@ Exactly this, and nothing more:
   naming the flag and never the URL. Name an IPFS gateway: other resolvers of the DID cannot
   read another store.
   - **A network with no entry has no CAS endpoint.** A DID on it that needs CAS content answers
-    `404 NOT_FOUND` (its genesis document) or `400 MISSING_UPDATE_DATA` (an update), the detail
+    `400 MISSING_GENESIS_DOCUMENT` (its genesis document) or `400 MISSING_UPDATE_DATA` (an update), the detail
     ending `` no CAS endpoint (IPFS gateway) is configured for network `<name>` ``. A DID that needs
     no CAS content resolves there as before.
   - **What each gateway answer becomes.** A success is the bytes, which the resolver checks
-    against the requested CID before using them. `404` and `410` are "not available": the same
-    `404 NOT_FOUND` or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint cause.
-    Every other status (a proxy's `502` and a gateway's `504` included), a connection failure
-    and a timeout fail the resolution as `500 INTERNAL_ERROR` with the fixed detail "the content
-    store could not be reached"; the journal line after it carries the error chain, and the wire
-    never carries the gateway URL. A gateway that cannot answer is a failure, never missing data:
-    did-btcr2 `errors.md` says a resolver "MUST NOT raise `NOT_FOUND` or `MISSING_UPDATE_DATA`
-    for data that it could not look for because the service was unreachable".
+    against the requested CID before using them. `404`, `410` and `504` (the gateway's own
+    retrieval timed out), and a timeout waiting for the response headers or the body, are "not
+    available": the gateway took the request. They answer the same `400 MISSING_GENESIS_DOCUMENT`
+    or `400 MISSING_UPDATE_DATA` as no gateway, without the endpoint cause.
+    `500`, `502` and `503` (what a proxy in front of a gateway that is down answers), every other
+    status, a connection failure, and a timeout resolving the host, connecting or sending the
+    request fail the resolution as `500 INTERNAL_ERROR` with the fixed detail "the content store
+    could not be reached"; the journal line after it carries the error chain, and the wire never
+    carries the gateway URL. A gateway that could not be reached is a failure, never missing data:
+    did-btcr2 `errors.md` says a resolver "MUST NOT raise `NOT_FOUND`, `MISSING_GENESIS_DOCUMENT`
+    or `MISSING_UPDATE_DATA` for data that it could not look for because the service was
+    unreachable", and counts a CAS service that took the request as reachable "even if it finds
+    no copy of the content or the request times out, unless it reports that it is unavailable".
   - **Bounds.** A gateway body is read to at most 4 MiB (decoded, so a compressed body counts
     after decompression); past it the resolution answers `503 RESOURCE_LIMIT_EXCEEDED`, the
     detail naming the CID and the bound. More than 64 MiB of content in one resolution answers
@@ -109,15 +114,26 @@ Exactly this, and nothing more:
   - **Redirects** are followed, up to ten (ureq's default; past that the fetch fails as `500`), so
     a subdomain gateway such as `dweb.link`, which answers a path request with a redirect, works.
     Where the bytes came from does not matter: they count only if they hash to the requested CID.
-  - **Timeouts.** The binary's HTTP client gives every request 30 s end to end (`timeout_global`
-    in `crates/did-btcr2-client/src/transport.rs`, `build_agent`). A gateway that retrieves
-    content from the IPFS network itself has its own limit: Kubo's `Gateway.RetrievalTimeout`,
-    30 s by default, after which Kubo answers `504` if it has not started writing the response
+  - **Timeouts.** Esplora requests have 30 s end to end, as before. Gateway requests go through
+    an agent of their own with a deadline per phase (`UreqTransport::for_content` and
+    `build_agent` in `crates/did-btcr2-client/src/transport.rs`): 5 s each to resolve the host,
+    connect (a proxy's CONNECT and the TLS handshake included) and send the request, 30 s for
+    the response headers, 30 s for the whole body, and a 90 s backstop over the whole request.
+    One gateway request without redirects can therefore take up to 90 s (it was 30 s); ureq
+    restarts the phase deadlines on each redirect but not the backstop, so redirects count
+    against the 90 s, and a request the backstop ends is a failure (`500`). There is no
+    per-resolution deadline, so a resolution that needs several gateway objects can take a
+    multiple of that. A gateway that retrieves content from the IPFS network itself has its own
+    limit: Kubo's `Gateway.RetrievalTimeout`, 30 s by default, after which Kubo answers `504` if
+    it has not started writing the response
     ([Kubo `docs/config.md`](https://github.com/ipfs/kubo/blob/master/docs/config.md),
-    `Gateway.RetrievalTimeout`). Against such a gateway a slow retrieval meets both limits at
-    about the same time, and either way it surfaces as `500 INTERNAL_ERROR`, not as missing data.
-    The test suite's gateway does not fetch from the network: it answers an object it does not
-    hold `404` in well under a second.
+    `Gateway.RetrievalTimeout`). Against such a gateway a slow retrieval meets the response
+    deadline and Kubo's limit at about the same time, and either way it now ends as not
+    available (`400`). With `HTTPS_PROXY` set, the connect deadline covers only the proxy, so a
+    response timeout may be a proxy waiting on a gateway that is down; it still counts as not
+    available. The body deadline bounds the whole body, not each read, so an object still
+    arriving after 30 s is not available rather than read. The test suite's gateway does not
+    fetch from the network: it answers an object it does not hold `404` in well under a second.
   - Each gateway fetch spends one request of `--request-budget` (below), before it is made.
   - Outbound connections to each gateway's host and port: TCP 443 for an `https` gateway, the
     URL's port for an `http` one.
@@ -159,7 +175,7 @@ Exactly this, and nothing more:
     requests, Esplora and IPFS gateway together, one resolution may make. Counted: the chain-tip
     fetch, each address-history page, each block request, each gateway fetch. The request that
     would exceed it is not made; the resolution
-    answers `503` with type `https://btcr2.dev/context/v1#RESOURCE_LIMIT_EXCEEDED` and a detail
+    answers `503` with type `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#resource_limit_exceeded` and a detail
     naming the budget. A genesis-only resolution is four calls, so the default leaves room for a
     long history and still ends a walk over an address whose history never ends.
   - A DID document declaring more than 32 beacons — a genesis sent in a `POST` sidecar, or a
@@ -172,12 +188,13 @@ Exactly this, and nothing more:
     256 KiB (its RFC 8785 serialisation) or 64 levels of nesting, or an update with more than
     1000 patch operations, is invalid. A `POST` body nested past that bound (with the few
     levels a sidecar adds around a document) is refused before it is parsed:
-    `500 INVALID_DID_DOCUMENT` under `sidecar.genesisDocument`, `500 INVALID_DID_UPDATE` under
-    `sidecar.updates`, `400 INVALID_OPTIONS` anywhere else, whatever the depth. This refusal
-    comes before every other fault of the body, so a request that also has a client-side fault
-    (a bad `versionId`, an unknown option) and a too-deep `sidecar.genesisDocument` gets the
-    500, not a 400. A sidecar update over the operation limit is refused while the body is
-    parsed (`400 INVALID_OPTIONS`, like any malformed sidecar).
+    `500 INVALID_DID_UPDATE` under `sidecar.updates`, `400 INVALID_OPTIONS` under
+    `sidecar.genesisDocument` (a genesis document that deep is not the one the DID committed
+    to) and anywhere else, whatever the depth. This refusal comes before every other fault of
+    the body, so a request that also has a client-side fault (a bad `versionId`, an unknown
+    option) and a too-deep sidecar update gets the 500, not a 400. A sidecar update over the
+    operation limit is refused while the body is parsed (`400 INVALID_OPTIONS`, like any
+    malformed sidecar).
   - What the budget does not do: it bounds one resolution, not the service's total upstream
     traffic. One unauthenticated `POST` can still cost up to the budget in upstream calls, and a
     stream of them costs that each time, so a hosted Esplora's rate limit is protected only by
@@ -202,8 +219,8 @@ Exactly this, and nothing more:
   so it bypasses the cache and costs a full resolution against the network's Esplora (see the
   rate-limit note above). It lists ten mutinynet vectors. The four whose data comes from CAS
   (`05`, `06`, `09a`, `11a`) resolve only on a host started with
-  `--ipfs-gateway mutinynet=https://ipfs.jintek.co`; without it they fail `NOT_FOUND` or
-  `MISSING_UPDATE_DATA`. `n18` and `n31` are negative vectors, expected to fail with
+  `--ipfs-gateway mutinynet=https://ipfs.jintek.co`; without it they fail
+  `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`. `n18` and `n31` are negative vectors, expected to fail with
   `INVALID_DID_UPDATE` and `MISSING_UPDATE_DATA`: for them, "Matches the expected result" means
   the resolver rejected them correctly. `clean-rotating-beacons` is the DID `chain-capture` minted
   (`FIXTURES.md` §7.2): its three updates travel in the sidecar, so it needs no gateway, and it
@@ -622,8 +639,9 @@ gh run watch --repo danpape/btcr2-shakedown && gh run view --repo danpape/btcr2-
 
 The real `w3c/did-resolution-test-suite` (vendored at `w3c-resolution-suite/`, pin `41da570f`) runs
 against a host from a `localConfig.cjs` at the suite root. The committed config points at the
-shakedown host and names the two mainnet fixtures in `FIXTURES.md`; with it present only that
-implementation runs. The suite is a submodule — the copy below is never committed inside it.
+shakedown host and names the `k1` mainnet fixture in `FIXTURES.md` twice, as `valid` and, with
+`versionId` `"2"`, as `notFound` (§4 there); with it present only that implementation runs. The
+suite is a submodule — the copy below is never committed inside it.
 The suite needs Node.js 22 or later (`engines.node` in its `package.json`).
 
 ```sh
@@ -647,7 +665,8 @@ is a defect to fix before the host is registered anywhere.
 The suite GETs each URL and `Accept` pair once per run (`cachedFetch`, `tests/helpers.js`), so the
 journal shows one `"cache":"miss"` for the valid DID (another if the run straddles the 60 s TTL), a
 `"cache":"hit"` for its percent-encoded form (the binding's cache key is the parsed DID), and one
-`miss` for the `notFound` DID; the `versionTime=not-a-datetime` and `application/did+json` requests
+`miss` for the `notFound` request (the same DID with `versionId=2`, its own cache key; an error is
+never cached); the `versionTime=not-a-datetime` and `application/did+json` requests
 are answered before the resolver.
 
 The same run from a GitHub-hosted runner:
@@ -671,7 +690,7 @@ Then open `https://$HOST/demo` in a browser and press Resolve on `01-k1-base`. E
 `versionId` `"1"` in `didDocumentMetadata`, and "Matches the expected result". That vector needs only
 the built-in mutinynet Esplora default. The page lists ten mutinynet vectors; the CAS ones (`05`,
 `06`, `09a`, `11a`) need `--ipfs-gateway mutinynet=https://ipfs.jintek.co` on the host and otherwise
-fail `NOT_FOUND` / `MISSING_UPDATE_DATA`, and `n18` and `n31` match when they fail with their
+fail `MISSING_GENESIS_DOCUMENT` / `MISSING_UPDATE_DATA`, and `n18` and `n31` match when they fail with their
 expected codes (§1). `clean-rotating-beacons` needs only the Esplora default (its updates travel in
 the sidecar; no gateway) and matches on its `410`.
 
@@ -733,12 +752,14 @@ query is already `400 INVALID_OPTIONS`, unknown option). A `POST` answers exactl
 does; the resolution options of a `POST` live in the body only.
 
 **What a sidecar that does not verify answers:** a `genesisDocument` whose hash does not match
-an `x1` DID → `400 INVALID_DID`; an update that is missing for a signal →
+an `x1` DID, or that repeats a member name → `400 INVALID_OPTIONS`; an update that is missing for a signal →
 `400 MISSING_UPDATE_DATA`, because did-btcr2#393 declares that it refines `INVALID_OPTIONS`; an update
 present but failing proof or hash verification → `500 INVALID_DID_UPDATE`, which refines
 `INVALID_DID_DOCUMENT` (also 500); an SMT Proof missing for an SMT Beacon signal →
 `400 MISSING_UPDATE_DATA`; an SMT Proof that does not verify for the DID, or two for one root that
-announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`. The
+announce different updates → `400 INVALID_SIGNAL_DATA`, which also refines `INVALID_OPTIONS`; a CAS
+Announcement fetched from the gateway that is not JSON, not a JSON object, not an announcement, or
+whose JSON Document Hash is not the signal's → `500 INVALID_DID_UPDATE` (did-btcr2#429). The
 three did:btcr2 type URIs are kept verbatim under `https://btcr2.dev/`.
 DID Resolution's HTTP(S) binding table does not list these types, and since `w3c/did-resolution`
 #358 (merged as `a5f3d89f`, 2026-10-01) the status of an unlisted type is the implementation's to

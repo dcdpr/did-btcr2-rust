@@ -13,6 +13,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `ErrorCode::MissingGenesisDocument` (`MISSING_GENESIS_DOCUMENT`,
+  `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT`, title "Missing Genesis
+  Document"): the Genesis Document of an `x1` DID is in neither the sidecar
+  data nor available from CAS. It refines `INVALID_OPTIONS`, so the HTTP
+  binding answers 400. Built with `Btcr2Error::missing_genesis_document`.
+- `ERRORS.md`: the definitions of the two codes this crate raises that no
+  specification defines, `RESOURCE_LIMIT_EXCEEDED` and `UNSUPPORTED_BEACON`;
+  their problem-details `type` points at it.
 - `did-btcr2`: `Update::json_document_hash`, the JSON Document Hash of a
   signed update (the 32 bytes a Singleton Beacon Signal carries).
   `Update::build_unsigned` writes it, and chain-capture now uses it instead of
@@ -88,7 +96,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `beacon::spends_from(tx, address)` and `beacon::classify_spend(tx, address)`
   with `beacon::BeaconSpend` (`Spends`, `DoesNotSpend`, `Undecidable`): whether
   an Esplora transaction spends from a Beacon Address, judged by prevout script
-  (resolve.md:138). A coinbase input (the null outpoint) has no prevout by
+  (resolve.md:141). A coinbase input (the null outpoint) has no prevout by
   nature; any other input without one makes an otherwise unmatched
   transaction `Undecidable`. `spends_from` is true only for `Spends`.
 - `AnnounceError::NoBeaconInput`: `Update::build_unsigned` was given no
@@ -154,8 +162,8 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   several rejections, each with the tests that assert it.
 - `did-btcr2`: `error::ErrorCode`, one value for every error code the crate or
   a binding raises: the DID Resolution codes (`INVALID_DID_URL` included) and
-  the method's own (`INVALID_SIGNAL_DATA` included, raised for content a
-  caller supplies for an update or a CAS Announcement). Each has `name` (the
+  the method's own (`INVALID_SIGNAL_DATA` included, raised for SMT Proofs).
+  Each has `name` (the
   wire name), `type_uri`, `title` and
   `refines` (the DID Resolution code a method code refines, per the method's
   error registry); `ErrorCode::ALL` lists them.
@@ -218,7 +226,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `#initialP2WPKH` against the document's DID before comparing, and yields
   every match.
 - `did-btcr2`: `cid::Cid`, the CIDv1 (raw codec, sha2-256) of content stored
-  by its SHA-256 (update-data-distribution.md:80-104): `From<Sha256Hash>`,
+  by its SHA-256 (update-data-distribution.md:84-108): `From<Sha256Hash>`,
   `Cid::sha256`, `Cid::to_bytes` (36 bytes, `cid::CID_LEN`),
   `TryFrom<Vec<u8>>` refusing a wrong length or prefix byte as
   `cid::CidError`, and `Display` as multibase base32 (`b…`).
@@ -227,9 +235,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   by fetching every requested hash by its CID through the source, in the
   round's order. Content the source does not hold is answered not available,
   and a source that fails fails the resolve as `Error::ContentSource` (no
-  specification code: the client keeps resolve.md:84's `NOT_FOUND` for a
-  genesis document the source reports it does not hold, an implementation
-  choice). A source reports its failure as `ContentSourceError`, an opaque
+  specification code: the client keeps the missing-data codes for content the
+  source reports it does not hold, `MISSING_GENESIS_DOCUMENT` for a genesis
+  document, resolve.md:87, and errors.md:16 forbids them for data a resolver
+  could not look for). A source reports its failure as `ContentSourceError`, an opaque
   error wrapping any cause, which converts into `Error::ContentSource`, or,
   for content over the source's bound (`ContentSourceError::too_large`), into
   `RESOURCE_LIMIT_EXCEEDED`.
@@ -281,7 +290,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `Accept: application/vnd.ipld.raw`. A success is the bytes (the core checks
   them against the CID); 404 and 410 are not available; any other status, a
   connection failure or a timeout is a failed source, so an unreachable
-  gateway is never reported as missing data (did-btcr2 errors.md:14). A
+  gateway is never reported as missing data (did-btcr2 errors.md:16). A
   success body is read to at most 4 MiB (`MAX_ANNOUNCEMENT_BYTES`), stopping
   after 4 MiB + 1 decoded bytes, so a compressed body is bounded after
   decompression; the body of any other answer is not read. Redirects are
@@ -390,9 +399,119 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   verifying proofs that announce different updates, `INVALID_SIGNAL_DATA`. A
   document declaring one address under two beacon types is still
   `UNSUPPORTED_BEACON`.
+- `did-btcr2-client`: `UreqTransport::for_content`, the transport for CAS
+  content sources: a new agent with the source transport's proxy choice and a
+  deadline per request phase, so a gateway can tell a request it took from
+  one that never reached it (see Changed).
 
 ### Changed
 
+- `did-btcr2`: every error code carries the type URL of the specification
+  that defines it. The did:btcr2 errors use the specification's type URLs,
+  `https://btcr2.dev/ns#<CODE>` (was `https://btcr2.dev/context/v1#<CODE>`),
+  and its titles: "Invalid BTCR2 Update", "Invalid Beacon Signal Data", "Late
+  Publishing", "Missing Update Data". VC Data Integrity's
+  `PROOF_VERIFICATION_ERROR`, `PROOF_TRANSFORMATION_ERROR` and
+  `PROOF_GENERATION_ERROR` use `https://w3id.org/security#<CODE>`.
+  `RESOURCE_LIMIT_EXCEEDED` and `UNSUPPORTED_BEACON` use
+  `https://github.com/dcdpr/did-btcr2-rust/blob/main/ERRORS.md#<code>`, the
+  lowercase code as fragment. DID Resolution's codes are unchanged.
+- `did-btcr2`: an `x1` Genesis Document gets the codes did-btcr2#398 gives it
+  (resolve.md:86-87). A sidecar `genesisDocument` whose JSON Document Hash is
+  not the DID's genesis bytes, or which holds a number outside I-JSON, is
+  `INVALID_OPTIONS` (was `INVALID_DID` and `INVALID_DID_DOCUMENT`); one whose
+  hash matches but which is not a JSON object is `INVALID_DID_DOCUMENT`, with
+  the detail `the Genesis Document is not a JSON object`. A Genesis Document
+  from content the caller supplies (CAS) is checked for a JSON object before
+  its hash, and every fault, text that is not JSON and a JSON Document Hash
+  other than the genesis bytes included, is `INVALID_DID_DOCUMENT` (was
+  `INVALID_DID`). The in-memory `initial_document` sidecar shortcut's hash
+  mismatch is `INVALID_OPTIONS`. In the HTTP binding a sidecar mismatch stays
+  400 and a bad CAS Genesis Document is 500 (was 400). A Genesis Document found
+  nowhere is still `NOT_FOUND`.
+- `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: sidecar text whose
+  `genesisDocument` repeats a member name, or nests past the sidecar's depth
+  envelope, is `INVALID_OPTIONS` (was `INVALID_DID_DOCUMENT`): the hash of a
+  document that is not I-JSON cannot vouch for it, and one too deep to parse has
+  no hash, so either is refused as a sidecar hash mismatch is (resolve.md:86).
+  So the same sidecar read from text (`SidecarData::from_json_str`,
+  `from_json_slice`, the CLI's `--sidecar`, a POST body) and as a parsed value
+  gets one code. The details are unchanged, and the depth refusal keeps its
+  `LimitBreach::Depth` cause. The HTTP binding answers 400 (was 500), also when
+  the body has another fault besides a too-deep genesis document, and
+  `OptionsError::InvalidGenesisDocument` is removed: both refusals are
+  `OptionsError::Invalid`. A genesis document within the envelope is still
+  judged by its hash first, so one whose hash is the DID's genesis bytes but
+  that is past the depth bound stays `INVALID_DID_DOCUMENT`, as is CAS content.
+- `did-btcr2`, `did-btcr2-client`, `did-btcr2-cli`, `did-btcr2-resolver-http`:
+  an `x1` Genesis Document in neither the sidecar nor available from CAS is
+  `MISSING_GENESIS_DOCUMENT` (resolve.md:87, did-btcr2#398), not `NOT_FOUND`:
+  no content answered for the genesis hash, content whose raw SHA-256 is not
+  the genesis hash, and `InitialDocument::from_did` with no sidecar Genesis
+  Document. The detail reads `genesis_bytes=<hex>: the Genesis Document is in
+  neither the sidecar nor available from CAS` (was `… nor the content the
+  caller supplied`, and for `from_did` `no sidecar genesisDocument was
+  supplied, …`). The client attaches its missing-endpoint cause
+  (`NoCasEndpoint`) to `MISSING_GENESIS_DOCUMENT` instead of `NOT_FOUND`; the
+  CLI prints `Code: MISSING_GENESIS_DOCUMENT`; the HTTP binding answers 400
+  with type `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT` (was 404).
+  `NOT_FOUND` stays for a `versionId` past the DID's history. The binding's
+  W3C suite configuration (`w3c/localConfig.cjs`) takes its `notFound` case
+  from that: the `k1` DID with `versionId` `"2"`, as the upstream test suite
+  lists it, instead of the `x1` DID, which `FIXTURES.md` keeps as a 400
+  example.
+- `did-btcr2`: an update that is not a JSON object is refused before any of
+  its members is read, with the cause `the update is not a JSON object` (was
+  a missing-member cause naming `sourceHash`). As an update fetched from CAS it is `INVALID_DID_UPDATE`
+  (resolve.md:165); a sidecar `updates` entry that is not an object still
+  fails the whole sidecar as `INVALID_OPTIONS`, now with that cause.
+- **Breaking:** `did-btcr2`: only the verification method that signs an
+  update is checked, on build and on resolve (data-structures.md:55,
+  update.md:94-98, resolve.md:266-270, did-btcr2#389, did-btcr2#396). A
+  method that does not sign may carry `publicKeyMultibase` under any `type`
+  (a document with a `JsonWebKey2020` or `Ed25519VerificationKey2020` such
+  method parses; it was `INVALID_DID_DOCUMENT`, and an update producing one
+  `INVALID_DID_UPDATE`). The signing method, referenced or embedded, must be
+  a `Multikey` whose `controller` is the DID and whose key is a secp256k1
+  Multikey; otherwise `construct_signed_update` and `apply_update` refuse it
+  as `INVALID_DID_UPDATE` (an embedded one was not checked for its type, and
+  neither for its controller). `EmbeddedVerificationMethod` gains `type_` and
+  `controller`, both required strings when a document is parsed: an embedded
+  method without either, or with a non-string one, is refused
+  (`INVALID_DID_DOCUMENT`, or `INVALID_DID_UPDATE` when an update adds it).
+- **Breaking:** `did-btcr2`, `did-btcr2-resolver-http`: every fault of a CAS
+  Announcement fetched by its hash is `INVALID_DID_UPDATE` (errors.md:21,
+  resolve.md:174, did-btcr2#429), was `INVALID_SIGNAL_DATA`: text that is not
+  JSON, repeats a member name or nests past the depth bound, a value that is
+  not a JSON object or not a CAS Announcement, and a JSON Document Hash other
+  than the signal's. The HTTP binding answers them 500 (was 400). Content
+  whose raw SHA-256 is not the signal's is still not available
+  (`MISSING_UPDATE_DATA`); `INVALID_SIGNAL_DATA` is raised for SMT Proofs
+  only. This supersedes the did-btcr2#393 entry below that kept
+  `INVALID_SIGNAL_DATA` for a CAS Announcement.
+- `did-btcr2-client`, `did-btcr2-cli`, `did-btcr2-resolver-http`,
+  `chain-capture`: an IPFS gateway that took the request is reachable, as
+  errors.md:16 now says, even when the request times out. `IpfsGateway`
+  reports `504` (the gateway's own retrieval timed out) and a timeout waiting
+  for the response headers or the body as not available
+  (`MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`, 400 in the binding),
+  like `404` and `410`; both were a failed source. `500`, `502`, `503`, every
+  other status, a connection failure, and a timeout resolving the host,
+  connecting or sending the request stay a failed source (`INTERNAL_ERROR`,
+  500 in the binding). Gateway requests now use their own agent,
+  `UreqTransport::for_content`, with a deadline per phase: 5 s each to
+  resolve, connect and send the request, 30 s for the response headers, 30 s
+  for the whole body, and a 90 s backstop over the request, redirects
+  included. One gateway request can take up to 90 s (was 30 s). Esplora
+  requests keep their 30 s end-to-end bound. chain-capture's `cas-fetch`
+  reports the not-available cases as `the gateway did not provide it (HTTP
+  404, 410 or 504, or no answer in time)`. This supersedes the status rule of
+  the `IpfsGateway` entry under Added.
+- `did-btcr2-cli`: an error that carries a specification code prints, after
+  `  Code: <NAME>`, the code's type URL (`  Type: <URL>`) and its title
+  (`  Title: <title>`), the values the HTTP binding's problem details carry,
+  for example `  Type: https://btcr2.dev/ns#MISSING_UPDATE_DATA` and
+  `  Title: Missing Update Data`. The `Code:` line is no longer the last line.
 - `did-btcr2`: a sidecar refused for a malformed `updates`, `casUpdates` or
   `smtProofs` entry names that entry, counted from 0, before its reason in the
   refusal's cause (`smtProofs entry 2: …`); through `from_json_str` serde_json
@@ -425,9 +544,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - `did-btcr2`: a DID document with no beacon service or no
   `capabilityInvocation` entry resolves; it was refused as
   `INVALID_DID_DOCUMENT`. The spec lists both among the properties a DID
-  document can optionally include (`did-btcr2/src/data-structures.md:61-68`).
+  document can optionally include (`did-btcr2/src/data-structures.md:64-71`).
   An update to a document with no `capabilityInvocation` entry is
-  `INVALID_DID_UPDATE` (`did-btcr2/src/operations/resolve.md:257`), and a
+  `INVALID_DID_UPDATE` (`did-btcr2/src/operations/resolve.md:262`), and a
   patch may now empty either list. A document with no beacon resolves without
   a beacon request round, so a `ResolverState::Requests` round always names a
   request. `did-btcr2-client`'s `create_external` accepts such a genesis. The
@@ -504,7 +623,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `OP_PUSHDATA1` form of the 32-byte push is captured as the resolver accepts
   it.
 - A beacon signal is read only from a transaction that spends from the Beacon
-  Address (resolve.md:138). A payment to a beacon address, whatever its last
+  Address (resolve.md:141). A payment to a beacon address, whatever its last
   output holds, no longer raises `MISSING_UPDATE_DATA` or moves
   `confirmations`.
 - A driver must pass each history transaction with `prevout` on every input.
@@ -523,7 +642,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   round's histories are read in document order, not map order.
 - Announcements of the same `targetVersionId` in the same block are processed
   in txid order (the hex display byte order Esplora shows), then by beacon
-  address. resolve.md:190 sorts by `targetVersionId` and block height only, so
+  address. resolve.md:195 sorts by `targetVersionId` and block height only, so
   the result no longer depends on the order the histories arrive in.
 - A block above the caller's chain tip counts zero confirmations (was one), in
   the `minConf` check and in `didDocumentMetadata.confirmations`.
@@ -591,7 +710,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `did:btcr2:_` placeholder is replaced by a literal text replacement
   (every occurrence, including inside longer strings).
 - `did-btcr2`: the genesis placeholder is substituted on the genesis
-  document's JCS (RFC 8785) text (resolve.md:98), on the one path the sidecar
+  document's JCS (RFC 8785) text (resolve.md:101), on the one path the sidecar
   and content genesis documents share, so a number in an `x1` genesis
   document resolves, and is created, as the value JCS writes for it (`1.0`
   is the integer `1`, `1e2` is `100`). The sidecar path kept serde_json's
@@ -618,12 +737,6 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 - The default Esplora endpoint for signet is now
   `https://mempool.space/signet/api` (was blockstream.info) for the CLI, the
   HTTP resolver and chain-capture alike.
-- A top-level verification method that carries `publicKeyMultibase` must
-  declare type `Multikey`; any other type is rejected as
-  `INVALID_DID_DOCUMENT`, and an update that produces one is
-  `INVALID_DID_UPDATE`. This is the crate's reading of the resolve
-  algorithm's DID Core conformance check; the method spec does not name the
-  rule, and the question is open with the spec authors.
 - The conformance suite runs against the regenerated test suite: 236 sets on
   regtest, mutinynet, signet and testnet4, including negative sets and
   `resolve/NN` resolution-option cases, replayed off fresh chain captures
@@ -704,12 +817,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   on it. `Other` holds an `OtherMethod`, which only `Method::from` builds, so
   a hand-built request cannot carry `GET`, `HEAD` or `POST` as `Other` and be
   routed as another method than the one it logs.
-- `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's
-  genesis hash before its structure (resolve.md:84 then :95), so any document
-  the DID did not commit to is `INVALID_DID`. A committed genesis document
-  that is not a conformant DID document, or whose beacon `serviceEndpoint` is
-  not a Beacon Address (:130), is `INVALID_DID_DOCUMENT` with the reason in
-  the detail; it was an uncoded parse error (HTTP 500 `INTERNAL_ERROR`).
+- `did-btcr2`: a sidecar `genesisDocument` is checked against the DID's genesis
+  hash before its structure (resolve.md:84 (ac458113) then :95), so any document
+  whose hash is not the DID's genesis bytes is `INVALID_DID`. A genesis document
+  whose hash matches but that is not a conformant DID document, or whose beacon
+  `serviceEndpoint` is not a Beacon Address (:130), is `INVALID_DID_DOCUMENT`
+  with the reason in the detail; it was an uncoded parse error (HTTP 500
+  `INTERNAL_ERROR`).
 - `did-btcr2`: `didResolutionMetadata.contentType` is always
   `application/did`. It used to echo `ResolutionOptions::accept` verbatim, so
   `image/png` or a raw `Accept` header came back as the document's media type.
@@ -982,6 +1096,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
+- `did-btcr2`: `ErrorCode::InvalidUpdateProof` (`INVALID_UPDATE_PROOF`, a code
+  of an earlier version of the did:btcr2 specification) and
+  `Btcr2Error::invalid_update_proof`. A cryptosuite verification failure is
+  `PROOF_VERIFICATION_ERROR`, built with `Btcr2Error::proof_verification_error`;
+  a resolve still reports a failed update proof as `INVALID_DID_UPDATE`.
 - `did-btcr2`: the variants of `Btcr2Error` (it is a struct; match on
   `code()`), and `Btcr2Error::title()` (use `code().title()`).
 - `did-btcr2`: `resolver::Error`, with its `Btcr2Error` pass-through,
@@ -1020,6 +1139,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: a conflicting duplicate of the deactivating update is
+  `LATE_PUBLISHING` (resolve.md:190, did-btcr2#422). Once the document is
+  deactivated the resolver drops the updates for later versions and keeps
+  processing the rest, so a different update for the deactivated version
+  reaches Confirm Duplicate Update; it used to stop at the deactivated
+  document and resolve it. A matching duplicate still resolves deactivated,
+  and a later update is still never applied: it is dropped before it is
+  judged, adds no beacon to scan and, in a pool entered after the
+  deactivation, needs no block.
 - `did-btcr2`: a `did:btcr2` whose method-specific-id carries a Bech32
   (BIP173) checksum no longer parses; it fails as `INVALID_DID`. Only Bech32m
   (BIP350) is accepted (did-btcr2 algorithms.md:60). The decoder accepted both
@@ -1152,7 +1280,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   single string.
 - A DID document's `@context` must begin with `https://www.w3.org/ns/did/v1.1`
   and include `https://btcr2.dev/context/v1` (DID Core 1.1 §JSON-LD,
-  data-structures.md:56-58); an embedded context map is accepted. A document
+  data-structures.md:59-61); an embedded context map is accepted. A document
   that breaks this is `INVALID_DID_DOCUMENT` (`INVALID_DID_UPDATE` through an
   update).
 - A genesis document, update or CAS Announcement fetched by hash, and sidecar

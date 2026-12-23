@@ -102,12 +102,24 @@ did-btcr2 resolve <regtest did> --esplora-url http://localhost:3000 --ipfs-gatew
 ```
 
 Without `--ipfs-gateway`, a DID that needs CAS content fails with the spec
-code, `NOT_FOUND` for its genesis document or `MISSING_UPDATE_DATA` for an
-update, and the cause names the missing endpoint:
+code, `MISSING_GENESIS_DOCUMENT` for its genesis document or
+`MISSING_UPDATE_DATA` for an update, and the cause names the missing endpoint:
 
 ```
   Caused by: no CAS endpoint (IPFS gateway) is configured for network `regtest`
-  Code: NOT_FOUND
+  Code: MISSING_GENESIS_DOCUMENT
+  Type: https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT
+  Title: Missing Genesis Document
+```
+
+Every error that carries a specification code ends with these three lines:
+the code, its type URL and its title, as the HTTP binding's problem details
+carry them. For an update the sidecar lacks:
+
+```
+  Code: MISSING_UPDATE_DATA
+  Type: https://btcr2.dev/ns#MISSING_UPDATE_DATA
+  Title: Missing Update Data
 ```
 
 `update` and `deactivate` resolve through the gateway, but their
@@ -115,13 +127,18 @@ update, and the cause names the missing endpoint:
 content fetched through `--ipfs-gateway` (a genesis document or earlier
 updates held only in CAS) is not written to it. A later
 `resolve --sidecar <file>` of such a DID needs the same `--ipfs-gateway`; the
-file alone fails `NOT_FOUND` or `MISSING_UPDATE_DATA`. The new update itself
-exists only in that file, since a Singleton beacon signal carries only its
-hash, so keep the file as well.
+file alone fails `MISSING_GENESIS_DOCUMENT` or `MISSING_UPDATE_DATA`. The new
+update itself exists only in that file, since a Singleton beacon signal
+carries only its hash, so keep the file as well.
 
-A gateway that fails (any answer but success, 404 or 410, a connection failure
-or a timeout) prints `a content-addressed storage request failed` and no
-`Code:` line: a failed store is never reported as missing data. Content over
+A gateway that took the request but did not provide the object (404, 410 or
+504, or no response or body in time) leaves it not available, the same codes.
+A gateway that could not be reached (500, 502, 503 or any other answer but
+success, a refused connection, or a timeout resolving, connecting or sending
+the request) prints `a content-addressed storage request failed` and no
+`Code:` line: a failed store is never reported as missing data. Gateway
+requests are bounded per phase: 5 s each to resolve, connect and send, 30 s
+for the response, 30 s for the body, and 90 s in all. Content over
 4 MiB for one object, or over 64 MiB in one resolution, fails as
 `RESOURCE_LIMIT_EXCEEDED`.
 

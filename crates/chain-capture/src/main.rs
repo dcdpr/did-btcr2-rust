@@ -1138,9 +1138,10 @@ fn run() -> Result<(), CaptureRunError> {
             out,
         } => {
             // Paced as capture paces a hosted indexer: a public gateway
-            // rate-limits a burst of requests.
+            // rate-limits a burst of requests. The content transport bounds
+            // each request by phase, as the client's gateways do.
             let transport = PacedTransport::sharing(
-                UreqTransport::new(),
+                UreqTransport::new().for_content(),
                 SystemClock,
                 PacePolicy::public_indexer(),
                 Rc::new(RefCell::new(PaceState::default())),

@@ -9,12 +9,15 @@
 //! afterwards is pinned: only the new update, so a later resolve needs the
 //! same gateway.
 
+#[path = "support/code_tail.rs"]
+mod code_tail;
 #[path = "../../did-btcr2-client/tests/support/upstream.rs"]
 mod upstream;
 
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
+use code_tail::code_tail;
 use did_btcr2::Update;
 use did_btcr2::error::ErrorCode;
 use esploda::bitcoin::blockdata::opcodes::all::{OP_PUSHBYTES_32, OP_RETURN};
@@ -329,7 +332,7 @@ fn update_broadcast_on_loopback_writes_only_the_new_update_to_sidecar_out() {
 
     // The failure comes from the genesis round: the file holds no
     // `genesisDocument`, so the resolver asks for the genesis document first
-    // and, with no CAS endpoint, fails with the not-found code before the
+    // and, with no CAS endpoint, fails with MISSING_GENESIS_DOCUMENT before the
     // CAS-delivered update or the announcement is looked up.
     let fresh = fake_esplora(&v.fixture);
     let fresh_url = fresh.base_url();
@@ -346,7 +349,7 @@ fn update_broadcast_on_loopback_writes_only_the_new_update_to_sidecar_out() {
     assert!(stdout.is_empty(), "{stdout}");
     assert!(stderr.lines().any(|l| l == MISSING_ENDPOINT), "{stderr}");
     assert!(
-        stderr.ends_with(&format!("  Code: {}\n", ErrorCode::NotFound.name())),
+        stderr.ends_with(&code_tail(ErrorCode::MissingGenesisDocument)),
         "{stderr}"
     );
 }
@@ -378,7 +381,7 @@ fn update_dry_run_without_a_gateway_names_the_missing_cas_endpoint_before_fundin
     assert!(stdout.is_empty(), "{stdout}");
     assert!(stderr.lines().any(|l| l == MISSING_ENDPOINT), "{stderr}");
     assert!(
-        stderr.ends_with(&format!("  Code: {}\n", ErrorCode::NotFound.name())),
+        stderr.ends_with(&code_tail(ErrorCode::MissingGenesisDocument)),
         "{stderr}"
     );
     let seen = esplora.seen();

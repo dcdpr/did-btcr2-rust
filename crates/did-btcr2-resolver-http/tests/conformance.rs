@@ -34,6 +34,7 @@ const METHOD_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#METHOD_NOT_SUPPORT
 const FEATURE_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#FEATURE_NOT_SUPPORTED";
 const REPRESENTATION_NOT_SUPPORTED: &str = "https://www.w3.org/ns/did#REPRESENTATION_NOT_SUPPORTED";
 const INTERNAL_ERROR: &str = "https://www.w3.org/ns/did#INTERNAL_ERROR";
+const MISSING_GENESIS_DOCUMENT: &str = "https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT";
 
 type ResolveFn = dyn Fn(&Did, ResolutionOptions) -> Result<ResolutionResult, did_btcr2_client::Error>
     + Send
@@ -667,41 +668,81 @@ fn method_not_supported_maps_to_501() {
 /// error MUST map to HTTP status 404" —
 /// from each place the core raises a `NotFound`, both reaching the facade
 /// as `Error::Btcr2`:
-/// - genesis-document retrieval inside `InitialDocument::from_did`
-///   (`document.rs`, the `Btcr2Error::not_found` return when no sidecar
-///   genesis document is supplied), run here over an x1 DID;
+/// - a `versionId` past the DID's history, through the real client over a
+///   chain with no signals (resolve.md, Process Next Update), as the W3C
+///   suite's btcr2 `notFound` case asks for it: the k1 DID with
+///   `versionId` 2;
 /// - the resolver FSM (`resolver.rs`, the `Btcr2Error::not_found(..)` return
-///   while stepping).
+///   while stepping), bare.
 ///
 /// Each row is a 404 with `#NOT_FOUND` and the error-result shape.
 #[test]
 fn not_found_maps_to_404() {
     use did_btcr2::error::Btcr2Error;
-    use did_btcr2_client::Error;
+    use did_btcr2_client::{Client, Error};
     let rows: [(&str, Scripted); 2] = [
         (
-            "Error::Btcr2(NotFound) — genesis retrieval in the core",
-            Scripted(Arc::new(|_, _| {
-                let x1: Did = GENESIS_WITHOUT_CONTEXT_DID
-                    .parse()
-                    .expect("a well-formed x1 DID");
-                InitialDocument::from_did(&x1, &ResolutionOptions::default())
-                    .map_err(Error::from)?;
-                panic!("an x1 DID without a genesis document is not found")
+            "Error::Btcr2(NotFound) — a versionId past the history",
+            Scripted(Arc::new(|did, opts| {
+                Client::new("http://fake".to_string(), EmptyChain).resolve(did, opts)
             })),
         ),
         (
             "Error::Btcr2(NotFound) — resolver step, bare",
-            failing(|| Error::Btcr2(Btcr2Error::not_found("no genesis document"))),
+            failing(|| {
+                Error::Btcr2(Btcr2Error::not_found(
+                    "versionId 2 was requested but the DID's history ends at version 1",
+                ))
+            }),
         ),
     ];
+    let path = format!("{}?versionId=2", resolve_path(VALID_DID));
     for (name, resolver) in rows {
-        let resp = handle(&full(&resolve_path(VALID_DID)), &resolver);
-        assert_eq!(resp.status, 404, "{name}");
+        let resp = handle(&full(&path), &resolver);
+        assert_eq!(resp.status, 404, "{name}: {}", error_detail(&resp));
         assert_eq!(error_type(&resp), NOT_FOUND, "{name}");
         assert_error_result(&resp, NOT_FOUND);
         assert!(resp.diagnostic.is_none(), "{name}: a 404 carries no chain");
     }
+}
+
+/// A Bitcoin backend with a chain tip and no transactions at any address.
+struct EmptyChain;
+
+impl did_btcr2_client::BtcTransport for EmptyChain {
+    fn execute(
+        &self,
+        req: http::Request<Vec<u8>>,
+    ) -> Result<http::Response<Vec<u8>>, did_btcr2_client::TransportError> {
+        let body = if req.uri().path().ends_with("/blocks/tip/height") {
+            b"200".to_vec()
+        } else {
+            b"[]".to_vec()
+        };
+        Ok(http::Response::new(body))
+    }
+}
+
+/// resolve.md:87: an x1 DID whose Genesis Document is in neither the sidecar
+/// nor available from CAS is `MISSING_GENESIS_DOCUMENT`, which refines
+/// `INVALID_OPTIONS` (errors.md), so the binding answers 400, not the 404 of
+/// a DID that does not exist. The core raises it in genesis retrieval inside
+/// `InitialDocument::from_did`, run here over an x1 DID with no sidecar.
+#[test]
+fn missing_genesis_document_maps_to_400() {
+    use did_btcr2_client::Error;
+    let resolver = Scripted(Arc::new(|_, _| {
+        let x1: Did = GENESIS_WITHOUT_CONTEXT_DID
+            .parse()
+            .expect("a well-formed x1 DID");
+        InitialDocument::from_did(&x1, &ResolutionOptions::default()).map_err(Error::from)?;
+        panic!("an x1 DID without a genesis document is refused")
+    }));
+    let resp = handle(&full(&resolve_path(GENESIS_WITHOUT_CONTEXT_DID)), &resolver);
+    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
+    assert_eq!(error_type(&resp), MISSING_GENESIS_DOCUMENT);
+    assert_error_result(&resp, MISSING_GENESIS_DOCUMENT);
+    assert!(resp.diagnostic.is_none(), "a 400 carries no chain");
 }
 
 /// 4-did-resolution.js:187 "If a DID has been deactivated, DID document
@@ -716,7 +757,7 @@ fn deactivated_document_maps_to_410() {
     assert_eq!(body(&resp)["didDocumentMetadata"]["deactivated"], true);
 }
 
-/// The method spec's shape (`resolve.md:186-189`): a deactivated DID resolves to
+/// The method spec's shape (`resolve.md:190-194`): a deactivated DID resolves to
 /// its deactivated document, so the 410 body is the full triple with
 /// `didDocument` present as an object, not null — under a bare `Accept` too,
 /// since a deactivated result is a resolution result whatever was negotiated.
@@ -726,7 +767,7 @@ fn deactivated_document_maps_to_410() {
 /// This is the binding's deliberate departure from 4-did-resolution.js:197
 /// "If the DID has been deactivated, the didDocument is null": DID Resolution
 /// §4.4 returns a null `didDocument` for a deactivated DID, while
-/// `resolve.md:186-189` resolves it to its document.
+/// `resolve.md:190-194` resolves it to its document.
 #[test]
 fn deactivated_body_carries_the_document_not_null() {
     for headers in [
@@ -925,9 +966,9 @@ fn double_encoded_did_decodes_once_and_fails_as_invalid_did() {
 ///
 /// A malformed, zero, negative, unknown or header-only option is a 400
 /// `INVALID_OPTIONS` naming the parameter; the resolver is never consulted.
-/// resolve.md:29 makes a `versionId` that does not parse `INVALID_OPTIONS`;
-/// :142 names no error for a `minConf` that does not parse, and the binding
-/// answers it the same way.
+/// resolve.md:29 makes an option that does not follow its entry in the
+/// resolution options `INVALID_OPTIONS`, a `versionId` or a `minConf` that
+/// does not parse included (data-structures.md:344, :346).
 #[test]
 fn invalid_options_rows_are_400() {
     for (query, name) in [
@@ -1112,9 +1153,10 @@ fn transport_failures_are_500_with_category_only_detail() {
     }
 }
 
-/// resolve.md:98 and resolve.md:133 name no error for committed document
-/// content that is not a conformant DID document; this resolver raises
-/// `INVALID_DID_DOCUMENT`, which the binding answers with 500.
+/// resolve.md:101 makes committed document content that is not a
+/// conformant DID document `INVALID_DID_DOCUMENT`, and this resolver raises
+/// it for a beacon endpoint that is not a Beacon Address too (resolve.md:136,
+/// which names no error); the binding answers it with 500.
 /// A status pin over a scripted error: the real resolver path is
 /// `post_non_conformant_genesis_is_500_invalid_did_document` in tests/post.rs.
 #[test]
@@ -1164,7 +1206,7 @@ fn genesis_without_context() -> Value {
 const GENESIS_WITHOUT_CONTEXT_DID: &str =
     "did:btcr2:x1qgepm8glvrt2qfq77pfx8e05fqp8ewe4ppp8mzh66vh338nlrxwagk3rle5";
 
-/// resolve.md:98: a committed genesis document that is not a conformant DID
+/// resolve.md:101: a committed genesis document that is not a conformant DID
 /// document is `INVALID_DID_DOCUMENT`, 500, also when the structure check
 /// that fails is a missing member rather than one of the checks that raise
 /// a spec error themselves. The resolver runs the core's genesis step over

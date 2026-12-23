@@ -212,10 +212,11 @@ fn each_network_fetches_only_from_its_own_gateway() {
 }
 
 /// A network with an Esplora and no gateway has no CAS endpoint: a DID whose
-/// genesis document is only in CAS answers 404 naming the missing endpoint
-/// and the network, while the other networks' gateways are not asked.
+/// genesis document is only in CAS answers 400 `MISSING_GENESIS_DOCUMENT`
+/// naming the missing endpoint and the network, while the other networks'
+/// gateways are not asked.
 #[test]
-fn a_network_with_no_gateway_answers_not_found_naming_the_missing_endpoint() {
+fn a_network_with_no_gateway_answers_missing_genesis_document_naming_the_missing_endpoint() {
     let regtest = deactivated_from_cas("regtest");
     let signet = deactivated_from_cas("signet");
     let mutinynet = deactivated_from_cas("mutinynet");
@@ -235,8 +236,11 @@ fn a_network_with_no_gateway_answers_not_found_naming_the_missing_endpoint() {
 
     let resp = handle(&full(&fixture_did(&mutinynet)), &resolver);
 
-    assert_eq!(resp.status, 404, "{}", body_text(&resp));
-    assert_eq!(error_type(&resp), ErrorCode::NotFound.type_uri());
+    assert_eq!(resp.status, 400, "{}", body_text(&resp));
+    assert_eq!(
+        error_type(&resp),
+        ErrorCode::MissingGenesisDocument.type_uri()
+    );
     let detail = error_detail(&resp);
     assert!(detail.contains(&missing_endpoint("mutinynet")), "{detail}");
     assert!(gateway_a.seen().is_empty(), "{:?}", gateway_a.seen());
@@ -261,7 +265,7 @@ fn missing_update_data_without_a_gateway_names_the_missing_endpoint() {
     assert!(other.seen().is_empty(), "{:?}", other.seen());
 }
 
-/// A gateway that fails is not missing data (did-btcr2/src/errors.md:14): it
+/// A gateway that fails is not missing data (did-btcr2/src/errors.md:16): it
 /// answers 500 with the fixed category, and the gateway's address stays in
 /// the operator diagnostic, never on the wire.
 #[test]
@@ -324,6 +328,69 @@ fn an_oversized_gateway_answer_answers_503_naming_the_bound() {
         ),
         "{detail}"
     );
+}
+
+/// Genesis Documents a gateway serves that resolve.md:87 refuses as
+/// `INVALID_DID_DOCUMENT`, each with the regtest `x1` DID minted over the raw
+/// SHA-256 of its bytes (computed once with the core; this crate has no hash
+/// function). The bytes hash to the CID, so they are used; a wrong DID would
+/// make them not available instead, and the test would catch it.
+const BAD_CAS_GENESIS: [(&str, &[u8], &str); 3] = [
+    (
+        "did:btcr2:x1qf7vlg0m7w2qumcvqd6aslq0jg662pg5u9xtgfaalt6sw7v8kfkv7rwvwc5",
+        b"not json",
+        "the supplied Genesis Document is not JSON",
+    ),
+    (
+        "did:btcr2:x1qgyq48k59p2eaaszv695cq83znc6z8pldvp2gd0shhq4g4uwf4ljy2g5s4u",
+        b"[1]",
+        "the Genesis Document is not a JSON object",
+    ),
+    (
+        "did:btcr2:x1qtuascpgcmsdvn3z2xr0j6ktdyecktzewexl0ytzzpl4cjanf5f3qydu8cv",
+        br#"{"a": 1}"#,
+        "does not match the DID's genesis hash",
+    ),
+];
+
+/// A Genesis Document from the gateway that is not JSON, not a JSON object,
+/// or whose JSON Document Hash is not the DID's genesis bytes (here a JSON
+/// object written with a space after the colon) is `INVALID_DID_DOCUMENT`
+/// (resolve.md:87), so 500 with its chain, where a sidecar Genesis Document
+/// of the wrong hash is 400 `INVALID_OPTIONS`.
+#[test]
+fn a_bad_genesis_document_from_the_gateway_answers_500_invalid_did_document() {
+    for (did, bytes, cause) in BAD_CAS_GENESIS {
+        let esplora = Upstream::serve(|path, _| {
+            if path == "/blocks/tip/height" {
+                Reply::ok("100")
+            } else {
+                Reply::status(404)
+            }
+        });
+        let served = bytes.to_vec();
+        let gateway = Upstream::serve(move |path, _| {
+            if path.starts_with("/ipfs/") {
+                Reply::ok(served.clone())
+            } else {
+                Reply::status(404)
+            }
+        });
+        let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+        let resp = handle(&full(did), &resolver);
+
+        assert_eq!(resp.status, 500, "{did}: {}", body_text(&resp));
+        assert_eq!(
+            error_type(&resp),
+            ErrorCode::InvalidDidDocument.type_uri(),
+            "{did}"
+        );
+        let detail = error_detail(&resp);
+        assert!(detail.contains(cause), "{did}: {detail}");
+        assert!(resp.diagnostic.is_some(), "{did}: a 500 carries its chain");
+        assert_eq!(gateway.seen().len(), 1, "{did}: {:?}", gateway.seen());
+    }
 }
 
 /// A key-based regtest DID with no updates, re-parsed from its string form
@@ -540,6 +607,57 @@ fn a_post_whose_gateway_lacks_the_cas_announcement_answers_missing_update_data()
     }
 }
 
+/// The SHA-256 of the three bytes `[1]`, which are JSON but not a JSON
+/// object, so not a CAS Announcement.
+const NOT_AN_OBJECT_SHA256: &str =
+    "080a9ed428559ef602668b4c00f114f1a11c3f6b02a435f0bdc154578e4d7f22";
+
+/// A CAS Announcement from the gateway whose raw SHA-256 is the signal's but
+/// which is not a JSON object is an error in the announcement,
+/// `INVALID_DID_UPDATE` (did-btcr2/src/errors.md:21, resolve.md:174), so 500
+/// with its chain. The fixture's signal is rewritten to commit to the bytes
+/// `[1]`, which the gateway serves under their CID.
+#[test]
+fn a_cas_announcement_from_the_gateway_that_is_not_an_object_answers_500_invalid_did_update() {
+    let mut fixture = chain_fixture("regtest", "x1", "qfmlfxut");
+    let signalled = fixture["signals"][0]["update_hash"]
+        .as_str()
+        .expect("a signal carries its update hash")
+        .to_string();
+    fixture = serde_json::from_str(
+        &fixture
+            .to_string()
+            .replace(&signalled, NOT_AN_OBJECT_SHA256),
+    )
+    .expect("the rewritten fixture parses");
+    let faulty = upstream::announcement_cid(&fixture);
+    let esplora = fake_esplora(&fixture);
+    let dir = upstream::fixtures_root().join("cas").join("regtest");
+    let served = faulty.clone();
+    let gateway = Upstream::serve(move |path, _| match path.strip_prefix("/ipfs/") {
+        Some(cid) if cid == served => Reply::ok(b"[1]".to_vec()),
+        Some(cid) => std::fs::read(dir.join(cid)).map_or(Reply::status(404), Reply::ok),
+        None => Reply::status(404),
+    });
+    let resolver = resolver(&[("regtest", &esplora)], &[("regtest", &gateway)]);
+
+    let resp = handle(&full(&fixture_did(&fixture)), &resolver);
+
+    assert_eq!(resp.status, 500, "{}", body_text(&resp));
+    assert_eq!(
+        resp.status,
+        did_btcr2_resolver_http::status_for(ErrorCode::InvalidDidUpdate)
+    );
+    assert_eq!(error_type(&resp), ErrorCode::InvalidDidUpdate.type_uri());
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("the supplied content is not a CAS Announcement"),
+        "{detail}"
+    );
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
+    assert!(asked_cids(&gateway).contains(&faulty));
+}
+
 /// A POST whose sidecar carries the genesis document, the update and the SMT
 /// Proof resolves the SMT-beacon DID with no gateway configured.
 #[test]
@@ -645,7 +763,7 @@ fn a_post_whose_smt_proof_does_not_verify_answers_400_invalid_signal_data() {
 
 /// A GET carries no sidecar, so no SMT Proof: once the gateway has served the
 /// genesis document, the SMT Beacon signal fails `MISSING_UPDATE_DATA` (400),
-/// and no content is asked for it (did-btcr2/src/operations/resolve.md:175).
+/// and no content is asked for it (did-btcr2/src/operations/resolve.md:179).
 #[test]
 fn a_get_for_an_smt_beacon_did_answers_400_missing_update_data() {
     let fixture = chain_fixture("regtest", "x1", upstream::SMT_CAS_DELIVERED_IDS[0]);
