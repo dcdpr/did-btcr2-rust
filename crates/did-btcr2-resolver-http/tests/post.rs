@@ -335,13 +335,13 @@ fn post_percent_encoded_did_matches_raw() {
 /// The query string's strictness applies to the body: a body that is not a
 /// JSON object, a malformed or zero `versionId`/`minConf`, a `versionId` that is a JSON number,
 /// `versionId` with `versionTime`, `accept` in the body, an unknown key, a
-/// member given twice, a `sidecar` that is not sidecar data or that carries an
-/// unknown member — all 400 `INVALID_OPTIONS`;
+/// member given twice, a `sidecar` that is not sidecar data, a `null` member
+/// of it included — all 400 `INVALID_OPTIONS`;
 /// `noCache: true` and `expandRelativeUrls` — 501 `FEATURE_NOT_SUPPORTED`.
 /// Every row carries the problem body and never reaches the resolver. The
 /// rejected value is never echoed — not a scalar's, and not the sidecar's,
-/// whose serde error would render it; the controls show a digit string and
-/// `noCache: false` are accepted.
+/// whose serde error would render it; the controls show a digit string,
+/// `noCache: false` and an unknown sidecar member are accepted.
 #[test]
 fn post_rejections_are_400_or_501_before_the_resolver() {
     for (payload, status, type_uri, detail_substring) in [
@@ -406,11 +406,30 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             INVALID_OPTIONS,
             "sidecar",
         ),
+        // No member of the sidecar may be `null`, known or not.
         (
-            "{\"sidecar\": {\"update\": []}}",
+            "{\"sidecar\": {\"updates\": null}}",
             400,
             INVALID_OPTIONS,
-            "unknown sidecar member `update`",
+            "sidecar does not parse as sidecar data",
+        ),
+        (
+            "{\"sidecar\": {\"update\": null}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse as sidecar data",
+        ),
+        (
+            "{\"sidecar\": {\"@context\": null}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse as sidecar data",
+        ),
+        (
+            "{\"sidecar\": {\"casUpdates\": {}}}",
+            400,
+            INVALID_OPTIONS,
+            "sidecar does not parse as sidecar data",
         ),
         ("{\"noCache\": true}", 501, FEATURE_NOT_SUPPORTED, "noCache"),
         (
@@ -457,11 +476,14 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
     );
     assert!(resp.diagnostic.is_none());
 
-    // The controls: `noCache: false` is the default and resolves, and so does
-    // a `versionId` that is a digit string.
+    // The controls: `noCache: false` is the default and resolves, and so do
+    // a `versionId` that is a digit string and a sidecar with a member the
+    // specification does not define.
     for payload in [
         "{\"noCache\": false, \"versionId\": \"1\"}",
         "{\"versionId\": \"2\"}",
+        "{\"sidecar\": {\"update\": []}}",
+        "{\"sidecar\": {\"@context\": \"https://btcr2.dev/context/v1\"}}",
     ] {
         let resp = handle(
             &post_full(&resolve_path(VALID_DID), payload.as_bytes()),

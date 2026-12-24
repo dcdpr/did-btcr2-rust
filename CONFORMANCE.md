@@ -37,7 +37,7 @@ reports; the binding's media-type headers are tested there
 (`did_representation_accept_returns_only_the_document` for the bare document,
 `content_type_header_contains_did_resolution_metadata_content_type` for the full result).
 
-**Totals:** 98 requirements — 73 Covered, 3 Partial, 7 DeferredProducerSide, 14 NotApplicable, 1 Gap.
+**Totals:** 98 requirements — 74 Covered, 2 Partial, 7 DeferredProducerSide, 14 NotApplicable, 1 Gap.
 
 ## Spec pin and known gaps
 
@@ -187,7 +187,7 @@ them:
 | `data-structures.md:version-id-lexical-form` | MUST | Covered | `options::tests::version_id_follows_its_lexical_rule` | rejects `ErrorCode::InvalidOptions`, asserted by `options::tests::version_id_follows_its_lexical_rule` |
 | `data-structures.md:version-time-lexical-form` | MUST | Covered | `options::tests::version_time_has_one_form` | rejects `ErrorCode::InvalidOptions`, asserted by `options::tests::version_time_has_one_form` |
 | `data-structures.md:min-conf-lexical-form` | MUST | Covered | `options::tests::min_conf_follows_its_lexical_rule`, `options::tests::min_conf_json_number_needs_an_integer_value` | rejects `ErrorCode::InvalidOptions`, asserted by `options::tests::min_conf_follows_its_lexical_rule`, `options::tests::min_conf_json_number_needs_an_integer_value` |
-| `data-structures.md:sidecar-object-shape` | MUST | Partial | `document::tests::sidecar_data_is_an_object_not_an_array`, `document::tests::sidecar_update_refusal_keeps_its_reason`, `document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options`; missing: the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is read as absent (`cas_updates_null_or_absent_is_none`, `smt_proofs_null_or_absent_is_none`) | rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::sidecar_update_refusal_keeps_its_reason`, `document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options`, `document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options` |
+| `data-structures.md:sidecar-object-shape` | MUST | Covered | `document::tests::sidecar_data_is_an_object_not_an_array`, `document::tests::a_null_sidecar_member_is_invalid_options`, `document::tests::a_sidecar_array_member_must_be_an_array` | rejects `ErrorCode::InvalidOptions`, asserted by `document::tests::a_null_sidecar_member_is_invalid_options`, `document::tests::a_sidecar_array_member_must_be_an_array` |
 | `data-structures.md:resolver-media-types` | MUST | Covered | `resolver::tests::content_type_is_application_did_whatever_accept_holds` | — |
 | `data-structures.md:sidecar-maps-dids-to-update-hashes` | MUST | Covered | `resolver::tests::a_cas_signal_whose_announcement_and_update_are_in_the_sidecar_resolves_without_content`, `resolver::tests::an_announcement_and_its_update_only_in_content_take_two_content_rounds`, `resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash`, `resolver::tests::op_vectors_resolve_matches_output` | rejects `ErrorCode::InvalidDidUpdate`, asserted by `resolver::tests::an_announcement_entry_is_compared_with_the_update_json_document_hash` |
 | `data-structures.md:root-capability-map-only-properties` | MUST | NotApplicable | the crate builds no Root Capability object: deriving one is a MAY (resolve.md:260); `proof.capability` is compared by string equality with the derived URN (cited on `data-structures.md:root-capability-id-urn` and `data-structures.md:proof-purpose-capability-invocation`) | — |
@@ -235,10 +235,9 @@ this matrix does not overstate conformance:
 
 - `data-structures.md:invocation-target-is-the-did` (MUST) — Gap: did-btcr2#379 requires the Data Integrity Config of an update proof to carry `invocationTarget` equal to the DID: `construct_signed_update` does not write it and `apply_update` does not check it (resolve.md:258). Blocked on the re-recorded test suite, whose update vectors carry no `invocationTarget`
 
-3 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
+2 row(s) are Partial: the crate implements the cited clauses of the MUST and not the one named here:
 
 - `data-structures.md:data-integrity-config-properties` (MUST) — Partial: missing `invocationTarget`, the DID: `construct_signed_update` writes the other seven members and not this one (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
-- `data-structures.md:sidecar-object-shape` (MUST) — Partial: missing the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is read as absent (`cas_updates_null_or_absent_is_none`, `smt_proofs_null_or_absent_is_none`)
 - `update.md:data-integrity-config-conformant` (MUST) — Partial: missing `invocationTarget`, the DID (did-btcr2#379; the Gap row `data-structures.md:invocation-target-is-the-did`)
 
 The justified non-gaps are:

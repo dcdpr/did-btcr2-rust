@@ -38,10 +38,12 @@
 //! string or a JSON number, `noCache` as a boolean, and `null` for none of
 //! them — plus `sidecar`, the did:btcr2 method option carrying spec-form sidecar
 //! data. A body that is not a JSON object, or a `sidecar` that is not sidecar
-//! data, is `INVALID_OPTIONS`. The unknown-name rule reaches into `sidecar`
-//! too: its members are `genesisDocument`, `updates`, `casUpdates` and
-//! `smtProofs`, and any other is rejected — the core's deserialiser would
-//! ignore it, and a mis-keyed `update` would resolve without the updates.
+//! data, is `INVALID_OPTIONS`. The core alone decides what sidecar data is: a
+//! JSON object with no `null` member whose `updates`, `casUpdates` and
+//! `smtProofs`, when present, are arrays (data-structures.md:347). The
+//! unknown-name rule does not reach into `sidecar`: a member the
+//! specification does not define, `@context` included, is ignored unless it is
+//! `null`, so a mistyped `update` resolves as if the sidecar had no updates.
 //!
 //! A member given more than once is rejected as in the query form. The body
 //! is read member by member through a `Deserialize` over serde's `MapAccess`,
@@ -77,7 +79,7 @@
 //! RFC 8259 §4). A repeat anywhere else is reported before any member is
 //! interpreted; a repeat under the genesis document only once every member
 //! has passed its checks. So a body that also carries a bad `versionId`, an
-//! unknown option, an unknown sidecar member, a declined option or a repeat
+//! unknown option, a `null` sidecar member, a declined option or a repeat
 //! elsewhere gets that answer, not the genesis document's.
 
 use std::collections::HashSet;
@@ -210,12 +212,6 @@ fn shown_pointer(pointer: &str) -> String {
     let tail: String = pointer.chars().skip(count - SHOWN_NAME_CHARS).collect();
     format!("…{tail}")
 }
-
-/// The members of spec-form sidecar data, by their wire names — the exact set
-/// the core's `SidecarData` deserialiser reads (`did_btcr2::document`, the
-/// private `SidecarDataWire`). The core ignores any other member; the binding
-/// rejects it.
-const SIDECAR_MEMBERS: [&str; 4] = ["genesisDocument", "updates", "casUpdates", "smtProofs"];
 
 /// Parse the query string into the core's typed options. Accepted:
 /// `versionId`, `versionTime` and `minConf`, each by the core type's text rule
@@ -508,24 +504,10 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 ));
             }
             "sidecar" => {
-                // The core's wire type tolerates unknown members (every one
-                // is optional, none is denied), so the binding applies the
-                // module's rule itself: a mis-keyed `update` or `Updates`
-                // would otherwise parse as an empty sidecar and the anchored
-                // DID would fail on the chain, not on the typo.
-                if let Some(unknown) = value
-                    .as_object()
-                    .and_then(|o| o.keys().find(|k| !SIDECAR_MEMBERS.contains(&k.as_str())))
-                {
-                    return Err(invalid(format!(
-                        "unknown sidecar member `{}`",
-                        shown(unknown)
-                    )));
-                }
                 // The count is taken from the raw JSON: the core's `updates`
-                // is not public, and its deserialiser fails the whole parse
-                // on any bad element, so on success the raw length is the
-                // typed length.
+                // is not public. The core refuses an `updates` that is not an
+                // array and fails the whole parse on any bad element, so on
+                // success the raw length is the typed length.
                 let n = value
                     .get("updates")
                     .and_then(Value::as_array)
@@ -1178,11 +1160,7 @@ mod tests {
                 "sidecar",
             ),
             ("{\"sidecar\": {\"updates\": 3}}", "sidecar"),
-            // A mis-keyed sidecar member is rejected by name, not parsed as
-            // an empty sidecar.
-            ("{\"sidecar\": {\"update\": []}}", "update"),
-            ("{\"sidecar\": {\"Updates\": []}}", "Updates"),
-            ("{\"sidecar\": {\"updates\": [], \"extra\": 1}}", "extra"),
+            ("{\"sidecar\": null}", "sidecar does not parse"),
             (
                 "{\"versionId\": \"1\", \"versionTime\": \"2026-01-02T03:04:05Z\"}",
                 "versionId",
@@ -1191,13 +1169,41 @@ mod tests {
             assert_body_rejected(body, INVALID_OPTIONS, names);
         }
 
-        // Every wire member the core reads is accepted by name — the reject
-        // list above is the complement of exactly this set.
-        let parsed = body(
-            r#"{"sidecar": {"genesisDocument": null, "updates": [], "casUpdates": null, "smtProofs": null}}"#,
-        );
-        assert!(parsed.opts.sidecar_data.is_some());
-        assert_eq!(parsed.sidecar_updates, Some(0));
+        // A member the specification does not define is not read, so a
+        // mistyped `update` is a sidecar without updates.
+        for text in [
+            r#"{"sidecar": {"update": []}}"#,
+            r#"{"sidecar": {"Updates": [1]}}"#,
+            r#"{"sidecar": {"@context": "https://btcr2.dev/context/v1"}}"#,
+            r#"{"sidecar": {"updates": [], "extra": {"a": null}}}"#,
+        ] {
+            let parsed = body(text);
+            assert!(parsed.opts.sidecar_data.is_some(), "{text}");
+            assert_eq!(parsed.sidecar_updates, Some(0), "{text}");
+        }
+
+        // A `null` member is refused whatever its name, and the fixed detail
+        // does not name it, however long the name is.
+        let long_name = "x".repeat(200_000);
+        for name in [
+            "genesisDocument",
+            "updates",
+            "casUpdates",
+            "smtProofs",
+            "update",
+            "@context",
+            long_name.as_str(),
+        ] {
+            let payload = format!(r#"{{"sidecar": {{"{name}": null}}}}"#);
+            let err = parse_body_options(payload.as_bytes()).expect_err("rejected");
+            assert!(matches!(err, OptionsError::Invalid(_)), "{name:.20}");
+            let details = err.error().problem_details();
+            assert_eq!(details["type"], INVALID_OPTIONS, "{name:.20}");
+            assert_eq!(
+                details["detail"], "sidecar does not parse as sidecar data",
+                "{name:.20}"
+            );
+        }
 
         // The pair's detail is the core's, byte for byte.
         let err =
@@ -1225,17 +1231,13 @@ mod tests {
         );
         // A member name is echoed, but cut: the detail of a body whose only
         // content is a long name is a fraction of the body, in every arm that
-        // names a member — unknown option, unknown sidecar member, duplicate.
+        // names a member — unknown option, duplicate.
         let long = "x".repeat(200_000);
         let cut = format!("{}…", "x".repeat(64));
         for (payload, expected) in [
             (
                 format!(r#"{{"{long}": 1}}"#),
                 format!("unknown resolution option `{cut}`"),
-            ),
-            (
-                format!(r#"{{"sidecar": {{"{long}": 1}}}}"#),
-                format!("unknown sidecar member `{cut}`"),
             ),
             (
                 format!(r#"{{"{long}": 1, "{long}": 2}}"#),
@@ -1318,10 +1320,10 @@ mod tests {
 
     /// Every fault of the request wins over a repeat under
     /// `sidecar.genesisDocument`, in either member order: a repeat elsewhere,
-    /// a malformed option, an unknown option or sidecar member, a sidecar that
-    /// does not parse, the `versionId`/`versionTime` pair and a declined
-    /// option. With nothing else wrong the genesis repeat is reported, as
-    /// `INVALID_OPTIONS` with its own detail, in either order.
+    /// a malformed option, an unknown option, a `null` sidecar member, a
+    /// sidecar that does not parse, the `versionId`/`versionTime` pair and a
+    /// declined option. With nothing else wrong the genesis repeat is reported,
+    /// as `INVALID_OPTIONS` with its own detail, in either order.
     #[test]
     fn a_request_fault_wins_over_a_genesis_repeat_whatever_the_member_order() {
         for (top, in_sidecar, type_uri, names) in [
@@ -1351,9 +1353,9 @@ mod tests {
             ),
             (
                 None,
-                Some(r#""update": []"#),
+                Some(r#""update": null"#),
                 INVALID_OPTIONS,
-                "unknown sidecar member `update`",
+                "sidecar does not parse",
             ),
             (
                 None,

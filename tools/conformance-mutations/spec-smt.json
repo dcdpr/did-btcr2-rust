@@ -685,7 +685,7 @@
  {
   "row": "resolve.md:ignore-smt-proof-with-non-zero-pad-bits",
   "label": "smt-w",
-  "desc": "`deserialize_smt_proofs` refuses the sidecar for an SMT Proof whose `id` has non-zero pad bits instead of ignoring the proof (did-btcr2/src/operations/resolve.md:82): the pad-bit error becomes a parse error (reachability)",
+  "desc": "`parse_smt_proofs` refuses the sidecar for an SMT Proof whose `id` has non-zero pad bits instead of ignoring the proof (did-btcr2/src/operations/resolve.md:82): the pad-bit error becomes a parse error (reachability)",
   "tests": [
    "document::tests::a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept",
    "resolver::tests::an_smt_signal_whose_only_proof_has_a_pad_bit_id_names_the_ignored_proof"
@@ -716,7 +716,7 @@
  {
   "row": "resolve.md:ignore-smt-proof-with-non-zero-pad-bits",
   "label": "smt-aq",
-  "desc": "`deserialize_smt_proofs` ignores every SMT Proof as if its id had non-zero pad bits, so the driven SMT positives fail (reachability)",
+  "desc": "`parse_smt_proofs` ignores every SMT Proof as if its id had non-zero pad bits, so the driven SMT positives fail (reachability)",
   "tests": [
    "resolver::tests::op_vectors_resolve_matches_output"
   ],

@@ -1021,26 +1021,20 @@ impl DocumentMetadata {
     }
 }
 
-/// Serde adapter for [`SidecarData::updates`].
+/// The entries of the sidecar's `updates`, each read by
+/// [`Update::from_json_value`].
 ///
-/// `Update` is parsed via the hand-rolled `Update::from_json_value`
-/// (update.rs) rather than a `Deserialize` derive, so this bridges serde's
-/// `Deserialize` to that parser: each element is deserialized as a raw
-/// [`Value`] and then handed to `Update::from_json_value`. A serde error
-/// carries only a message, so a refusal is rendered with its cause chain:
-/// the parser's own detail names no reason. The message starts with the
-/// 0-based index of the failing entry (`updates entry 2: …`), because
-/// serde_json's position points at the end of the array, not at the entry.
-fn deserialize_updates<'de, D>(deserializer: D) -> Result<Vec<Update>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw: Vec<Value> = Vec::deserialize(deserializer)?;
-    raw.into_iter()
+/// A serde error carries only a message, so a refusal is rendered with its
+/// cause chain: the parser's own detail names no reason. The message starts
+/// with the 0-based index of the failing entry (`updates entry 2: …`), because
+/// serde_json's position points past the entry, not at it.
+fn parse_updates<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<Update>, E> {
+    entries
+        .into_iter()
         .enumerate()
         .map(|(index, value)| {
             Update::from_json_value(value).map_err(|e| {
-                serde::de::Error::custom(format_args!(
+                E::custom(format_args!(
                     "updates entry {index}: {}",
                     e.rendered_detail()
                 ))
@@ -1051,7 +1045,7 @@ where
 
 /// The detail of a sidecar refused for an `updates` entry nested past the
 /// document depth bound: `updates entry {index}: …`, as a malformed entry is
-/// named ([`deserialize_updates`]), when the scan found which entry holds the
+/// named ([`parse_updates`]), when the scan found which entry holds the
 /// breach.
 fn sidecar_update_too_deep(entry: Option<usize>) -> String {
     match entry {
@@ -1062,35 +1056,22 @@ fn sidecar_update_too_deep(entry: Option<usize>) -> String {
     }
 }
 
-/// Serde adapter for [`SidecarData::cas_updates`].
+/// The entries of the sidecar's `casUpdates`, each read by
+/// [`CasAnnouncement::from_json_value`].
 ///
-/// A CAS Announcement is parsed by [`CasAnnouncement::from_json_value`]
-/// rather than a `Deserialize` derive, so this bridges serde's `Deserialize`
-/// to that parser: the member is deserialized as an optional array of raw
-/// [`Value`]s, each handed to the parser. A refusal becomes a serde error
-/// carrying the parser's message, so the whole sidecar is refused. The
-/// message starts with the 0-based index of the failing entry
-/// (`casUpdates entry 2: …`), because serde_json's position points at the
-/// end of the array, not at the entry. `null` reads as an absent member.
-fn deserialize_cas_updates<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<CasAnnouncement>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;
-    raw.map(|entries| {
-        entries
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| {
-                CasAnnouncement::from_json_value(value).map_err(|e| {
-                    serde::de::Error::custom(format_args!("casUpdates entry {index}: {e}"))
-                })
-            })
-            .collect()
-    })
-    .transpose()
+/// A refusal becomes a serde error carrying the parser's message, so the whole
+/// sidecar is refused. The message starts with the 0-based index of the
+/// failing entry (`casUpdates entry 2: …`), because serde_json's position
+/// points past the entry, not at it.
+fn parse_cas_updates<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<CasAnnouncement>, E> {
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            CasAnnouncement::from_json_value(value)
+                .map_err(|e| E::custom(format_args!("casUpdates entry {index}: {e}")))
+        })
+        .collect()
 }
 
 /// One entry of the sidecar's `smtProofs`, in sidecar order.
@@ -1114,44 +1095,46 @@ impl AsRef<Value> for SmtProofEntry {
     }
 }
 
-/// Serde adapter for [`SidecarData::smt_proofs`].
+/// The entries of the sidecar's `smtProofs`, each read by
+/// [`SmtProof::from_json_value`].
 ///
-/// An SMT Proof is parsed by [`SmtProof::from_json_value`] rather than a
-/// `Deserialize` derive, so this bridges serde's `Deserialize` to that
-/// parser: the member is deserialized as an optional array of raw
-/// [`Value`]s, each handed to the parser. Each entry has one of three
-/// outcomes: a well-formed proof is kept parsed; a proof whose `id` has
-/// non-zero pad bits is kept as its JSON and ignored
-/// (did-btcr2/src/operations/resolve.md:82); any other refusal becomes a
-/// serde error carrying the parser's message, so the whole sidecar is
-/// refused. The message starts with the 0-based index of the failing entry
+/// Each entry has one of three outcomes: a well-formed proof is kept parsed; a
+/// proof whose `id` has non-zero pad bits is kept as its JSON and ignored
+/// (did-btcr2/src/operations/resolve.md:82); any other refusal becomes a serde
+/// error carrying the parser's message, so the whole sidecar is refused. The
+/// message starts with the 0-based index of the failing entry
 /// (`smtProofs entry 2: …`), counting ignored entries, because serde_json's
-/// position points at the end of the array, not at the entry; a controller
-/// keeps every SMT Proof for the DID's life
-/// (did-btcr2/src/data-structures.md:279), so a sidecar can hold many. An
-/// ignored proof is not an error and gets no index. `null` reads as an
-/// absent member.
-fn deserialize_smt_proofs<'de, D>(deserializer: D) -> Result<Option<Vec<SmtProofEntry>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;
-    raw.map(|entries| {
-        entries
-            .into_iter()
-            .enumerate()
-            .map(
-                |(index, value)| match SmtProof::from_json_value(value.clone()) {
-                    Ok(proof) => Ok(SmtProofEntry::Parsed(proof)),
-                    Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),
-                    Err(e) => Err(serde::de::Error::custom(format_args!(
-                        "smtProofs entry {index}: {e}"
-                    ))),
-                },
-            )
-            .collect()
-    })
-    .transpose()
+/// position points past the entry, not at it; a controller keeps every SMT
+/// Proof for the DID's life (did-btcr2/src/data-structures.md:279), so a
+/// sidecar can hold many. An ignored proof is not an error and gets no index.
+fn parse_smt_proofs<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<SmtProofEntry>, E> {
+    entries
+        .into_iter()
+        .enumerate()
+        .map(
+            |(index, value)| match SmtProof::from_json_value(value.clone()) {
+                Ok(proof) => Ok(SmtProofEntry::Parsed(proof)),
+                Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),
+                Err(e) => Err(E::custom(format_args!("smtProofs entry {index}: {e}"))),
+            },
+        )
+        .collect()
+}
+
+/// Take the sidecar member `name` out of `members`: `None` when it is absent,
+/// its entries when it is an array, a refusal when it is anything else
+/// (did-btcr2/src/data-structures.md:347).
+fn take_array_member<E: serde::de::Error>(
+    members: &mut serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<Option<Vec<Value>>, E> {
+    match members.remove(name) {
+        None => Ok(None),
+        Some(Value::Array(entries)) => Ok(Some(entries)),
+        Some(_) => Err(E::custom(format!(
+            "the sidecar member {name:?} is not an array"
+        ))),
+    }
 }
 
 /// Spec-form sidecar data per did-btcr2/src/data-structures.md:268-279
@@ -1164,14 +1147,20 @@ where
 /// constructor). A sidecar produced by another conformant implementation is
 /// consumed without translation.
 ///
-/// `Deserialize` is implemented manually via a private wire type so
-/// `update_lookup_table`, `cas_lookup_table` and `smt_lookup_table` are built
-/// on every serde path and can never be left stale; wire fields are
-/// `pub(crate)` as defense-in-depth.
+/// `Deserialize` is implemented manually so `update_lookup_table`,
+/// `cas_lookup_table` and `smt_lookup_table` are built on every serde path and
+/// can never be left stale; wire fields are `pub(crate)` as defense-in-depth.
 ///
-/// It reads a JSON object only. Read text with [`SidecarData::from_json_str`];
-/// the `Deserialize` impl and [`SidecarData::from_json_value`] see a parsed
-/// value.
+/// Every way of reading a sidecar first checks its shape
+/// (did-btcr2/src/data-structures.md:347): it is a JSON object, none of its
+/// members is `null`, whether or not the specification defines the member, and
+/// `updates`, `casUpdates` and `smtProofs`, when present, are arrays. A `null`
+/// deeper than a member of the sidecar is not covered by that rule. A member
+/// the specification does not define is otherwise ignored, and is not kept
+/// when the sidecar is serialized.
+///
+/// Read text with [`SidecarData::from_json_str`]; the `Deserialize` impl and
+/// [`SidecarData::from_json_value`] see a parsed value.
 #[derive(Debug, Default)]
 pub struct SidecarData {
     /// Spec wire-form `genesisDocument` field: the intermediate (placeholder-DID)
@@ -1224,79 +1213,68 @@ pub struct SidecarData {
     pub(crate) initial_document: Option<InitialDocument>,
 }
 
-/// Private wire representation of [`SidecarData`]. Owns the derived
-/// `Deserialize` plus all wire-field serde attributes (reusing the
-/// [`deserialize_updates`] adapter for `updates`). [`SidecarData`]'s manual
-/// `Deserialize` funnels through this struct and finishes via the builder
-/// `SidecarData::from_parts` (which [`SidecarData::new`] shares), which always
-/// builds `update_lookup_table`, `cas_lookup_table` and `smt_lookup_table` —
-/// so NO serde path can produce a populated-`updates`, populated-`casUpdates`
-/// or populated-`smtProofs` `SidecarData` with an empty table. Each
-/// `casUpdates` entry is parsed by the [`deserialize_cas_updates`] adapter,
-/// each `smtProofs` entry by the [`deserialize_smt_proofs`] adapter.
-#[derive(Deserialize)]
-struct SidecarDataWire {
-    #[serde(rename = "genesisDocument", default)]
-    genesis_document: Option<Value>,
-    #[serde(default, deserialize_with = "deserialize_updates")]
-    updates: Vec<Update>,
-    #[serde(
-        rename = "casUpdates",
-        default,
-        deserialize_with = "deserialize_cas_updates"
-    )]
-    cas_updates: Option<Vec<CasAnnouncement>>,
-    #[serde(
-        rename = "smtProofs",
-        default,
-        deserialize_with = "deserialize_smt_proofs"
-    )]
-    smt_proofs: Option<Vec<SmtProofEntry>>,
-}
-
 /// Reads sidecar data that serde has already parsed. A parsed JSON value keeps
 /// only the last of repeated member names, so text read this way
-/// (`serde_json::from_str::<SidecarData>`, `from_reader`, `from_slice`) is not
-/// checked for them. Read sidecar text with [`SidecarData::from_json_str`].
+/// (`serde_json::from_str::<SidecarData>`, `from_reader`, `from_slice`) is
+/// checked for a repeat among the sidecar's own members and not below them.
+/// Read sidecar text with [`SidecarData::from_json_str`].
 impl<'de> Deserialize<'de> for SidecarData {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        // The derived wire type would also read the four members positionally
-        // from a JSON array. Sidecar data is an object, so only a map is visited.
-        struct ObjectOnly;
-        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
-            type Value = SidecarDataWire;
+        // The read side of the wire form, whose emit side is
+        // `SidecarDataWireRef`. Only a map is visited, so an array is not read
+        // positionally.
+        struct SidecarVisitor;
+        impl<'de> serde::de::Visitor<'de> for SidecarVisitor {
+            type Value = SidecarData;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                 f.write_str("a JSON object of sidecar data members")
             }
-            fn visit_map<A>(self, map: A) -> Result<SidecarDataWire, A::Error>
+            fn visit_map<A>(self, mut map: A) -> Result<SidecarData, A::Error>
             where
                 A: serde::de::MapAccess<'de>,
             {
-                SidecarDataWire::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                use serde::de::Error as _;
+                // The shape, before any entry is read
+                // (did-btcr2/src/data-structures.md:347).
+                let mut members = serde_json::Map::new();
+                while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                    if value.is_null() {
+                        return Err(A::Error::custom(format!(
+                            "the sidecar member {name:?} is null"
+                        )));
+                    }
+                    if members.contains_key(&name) {
+                        return Err(A::Error::custom(format!(
+                            "the sidecar member {name:?} is given more than once"
+                        )));
+                    }
+                    members.insert(name, value);
+                }
+                let updates = take_array_member(&mut members, "updates")?;
+                let cas_updates = take_array_member(&mut members, "casUpdates")?;
+                let smt_proofs = take_array_member(&mut members, "smtProofs")?;
+                // `from_parts` builds the three lookup tables, so a sidecar
+                // read through any serde path has tables consistent with its
+                // wire members.
+                Ok(SidecarData::from_parts(
+                    members.remove("genesisDocument"),
+                    parse_updates(updates.unwrap_or_default())?,
+                    cas_updates.map(parse_cas_updates).transpose()?,
+                    smt_proofs.map(parse_smt_proofs).transpose()?,
+                ))
             }
         }
-        let wire = deserializer.deserialize_map(ObjectOnly)?;
-        // SidecarData::from_parts builds update_lookup_table from updates,
-        // cas_lookup_table from casUpdates and smt_lookup_table from
-        // smtProofs eagerly, so a SidecarData obtained through ANY serde path
-        // (from_value/from_str) has tables consistent with its wire members.
-        Ok(SidecarData::from_parts(
-            wire.genesis_document,
-            wire.updates,
-            wire.cas_updates,
-            wire.smt_proofs,
-        ))
+        deserializer.deserialize_map(SidecarVisitor)
     }
 }
 
-/// Private borrowing wire-ref mirror of [`SidecarDataWire`], driving the manual
-/// `Serialize` for [`SidecarData`]. The read side ([`SidecarDataWire`]) and this
-/// emit side carry the SAME four spec wire fields in the same order, so the
-/// serialize/deserialize contract stays visibly paired: `genesisDocument`,
-/// `updates`, `casUpdates`, `smtProofs`. The non-wire fields
+/// Private borrowing form of the sidecar's wire members, driving the manual
+/// `Serialize` for [`SidecarData`]. The visitor in the `Deserialize` impl is
+/// the read side: it reads the same four members, `genesisDocument`,
+/// `updates`, `casUpdates` and `smtProofs`. The non-wire fields
 /// (`update_lookup_table`, `cas_lookup_table`, `smt_lookup_table`,
 /// `initial_document`) are simply absent here, so they can never leak onto the
 /// wire.
@@ -1422,8 +1400,11 @@ impl SidecarData {
 
     /// Read sidecar data from a parsed JSON [`Value`].
     ///
-    /// A value that is not sidecar data is [`ErrorCode::InvalidOptions`] with
-    /// serde_json's error as the source, as for [`SidecarData::from_json_str`]
+    /// A value that is not sidecar data (not an object, a `null` member, an
+    /// `updates`, `casUpdates` or `smtProofs` that is not an array:
+    /// did-btcr2/src/data-structures.md:347) is
+    /// [`ErrorCode::InvalidOptions`] with serde_json's error as the source, as
+    /// for [`SidecarData::from_json_str`]
     /// (did-btcr2/src/operations/resolve.md:76: the sidecar is a resolution
     /// option). All three lookup tables, of updates, of CAS Announcements and
     /// of SMT Proofs, are built by the parse. A malformed SMT Proof refuses
@@ -6062,27 +6043,26 @@ pub(crate) mod tests {
         );
     }
 
-    /// `"casUpdates": null` reads as an absent member: no announcements, an
-    /// empty table, and no `casUpdates` when serialized
-    /// (did-btcr2/src/data-structures.md:277: the member is OPTIONAL).
+    /// An absent `casUpdates` gives no announcements, an empty table, and no
+    /// `casUpdates` when serialized (did-btcr2/src/data-structures.md:277: the
+    /// member is OPTIONAL).
     #[test]
-    fn cas_updates_null_or_absent_is_none() {
-        for text in [r#"{"casUpdates": null}"#, "{}"] {
-            for data in [
-                SidecarData::from_json_str(text).expect(text),
-                SidecarData::from_json_value(serde_json::from_str(text).expect(text)).expect(text),
-            ] {
-                assert!(data.cas_updates.is_none(), "{text}");
-                assert!(data.cas_lookup_table.is_empty(), "{text}");
-                let emitted = serde_json::to_value(&data).expect("serializes");
-                assert!(
-                    !emitted
-                        .as_object()
-                        .expect("an object")
-                        .contains_key("casUpdates"),
-                    "{text}"
-                );
-            }
+    fn cas_updates_absent_is_none() {
+        let text = "{}";
+        for data in [
+            SidecarData::from_json_str(text).expect(text),
+            SidecarData::from_json_value(serde_json::from_str(text).expect(text)).expect(text),
+        ] {
+            assert!(data.cas_updates.is_none(), "{text}");
+            assert!(data.cas_lookup_table.is_empty(), "{text}");
+            let emitted = serde_json::to_value(&data).expect("serializes");
+            assert!(
+                !emitted
+                    .as_object()
+                    .expect("an object")
+                    .contains_key("casUpdates"),
+                "{text}"
+            );
         }
     }
 
@@ -6257,28 +6237,27 @@ pub(crate) mod tests {
         );
     }
 
-    /// `"smtProofs": null` reads as an absent member: no proofs, an empty
-    /// table, and no `smtProofs` when serialized
-    /// (did-btcr2/src/data-structures.md:279: the member is OPTIONAL).
+    /// An absent `smtProofs` gives no proofs, an empty table, and no
+    /// `smtProofs` when serialized (did-btcr2/src/data-structures.md:279: the
+    /// member is OPTIONAL).
     #[test]
-    fn smt_proofs_null_or_absent_is_none() {
-        for text in [r#"{"smtProofs": null}"#, "{}"] {
-            for data in [
-                SidecarData::from_json_str(text).expect(text),
-                SidecarData::from_json_value(serde_json::from_str(text).expect(text)).expect(text),
-            ] {
-                assert!(data.smt_proofs.is_none(), "{text}");
-                assert!(data.smt_lookup_table.is_empty(), "{text}");
-                assert_eq!(data.ignored_smt_proof_count(), 0, "{text}");
-                let emitted = serde_json::to_value(&data).expect("serializes");
-                assert!(
-                    !emitted
-                        .as_object()
-                        .expect("an object")
-                        .contains_key("smtProofs"),
-                    "{text}"
-                );
-            }
+    fn smt_proofs_absent_is_none() {
+        let text = "{}";
+        for data in [
+            SidecarData::from_json_str(text).expect(text),
+            SidecarData::from_json_value(serde_json::from_str(text).expect(text)).expect(text),
+        ] {
+            assert!(data.smt_proofs.is_none(), "{text}");
+            assert!(data.smt_lookup_table.is_empty(), "{text}");
+            assert_eq!(data.ignored_smt_proof_count(), 0, "{text}");
+            let emitted = serde_json::to_value(&data).expect("serializes");
+            assert!(
+                !emitted
+                    .as_object()
+                    .expect("an object")
+                    .contains_key("smtProofs"),
+                "{text}"
+            );
         }
     }
 
@@ -7038,10 +7017,10 @@ pub(crate) mod tests {
     }
 
     /// Sidecar data is a JSON object of optional properties
-    /// (did-btcr2/src/data-structures.md:270). The derived wire type would also
-    /// read its members positionally from an array, so `[]` was an empty
-    /// sidecar and `[null, [u]]` one carrying `u`; every serde path refuses an
-    /// array.
+    /// (did-btcr2/src/data-structures.md:270, :347). A derived `Deserialize`
+    /// would also read its members positionally from an array, `[]` as an empty
+    /// sidecar and `[null, [u]]` as one carrying `u`; every serde path refuses
+    /// an array, and so a string and `null`.
     #[test]
     fn sidecar_data_is_an_object_not_an_array() {
         let fixture: Value = serde_json::from_str(include_str!(
@@ -7054,7 +7033,192 @@ pub(crate) mod tests {
         assert!(SidecarData::from_json_value(positional.clone()).is_err());
         assert!(serde_json::from_str::<SidecarData>("[]").is_err());
         assert!(serde_json::from_str::<SidecarData>(&positional.to_string()).is_err());
+        for value in [json!([]), json!("x"), Value::Null] {
+            for (entry, result) in read_as_text_and_value(&value) {
+                let label = format!("{value} ({entry})");
+                let err = result.expect_err(&label);
+                assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}");
+                assert_not_sidecar_data(&err, &label);
+            }
+        }
         SidecarData::from_json_value(json!({})).expect("an empty object is sidecar data");
+    }
+
+    /// `sidecar` read through the text and the value entry points.
+    fn read_as_text_and_value(
+        sidecar: &Value,
+    ) -> [(&'static str, Result<SidecarData, Btcr2Error>); 2] {
+        [
+            ("text", SidecarData::from_json_str(&sidecar.to_string())),
+            ("value", SidecarData::from_json_value(sidecar.clone())),
+        ]
+    }
+
+    /// `err` carries the sidecar's own detail and serde_json's error as its
+    /// cause.
+    fn assert_not_sidecar_data(err: &Btcr2Error, label: &str) {
+        assert_eq!(
+            err.detail(),
+            "the sidecar does not parse as sidecar data",
+            "{label}"
+        );
+        crate::error::assert_keeps_cause::<serde_json::Error>(err);
+    }
+
+    /// No member of the sidecar may be `null`
+    /// (did-btcr2/src/data-structures.md:347), whether or not the
+    /// specification defines the member: `INVALID_OPTIONS`, through text and
+    /// value alike, with a cause that names the member.
+    #[test]
+    fn a_null_sidecar_member_is_invalid_options() {
+        for name in [
+            "genesisDocument",
+            "updates",
+            "casUpdates",
+            "smtProofs",
+            "@context",
+            "x",
+        ] {
+            for sidecar in [
+                json!({ name: null }),
+                json!({ "a": 1, name: null, "z": [] }),
+            ] {
+                for (entry, result) in read_as_text_and_value(&sidecar) {
+                    let label = format!("{sidecar} ({entry})");
+                    let err = result.expect_err(&label);
+                    assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}");
+                    assert_not_sidecar_data(&err, &label);
+                    let rendered = err.rendered_detail();
+                    assert!(
+                        rendered.contains(&format!("the sidecar member {name:?} is null")),
+                        "{label}: {rendered}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `updates`, `casUpdates` and `smtProofs` are arrays when present
+    /// (did-btcr2/src/data-structures.md:347): any other type is
+    /// `INVALID_OPTIONS`, through text and value alike, with a cause that names
+    /// the member.
+    #[test]
+    fn a_sidecar_array_member_must_be_an_array() {
+        for name in ["updates", "casUpdates", "smtProofs"] {
+            for value in [json!({}), json!("x"), json!(1), json!(true)] {
+                let sidecar = json!({ name: value });
+                for (entry, result) in read_as_text_and_value(&sidecar) {
+                    let label = format!("{sidecar} ({entry})");
+                    let err = result.expect_err(&label);
+                    assert_eq!(err.code(), ErrorCode::InvalidOptions, "{label}");
+                    assert_not_sidecar_data(&err, &label);
+                    let rendered = err.rendered_detail();
+                    assert!(
+                        rendered.contains(&format!("the sidecar member {name:?} is not an array")),
+                        "{label}: {rendered}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The rule on `null` covers the sidecar's own members and nothing below
+    /// them: a `null` inside the genesis document or inside an unknown member
+    /// passes, and a `null` entry of `updates` is refused as an entry.
+    #[test]
+    fn a_null_below_a_sidecar_member_is_not_a_null_member() {
+        for sidecar in [
+            json!({ "genesisDocument": { "a": null } }),
+            json!({ "x": { "a": null } }),
+            json!({ "x": [null] }),
+        ] {
+            for (entry, result) in read_as_text_and_value(&sidecar) {
+                let data = result.unwrap_or_else(|e| panic!("{sidecar} ({entry}): {e:?}"));
+                assert_eq!(
+                    data.genesis_document.as_ref(),
+                    sidecar.get("genesisDocument"),
+                    "{sidecar} ({entry})"
+                );
+            }
+        }
+        for (entry, result) in read_as_text_and_value(&json!({ "updates": [null] })) {
+            let err = result.expect_err(entry);
+            let rendered = err.rendered_detail();
+            assert!(
+                rendered.contains("updates entry 0: "),
+                "{entry}: {rendered}"
+            );
+            assert!(!rendered.contains("is null"), "{entry}: {rendered}");
+        }
+    }
+
+    /// A member the specification does not define has no effect: a mistyped
+    /// `update` leaves the sidecar without updates, and neither it nor
+    /// `@context` is serialized.
+    #[test]
+    fn an_unknown_sidecar_member_is_ignored() {
+        let (update, _) = two_fixture_updates();
+        let sidecar = json!({
+            "@context": "https://btcr2.dev/context/v1",
+            "update": [update.json],
+            "x": 1,
+        });
+        for (entry, result) in read_as_text_and_value(&sidecar) {
+            let data = result.unwrap_or_else(|e| panic!("{entry}: {e:?}"));
+            assert!(data.update_lookup_table.is_empty(), "{entry}");
+            assert_eq!(
+                serde_json::to_value(&data).expect("serializes"),
+                json!({ "updates": [] }),
+                "{entry}"
+            );
+        }
+    }
+
+    /// What a sidecar serializes to is read back, with every combination of
+    /// members present: an absent member is omitted, never written as `null`.
+    #[test]
+    fn serialized_sidecar_data_parses_back() {
+        let (update, _) = two_fixture_updates();
+        let (announcement, _) = two_cas_announcements();
+        let (_, proof) = honest_smt_proof(0x01);
+        let members = [
+            ("genesisDocument", json!({ "id": "did:btcr2:_" })),
+            ("updates", json!([update.json])),
+            ("casUpdates", json!([announcement])),
+            ("smtProofs", json!([proof])),
+        ];
+        for present in 0..1_usize << members.len() {
+            let sidecar: serde_json::Map<String, Value> = members
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| present & (1 << i) != 0)
+                .map(|(_, (name, value))| ((*name).to_string(), value.clone()))
+                .collect();
+            let data = SidecarData::from_json_value(Value::Object(sidecar.clone()))
+                .unwrap_or_else(|e| panic!("{sidecar:?}: {e:?}"));
+            let emitted = serde_json::to_value(&data).expect("serializes");
+            // `updates` is always written.
+            let mut expected = sidecar;
+            expected.entry("updates").or_insert_with(|| json!([]));
+            assert_eq!(emitted, Value::Object(expected));
+            let again = SidecarData::from_json_str(&emitted.to_string())
+                .unwrap_or_else(|e| panic!("{emitted}: {e:?}"));
+            assert_eq!(serde_json::to_value(&again).expect("serializes"), emitted);
+        }
+    }
+
+    /// serde alone keeps the last of two equal member names of an object it
+    /// reads into a value; the sidecar's own members are not read that way, so
+    /// a repeat among them is refused there too.
+    #[test]
+    fn a_repeated_sidecar_member_is_refused_through_serde_alone() {
+        for text in [r#"{"updates": [], "updates": []}"#, r#"{"x": 1, "x": 2}"#] {
+            let err = serde_json::from_str::<SidecarData>(text).expect_err(text);
+            assert!(
+                err.to_string().contains("is given more than once"),
+                "{text}: {err}"
+            );
+        }
     }
 
     /// A parsed value that is not sidecar data is `INVALID_OPTIONS`, the code

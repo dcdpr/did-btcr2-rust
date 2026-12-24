@@ -1702,26 +1702,21 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `sidecar`: [sidecar data (data structure)]. it must be a json object with no `",
-        // Sidecar data that is not a JSON object, and an `updates`,
-        // `casUpdates` or `smtProofs` member that is not an array, are
-        // refused as INVALID_OPTIONS.
-        status: Status::Partial {
+        // Sidecar data that is not a JSON object, a `null` member, and an
+        // `updates`, `casUpdates` or `smtProofs` member that is not an array,
+        // are refused as INVALID_OPTIONS.
+        status: Status::Covered {
             tests: &[
                 "document::tests::sidecar_data_is_an_object_not_an_array",
-                "document::tests::sidecar_update_refusal_keeps_its_reason",
-                "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options",
-                "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                "document::tests::a_null_sidecar_member_is_invalid_options",
+                "document::tests::a_sidecar_array_member_must_be_an_array",
             ],
-            missing: "the refusal of a `null` member: a `null` `casUpdates` or `smtProofs` is \
-                      read as absent (`cas_updates_null_or_absent_is_none`, \
-                      `smt_proofs_null_or_absent_is_none`)",
             rejection: Rejection::Rejects {
                 errors: &[(
                     "ErrorCode::InvalidOptions",
                     &[
-                        "document::tests::sidecar_update_refusal_keeps_its_reason",
-                        "document::tests::every_cas_updates_fault_refuses_the_sidecar_as_invalid_options",
-                        "document::tests::every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options",
+                        "document::tests::a_null_sidecar_member_is_invalid_options",
+                        "document::tests::a_sidecar_array_member_must_be_an_array",
                     ],
                 )],
             },

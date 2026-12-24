@@ -414,6 +414,20 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
+  sidecar member that is `null` is refused as `INVALID_OPTIONS`, whether or not
+  the specification defines the member (data-structures.md:347,
+  did-btcr2#430), through `from_json_str`, `from_json_slice`,
+  `from_json_value` and serde alike; the HTTP binding answers 400. A `null`
+  deeper than a member of the sidecar is not covered. This supersedes
+  "`"casUpdates": null` still reads as absent" and "`"smtProofs": null` still
+  reads as absent" in the entries below.
+- `did-btcr2-resolver-http`: a POST body whose `sidecar` has a member the
+  specification does not define is accepted, as the core accepts it (it was
+  400 `INVALID_OPTIONS`): resolution checks the sidecar's contents only where
+  it uses them (data-structures.md:347, did-btcr2#430). A mistyped `update` is
+  therefore ignored, and the resolution usually ends in `MISSING_UPDATE_DATA`.
+  An unknown resolution option is still refused by name.
 - **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
   and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
   the specification does not allow cannot be set (were `NonZeroU64`,
