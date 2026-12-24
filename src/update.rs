@@ -83,16 +83,21 @@ impl From<Error> for Btcr2Error {
     }
 }
 
-/// The refusal of an update a signal announces, at the match: `hash` is the
-/// hash the signal carries or names, `reason` what [`UpdateHead::read`]
-/// refused. The one wording for an update from the sidecar and one the caller
-/// fetched.
-pub(crate) fn refused_at_the_match(hash: Sha256Hash, reason: Error) -> Btcr2Error {
-    Btcr2Error::invalid_did_update(format!(
+/// The refusal of an update a signal announces: `hash` is the hash the signal
+/// carries or names, `reason` what [`UpdateHead::read`] refused at the match,
+/// or the full parse at Apply. The one wording for both steps, and for an
+/// update from the sidecar and one the caller fetched. The reason is the
+/// source; as in the conversion above, a JSON Patch of the wrong shape gives
+/// the [`PatchShapeError`] itself.
+pub(crate) fn refused_when_announced(hash: Sha256Hash, reason: Error) -> Btcr2Error {
+    let refusal = Btcr2Error::invalid_did_update(format!(
         "update_hash={}: the update is invalid",
         hex::encode(hash.as_bytes())
-    ))
-    .with_source(reason)
+    ));
+    match reason {
+        Error::PatchShape(shape) => refusal.with_source(shape),
+        reason => refusal.with_source(reason),
+    }
 }
 
 /// The update parser's own refusal behind an `INVALID_DID_UPDATE`, for tests
@@ -715,12 +720,17 @@ impl AnnouncedUpdate {
     }
 
     /// The update with every member read, for Apply. The only way from a
-    /// malformed update to an [`Update`]: the full parse runs again and gives
-    /// its refusal, an `INVALID_DID_UPDATE`.
+    /// malformed update to an [`Update`]: the full parse runs again and its
+    /// refusal is an `INVALID_DID_UPDATE` that names the update by its hash.
     pub(crate) fn into_update(self) -> Result<Update, Btcr2Error> {
         match self {
             Self::WellFormed(update) => Ok(*update),
-            Self::Malformed { json, .. } => Update::from_json_value(json),
+            Self::Malformed {
+                json,
+                json_document_hash,
+                ..
+            } => Update::parse_json_value(json)
+                .map_err(|reason| refused_when_announced(json_document_hash, reason)),
         }
     }
 
@@ -901,7 +911,7 @@ impl UpdateEntry {
             Self::Refused { json, .. } | Self::Unhashable { json } => {
                 let reason = UpdateHead::read(json)
                     .expect_err("the head of a refused entry was refused when it was read");
-                Err(refused_at_the_match(hash, reason))
+                Err(refused_when_announced(hash, reason))
             }
         }
     }

@@ -1401,6 +1401,10 @@ fn post_sidecar_update_over_the_operation_limit_matters_only_when_applied() {
         detail.contains("1001 operations; the limit is 1000"),
         "{detail}"
     );
+    assert!(
+        detail.starts_with(&format!("update_hash={announced}: ")),
+        "the detail names the update: {detail}"
+    );
     assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
 
     // The control: the same update at exactly the limit parses and reaches

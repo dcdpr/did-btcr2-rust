@@ -16,7 +16,7 @@ use crate::limits::{
 };
 use crate::options::{MinConf, VersionId, VersionTime};
 use crate::smt::{SmtCandidateFailure, SmtProof, SmtProofError};
-use crate::update::{AnnouncedUpdate, UnsecuredUpdate, UpdateEntry, refused_at_the_match};
+use crate::update::{AnnouncedUpdate, UnsecuredUpdate, UpdateEntry, refused_when_announced};
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::address::Address;
 use esploda::bitcoin::hashes::Hash as _;
@@ -2269,7 +2269,7 @@ fn update_from_content(
     // longer declares the beacon that announced it.
     AnnouncedUpdate::from_json_value(value)
         .map(Some)
-        .map_err(|reason| refused_at_the_match(hash, reason))
+        .map_err(|reason| refused_when_announced(hash, reason))
 }
 
 /// What an SMT Beacon Signal carrying `smt_root` announces for `did`, given
@@ -15784,6 +15784,30 @@ pub(crate) mod tests {
         assert!(detail.contains(phrase), "expected {phrase:?} in: {detail}");
     }
 
+    /// Asserts `err` is the refusal at Apply of the announced update `json`:
+    /// the hash that names it, the full parser's reason as the cause, and the
+    /// text of both in the rendered detail.
+    fn assert_refused_when_applied(json: &serde_json::Value, err: &Btcr2Error, label: &str) {
+        let hash = crate::jcs::hash(json).expect("the update hashes");
+        assert_invalid_did_update(hash, err, "the update is invalid");
+        let parser = Update::from_json_value(json.clone()).expect_err(label);
+        // The parser gives a patch over the limit in its detail, any other
+        // reason as its source.
+        let reason = parser.rendered_detail();
+        let reason = reason
+            .strip_prefix("the update is invalid: ")
+            .unwrap_or(&reason);
+        assert_eq!(
+            err.rendered_detail(),
+            format!(
+                "update_hash={}: the update is invalid: {reason}",
+                hex::encode(hash.as_bytes())
+            ),
+            "{label}"
+        );
+        assert!(std::error::Error::source(err).is_some(), "{label}: {err:?}");
+    }
+
     /// An update the caller supplies resolves exactly as the same update in
     /// the sidecar does.
     #[test]
@@ -16088,17 +16112,7 @@ pub(crate) mod tests {
                     &[(0, &json, 100)],
                 );
                 let err = result.expect_err(&label);
-                assert_eq!(
-                    err.code(),
-                    ErrorCode::InvalidDidUpdate,
-                    "{label}, {origin:?}: {err:?}"
-                );
-                let parser = Update::from_json_value(json.clone()).expect_err(&label);
-                assert_eq!(
-                    err.rendered_detail(),
-                    parser.rendered_detail(),
-                    "{label}, {origin:?}"
-                );
+                assert_refused_when_applied(&json, &err, &format!("{label}, {origin:?}"));
             }
         }
 
@@ -16117,16 +16131,15 @@ pub(crate) mod tests {
     }
 
     /// A fetched update at the next version whose `sourceHash`, `targetHash`,
-    /// proof or patch is malformed is INVALID_DID_UPDATE with the refusal the
-    /// full parser gives (did-btcr2/src/operations/resolve.md:230-242).
+    /// proof or patch is malformed is INVALID_DID_UPDATE with the update's hash
+    /// in the detail and the full parser's reason as the cause
+    /// (did-btcr2/src/operations/resolve.md:230-242).
     #[test]
     fn a_fetched_update_is_judged_member_by_member_when_applied() {
         let (_initial, v2, _v3) = chained_two_updates();
         for (label, json) in with_each_apply_member_malformed(&v2) {
             let (_hash, err) = judged_content_error(&as_content(&json).1);
-            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
-            let parser = Update::from_json_value(json).expect_err("the parser refuses it");
-            assert_eq!(err.rendered_detail(), parser.rendered_detail(), "{label}");
+            assert_refused_when_applied(&json, &err, label);
         }
     }
 
@@ -16261,8 +16274,11 @@ pub(crate) mod tests {
     }
 
     /// The same sidecar update announced at the next version is
-    /// INVALID_DID_UPDATE when it is applied, with the refusal the full parser
-    /// gives, exactly as the same update fetched by its hash is.
+    /// INVALID_DID_UPDATE when it is applied, with the update's hash in the
+    /// detail and the full parser's reason as the cause, exactly as the same
+    /// update fetched by its hash is. An operation that is not an object keeps
+    /// its [`crate::PatchShapeError`] as the source, and a patch over the limit
+    /// its operation count in the detail.
     #[test]
     fn an_announced_update_with_a_malformed_member_is_invalid_did_update_when_applied() {
         let (initial, v2, _v3) = chained_two_updates();
@@ -16280,9 +16296,22 @@ pub(crate) mod tests {
             );
             assert!(rounds.is_empty(), "{label}: {rounds:?}");
             let err = result.expect_err("the malformed update is the next version");
-            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
-            let parser = Update::from_json_value(json).expect_err("the parser refuses it");
-            assert_eq!(err.rendered_detail(), parser.rendered_detail(), "{label}");
+            assert_refused_when_applied(&json, &err, label);
+            if label == "patch over the limit" {
+                let rendered = err.rendered_detail();
+                assert!(
+                    rendered.ends_with("has 1001 operations; the limit is 1000"),
+                    "{rendered}"
+                );
+            }
+            if label == "patch with an array-form operation" {
+                assert_eq!(
+                    std::error::Error::source(&err)
+                        .and_then(|source| source.downcast_ref::<crate::PatchShapeError>()),
+                    Some(&crate::PatchShapeError::OperationNotObject { index: 0 }),
+                    "{err:?}"
+                );
+            }
             let (_hash, fetched) = judged_content_error(&bytes);
             assert_eq!(err.rendered_detail(), fetched.rendered_detail(), "{label}");
         }
