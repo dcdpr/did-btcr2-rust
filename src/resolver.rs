@@ -9291,10 +9291,14 @@ pub(crate) mod tests {
         assert_eq!(latest.document_metadata.version_id.get(), 2);
     }
 
-    /// A deactivating v2 announced at height 100 and, on the same beacon at
-    /// height 110, `other` (another update targeting version 2, or the same
-    /// one again): resolved with both in the sidecar and no versionId.
-    fn resolve_deactivation_then(other: Update) -> Result<ResolutionResult, Btcr2Error> {
+    /// A deactivating v2 in the sidecar, announced at height 100 and, on the
+    /// same beacon at height 110, `other` from `origin` (another update
+    /// targeting version 2, the same one again, or a later version): resolved
+    /// with no versionId.
+    fn resolve_deactivation_then(
+        origin: Origin,
+        other: &serde_json::Value,
+    ) -> Result<ResolutionResult, Btcr2Error> {
         let (did, initial) = chain_initial_document();
         let vm_id = format!("{}#initialKey", did.encode());
         let deactivate = Document::from(initial.clone())
@@ -9304,29 +9308,8 @@ pub(crate) mod tests {
                 NonZeroU64::new(2).expect("2 is non-zero"),
             )
             .expect("the deactivation constructs against the initial document");
-        let beacon = chain_first_beacon(&initial);
-        let txs = vec![
-            confirmed_signal_tx(
-                deactivate.json_document_hash(),
-                100,
-                1_700_000_000,
-                0xd1,
-                &beacon,
-            ),
-            confirmed_signal_tx(
-                other.json_document_hash(),
-                110,
-                1_700_000_600,
-                0xd2,
-                &beacon,
-            ),
-        ];
-        let options = ResolutionOptions {
-            sidecar_data: Some(SidecarData::new(None, vec![deactivate, other], None, None)),
-            ..test_options()
-        };
-        let resolver = Resolver::new(initial, options).expect("the options are valid");
-        try_drive_to_resolved(resolver, txs)
+        let signals = [(0, &deactivate.json, 100), (0, other, 110)];
+        resolve_with_last_update_from(origin, &initial, test_options(), &signals).0
     }
 
     /// After a deactivating update, the resolver drops only the updates past
@@ -9346,7 +9329,7 @@ pub(crate) mod tests {
             )
             .expect("a second version-2 update constructs");
 
-        let err = resolve_deactivation_then(conflicting)
+        let err = resolve_deactivation_then(Origin::Sidecar, &conflicting.json)
             .expect_err("a conflicting duplicate of the deactivating update");
         assert_eq!(err.code(), ErrorCode::LatePublishing, "{err:?}");
         assert_eq!(
@@ -9370,7 +9353,8 @@ pub(crate) mod tests {
             )
             .expect("the deactivation constructs against the initial document");
 
-        let result = resolve_deactivation_then(same).expect("a matching duplicate resolves");
+        let result = resolve_deactivation_then(Origin::Sidecar, &same.json)
+            .expect("a matching duplicate resolves");
         assert!(result.document_metadata.deactivated);
         assert_eq!(result.document_metadata.version_id.get(), 2);
     }
@@ -15514,17 +15498,43 @@ pub(crate) mod tests {
     }
 
     /// `update` with one member the resolver reads only at Apply malformed, a
-    /// row per member, each named, plus a patch over the operation limit. The
-    /// full parser refuses every row.
+    /// named row per fault, each label starting with its member. The full parser
+    /// refuses every row.
     fn with_each_apply_member_malformed(update: &Update) -> Vec<(&'static str, serde_json::Value)> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
         let operation = serde_json::json!({"op": "test", "path": "/id", "value": 1});
         let too_many = vec![operation; crate::limits::MAX_PATCH_OPERATIONS + 1];
+        let short_hash = URL_SAFE_NO_PAD.encode([0x5a; 31]);
+        let mut unsigned_proof = update.json["proof"].clone();
+        unsigned_proof
+            .as_object_mut()
+            .expect("a proof is an object")
+            .remove("proofValue")
+            .expect("a signed update's proof has a proofValue");
         [
             ("sourceHash", "sourceHash", serde_json::json!("not a hash=")),
             ("targetHash", "targetHash", serde_json::json!(7)),
             ("proof", "proof", serde_json::json!({})),
             ("patch", "patch", serde_json::json!({"op": "remove"})),
             ("patch over the limit", "patch", serde_json::json!(too_many)),
+            (
+                "sourceHash not a string",
+                "sourceHash",
+                serde_json::json!(7),
+            ),
+            (
+                "targetHash of 31 bytes",
+                "targetHash",
+                serde_json::json!(short_hash),
+            ),
+            ("proof without proofValue", "proof", unsigned_proof),
+            (
+                "patch with an array-form operation",
+                "patch",
+                serde_json::json!([["remove", "/service/0"]]),
+            ),
         ]
         .into_iter()
         .map(|(label, member, malformed)| {
@@ -15842,62 +15852,196 @@ pub(crate) mod tests {
         }
     }
 
-    /// A malformed update announced for a version past the deactivated one is
-    /// dropped like any other (resolve.md:190): its fault has no effect.
-    #[test]
-    fn a_malformed_fetched_update_past_a_deactivation_is_dropped() {
-        let (did, initial) = chain_initial_document();
-        let vm_id = format!("{}#initialKey", did.encode());
-        let deactivate = Document::from(initial.clone())
-            .deactivate(
-                &vm_id,
-                chain_secret_key(),
-                NonZeroU64::new(2).expect("2 is non-zero"),
-            )
-            .expect("the deactivation constructs against the initial document");
-        let (_initial, _v2, v3) = chained_two_updates();
-        for (label, json) in with_each_apply_member_malformed(&v3) {
-            let (h3, bytes) = as_content(&json);
-            let sidecar = SidecarData::new(None, vec![deactivate.clone()], None, None);
-            let (result, rounds) = drive_beacon_signals(
-                initial.clone(),
-                Some(sidecar),
-                &[],
-                &[(0, deactivate.json_document_hash(), 100), (0, h3, 110)],
-                &HashMap::from([(h3, bytes)]),
-            );
-            assert_eq!(rounds, vec![vec![h3]], "{label}");
-            let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
-            assert!(result.document_metadata.deactivated, "{label}");
-            assert_eq!(result.document_metadata.version_id.get(), 2, "{label}");
+    /// Run `check` on every malformed form of `update`
+    /// ([`with_each_apply_member_malformed`]), once from the sidecar and once
+    /// from content, with a label naming both.
+    fn for_each_malformed_form(
+        update: &Update,
+        mut check: impl FnMut(&str, Origin, &serde_json::Value),
+    ) {
+        let mut checked = 0;
+        for (fault, json) in with_each_apply_member_malformed(update) {
+            for origin in [Origin::Sidecar, Origin::Content] {
+                check(&format!("{fault}, {origin:?}"), origin, &json);
+                checked += 1;
+            }
         }
+        assert_eq!(checked, 9 * 2, "nine faults over four members, two origins");
     }
 
-    /// A malformed update announced by a beacon an earlier update removed is
-    /// ignored (resolve.md:196). Announced by a beacon the document still
-    /// declares, the same update is refused.
+    /// The next version (resolve.md:230-242): a malformed `sourceHash`,
+    /// `targetHash`, proof or patch is INVALID_DID_UPDATE. The tests below
+    /// place the same updates at every other step of the walk, where the fault
+    /// is never reached.
     #[test]
-    fn a_malformed_fetched_update_of_a_removed_beacon_is_ignored() {
-        let (initial, removal, v3) = chained_removal_then_one_more();
-        for (label, json) in with_each_apply_member_malformed(&v3) {
-            let (h3, bytes) = as_content(&json);
-            let resolve_announced_from = |beacon: usize| {
-                let sidecar = SidecarData::new(None, vec![removal.clone()], None, None);
-                let (result, rounds) = drive_beacon_signals(
-                    initial.clone(),
-                    Some(sidecar),
-                    &[],
-                    &[(1, removal.json_document_hash(), 100), (beacon, h3, 110)],
-                    &HashMap::from([(h3, bytes.clone())]),
-                );
-                assert_eq!(rounds, vec![vec![h3]], "{label}");
-                result
-            };
-            let ignored = resolve_announced_from(0).unwrap_or_else(|e| panic!("{label}: {e:?}"));
-            assert_eq!(ignored.document_metadata.version_id.get(), 2, "{label}");
-            let err = resolve_announced_from(1).expect_err("the declared beacon's update applies");
+    fn a_malformed_update_fails_only_the_step_that_uses_it() {
+        let (initial, v2, v3) = chained_two_updates();
+        for_each_malformed_form(&v2, |label, origin, json| {
+            let signals = [(0, json, 100)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
             assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
-        }
+        });
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, &v2.json, 100), (0, json, 110)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        });
+    }
+
+    /// Announced by a beacon an earlier update removed (resolve.md:196), the
+    /// update is ignored: the DID resolves as without it. Announced by a
+    /// beacon the document still declares, the same update is refused.
+    #[test]
+    fn a_malformed_update_of_a_removed_beacon_is_ignored() {
+        let (initial, removal, v3) = chained_removal_then_one_more();
+        let resolve = |origin, signals: &[(usize, &serde_json::Value, u32)]| {
+            resolve_with_last_update_from(origin, &initial, test_options(), signals).0
+        };
+        let without = resolve(Origin::Sidecar, &[(1, &removal.json, 100)])
+            .expect("the removal applies on its own");
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let ignored = resolve(origin, &[(1, &removal.json, 100), (0, json, 110)])
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_same_resolution(&ignored, &without, label);
+            let err = resolve(origin, &[(1, &removal.json, 100), (1, json, 110)]).expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+        });
+    }
+
+    /// Announced for a version past the deactivated one (resolve.md:190), the
+    /// update is dropped like any other, and the DID resolves deactivated.
+    #[test]
+    fn a_malformed_update_past_a_deactivation_is_dropped() {
+        let (_initial, _v2, v3) = chained_two_updates();
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let result = resolve_deactivation_then(origin, json)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert!(result.document_metadata.deactivated, "{label}");
+            assert_eq!(result.document_metadata.version_id.get(), 2, "{label}");
+        });
+    }
+
+    /// Announced in a block after `versionTime` (resolve.md:197-201), the
+    /// update is not applied, so the DID resolves at the version before it.
+    /// Its block's mediantime is asked for: the comparison needs it. The
+    /// specification goes on with the later history after step 6; this
+    /// resolver stops there (see the `versionTime` gate in `apply_signals`).
+    #[test]
+    fn a_malformed_update_after_version_time_is_not_applied() {
+        let (initial, v2, v3) = chained_two_updates();
+        let options = || ResolutionOptions {
+            version_time: Some(version_time_at(1_700_000_100)),
+            ..test_options()
+        };
+        let (without, _) = resolve_with_last_update_from(
+            Origin::Sidecar,
+            &initial,
+            options(),
+            &[(0, &v2.json, 100)],
+        );
+        let without = without.expect("v2 is announced at versionTime");
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, &v2.json, 100), (0, json, 110)];
+            let (result, blocks) =
+                resolve_with_last_update_from(origin, &initial, options(), &signals);
+            let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_same_resolution(&result, &without, label);
+            assert_eq!(blocks, [100, 110], "{label}: the blocks asked for");
+        });
+    }
+
+    /// Announced for a version after the requested `versionId`
+    /// (resolve.md:186-189), the update is not applied and the DID resolves at
+    /// the requested version. The specification goes on with the later history
+    /// after step 1; this resolver stops there (see `at_requested_version`).
+    #[test]
+    fn a_malformed_update_after_the_requested_version_id_is_not_applied() {
+        let (initial, v2, v3) = chained_two_updates();
+        let options = || ResolutionOptions {
+            version_id: Some(requested_version(2)),
+            ..test_options()
+        };
+        let (without, _) = resolve_with_last_update_from(
+            Origin::Sidecar,
+            &initial,
+            options(),
+            &[(0, &v2.json, 100)],
+        );
+        let without = without.expect("the history reaches version 2");
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, &v2.json, 100), (0, json, 110)];
+            let (result, _) = resolve_with_last_update_from(origin, &initial, options(), &signals);
+            let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_same_resolution(&result, &without, label);
+        });
+    }
+
+    /// A copy of an update already applied goes to Confirm Duplicate Update
+    /// (resolve.md:221-227), which compares the updates without their proofs:
+    /// a changed `sourceHash`, `targetHash` or patch is LATE_PUBLISHING, and a
+    /// copy whose only fault is its proof is a true duplicate with no effect.
+    #[test]
+    fn a_malformed_copy_of_an_applied_update_is_judged_as_a_duplicate() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let resolve = |origin, signals: &[(usize, &serde_json::Value, u32)]| {
+            resolve_with_last_update_from(origin, &initial, test_options(), signals).0
+        };
+        let without = resolve(Origin::Sidecar, &[(0, &v2.json, 100)]).expect("v2 applies");
+        let mut true_duplicates = 0;
+        for_each_malformed_form(&v2, |label, origin, json| {
+            let result = resolve(origin, &[(0, &v2.json, 100), (0, json, 110)]);
+            if label.starts_with("proof") {
+                let result = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                assert_same_resolution(&result, &without, label);
+                true_duplicates += 1;
+            } else {
+                let err = result.expect_err(label);
+                assert_eq!(err.code(), ErrorCode::LatePublishing, "{label}: {err:?}");
+            }
+        });
+        assert_eq!(true_duplicates, 2 * 2, "two proof faults, two origins");
+    }
+
+    /// Announced with a version missing before it (resolve.md:217-218), the
+    /// update is LATE_PUBLISHING.
+    #[test]
+    fn a_malformed_update_after_a_version_gap_is_late_publishing() {
+        let (initial, _v2, v3) = chained_two_updates();
+        for_each_malformed_form(&v3, |label, origin, json| {
+            let signals = [(0, json, 100)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::LatePublishing, "{label}: {err:?}");
+        });
+    }
+
+    /// A `targetVersionId` of 1 is INVALID_DID_UPDATE for being less than 2
+    /// (resolve.md:225), whichever other member is malformed.
+    #[test]
+    fn a_malformed_update_for_version_1_is_refused_for_its_version() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let mut version_1 = v2.json.clone();
+        version_1["targetVersionId"] = serde_json::json!(1);
+        let version_1 = Update::from_json_value(version_1).expect("the members read");
+        for_each_malformed_form(&version_1, |label, origin, json| {
+            let signals = [(0, json, 100)];
+            let (result, _) =
+                resolve_with_last_update_from(origin, &initial, test_options(), &signals);
+            let err = result.expect_err(label);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+            assert!(
+                err.detail().contains("must be at least 2"),
+                "{label}: {err:?}"
+            );
+        });
     }
 
     /// A fetched update whose `targetVersionId` does not read cannot be placed
