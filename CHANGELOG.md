@@ -422,6 +422,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   2^32 - 1 is accepted and compared with the true confirmation count
   (data-structures.md:346, did-btcr2#430); `did-btcr2-resolver-http` refused
   one, and now refuses a `versionId` above 2^53 - 1.
+- `did-btcr2-cli`: `--min-conf` follows the `minConf` string rule
+  (data-structures.md:346, did-btcr2#430): `06` and `+2`, accepted before, are
+  refused, and a value from 2^32 to 2^53 - 1 is accepted. A refusal prints
+  `--min-conf <n> is refused` with the rule as its cause.
 - `did-btcr2`: every error code carries the type URL of the specification
   that defines it. The did:btcr2 errors use the specification's type URLs,
   `https://btcr2.dev/ns#<CODE>` (was `https://btcr2.dev/context/v1#<CODE>`),

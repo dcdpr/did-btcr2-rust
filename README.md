@@ -103,7 +103,8 @@ resolution result as JSON.
   beacon signal: its SMT Proofs (`smtProofs`) come only from the sidecar, and a
   signal whose proof is missing fails `MISSING_UPDATE_DATA`.
 - `--min-conf <n>` — confirmations a beacon signal needs before it is
-  processed; default 6, at least 1.
+  processed; default 6, at least 1. Decimal digits only: a sign or a leading
+  zero (`+2`, `06`) is refused.
 
 ### update
 
