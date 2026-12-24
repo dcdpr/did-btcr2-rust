@@ -495,6 +495,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   proofs as those whose `id` does not decode. This supersedes the entries below
   that say a malformed proof refuses the whole sidecar and that a refusal names
   a malformed `smtProofs` entry.
+- `chain-capture`: a sidecar SMT Proof that does not parse is skipped when the
+  tool works out what a set's SMT entry announces, so a set the resolver
+  resolves is not refused for it. A `null` `updates`, `casUpdates` or
+  `smtProofs` makes the set unusable, as it makes the resolver refuse the
+  sidecar; it read as absent before.
 - **Breaking:** `did-btcr2`: `CasAnnouncement::update_hash` returns
   `Result<Option<Sha256Hash>, CasAnnouncementError>` (was
   `Option<Sha256Hash>`): `Ok(None)` is no entry for the DID, and an entry that

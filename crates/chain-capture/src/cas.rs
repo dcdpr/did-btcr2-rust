@@ -34,7 +34,7 @@ use did_btcr2::document::{InitialDocument, IntermediateDocument};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::identifier::{Did, IdType, Network, Sha256Hash};
 use did_btcr2::limits::{MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES};
-use did_btcr2::{CasAnnouncement, CasAnnouncementError, SmtProof, SmtProofError, Update};
+use did_btcr2::{CasAnnouncement, CasAnnouncementError, SmtProof, Update};
 use did_btcr2_client::{
     BtcTransport, GatewayFetchError, GatewayUrlError, IpfsGateway, TransportError,
 };
@@ -579,12 +579,12 @@ fn set_needs(
         .into());
     }
 
-    let sidecar_updates = sidecar_hashes(id, &input_path, &sidecar["updates"], |v| {
+    let sidecar_updates = sidecar_hashes(id, &input_path, sidecar.get("updates"), |v| {
         Update::from_json_value(v)
             .map(|u| u.json_document_hash())
             .map_err(|e| e.to_string())
     })?;
-    let sidecar_announcements = sidecar_hashes(id, &input_path, &sidecar["casUpdates"], |v| {
+    let sidecar_announcements = sidecar_hashes(id, &input_path, sidecar.get("casUpdates"), |v| {
         CasAnnouncement::from_json_value(v)
             .map(|a| a.json_document_hash())
             .map_err(|e| e.to_string())
@@ -785,17 +785,24 @@ fn set_needs(
 }
 
 /// The JSON Document Hashes of a sidecar array (`updates` or `casUpdates`),
-/// each member parsed by `hash`. An absent member is an empty array.
+/// each entry parsed by `hash`. An absent member (`None`) is an empty array;
+/// a `null` one is refused, as the resolver refuses it
+/// (did-btcr2/src/data-structures.md:347).
+///
+/// Stricter than the resolver on purpose: an entry that is not a well-formed
+/// update, or in `casUpdates` not a JSON object, is refused whether or not a
+/// signal announces it. This tool prepares fixtures from the sets, so it must
+/// understand every entry.
 fn sidecar_hashes(
     id: &str,
     input_path: &Path,
-    member: &Value,
+    member: Option<&Value>,
     hash: impl Fn(Value) -> Result<Sha256Hash, String>,
 ) -> Result<Vec<Sha256Hash>, CasError> {
     let items = match member {
-        Value::Null => return Ok(Vec::new()),
-        Value::Array(items) => items,
-        other => {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(other) => {
             return Err(targets::malformed(
                 id,
                 input_path,
@@ -826,34 +833,35 @@ fn sidecar_hashes(
 /// `did`, or `None` when they carry none.
 ///
 /// The error is the rest of a sentence that begins with the entry, such as
-/// "has no sidecar SMT Proof …": no proof under the root verifies, verifying
-/// proofs announce different things, or a proof does not parse (which refuses
-/// the whole sidecar in the resolver). A proof whose `id` has non-zero pad bits
-/// is skipped, as the resolver ignores it (resolve.md:82).
+/// "has no sidecar SMT Proof …": `smtProofs` is present and not an array,
+/// `null` included, no proof under the root verifies, or verifying proofs
+/// announce different things. A proof that does not parse is skipped: it never
+/// verifies, so it cannot change what the others announce, and alone it leaves
+/// the root without a verifying proof, which the resolver refuses too.
+///
+/// It reads `smtProofs` only. The resolver refuses the whole sidecar when a
+/// member beside it is `null`, or is an `updates` or `casUpdates` that is not
+/// an array (did-btcr2/src/data-structures.md:347); this function does not look
+/// at them.
 fn smt_announcement(
     sidecar: &Value,
     root: Sha256Hash,
     did: &Did,
 ) -> Result<Option<Sha256Hash>, String> {
-    let proofs = match &sidecar["smtProofs"] {
-        Value::Null => &[][..],
-        Value::Array(items) => items.as_slice(),
-        other => {
+    let proofs = match sidecar.get("smtProofs") {
+        None => &[][..],
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(other) => {
             return Err(format!(
                 "reads a sidecar `smtProofs` that is `{other}`, not an array"
             ));
         }
     };
     let mut announced: Option<Option<Sha256Hash>> = None;
-    for (n, item) in proofs.iter().enumerate() {
+    for item in proofs {
         let proof = match SmtProof::from_json_value(item.clone()) {
             Ok(proof) => proof,
-            Err(SmtProofError::IdNonZeroPadBits) => continue,
-            Err(e) => {
-                return Err(format!(
-                    "reads sidecar SMT Proof {n}, which does not parse: {e}"
-                ));
-            }
+            Err(_) => continue,
         };
         if proof.id() != root.as_bytes().as_slice() {
             continue;
@@ -2827,14 +2835,16 @@ mod tests {
     /// with a sentence, where the resolver distinguishes `MISSING_UPDATE_DATA`
     /// (no proof under the root) from `INVALID_SIGNAL_DATA` (none verifies,
     /// or verifying proofs disagree); each row pins the resolver's code. A
-    /// failing proof beside a verifying one is skipped by both, and a proof
-    /// whose `id` has non-zero pad bits is ignored by both.
+    /// failing proof beside a verifying one is skipped by both. So is every
+    /// malformed entry: each is tried alone, where both refuse, and before and
+    /// after a verifying proof, where both announce its update.
     #[test]
     fn smt_announcement_agrees_with_the_resolver() {
         use did_btcr2::error::ErrorCode;
         use did_btcr2::test_support::smt::{
             COHORT_SEEDS, HONEST_UPDATE_ID, Injection, QGPAKAW4_DID, external_did, honest_cohort,
-            sidecar_smt_announcement, update_id_only_rewrite, with_id, with_pad_bit_id,
+            malformed_proofs, proofs_whose_id_does_not_decode, sidecar_smt_announcement,
+            update_id_only_rewrite, with_id, with_pad_bit_id,
         };
         use serde_json::json;
         let did: Did = QGPAKAW4_DID
@@ -2850,7 +2860,7 @@ mod tests {
         let rewrite = update_id_only_rewrite(&tree.smt_proof(&did));
         let announced: Result<Option<Sha256Hash>, ErrorCode> =
             Ok(Some(Sha256Hash::from(HONEST_UPDATE_ID)));
-        let rows = [
+        let mut rows = vec![
             (
                 "a verifying proof with updateId",
                 json!({ "smtProofs": [proof.clone()] }),
@@ -2948,12 +2958,31 @@ mod tests {
                 Err(ErrorCode::MissingUpdateData),
             ),
             (
+                "a null smtProofs",
+                json!({ "smtProofs": null }),
+                root,
+                Err(ErrorCode::InvalidOptions),
+            ),
+            (
                 "smtProofs not an array",
                 json!({ "smtProofs": 5 }),
                 root,
                 Err(ErrorCode::InvalidOptions),
             ),
         ];
+        let undecodable = proofs_whose_id_does_not_decode(&proof)
+            .into_iter()
+            .map(|(name, entry)| (name.to_owned(), entry, ErrorCode::MissingUpdateData));
+        let malformed = malformed_proofs(&proof)
+            .into_iter()
+            .map(|(name, entry, _)| (name, entry, ErrorCode::InvalidSignalData));
+        let entries: Vec<_> = undecodable.chain(malformed).collect();
+        for (name, entry, alone) in &entries {
+            rows.push((name, json!({ "smtProofs": [entry] }), root, Err(*alone)));
+            for smt_proofs in [json!([entry, proof]), json!([proof, entry])] {
+                rows.push((name, json!({ "smtProofs": smt_proofs }), root, announced));
+            }
+        }
         for (name, sidecar, signal_root, expected) in rows {
             let core = sidecar_smt_announcement(&sidecar, signal_root, &did);
             assert_eq!(core, expected, "{name}: the resolver");
@@ -3069,6 +3098,59 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A sidecar whose `updates` or `casUpdates` is `null`, or holds an entry
+    /// this tool cannot read, is an unusable set, though no signal names the
+    /// entry; a set without the member derives.
+    #[test]
+    fn a_null_sidecar_array_or_an_unreadable_entry_makes_the_set_unusable() {
+        use serde_json::json;
+        let suite = crate::targets::tests::scratch_suite("sidecar-arrays");
+        let id = "regtest/k1/qsidecar";
+        write_cohort_member_set(
+            &suite,
+            id,
+            "b",
+            Some(1),
+            Some(crate::targets::tests::genesis_with_beacon("SMTBeacon")),
+            None,
+        );
+        let hash = write_golden_update(&suite, id);
+        prove_smt_entry(&suite, id, Some(hash));
+        assert!(objects_for(&suite, "regtest", id).is_ok(), "neither member");
+
+        let input_path = suite.join(id).join("resolve/input.json");
+        let original: Value =
+            serde_json::from_slice(&std::fs::read(&input_path).expect("input")).expect("JSON");
+        for (member, value, detail) in [
+            (
+                "updates",
+                json!(null),
+                "a sidecar member is `null`, expected an array",
+            ),
+            (
+                "casUpdates",
+                json!(null),
+                "a sidecar member is `null`, expected an array",
+            ),
+            ("updates", json!([1]), "sidecar entry 0 does not parse: "),
+            ("casUpdates", json!([1]), "sidecar entry 0 does not parse: "),
+        ] {
+            let mut input = original.clone();
+            input["resolutionOptions"]["sidecar"][member] = value.clone();
+            std::fs::write(&input_path, serde_json::to_vec(&input).expect("JSON")).expect("write");
+            let error = objects_for(&suite, "regtest", id).expect_err("the set is unusable");
+            let CasError::Vector(inner @ TargetError::MalformedFixture { .. }) = &error else {
+                panic!("{member} {value}: not a malformed set: {error:?}");
+            };
+            let message = inner.to_string();
+            assert!(
+                message.contains(&format!("{} is unusable: {detail}", input_path.display())),
+                "{member} {value}: {message}"
+            );
+        }
+        std::fs::remove_dir_all(&suite).expect("the scratch suite is removable");
     }
 
     #[test]
