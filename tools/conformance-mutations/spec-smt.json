@@ -659,8 +659,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "Ok(Announced::Nothing) => continue,\n                    Err(_) => break,",
-    "new": "Ok(Announced::Nothing) => continue,\n                    Err(_) => (hash, false),"
+    "old": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => break,",
+    "new": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => signal.signal_bytes,"
    }
   ]
  },
@@ -881,15 +881,15 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "Ok(Announced::Nothing) => continue,\n                    Err(_) => break,",
-    "new": "Ok(Announced::Nothing) => continue,\n                    Err(_) => continue,"
+    "old": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => break,",
+    "new": "Some(Ok(Announced::Nothing)) => continue,\n                Some(Err(_)) => continue,"
    }
   ]
  },
  {
   "row": "note:smt-resolve",
   "label": "smt-ah",
-  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:179-181): `true` instead of the update table lookup",
+  "desc": "`first_content_round` treats the update an SMT Proof names as held, leaving it for a second content round though the sidecar alone decides it (did-btcr2/src/operations/resolve.md:179-181): the arm that leaves an update to the second round takes SMT signals too",
   "tests": [
    "resolver::tests::the_first_content_round_asks_for_an_update_an_smt_proof_names",
    "resolver::tests::a_missing_singleton_update_and_an_smt_named_update_share_the_first_content_round"
@@ -897,8 +897,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "self.update_lookup_table.contains_key(&smt_update_hash)",
-    "new": "true"
+    "old": "None if signal.beacon_type == BeaconType::Cas => continue,",
+    "new": "None if signal.beacon_type != BeaconType::Singleton => continue,"
    }
   ]
  }

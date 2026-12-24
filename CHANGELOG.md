@@ -1221,6 +1221,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Fixed
 
+- `did-btcr2`: a resolve asks for no content behind a signal whose sidecar data
+  already fails it, whatever the beacon type. A Singleton, CAS or SMT signal
+  that names a sidecar update refused when it is announced now ends the first
+  content round, as an SMT signal without a verifying proof did, so a content
+  source that is down does not hide its `INVALID_DID_UPDATE`.
 - `did-btcr2`: a conflicting duplicate of the deactivating update is
   `LATE_PUBLISHING` (resolve.md:190, did-btcr2#422). Once the document is
   deactivated the resolver drops the updates for later versions and keeps

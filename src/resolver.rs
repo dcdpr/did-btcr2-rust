@@ -480,9 +480,12 @@ impl Resolver {
                 // names is known from the sidecar, so it is asked in this
                 // round too. An update an announcement names is known only
                 // once the announcement is in hand, so it can need a second
-                // round. The round stops at the first SMT signal the sidecar
-                // shows fails. The parked tuples stay in `pending_signals`
-                // while the caller answers.
+                // round. The round stops at the first signal, of any Beacon
+                // Type, that the sidecar shows fails: the walk raises its
+                // error and processes nothing behind it (resolve.md:152-167),
+                // so asking for more would spend requests and let a failing
+                // content source hide the error. The parked tuples stay in
+                // `pending_signals` while the caller answers.
                 let round = self.first_content_round(&next_signals);
                 let pass = Pass {
                     signals: next_signals,
@@ -598,12 +601,16 @@ impl Resolver {
     /// update table lacks, decided from the sidecar alone (resolve.md:179-181).
     /// `signals` are taken in the order the walk judges them (beacon by beacon
     /// in document order, each beacon's transactions in history order), and
-    /// the round stops at the first SMT signal the sidecar shows fails: no
-    /// proof under its root, no proof that verifies for the DID, or verifying
-    /// proofs that announce different updates. The walk raises that signal's
-    /// error, so nothing behind it is asked for. Distinct and sorted by their
-    /// bytes, so the round does not depend on the order the histories arrived
-    /// in.
+    /// the round stops at the first signal the sidecar shows fails: one of any
+    /// Beacon Type naming an update the table holds but refuses at the match
+    /// (`held_update`), or an SMT signal with no proof under its root, no
+    /// proof that verifies for the DID, or verifying proofs that announce
+    /// different updates. The walk raises that signal's error and processes
+    /// nothing behind it (resolve.md:152-167), so asking for what stands
+    /// behind it would spend requests and let a failing content source hide
+    /// the error. A held update whose fault is judged when it is applied does
+    /// not stop the round. Distinct and sorted by their bytes, so the round
+    /// does not depend on the order the histories arrived in.
     ///
     /// A beacon an applied update adds is requested at the next request
     /// build, after this pass's content rounds, which the spec builds with
@@ -613,28 +620,22 @@ impl Resolver {
         let did = &self.doc().fields.id;
         let mut round: Vec<Sha256Hash> = Vec::new();
         for signal in signals {
-            let hash = signal.signal_bytes;
-            let (wanted, held) = match signal.beacon_type {
-                BeaconType::Singleton => (hash, self.update_lookup_table.contains_key(&hash)),
-                BeaconType::Cas => (hash, self.cas_lookup_table.contains_key(&hash)),
-                // What an SMT signal announces is decided from the sidecar
-                // alone (did-btcr2/src/operations/resolve.md:179-181): the
-                // update its proof names is asked here, and a signal the
-                // sidecar shows fails ends the round, because the walk
-                // raises its error there (resolve.md:152-167) and no tuple
-                // behind it is processed. Its proof is never asked for.
-                BeaconType::SparseMerkleTree => match self.smt_signal_announced(hash, did) {
-                    Ok(Announced::Update(smt_update_hash)) => (
-                        smt_update_hash,
-                        self.update_lookup_table.contains_key(&smt_update_hash),
-                    ),
-                    Ok(Announced::Nothing) => continue,
-                    Err(_) => break,
+            let wanted = match self.held_announcement(signal, did) {
+                None => signal.signal_bytes,
+                Some(Ok(Announced::Nothing)) => continue,
+                Some(Err(_)) => break,
+                Some(Ok(Announced::Update(update_hash))) => match self.held_update(&update_hash) {
+                    // One with a fault that is judged when it is applied
+                    // included: whether it is ever applied is not known yet.
+                    Some(Ok(_)) => continue,
+                    Some(Err(_)) => break,
+                    // The second round asks for an update that a CAS
+                    // Announcement names.
+                    None if signal.beacon_type == BeaconType::Cas => continue,
+                    None => update_hash,
                 },
             };
-            if !held {
-                round.push(wanted);
-            }
+            round.push(wanted);
         }
         round.sort_by_key(|hash| *hash.as_bytes());
         round.dedup();
@@ -1249,8 +1250,10 @@ impl Resolver {
     /// is checked against that round's request on its own, and a hash is
     /// never asked twice). And no content round is fetched for a tuple
     /// behind one already known to fail: the first round stops at the first
-    /// SMT signal the sidecar shows fails, and the walk stops at the first
-    /// failing tuple before it asks the second round.
+    /// signal the sidecar shows fails (`first_content_round`), and the walk
+    /// stops at the first failing tuple before it asks the second round. A
+    /// tuple behind it is never processed, so fetching for one would only spend
+    /// requests and let a failing content source hide the error.
     fn process_beacon_signals(
         &mut self,
         pass: &Pass,
@@ -1322,33 +1325,44 @@ impl Resolver {
         did: &Did,
         answers: &HashMap<Sha256Hash, Vec<u8>>,
     ) -> Result<Announced, Btcr2Error> {
+        // Only a CAS signal can lack its announcement. An answered one that
+        // passes every check joins the announcement table, so it is not asked
+        // for again in this resolution, and its entry for `did` is then read
+        // as a held one's is.
+        let map_update_hash = signal.signal_bytes;
+        if let Some(held) = self.held_announcement(signal, did) {
+            return held;
+        }
+        if let Some(bytes) = answers.get(&map_update_hash)
+            && let Some(announcement) = announcement_from_content(map_update_hash, bytes)?
+        {
+            self.cas_lookup_table.insert(map_update_hash, announcement);
+        }
+        // The spec error is raised here, where `map_update_hash` is in scope;
+        // a sentinel mapped later would lose the hash.
+        self.held_announcement(signal, did)
+            .unwrap_or_else(|| Err(Btcr2Error::missing_cas_announcement(map_update_hash)))
+    }
+
+    /// What `signal` announces for `did` as far as the lookup tables say, by
+    /// the rules of [`Self::announced_update`]. `None`: a CAS signal whose
+    /// announcement they lack. The first content round and the walk both judge
+    /// a signal here, so they cannot disagree about one.
+    fn held_announcement(
+        &self,
+        signal: &NextSignal,
+        did: &Did,
+    ) -> Option<Result<Announced, Btcr2Error>> {
         match signal.beacon_type {
-            BeaconType::Singleton => Ok(Announced::Update(signal.signal_bytes)),
+            BeaconType::Singleton => Some(Ok(Announced::Update(signal.signal_bytes))),
             BeaconType::Cas => {
-                // The spec error is raised here, where `map_update_hash` is
-                // in scope; a sentinel mapped later would lose the hash.
-                let map_update_hash = signal.signal_bytes;
-                let update_hash =
-                    if let Some(announcement) = self.cas_lookup_table.get(&map_update_hash) {
-                        announcement.update_hash(did)
-                    } else {
-                        // An answered announcement that passes every check joins
-                        // the announcement table, so it is not asked for again
-                        // in this resolution.
-                        let found = match answers.get(&map_update_hash) {
-                            Some(bytes) => announcement_from_content(map_update_hash, bytes)?,
-                            None => None,
-                        };
-                        let Some(announcement) = found else {
-                            return Err(Btcr2Error::missing_cas_announcement(map_update_hash));
-                        };
-                        let update_hash = announcement.update_hash(did);
-                        self.cas_lookup_table.insert(map_update_hash, announcement);
-                        update_hash
-                    };
-                Ok(update_hash.map_or(Announced::Nothing, Announced::Update))
+                let announcement = self.cas_lookup_table.get(&signal.signal_bytes)?;
+                let update_hash = announcement.update_hash(did);
+                Some(Ok(update_hash.map_or(Announced::Nothing, Announced::Update)))
             }
-            BeaconType::SparseMerkleTree => self.smt_signal_announced(signal.signal_bytes, did),
+            BeaconType::SparseMerkleTree => {
+                Some(self.smt_signal_announced(signal.signal_bytes, did))
+            }
         }
     }
 
@@ -11081,6 +11095,163 @@ pub(crate) mod tests {
         assert_eq!(resolver.first_content_round(&[smt]), Vec::new());
     }
 
+    /// A Beacon Signal and the sidecar JSON that decides it with no content.
+    struct HeldSignal {
+        name: String,
+        sidecar: serde_json::Value,
+        beacon_type: BeaconType,
+        signal_bytes: Sha256Hash,
+        /// How the detail of the signal's error begins, when it fails.
+        detail: String,
+    }
+
+    impl HeldSignal {
+        fn sidecar(&self) -> SidecarData {
+            SidecarData::from_json_value(self.sidecar.clone())
+                .unwrap_or_else(|e| panic!("{}: the sidecar parses: {e:?}", self.name))
+        }
+    }
+
+    /// For each Beacon Type, a signal that announces `update` for `did`, with
+    /// `update` in the sidecar: its hash as Signal Bytes, a CAS Announcement
+    /// naming it, and an SMT Proof naming it.
+    fn signals_naming_a_held_update(did: &Did, update: &serde_json::Value) -> Vec<HeldSignal> {
+        let hash = crate::jcs::hash(update).expect("the update hashes");
+        let did_text = did.encode().to_string();
+        let announcement = announcement_naming(&did_text, hash);
+        let tree = honest_cohort(did, Some(hash.as_bytes()));
+        [
+            (
+                BeaconType::Singleton,
+                hash,
+                serde_json::json!({ "updates": [update] }),
+            ),
+            (
+                BeaconType::Cas,
+                announcement.json_document_hash(),
+                serde_json::json!({ "updates": [update], "casUpdates": [announcement.as_ref()] }),
+            ),
+            (
+                BeaconType::SparseMerkleTree,
+                tree.root_hash(),
+                serde_json::json!({ "updates": [update], "smtProofs": [tree.proof(did)] }),
+            ),
+        ]
+        .into_iter()
+        .map(|(beacon_type, signal_bytes, sidecar)| HeldSignal {
+            name: format!("{beacon_type:?}"),
+            sidecar,
+            beacon_type,
+            signal_bytes,
+            detail: format!("update_hash={}: ", hex::encode(hash.as_bytes())),
+        })
+        .collect()
+    }
+
+    /// Signals whose sidecar data alone makes them INVALID_DID_UPDATE for
+    /// `did`: of each Beacon Type, one per entry refused at the match
+    /// ([`entries_refused_at_the_match`] of `update`).
+    fn signals_the_sidecar_shows_fail(did: &Did, update: &Update) -> Vec<HeldSignal> {
+        entries_refused_at_the_match(update)
+            .into_iter()
+            .flat_map(|(entry, cause)| {
+                signals_naming_a_held_update(did, &entry)
+                    .into_iter()
+                    .map(move |case| HeldSignal {
+                        name: format!("{}: {cause}", case.name),
+                        ..case
+                    })
+            })
+            .collect()
+    }
+
+    /// The first content round over `case`'s signal, with a Singleton signal
+    /// of content the sidecar lacks in front of it (`0x07`) and one behind it
+    /// (`0x08`).
+    fn first_round_around(case: &HeldSignal) -> Vec<Sha256Hash> {
+        let resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
+        let signals = [
+            (BeaconType::Singleton, Sha256Hash::from([0x07; 32])),
+            (case.beacon_type, case.signal_bytes),
+            (BeaconType::Singleton, Sha256Hash::from([0x08; 32])),
+        ]
+        .map(|(beacon_type, bytes)| beacon_signal(&resolver, beacon_type, bytes));
+        resolver.first_content_round(&signals)
+    }
+
+    /// The first content round stops at a signal of any Beacon Type whose
+    /// held update is refused at the match: what stands in front of it is
+    /// asked for, what stands behind it is not, and the walk raises the
+    /// signal's own error (did-btcr2/src/operations/resolve.md:152-167).
+    #[test]
+    fn the_first_content_round_stops_at_a_signal_whose_held_update_is_refused() {
+        let did = qgpakaw4_did();
+        let (_initial, v2, _v3) = chained_two_updates();
+        for case in signals_the_sidecar_shows_fail(&did, &v2) {
+            let name = &case.name;
+            let mut resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
+            let signal = beacon_signal(&resolver, case.beacon_type, case.signal_bytes);
+            let err = resolver
+                .process_beacon_signals(&unanswered_pass(vec![signal]), false)
+                .expect_err(name);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+            assert!(err.detail().starts_with(&case.detail), "{name}: {err:?}");
+
+            assert_eq!(
+                first_round_around(&case),
+                vec![Sha256Hash::from([0x07; 32])],
+                "{name}"
+            );
+        }
+    }
+
+    /// A held update malformed only in a member read when it is applied does
+    /// not stop the first content round: whether the update is ever applied is
+    /// not known yet (resolve.md:184-242).
+    #[test]
+    fn the_first_content_round_goes_on_past_an_update_refused_only_when_applied() {
+        let did = qgpakaw4_did();
+        let (_initial, v2, _v3) = chained_two_updates();
+        for (fault, json) in with_each_apply_member_malformed(&v2) {
+            for case in signals_naming_a_held_update(&did, &json) {
+                let name = format!("{}: {fault}", case.name);
+                assert_eq!(
+                    first_round_around(&case),
+                    vec![Sha256Hash::from([0x07; 32]), Sha256Hash::from([0x08; 32])],
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// An update a held CAS Announcement names and the sidecar lacks does not
+    /// stop the first content round and is not in it: the second round asks
+    /// for it.
+    #[test]
+    fn an_update_a_held_announcement_names_waits_for_the_second_content_round() {
+        let did = qgpakaw4_did();
+        let update_hash = Sha256Hash::from([0x09; 32]);
+        let announcement = announcement_naming(did.encode(), update_hash);
+        let case = HeldSignal {
+            name: "a held announcement".to_owned(),
+            sidecar: serde_json::json!({ "casUpdates": [announcement.as_ref()] }),
+            beacon_type: BeaconType::Cas,
+            signal_bytes: announcement.json_document_hash(),
+            detail: String::new(),
+        };
+        let mut resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
+        let signal = beacon_signal(&resolver, case.beacon_type, case.signal_bytes);
+        let second = resolver.process_beacon_signals(&unanswered_pass(vec![signal]), false);
+        assert!(
+            matches!(&second, Ok(Tuples::NeedUpdates(round)) if *round == [update_hash]),
+            "{second:?}"
+        );
+        assert_eq!(
+            first_round_around(&case),
+            vec![Sha256Hash::from([0x07; 32]), Sha256Hash::from([0x08; 32])]
+        );
+    }
+
     /// An SMT-named update the first content round asked and the caller left
     /// out is not available: the walk finds it in `pass.asked` and raises
     /// `MISSING_UPDATE_DATA` for it instead of asking a second round.
@@ -17981,6 +18152,41 @@ pub(crate) mod tests {
         let err = result.expect_err("the SMT root has no proof");
         assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
         assert_eq!(err.detail(), no_smt_proof_detail(root));
+    }
+
+    /// A signal of any Beacon Type whose held update is refused at the match
+    /// decides the resolution before any content behind it is asked for, so a
+    /// content source that is down cannot hide its INVALID_DID_UPDATE: with
+    /// nothing in front no content round is asked, and with an update in front
+    /// that is only in content, that one alone is.
+    #[test]
+    fn a_refused_held_update_fetches_no_content_for_the_signals_behind_it() {
+        let (initial, v2, v3) = chained_two_updates();
+        let (h2, h3) = (v2.json_document_hash(), v3.json_document_hash());
+        let content = HashMap::from([(h2, jcs_bytes(&v2)), (h3, jcs_bytes(&v3))]);
+        for case in signals_the_sidecar_shows_fail(&initial.fields.id, &v3) {
+            let name = &case.name;
+            let resolve = |signals: &[_]| {
+                drive_beacon_signals(
+                    initial.clone(),
+                    Some(case.sidecar()),
+                    &[(1, case.beacon_type)],
+                    signals,
+                    &content,
+                )
+            };
+            let failing = (1, case.signal_bytes, 110);
+            for (signals, expected_rounds) in [
+                (vec![failing, (2, h3, 120)], vec![]),
+                (vec![(0, h2, 100), failing, (2, h3, 120)], vec![vec![h2]]),
+            ] {
+                let (result, rounds) = resolve(&signals);
+                assert_eq!(rounds, expected_rounds, "{name}: the content rounds");
+                let err = result.expect_err(name);
+                assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+                assert!(err.detail().starts_with(&case.detail), "{name}: {err:?}");
+            }
+        }
     }
 
     /// A Singleton update the sidecar lacks and an update a sidecar SMT Proof
