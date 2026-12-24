@@ -409,7 +409,7 @@ impl Resolver {
     /// re-checked, and if the update introduced a beacon the tuples not yet
     /// processed are parked while that beacon's history is fetched. A tuple
     /// from a beacon the document no longer declares by the time it is taken
-    /// is ignored (Process Next Update step 4).
+    /// is ignored (Process Next Update step 5).
     // TODO: Better name for this?
     pub fn resolve(mut self) -> Result<ResolverState, Btcr2Error> {
         // Take the FSM state, leaving the default in its place.
@@ -607,7 +607,9 @@ impl Resolver {
     /// in document order, each beacon's transactions in history order), and
     /// the round stops at the first signal the sidecar shows fails: one of any
     /// Beacon Type naming an update the table holds but refuses at the match
-    /// (`held_update`), or an SMT signal with no proof under its root, no
+    /// (`held_update`), a CAS signal whose announcement the table holds but is
+    /// not a JSON object or has a malformed entry for the DID
+    /// (`held_announcement`), or an SMT signal with no proof under its root, no
     /// proof that verifies for the DID, or verifying proofs that announce
     /// different updates. The walk raises that signal's error and processes
     /// nothing behind it (resolve.md:152-167), so asking for what stands
@@ -685,12 +687,12 @@ impl Resolver {
 
         // Two checks read the confirming block's mediantime, which the
         // transaction status does not carry: resolve.md "Check update.proof"
-        // compares `expires` against it, and "Process Next Update" step 5
+        // compares `expires` against it, and "Process Next Update" step 6
         // compares it against `versionTime`. Ask for every block still
         // missing, once; a second pass without it is the caller's error.
         //
         // The mediantime is read in the loop below for any tuple above the
-        // current version: the step-5 gate and, on apply, the `expires`
+        // current version: the step-6 gate and, on apply, the `expires`
         // check. A signal whose targetVersionId is already at or below the
         // current version at loop entry goes through `confirm_duplicate` only
         // and never reaches either, so its block is not requested. Every
@@ -703,7 +705,7 @@ impl Resolver {
         // unavailable, so a mis-filtered block would surface as
         // INVALID_DID_UPDATE, never as a silently skipped check.
         //
-        // Beacon presence (Process Next Update step 4, checked per tuple in
+        // Beacon presence (Process Next Update step 5, checked per tuple in
         // the loop below) is deliberately NOT a filter here either. Presence
         // is judged when the tuple is taken, and an apply earlier in this
         // same pool can remove a beacon — or re-add one this walk already
@@ -753,10 +755,11 @@ impl Resolver {
             // Process Next Update step 5 (resolve.md:196): the tuple's Beacon
             // Address must still be a beacon of the document AT THIS MOMENT —
             // an update applied earlier in this pool may have removed it.
-            // Ignored outright: no versionTime gate (step 5), no
-            // targetVersionId check (step 6), so neither a duplicate nor a LATE_PUBLISHING outcome can come from
-            // it. A key that once controlled a removed beacon cannot advance
-            // the document past the version that removed it.
+            // Ignored outright: no versionTime gate (step 6), no
+            // targetVersionId check (step 7), so neither a duplicate nor a
+            // LATE_PUBLISHING outcome can come from it. A key that once
+            // controlled a removed beacon cannot advance the document past the
+            // version that removed it.
             if !self
                 .doc()
                 .fields
@@ -799,7 +802,7 @@ impl Resolver {
             // so a DUPLICATE whose block is after versionTime must never abort
             // the loop and suppress a later unique update announced within
             // versionTime. The gate deliberately runs BEFORE the version-gap
-            // check (step 10.3): step 5 precedes step 6 in the spec, so a
+            // check (step 10.3): step 6 precedes step 7 in the spec, so a
             // skipped version announced after versionTime resolves the
             // document in effect so far rather than raising LATE_PUBLISHING.
             // A tuple within versionTime falls through to the apply branch
@@ -813,7 +816,7 @@ impl Resolver {
             // mediantime was requested above; a hole here is the
             // caller's, never an apply that skipped the bound.
             //
-            // Since did-btcr2#391, step 5 copies the state into
+            // Since did-btcr2#391, step 6 copies the state into
             // `requested_state` and processing continues with the rest of
             // the history. This gate still returns the document at once, so
             // a conflicting update announced later is not seen for a
@@ -1546,8 +1549,8 @@ fn confirmations(tip: u32, height: u32) -> u64 {
 }
 
 /// Whether a block's `mediantime` is more recent than `versionTime`
-/// (did-btcr2/src/operations/resolve.md "Process Next Update" step 5). An
-/// equal time is not. A block's `mediantime` is whole seconds; a fraction a
+/// (did-btcr2/src/operations/resolve.md:197-201, "Process Next Update" step 6).
+/// An equal time is not. A block's `mediantime` is whole seconds; a fraction a
 /// caller supplies counts, so a later moment of the same second is.
 fn is_more_recent(mediantime: DateTime<Utc>, version_time: VersionTime) -> bool {
     let seconds = mediantime.timestamp();
@@ -1968,7 +1971,7 @@ pub enum ResolverState {
     /// beacon signal: an update's proof carries `expires`
     /// (did-btcr2/src/operations/resolve.md, "Check update.proof"), or a
     /// `versionTime` bound is in force and is compared against the block's
-    /// mediantime ("Process Next Update" step 5). One
+    /// mediantime ("Process Next Update" step 6). One
     /// `GET {rpc_host}/block/{hash}` per block; parse `id` and `mediantime`
     /// from each body and feed them back with
     /// [`Resolver::<WaitingForBlockTimes>::process_block_times`]. A walk with
@@ -8764,7 +8767,7 @@ pub(crate) mod tests {
     /// versionTime, `bb` before it — so a comparison against the header time
     /// would return v3 (or v1). Only the mediantime rule yields v2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
     /// and footnote 5 (the tuple's block `mediantime` is after `versionTime`).
     #[test]
     fn version_time_mid_batch_returns_the_version_in_effect() {
@@ -8857,8 +8860,8 @@ pub(crate) mod tests {
     /// supplies: the second of `versionTime` itself is not later, the next
     /// second is, and so is any later moment of the same second.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
-    /// and did-btcr2/src/data-structures.md:345.
+    /// Spec: did-btcr2/src/operations/resolve.md:197-201, "Process Next Update"
+    /// step 6, and did-btcr2/src/data-structures.md:345.
     #[test]
     fn version_time_compares_with_the_second_and_its_fraction() {
         let (initial, update1, _update2) = chained_two_updates();
@@ -8956,7 +8959,7 @@ pub(crate) mod tests {
     /// tuple above the current version — a naive per-every-tuple check would
     /// abort at the late duplicate and wrongly return v2.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5,
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6,
     /// footnote 4.
     #[test]
     fn version_time_cutoff_ignores_duplicate_tuples() {
@@ -9027,11 +9030,11 @@ pub(crate) mod tests {
     /// A gate confined to the `== current + 1` apply branch would fall
     /// through to the gap check and raise LATE_PUBLISHING instead.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
     /// (the bullet `targetVersionId` more than `current_version_id`),
-    /// evaluated before step 6.
-    /// Since did-btcr2#391, step 5 copies the state into `requested_state`
-    /// and step 6 still runs, so the spec raises LATE_PUBLISHING for this
+    /// evaluated before step 7.
+    /// Since did-btcr2#391, step 6 copies the state into `requested_state`
+    /// and step 7 still runs, so the spec raises LATE_PUBLISHING for this
     /// history; the test pins the stop the resolver still takes.
     #[test]
     fn version_time_bound_gates_a_tuple_beyond_the_next_version() {
@@ -9071,12 +9074,12 @@ pub(crate) mod tests {
     }
 
     /// Control for the test above: the same lone v3 announcement with
-    /// `versionTime` AFTER its block mediantime passes the step-5 gate and
+    /// `versionTime` AFTER its block mediantime passes the step-6 gate and
     /// reaches the version-gap check, which raises LATE_PUBLISHING because
     /// v2 was never announced.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
-    /// (no condition holds) then step 6, "Check update.targetVersionId".
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
+    /// (no condition holds) then step 7, "Check update.targetVersionId".
     #[test]
     fn version_time_after_a_skipped_version_is_late_publishing() {
         let (initial, _update1, update2) = chained_two_updates();
@@ -9168,7 +9171,7 @@ pub(crate) mod tests {
     /// hours) is still applied. A resolver that silently bounded the walk at
     /// "now" would return version 1 here and a different answer minutes later.
     ///
-    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 6
     /// (the cutoff applies only "if `resolutionOptions.versionTime` is
     /// provided").
     #[test]
@@ -9210,7 +9213,7 @@ pub(crate) mod tests {
     /// and `versionId: 2` (mid-walk) resolve.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" steps
-    /// 1 and 2 (raise `NOT_FOUND` if `updates` is empty and `versionId` is
+    /// 1 and 3 (raise `NOT_FOUND` if `updates` is empty and `versionId` is
     /// provided).
     #[test]
     fn version_id_beyond_the_history_is_not_found() {
@@ -13585,7 +13588,7 @@ pub(crate) mod tests {
     /// A patch that REPLACES the first genesis beacon (A, `/service/0`) with a
     /// Singleton beacon at [`ROTATED_BEACON_ADDRESS`] (D): the beacon-set
     /// change under which A's later signals must be ignored (Process Next
-    /// Update step 4) while D's round is still forced.
+    /// Update step 5) while D's round is still forced.
     fn chain_beacon_replacement_patch(did: &crate::identifier::Did) -> json_patch::Patch {
         serde_json::from_value(serde_json::json!([
             {"op": "remove", "path": "/service/0"},
@@ -13873,7 +13876,7 @@ pub(crate) mod tests {
     }
 
     /// Under a `versionTime` bound, an ignored tuple is ignored BEFORE the
-    /// bound is evaluated (step 4 precedes step 5): v2 removes A in block
+    /// bound is evaluated (step 5 precedes step 6): v2 removes A in block
     /// `aa`; A's history announces v3 in block `bb`; both blocks are within
     /// the bound. v3 must NOT apply — not because of the bound (it is within
     /// it) but because A is gone — and the walk continues to its end.
@@ -13956,7 +13959,7 @@ pub(crate) mod tests {
     /// A version gap on a REMOVED beacon is not a gap at all: v2 removes A
     /// and adds D; A's history announces v4 and nothing anywhere announces
     /// v3. Because A's tuple is ignored before its `targetVersionId` is
-    /// checked (step 4 precedes step 6), no LATE_PUBLISHING is raised and the
+    /// checked (step 5 precedes step 7), no LATE_PUBLISHING is raised and the
     /// document resolves at version 2. Contrast
     /// `a_genuine_version_gap_still_raises_late_publishing_after_a_rotation`,
     /// where the same gap on a beacon still declared IS late publishing.

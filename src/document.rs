@@ -1407,9 +1407,13 @@ impl SidecarData {
     /// sidecar: a malformed one is [`ErrorCode::InvalidDidUpdate`] when a signal
     /// announces it, or, for a `sourceHash`, `targetHash`, proof or patch, when
     /// the update is applied, and has no effect otherwise
-    /// (did-btcr2/src/operations/resolve.md:64). No entry of `smtProofs`
-    /// refuses it either: a proof whose `id` does not decode is ignored
-    /// (resolve.md:80-82), and one with another fault is
+    /// (did-btcr2/src/operations/resolve.md:64). No entry of `casUpdates`
+    /// refuses it: one that is not a JSON object, or whose value for the
+    /// resolved DID is not an update hash, is [`ErrorCode::InvalidDidUpdate`]
+    /// when a signal announces it (resolve.md:174), and has no effect
+    /// otherwise. No entry of `smtProofs` refuses it either: a proof whose `id`
+    /// does not decode is ignored (resolve.md:80-82), and one with another
+    /// fault is
     /// [`ErrorCode::InvalidSignalData`] when a signal carries its root and no
     /// other proof under that root verifies (resolve.md:181). Every entry is
     /// kept, so the sidecar re-serializes with it.
@@ -1474,15 +1478,28 @@ impl SidecarData {
     /// them, and unused sidecar data has no effect on the result
     /// (did-btcr2/src/data-structures.md:347,
     /// did-btcr2/src/operations/resolve.md:64). This crate departs from that in
-    /// two cases: text that repeats a member name, or that nests past the bound,
-    /// is refused whole as [`ErrorCode::InvalidOptions`],
-    /// before any entry is judged, even when the fault sits in an entry no
-    /// signal names. A parsed value keeps only the last of two equal names, so
-    /// an entry that repeats one has no reliable JSON Document Hash to be found
-    /// by (RFC 8785 §3.1 requires I-JSON), and serde_json parses no text nested
-    /// deeper than 127 levels. An update or a CAS Announcement fetched by its
-    /// hash is judged on its own, and for these faults it is
-    /// [`ErrorCode::InvalidDidUpdate`].
+    /// four cases, in which the text is refused whole as
+    /// [`ErrorCode::InvalidOptions`], before any entry is judged, even when the
+    /// fault sits in an entry no signal names or in a member the specification
+    /// does not define:
+    ///
+    /// - It repeats a member name. A parsed value keeps only the last of two
+    ///   equal names, so an entry that repeats one has no reliable JSON
+    ///   Document Hash to be found by (RFC 8785 §3.1 requires I-JSON).
+    /// - It nests past the bound. serde_json parses no text nested deeper than
+    ///   127 levels.
+    /// - It holds a number with no finite double, such as `1e400`. serde_json
+    ///   refuses to parse it, unless a crate in the build turns on serde_json's
+    ///   `arbitrary_precision` feature: the sidecar is then read, and an update
+    ///   or a CAS Announcement that holds one has no JSON Document Hash, so no
+    ///   signal can name it.
+    /// - It holds a string or a member name with a `\u` escape for a lone
+    ///   surrogate. serde_json refuses to parse it.
+    ///
+    /// The last two follow the grammar of RFC 8259, but neither is I-JSON, so
+    /// no update or CAS Announcement that holds one has a hash a signal could
+    /// carry. An update or a CAS Announcement fetched by its hash is judged on
+    /// its own, and for these faults it is [`ErrorCode::InvalidDidUpdate`].
     ///
     /// The detail can quote serde_json's message about the text. A server that
     /// must not echo client text in an error should classify the text itself,
@@ -1503,8 +1520,9 @@ impl SidecarData {
     /// sits under, whether or not it is UTF-8. Bytes that are not UTF-8 and
     /// not nested past the bound are not JSON text (RFC 8259 §8.1):
     /// [`ErrorCode::InvalidOptions`], with the UTF-8 decoder's error as the
-    /// source. The whole-sidecar refusals of a repeated member name and of
-    /// excess depth, and why they are an exception, are described there.
+    /// source. The faults that refuse the whole sidecar although the entry that
+    /// has them is not used, and why they are an exception, are described
+    /// there.
     pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Btcr2Error> {
         if let Some(breach) = limits::text_depth_breach(bytes, limits::SIDECAR_TEXT_EXTRA_DEPTH) {
             let error = if breach.is_under(&["genesisDocument"]) {

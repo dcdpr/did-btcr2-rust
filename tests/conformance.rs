@@ -2764,13 +2764,18 @@ fn render_matrix() -> String {
          (resolve.md:80), and takes one with another fault as a proof that does not verify, so\n  \
          `INVALID_SIGNAL_DATA` only when a signal carries its root and no other proof under it\n  \
          verifies (resolve.md:181). One exception remains. Sidecar text that repeats a member name,\n  \
-         or that nests past the depth bound (Implementation limits, below), is refused whole as\n  \
-         `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no\n  \
-         signal names, although unused sidecar data has no effect on the result (resolve.md:64).\n  \
-         The exception is deliberate. A parsed value keeps only the last of two equal member names,\n  \
-         so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1 requires I-JSON), and\n  \
-         the JSON parser stops at 127 levels of nesting. An update or a CAS Announcement fetched by\n  \
-         its hash is `INVALID_DID_UPDATE` for the same faults.\n\n",
+         that nests past the depth bound (Implementation limits, below), or that the JSON parser\n  \
+         refuses is refused whole as `INVALID_OPTIONS`, before any entry is judged, even when the\n  \
+         fault sits in an entry no signal names, although unused sidecar data has no effect on the\n  \
+         result (resolve.md:64). The exception is deliberate. A parsed value keeps only the last of\n  \
+         two equal member names, so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1\n  \
+         requires I-JSON), and the JSON parser stops at 127 levels of nesting. Two of the texts the\n  \
+         parser refuses follow the grammar of RFC 8259: a number with no finite double, such as\n  \
+         `1e400`, and an escape for a lone surrogate. Neither is I-JSON, so no update or CAS\n  \
+         Announcement that holds one has a hash a signal could carry. The number is refused only\n  \
+         while no crate in the build turns on serde_json's `arbitrary_precision` feature: with it\n  \
+         the sidecar is read, and no signal can name such an entry. An update or a CAS Announcement\n  \
+         fetched by its hash is `INVALID_DID_UPDATE` for the same faults.\n\n",
     );
 
     // Matrix table

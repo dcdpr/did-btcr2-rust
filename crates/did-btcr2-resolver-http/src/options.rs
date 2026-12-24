@@ -496,8 +496,9 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
             "sidecar" => {
                 // The count is taken from the raw JSON: the core's `updates`
                 // is not public. The core refuses an `updates` that is not an
-                // array and fails the whole parse on any bad element, so on
-                // success the raw length is the typed length.
+                // array and keeps every entry of one that is, malformed or
+                // not, so on success the raw length is the number of entries
+                // it holds.
                 let n = value
                     .get("updates")
                     .and_then(Value::as_array)

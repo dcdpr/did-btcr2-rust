@@ -132,13 +132,18 @@ them:
   (resolve.md:80), and takes one with another fault as a proof that does not verify, so
   `INVALID_SIGNAL_DATA` only when a signal carries its root and no other proof under it
   verifies (resolve.md:181). One exception remains. Sidecar text that repeats a member name,
-  or that nests past the depth bound (Implementation limits, below), is refused whole as
-  `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no
-  signal names, although unused sidecar data has no effect on the result (resolve.md:64).
-  The exception is deliberate. A parsed value keeps only the last of two equal member names,
-  so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1 requires I-JSON), and
-  the JSON parser stops at 127 levels of nesting. An update or a CAS Announcement fetched by
-  its hash is `INVALID_DID_UPDATE` for the same faults.
+  that nests past the depth bound (Implementation limits, below), or that the JSON parser
+  refuses is refused whole as `INVALID_OPTIONS`, before any entry is judged, even when the
+  fault sits in an entry no signal names, although unused sidecar data has no effect on the
+  result (resolve.md:64). The exception is deliberate. A parsed value keeps only the last of
+  two equal member names, so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1
+  requires I-JSON), and the JSON parser stops at 127 levels of nesting. Two of the texts the
+  parser refuses follow the grammar of RFC 8259: a number with no finite double, such as
+  `1e400`, and an escape for a lone surrogate. Neither is I-JSON, so no update or CAS
+  Announcement that holds one has a hash a signal could carry. The number is refused only
+  while no crate in the build turns on serde_json's `arbitrary_precision` feature: with it
+  the sidecar is read, and no signal can name such an entry. An update or a CAS Announcement
+  fetched by its hash is `INVALID_DID_UPDATE` for the same faults.
 
 ## Requirement Matrix
 
