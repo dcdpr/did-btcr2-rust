@@ -428,6 +428,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   it uses them (data-structures.md:347, did-btcr2#430). A mistyped `update` is
   therefore ignored, and the resolution usually ends in `MISSING_UPDATE_DATA`.
   An unknown resolution option is still refused by name.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`:
+  sidecar text whose `updates` entry nests past the document depth bound is
+  `INVALID_OPTIONS` (was `INVALID_DID_UPDATE`), like nesting too deep anywhere
+  else in a sidecar; the HTTP binding answers 400 (was 500) and the CLI prints
+  `Code: INVALID_OPTIONS`. The detail still names the entry and the cause is
+  still `LimitBreach::Depth`. This supersedes the `INVALID_DID_UPDATE` that
+  entries below give such a sidecar. An update or CAS Announcement fetched by
+  its hash that nests too deep stays `INVALID_DID_UPDATE`.
 - **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
   and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
   the specification does not allow cannot be set (were `NonZeroU64`,
@@ -1138,6 +1146,9 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Removed
 
+- `did-btcr2-resolver-http`: `OptionsError::InvalidUpdate`: its one use, a
+  sidecar update nested past the document depth bound, is
+  `OptionsError::Invalid`.
 - `did-btcr2`: `ErrorCode::InvalidUpdateProof` (`INVALID_UPDATE_PROOF`, a code
   of an earlier version of the did:btcr2 specification) and
   `Btcr2Error::invalid_update_proof`. A cryptosuite verification failure is

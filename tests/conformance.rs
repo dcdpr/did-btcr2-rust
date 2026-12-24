@@ -2750,7 +2750,14 @@ fn render_matrix() -> String {
          reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.\n\
          - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows\n  \
          below), and sidecar contents checked where resolution uses them. The crate checks the\n  \
-         sidecar's contents before resolution starts.\n\n",
+         sidecar's contents before resolution starts. Sidecar text that repeats a member name, or\n  \
+         that nests past the depth bound (Implementation limits, below), is refused whole as\n  \
+         `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no\n  \
+         signal names, although unused sidecar data has no effect on the result (resolve.md:64).\n  \
+         This is a deliberate exception. A parsed value keeps only the last of two equal member\n  \
+         names, so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1 requires\n  \
+         I-JSON), and the JSON parser stops at 127 levels of nesting. An update or a CAS\n  \
+         Announcement fetched by its hash is `INVALID_DID_UPDATE` for the same faults.\n\n",
     );
 
     // Matrix table
@@ -2866,10 +2873,9 @@ fn render_matrix() -> String {
          JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its \
          hash, at the bound itself; an update fetched by its hash, `{update_extra}` more levels \
          for its envelope; sidecar text, `{sidecar_extra}` more | `INVALID_DID_DOCUMENT` \
-         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, \
-         in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar \
-         text whose genesis document nests past its envelope, refused before its hash, and \
-         anywhere else in a sidecar), at any depth |\n\
+         (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched \
+         update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too \
+         deep, an `updates` entry included, before any hash is computed), at any depth |\n\
          | JSON Patch operations per update | `{ops}` | Update parser and update construction | \
          `INVALID_DID_UPDATE` |\n\
          | Beacons per DID document | `{beacons}` | Before each Find Beacon Signals round, \

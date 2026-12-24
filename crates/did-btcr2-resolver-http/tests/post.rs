@@ -1334,8 +1334,6 @@ fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
     assert_eq!(resp.status, 200);
 }
 
-const INVALID_DID_UPDATE: &str = "https://btcr2.dev/ns#INVALID_DID_UPDATE";
-
 /// A document `depth` levels deep, as text: an object whose one member (named
 /// by a marker no refusal may echo) opens `depth - 1` arrays, the innermost
 /// holding the marker again. Built as text, so depths past serde_json's limit
@@ -1446,24 +1444,29 @@ fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
 
 /// The attack: a sidecar update whose patch replaces the root with a document
 /// nested past the bound, first at document depth 65 (six levels below the
-/// body). It is answered as the core answers an applied update that deep,
-/// 500 `INVALID_DID_UPDATE`, at every depth, before any request. So is an
-/// update no signal names (the scan does not know which entries are used)
-/// and an update whose deep content sits in an unknown member. An update at
-/// exactly the bound passes the scan and fails as the unsigned update it is.
+/// body). The sidecar is refused before any entry is judged, as the core
+/// refuses sidecar text that deep: 400 `INVALID_OPTIONS`, with a detail naming
+/// the entry, at every depth, before any request. So is an update no signal
+/// names (the scan does not know which entries are used) and an update whose
+/// deep content sits in an unknown member. An update at exactly the bound
+/// passes the scan and fails as the unsigned update it is.
 #[test]
-fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update() {
+fn post_sidecar_update_that_nests_past_the_depth_bound_is_400_invalid_options() {
     for depth in [65, 127, 128, 10_000] {
         let body = format!(
             r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
             deep_document(depth)
         );
-        assert_depth_refusal(
+        let detail = assert_depth_refusal(
             &format!("update at {depth}"),
             VALID_DID,
             &body,
-            500,
-            INVALID_DID_UPDATE,
+            400,
+            INVALID_OPTIONS,
+        );
+        assert!(
+            detail.starts_with("updates entry 0: the update nests past"),
+            "{depth}: {detail}"
         );
     }
 
@@ -1474,12 +1477,16 @@ fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update
         r#"{{"sidecar":{{"updates":[{clean_update},{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
         deep_document(200)
     );
-    assert_depth_refusal(
+    let detail = assert_depth_refusal(
         "unreferenced entry",
         VALID_DID,
         &unreferenced,
-        500,
-        INVALID_DID_UPDATE,
+        400,
+        INVALID_OPTIONS,
+    );
+    assert!(
+        detail.starts_with("updates entry 1: the update nests past"),
+        "{detail}"
     );
     let unknown_member = format!(
         r#"{{"sidecar":{{"updates":[{{"patch":[],"x":{}}}]}}}}"#,
@@ -1489,8 +1496,8 @@ fn post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update
         "deep unknown member",
         VALID_DID,
         &unknown_member,
-        500,
-        INVALID_DID_UPDATE,
+        400,
+        INVALID_OPTIONS,
     );
 
     let at_bound = format!(

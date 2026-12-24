@@ -65,15 +65,13 @@
 //!
 //! A body nested past the document depth bound (plus the levels a sidecar
 //! adds around a document) is refused before anything else, whatever its
-//! other faults and the order of its members, with the code of where the
-//! breach sits: `sidecar.updates` → `INVALID_DID_UPDATE`, the code the core
-//! gives an update that deep; `sidecar.genesisDocument` and anywhere else →
-//! `INVALID_OPTIONS`, as the core refuses sidecar text whose genesis
-//! document nests that deep, before its hash. Text nested past serde_json's
+//! other faults and the order of its members, as `INVALID_OPTIONS`, with a
+//! detail that names where the breach sits: the entry of `sidecar.updates`,
+//! `sidecar.genesisDocument`, or the body. The core refuses such sidecar text
+//! the same way, before any entry is judged. Text nested past serde_json's
 //! own limit cannot be parsed to find its other faults, so this order holds
-//! at every depth, and a client error can become a server-side code: a body
-//! with a bad `versionId` and a too-deep sidecar update answers 500
-//! `INVALID_DID_UPDATE`, not 400 `INVALID_OPTIONS`. Below that rung, a fault
+//! at every depth: a body with a bad `versionId` and a too-deep sidecar update
+//! is answered with the update's detail. Below that rung, a fault
 //! of the request wins over a repeat under `sidecar.genesisDocument`,
 //! whatever the order of the members (JSON object members are unordered,
 //! RFC 8259 §4). A repeat anywhere else is reported before any member is
@@ -112,7 +110,6 @@ use crate::path::percent_decode;
 ///     match value {
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
-///         OptionsError::InvalidUpdate(_) => 2,
 ///     }
 /// }
 /// ```
@@ -124,8 +121,7 @@ use crate::path::percent_decode;
 ///     match value {
 ///         OptionsError::Invalid(_) => 0,
 ///         OptionsError::Unsupported(_) => 1,
-///         OptionsError::InvalidUpdate(_) => 2,
-///         _ => 3,
+///         _ => 2,
 ///     }
 /// }
 /// ```
@@ -133,25 +129,21 @@ use crate::path::percent_decode;
 #[derive(Debug)]
 pub enum OptionsError {
     /// `INVALID_OPTIONS` — a malformed value, an unknown or duplicated name,
-    /// `accept` as a query parameter, or a sidecar genesis document that
-    /// repeats a member name (RFC 8785 §3.1) or nests past the document depth
-    /// bound: its hash cannot vouch for such a document, so it is refused as
-    /// a hash mismatch is.
+    /// `accept` as a query parameter, a body nested past the document depth
+    /// bound, or a sidecar genesis document that repeats a member name
+    /// (RFC 8785 §3.1): its hash cannot vouch for such a document, so it is
+    /// refused as a hash mismatch is.
     Invalid(Btcr2Error),
     /// `FEATURE_NOT_SUPPORTED` — a registered option this resolver does not
     /// implement.
     Unsupported(Btcr2Error),
-    /// `INVALID_DID_UPDATE` — a sidecar update nests past the document depth
-    /// bound: the code an applied update that deep gets. The detail names the
-    /// entry as the core does (`updates entry 2: …`).
-    InvalidUpdate(Btcr2Error),
 }
 
 impl OptionsError {
     /// The coded error this failure reports.
     pub fn error(&self) -> &Btcr2Error {
         match self {
-            Self::Invalid(e) | Self::Unsupported(e) | Self::InvalidUpdate(e) => e,
+            Self::Invalid(e) | Self::Unsupported(e) => e,
         }
     }
 }
@@ -377,8 +369,8 @@ pub struct BodyOptions {
 ///
 /// An empty or all-whitespace body is `{}`: every option unset. A body
 /// nested past the document depth bound (with the levels a sidecar adds) is
-/// refused first, whatever else it carries, with the code of where the breach
-/// sits (see the module doc). A member
+/// refused first, whatever else it carries, with a detail that names where the
+/// breach sits (see the module doc). A member
 /// given more than once is rejected, as in the query form; the members are
 /// read in document order and checked before any is interpreted, so the
 /// detail names the duplicate whatever else the body carries. A member
@@ -422,7 +414,7 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                 }
                 None => "a sidecar update nests past the document depth bound".to_string(),
             };
-            OptionsError::InvalidUpdate(Btcr2Error::invalid_did_update(detail).with_source(depth))
+            OptionsError::Invalid(Btcr2Error::invalid_options(detail).with_source(depth))
         } else {
             OptionsError::Invalid(
                 Btcr2Error::invalid_options("the request body nests past the document depth bound")
@@ -1445,13 +1437,15 @@ mod tests {
     const GENESIS_TOO_DEEP: &str =
         "the sidecar genesis document nests past the document depth bound";
 
-    /// Past the bound the body is refused with the code of where the breach
-    /// sits, at every depth: a genesis document (first breaching at document
-    /// depth 69, two levels below the body) is `INVALID_OPTIONS` with its own
-    /// detail, an update (first breaching at 65, six levels below)
-    /// `INVALID_DID_UPDATE`, anything else `INVALID_OPTIONS` with the body's
-    /// detail. Just inside the envelope the scan passes and the parse goes
-    /// on.
+    /// The refusal of a sidecar whose first update nests past the bound.
+    const FIRST_UPDATE_TOO_DEEP: &str =
+        "updates entry 0: the update nests past the document depth bound";
+
+    /// Past the bound the body is refused as `INVALID_OPTIONS` with the detail
+    /// of where the breach sits, at every depth: a genesis document (first
+    /// breaching at document depth 69, two levels below the body), an update
+    /// (first breaching at 65, six levels below), or the body anywhere else.
+    /// Just inside the envelope the scan passes and the parse goes on.
     #[test]
     fn a_body_past_the_depth_bound_is_refused_where_the_breach_sits() {
         for depth in [69, 126, 127, 128, 10_000] {
@@ -1477,8 +1471,8 @@ mod tests {
             );
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::InvalidUpdate(e)
-                    if e.code() == ErrorCode::InvalidDidUpdate),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions && e.detail() == FIRST_UPDATE_TOO_DEEP),
                 "update at {depth}: {err:?}"
             );
         }
@@ -1525,10 +1519,6 @@ mod tests {
             deep_document(64)
         );
         if let Err(err) = parse_body_options(body.as_bytes()) {
-            assert!(
-                !matches!(err, OptionsError::InvalidUpdate(_)),
-                "not refused for its depth: {err:?}"
-            );
             let coded = err.error();
             assert!(
                 std::error::Error::source(coded).is_none(),
@@ -1567,8 +1557,8 @@ mod tests {
         ] {
             let err = depth_refusal(&body);
             assert!(
-                matches!(&err, OptionsError::InvalidUpdate(e)
-                    if e.code() == ErrorCode::InvalidDidUpdate),
+                matches!(&err, OptionsError::Invalid(e)
+                    if e.code() == ErrorCode::InvalidOptions && e.detail() == FIRST_UPDATE_TOO_DEEP),
                 "{err:?}"
             );
         }
@@ -1588,7 +1578,7 @@ mod tests {
         ] {
             let body = format!(r#"{{"sidecar":{sidecar}}}"#);
             let err = depth_refusal(&body);
-            let OptionsError::InvalidUpdate(e) = &err else {
+            let OptionsError::Invalid(e) = &err else {
                 panic!("{sidecar}: {err:?}");
             };
             let core = did_btcr2::document::SidecarData::from_json_slice(sidecar.as_bytes())

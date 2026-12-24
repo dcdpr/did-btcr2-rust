@@ -933,13 +933,12 @@ fn load_sidecar(
 /// Read a `--sidecar` file's bytes through the core's checked entry point,
 /// [`SidecarData::from_json_slice`], which scans them for nesting before it
 /// checks them as UTF-8: a file nested past the document depth bound is
-/// refused first, with the code of the member the nesting sits under
-/// (`INVALID_DID_UPDATE` under `updates`, `INVALID_OPTIONS` under
-/// `genesisDocument` and elsewhere), even when it is not UTF-8. Otherwise
-/// bytes that are not UTF-8 (not JSON text, RFC 8259 §8.1), text that is not
-/// JSON, JSON that is not sidecar data and a repeated member name are
-/// `INVALID_OPTIONS`; a repeat inside `genesisDocument` is reported only when
-/// nothing else is wrong with the file, whatever the order of its members.
+/// refused first, with a detail that says where the nesting sits, even when it
+/// is not UTF-8. Otherwise bytes that are not UTF-8 (not JSON text, RFC 8259
+/// §8.1), text that is not JSON, JSON that is not sidecar data and a repeated
+/// member name are refused; a repeat inside `genesisDocument` is reported only
+/// when nothing else is wrong with the file, whatever the order of its members.
+/// Every one of these refusals is `INVALID_OPTIONS`.
 fn parse_sidecar(bytes: &[u8]) -> Result<SidecarData, CliRunError> {
     Ok(SidecarData::from_json_slice(bytes).map_err(did_btcr2_client::Error::Btcr2)?)
 }
@@ -1944,9 +1943,8 @@ fn stdout_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
 /// refused `minConf` as `INVALID_OPTIONS` and an unreachable Esplora as
 /// `INTERNAL_ERROR`. A `--sidecar` file is read through the core's
 /// `SidecarData::from_json_slice`, so one nested past the document depth bound
-/// prints the code of the member the nesting sits under (`INVALID_DID_UPDATE`
-/// under `updates`, `INVALID_OPTIONS` under `genesisDocument` and elsewhere)
-/// even when it is not UTF-8, and a `--patch` file nested past the bound
+/// prints `INVALID_OPTIONS` and where the nesting sits, even when it is not
+/// UTF-8, and a `--patch` file nested past the bound
 /// prints `INVALID_DID_UPDATE` even when it is not UTF-8; otherwise a sidecar
 /// that is not UTF-8, not JSON or not sidecar data, or that repeats a member
 /// name, its `genesisDocument` included, prints `INVALID_OPTIONS`, the code
@@ -7020,9 +7018,10 @@ mod tests {
     }
 
     /// A `--sidecar` file nested past the document bound that is also not
-    /// UTF-8 prints the depth code of the member the nesting sits under, as
-    /// the HTTP binding answers, wherever the invalid byte sits: the bytes are
-    /// scanned before they are checked as UTF-8.
+    /// UTF-8 prints `INVALID_OPTIONS` with the depth cause and the detail of
+    /// the member the nesting sits under, as the HTTP binding answers, wherever
+    /// the invalid byte sits: the bytes are scanned before they are checked as
+    /// UTF-8.
     #[test]
     fn a_deep_sidecar_file_that_is_not_utf8_prints_the_depth_code() {
         let invalid = [0xff_u8];
@@ -7038,18 +7037,20 @@ mod tests {
             b"",
             b"]}",
         ));
-        for (label, bytes, error_code) in [
-            ("genesis", genesis, ErrorCode::InvalidOptions),
+        const GENESIS: &str = "the sidecar genesis document nests past";
+        const UPDATE: &str = "updates entry 0: the update nests past";
+        for (label, bytes, detail) in [
+            ("genesis", genesis, GENESIS),
             (
                 "genesis led by the invalid byte",
                 genesis_led_by_invalid,
-                ErrorCode::InvalidOptions,
+                GENESIS,
             ),
-            ("updates", updates, ErrorCode::InvalidDidUpdate),
+            ("updates", updates, UPDATE),
             (
                 "updates led by the invalid byte",
                 updates_led_by_invalid,
-                ErrorCode::InvalidDidUpdate,
+                UPDATE,
             ),
         ] {
             assert!(std::str::from_utf8(&bytes).is_err(), "{label}: not UTF-8");
@@ -7060,8 +7061,9 @@ mod tests {
             let CliRunError::Client(did_btcr2_client::Error::Btcr2(core)) = &err else {
                 panic!("{label}: expected a core error, got {err:?}");
             };
-            assert_eq!(core.code(), error_code, "{label}");
-            assert_depth_printed(label, &err, error_code);
+            assert_eq!(core.code(), ErrorCode::InvalidOptions, "{label}");
+            assert_depth_printed(label, &err, ErrorCode::InvalidOptions);
+            assert!(core.detail().starts_with(detail), "{label}: {core:?}");
             assert!(
                 !render_error(&err).contains("UTF-8"),
                 "{label}: the depth breach wins over the UTF-8 fault"

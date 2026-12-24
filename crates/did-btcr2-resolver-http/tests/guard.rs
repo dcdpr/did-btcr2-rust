@@ -447,7 +447,7 @@ const POST_TESTS: &[&str] = &[
     "post_request_budget_exhaustion_is_503",
     "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",
     "post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options",
-    "post_sidecar_update_that_nests_past_the_depth_bound_is_500_invalid_did_update",
+    "post_sidecar_update_that_nests_past_the_depth_bound_is_400_invalid_options",
     "post_body_that_nests_past_the_depth_bound_elsewhere_is_400_invalid_options",
     "post_deep_genesis_with_a_bad_version_id_gets_the_depth_refusal",
     "resolve_without_the_sidecar_is_400_missing_update_data",

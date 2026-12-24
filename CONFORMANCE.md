@@ -123,7 +123,14 @@ them:
   reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.
 - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows
   below), and sidecar contents checked where resolution uses them. The crate checks the
-  sidecar's contents before resolution starts.
+  sidecar's contents before resolution starts. Sidecar text that repeats a member name, or
+  that nests past the depth bound (Implementation limits, below), is refused whole as
+  `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no
+  signal names, although unused sidecar data has no effect on the result (resolve.md:64).
+  This is a deliberate exception. A parsed value keeps only the last of two equal member
+  names, so such an entry has no reliable JSON Document Hash (RFC 8785 §3.1 requires
+  I-JSON), and the JSON parser stops at 127 levels of nesting. An update or a CAS
+  Announcement fetched by its hash is `INVALID_DID_UPDATE` for the same faults.
 
 ## Requirement Matrix
 
@@ -273,7 +280,7 @@ implementation's choices and have been raised with the spec editors.
 | Limit | Value | Checked | Failure |
 |-------|-------|---------|---------|
 | Document size, in UTF-8 bytes of the RFC 8785 (JCS) serialization the document hash is computed over | `262144` | The genesis document, when resolving and when creating an x1 DID: an x1 genesis before placeholder substitution and again after it (creation refuses it, so no DID is minted that resolution rejects). After each JSON Patch operation, when resolving and when constructing an update. | `INVALID_DID_DOCUMENT` (genesis, at resolution and at creation), `INVALID_DID_UPDATE` (update, before `targetHash` is compared) |
-| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (update, in the sidecar or fetched, and a fetched CAS Announcement), `INVALID_OPTIONS` (sidecar text whose genesis document nests past its envelope, refused before its hash, and anywhere else in a sidecar), at any depth |
+| Nesting depth, in containers with the root at 1 | `64` | As above, on the parsed document. First on the text, before it is parsed, so the code does not change past the JSON parser's own nesting limit: a genesis document or CAS Announcement fetched by its hash, at the bound itself; an update fetched by its hash, `3` more levels for its envelope; sidecar text, `5` more | `INVALID_DID_DOCUMENT` (genesis: fetched, or a sidecar one whose hash matches), `INVALID_DID_UPDATE` (a fetched update or CAS Announcement), `INVALID_OPTIONS` (sidecar text, wherever it nests too deep, an `updates` entry included, before any hash is computed), at any depth |
 | JSON Patch operations per update | `1000` | Update parser and update construction | `INVALID_DID_UPDATE` |
 | Beacons per DID document | `32` | Before each Find Beacon Signals round, including the round that follows an update which is the requested `versionId` or deactivates the DID (that round precedes those stops, did-btcr2/src/operations/resolve.md:43-49), so such an update past the limit fails resolution. Also when creating an x1 DID and when constructing an update, which are refused before the DID is returned or the update is signed, so this implementation never produces a DID or update its resolver refuses | `RESOURCE_LIMIT_EXCEEDED` |
 | Upstream requests per resolution (`did-btcr2-client`) | `1000` by default, configurable (`Client::with_request_budget`, `--request-budget`) | Before each transport call: chain tip, history page, block | `RESOURCE_LIMIT_EXCEEDED` |

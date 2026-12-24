@@ -1457,17 +1457,30 @@ impl SidecarData {
     ///
     /// When the text has more than one fault, a nesting depth past the
     /// document bound wins over every other fault, whatever the order of the
-    /// members: it is reported with the code of the member it sits under
-    /// (`updates`: [`ErrorCode::InvalidDidUpdate`], the code an applied
-    /// update that deep gets, with the detail naming the entry,
-    /// `updates entry 2: …`; `genesisDocument` and anywhere else:
-    /// [`ErrorCode::InvalidOptions`], with a detail naming the genesis
-    /// document when it sits there). Text nested past serde_json's own limit
-    /// cannot be parsed to find its other faults, so the same order holds at
-    /// every depth. Below that, a fault of the sidecar itself wins over a
-    /// repeat inside `genesisDocument`: text that is not JSON, then a repeat
-    /// outside the genesis document, then JSON that is not sidecar data, and
-    /// only then a repeat inside it.
+    /// members. It is [`ErrorCode::InvalidOptions`] wherever it sits, and the
+    /// detail says where: it names the entry of `updates`
+    /// (`updates entry 2: …`) or the genesis document. Text nested past
+    /// serde_json's own limit cannot be parsed to find its other faults, so the
+    /// same order holds at every depth. Below that, a fault of the sidecar
+    /// itself wins over a repeat inside `genesisDocument`: text that is not
+    /// JSON, then a repeat outside the genesis document, then JSON that is not
+    /// sidecar data, and only then a repeat inside it.
+    ///
+    /// # Exception to checking contents only where they are used
+    ///
+    /// The specification checks a sidecar's contents only where resolution uses
+    /// them, and unused sidecar data has no effect on the result
+    /// (did-btcr2/src/data-structures.md:347,
+    /// did-btcr2/src/operations/resolve.md:64). This crate departs from that in
+    /// two cases: text that repeats a member name, or that nests past the bound,
+    /// is refused whole as [`ErrorCode::InvalidOptions`],
+    /// before any entry is judged, even when the fault sits in an entry no
+    /// signal names. A parsed value keeps only the last of two equal names, so
+    /// an entry that repeats one has no reliable JSON Document Hash to be found
+    /// by (RFC 8785 §3.1 requires I-JSON), and serde_json parses no text nested
+    /// deeper than 127 levels. An update or a CAS Announcement fetched by its
+    /// hash is judged on its own, and for these faults it is
+    /// [`ErrorCode::InvalidDidUpdate`].
     ///
     /// The detail can quote serde_json's message about the text. A server that
     /// must not echo client text in an error should classify the text itself,
@@ -1484,11 +1497,12 @@ impl SidecarData {
     ///
     /// The steps of [`SidecarData::from_json_str`], with the nesting scan run
     /// on the bytes before they are checked as UTF-8: text nested past the
-    /// document bound gets the depth refusal, with the code of the member it
+    /// document bound gets the depth refusal, with the detail of the member it
     /// sits under, whether or not it is UTF-8. Bytes that are not UTF-8 and
     /// not nested past the bound are not JSON text (RFC 8259 §8.1):
     /// [`ErrorCode::InvalidOptions`], with the UTF-8 decoder's error as the
-    /// source.
+    /// source. The whole-sidecar refusals of a repeated member name and of
+    /// excess depth, and why they are an exception, are described there.
     pub fn from_json_slice(bytes: &[u8]) -> Result<Self, Btcr2Error> {
         if let Some(breach) = limits::text_depth_breach(bytes, limits::SIDECAR_TEXT_EXTRA_DEPTH) {
             let error = if breach.is_under(&["genesisDocument"]) {
@@ -1496,7 +1510,7 @@ impl SidecarData {
                     "the sidecar genesis document nests past the document depth bound",
                 )
             } else if breach.is_under(&["updates"]) {
-                Btcr2Error::invalid_did_update(sidecar_update_too_deep(
+                Btcr2Error::invalid_options(sidecar_update_too_deep(
                     breach.element().filter(|_| breach.members().len() == 1),
                 ))
             } else {
@@ -6616,15 +6630,15 @@ pub(crate) mod tests {
     }
 
     /// A sidecar update whose patched document would be past the document
-    /// bound is INVALID_DID_UPDATE with the depth breach as its cause at
-    /// every depth, the code applying it gets; one exactly at the bound
-    /// parses.
+    /// bound is INVALID_OPTIONS with the depth breach as its cause at every
+    /// depth: the sidecar is refused before any entry is judged. One exactly
+    /// at the bound parses.
     #[test]
-    fn sidecar_update_past_the_depth_bound_is_invalid_did_update_at_any_depth() {
+    fn sidecar_update_past_the_depth_bound_is_invalid_options_at_any_depth() {
         for depth in [65, 127, 128, 10_000] {
             assert_sidecar_depth_refusal(
                 &sidecar_with_update_at_depth(depth),
-                ErrorCode::InvalidDidUpdate,
+                ErrorCode::InvalidOptions,
                 &sidecar_update_too_deep_at(0),
                 &format!("update replacing the root at depth {depth}"),
             );
@@ -6681,7 +6695,7 @@ pub(crate) mod tests {
 
     /// Sidecar bytes are scanned for nesting before they are checked as
     /// UTF-8: text nested past the bound that is also not UTF-8 gets the depth
-    /// refusal with the code of the member it sits under, wherever the
+    /// refusal with the detail of the member it sits under, wherever the
     /// invalid byte sits, and text at the bound reads the same through bytes
     /// as through `&str`.
     #[test]
@@ -6706,7 +6720,7 @@ pub(crate) mod tests {
         let deep_update = nested_bytes(br#"{"updates":["#, 200, &invalid, b"]}");
         assert_slice_depth_refusal(
             &deep_update,
-            ErrorCode::InvalidDidUpdate,
+            ErrorCode::InvalidOptions,
             &sidecar_update_too_deep_at(0),
             "deep update with an invalid byte inside",
         );
@@ -6760,8 +6774,7 @@ pub(crate) mod tests {
     /// §2.3), as serde reads it. The keys are spelled with a JSON unicode
     /// escape (code points U+0067 and U+0075), which serde reads as
     /// `genesisDocument` and `updates`, so a classifier comparing the raw key
-    /// bytes would report the sidecar's own depth refusal (its detail for the
-    /// genesis document, its code for the update).
+    /// bytes would report the sidecar's own depth detail for both.
     #[test]
     fn sidecar_depth_breach_reads_an_escaped_member_name() {
         let deep = nested_arrays_text(70);
@@ -6783,7 +6796,7 @@ pub(crate) mod tests {
         );
         assert_sidecar_depth_refusal(
             &escaped_updates,
-            ErrorCode::InvalidDidUpdate,
+            ErrorCode::InvalidOptions,
             &sidecar_update_too_deep_at(0),
             "escaped updates",
         );
@@ -6845,7 +6858,7 @@ pub(crate) mod tests {
         ] {
             assert_sidecar_depth_refusal(
                 &text,
-                ErrorCode::InvalidDidUpdate,
+                ErrorCode::InvalidOptions,
                 &sidecar_update_too_deep_at(1),
                 label,
             );
@@ -6871,10 +6884,10 @@ pub(crate) mod tests {
             ),
         ] {
             let expected = sidecar_update_too_deep_at(index);
-            assert_sidecar_depth_refusal(&text, ErrorCode::InvalidDidUpdate, &expected, &text);
+            assert_sidecar_depth_refusal(&text, ErrorCode::InvalidOptions, &expected, &text);
             assert_slice_depth_refusal(
                 text.as_bytes(),
-                ErrorCode::InvalidDidUpdate,
+                ErrorCode::InvalidOptions,
                 &expected,
                 &text,
             );
@@ -6887,7 +6900,7 @@ pub(crate) mod tests {
         );
         assert_sidecar_depth_refusal(
             &unnamed,
-            ErrorCode::InvalidDidUpdate,
+            ErrorCode::InvalidOptions,
             "a sidecar update nests past the document depth bound",
             "an updates object whose member name does not unescape",
         );
@@ -6908,7 +6921,7 @@ pub(crate) mod tests {
             ),
             (
                 format!(r#"{{"updates":[{}"#, "{".repeat(100)),
-                ErrorCode::InvalidDidUpdate,
+                ErrorCode::InvalidOptions,
                 sidecar_update_too_deep_at(0).as_str(),
             ),
             (
