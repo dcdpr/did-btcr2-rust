@@ -473,13 +473,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   entry of a sidecar's `updates` refuses the sidecar any more. One that is not
   a JSON object, has a `targetVersionId` that does not read, or holds an
   integer no double holds was `INVALID_OPTIONS`; it is now `INVALID_DID_UPDATE`
-  when a signal announces it (resolve.md:165, did-btcr2#430), with a detail
-  starting `update_hash=<hex>: `, 500 at the HTTP binding, and has no effect
-  otherwise (resolve.md:64). A usable update that shares its JSON Document Hash
-  with such an entry (`targetVersionId` `2` and `2.0`) is found whatever their
-  order. `SidecarData::highest_announced_update` counts such an entry when its
+  when a signal announces it (did-btcr2#430; resolve.md:165 names the entry
+  that is not an object), with a detail starting `update_hash=<hex>: `, 500 at
+  the HTTP binding, and has no effect otherwise (resolve.md:64). A usable
+  update that shares its JSON Document Hash with such an entry
+  (`targetVersionId` `2` and `2.0`) is found whatever their order.
+  `SidecarData::highest_announced_update` counts such an entry when its
   `targetVersionId` reads. This supersedes the entries below that say an
-  `updates` entry that is not an object fails the sidecar, and that a refusal
+  `updates` entry that is not an object fails the sidecar, that an integer no
+  double holds in an update makes the sidecar fail to parse, and that a refusal
   names a malformed `updates` entry.
 - **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a CAS
   Announcement, from the sidecar or fetched, is judged by the resolved DID's

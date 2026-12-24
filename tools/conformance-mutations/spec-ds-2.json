@@ -229,6 +229,41 @@
   ]
  },
  {
+  "row": "data-structures.md:version-id-lexical-form",
+  "label": "c",
+  "desc": "`src/options.rs` `has_integer_form`: a leading `+` is accepted (`+1`)",
+  "tests": [
+   "options::tests::version_id_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.strip_prefix('+').unwrap_or(text);\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-id-lexical-form",
+  "label": "d",
+  "desc": "`src/options.rs` `has_integer_form` and `integer_value`: a space before or after the digits is accepted (` 1`)",
+  "tests": [
+   "options::tests::version_id_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.trim();\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   },
+   {
+    "file": "src/options.rs",
+    "old": "    text.parse().ok().and_then(in_integer_range)",
+    "new": "    text.trim().parse().ok().and_then(in_integer_range)"
+   }
+  ]
+ },
+ {
   "row": "data-structures.md:version-time-lexical-form",
   "label": "a",
   "desc": "`src/options.rs` `VersionTime::from_str`: second 60 is accepted and read as 59",
@@ -286,6 +321,66 @@
   ],
   "tests": [
    "options::tests::version_time_has_one_form"
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "e",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a lowercase `t` or `z` is accepted",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            literal => byte == literal,",
+    "new": "            literal => byte.eq_ignore_ascii_case(literal),"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "f",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a space is accepted in place of `T`",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            literal => byte == literal,",
+    "new": "            b'T' => matches!(byte, b'T' | b' '),\n            literal => byte == literal,"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "g",
+  "desc": "`src/options.rs` `VersionTime::from_str`: a missing `Z` is accepted",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n",
+    "new": "        let text = format!(\"{}Z\", text.strip_suffix('Z').unwrap_or(text));\n        const SHAPE: &[u8; 20] = b\"dddd-dd-ddTdd:dd:ddZ\";\n"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:version-time-lexical-form",
+  "label": "h",
+  "desc": "`src/options.rs` `VersionTime::from_str`: hour 24 is accepted and read as hour 0",
+  "tests": [
+   "options::tests::version_time_has_one_form"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "                    number(&bytes[11..13]),",
+    "new": "                    number(&bytes[11..13]) % 24,"
+   }
   ]
  },
  {
@@ -350,6 +445,71 @@
   "tests": [
    "options::tests::min_conf_follows_its_lexical_rule",
    "options::tests::min_conf_json_number_needs_an_integer_value"
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "e",
+  "desc": "`src/options.rs` `has_integer_form`: a leading `+` is accepted (`+1`)",
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.strip_prefix('+').unwrap_or(text);\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "f",
+  "desc": "`src/options.rs` `has_integer_form` and `integer_value`: a space before or after the digits is accepted (` 1`)",
+  "tests": [
+   "options::tests::min_conf_follows_its_lexical_rule"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "    !text.is_empty() && !text.starts_with('0') && text.bytes()",
+    "new": "    let text = text.trim();\n    !text.is_empty() && !text.starts_with('0') && text.bytes()"
+   },
+   {
+    "file": "src/options.rs",
+    "old": "    text.parse().ok().and_then(in_integer_range)",
+    "new": "    text.trim().parse().ok().and_then(in_integer_range)"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "g",
+  "desc": "`src/options.rs` `MinConf::from_json_value`: a JSON value that is neither a string nor a number is accepted as 1",
+  "tests": [
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            _ => return Err(MinConfError::Form),",
+    "new": "            _ => return Ok(Self(NonZeroU64::MIN)),"
+   }
+  ]
+ },
+ {
+  "row": "data-structures.md:min-conf-lexical-form",
+  "label": "h",
+  "desc": "`src/options.rs` `MinConf::from_json_value`: the JSON number `0` is accepted as 1",
+  "tests": [
+   "options::tests::min_conf_json_number_needs_an_integer_value"
+  ],
+  "edits": [
+   {
+    "file": "src/options.rs",
+    "old": "            return Self::try_from(integer);",
+    "new": "            return Self::try_from(integer.max(1));"
+   }
   ]
  },
  {
