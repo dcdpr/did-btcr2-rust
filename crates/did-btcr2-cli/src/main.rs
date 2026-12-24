@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 
 use did_btcr2::{
-    ResolutionResult,
+    MinConf, ResolutionResult,
     document::{IntermediateDocument, SidecarData},
 };
 use did_btcr2_client::{
@@ -59,7 +59,7 @@ enum Command {
         sidecar: Option<PathBuf>,
         /// `--min-conf <n>`: confirmations a beacon signal needs before the
         /// resolver processes it (the resolver's default of six when absent).
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
     },
     Update {
         did: String,
@@ -86,7 +86,7 @@ enum Command {
         /// `--ipfs-gateway` is not in it, so that resolve needs the gateway too.
         sidecar_out: Option<PathBuf>,
         /// `--min-conf <n>` for the resolve the update is built against.
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
     },
     Deactivate {
         did: String,
@@ -112,7 +112,7 @@ enum Command {
         /// `--ipfs-gateway` is not in it, so that resolve needs the gateway too.
         sidecar_out: Option<PathBuf>,
         /// `--min-conf <n>` for the resolve the deactivation is built against.
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
     },
 }
 
@@ -290,7 +290,7 @@ enum CliRunError {
         update_hash: String,
         /// The confirmations the resolution required: `--min-conf`, or
         /// `ResolutionOptions::DEFAULT_MIN_CONF` when the flag is absent.
-        min_conf: u32,
+        min_conf: u64,
     },
 
     /// `--beacon` names no beacon of the resolved document: no beacon of any
@@ -668,7 +668,7 @@ fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
     let mut esplora_url: Option<String> = None;
     let mut ipfs_gateway: Option<String> = None;
     let mut sidecar: Option<PathBuf> = None;
-    let mut min_conf: Option<NonZeroU32> = None;
+    let mut min_conf: Option<MinConf> = None;
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
             Some(p @ "--network") => network = Some(sub_args.next().parse_str(p)?),
@@ -681,7 +681,7 @@ fn parse_resolve(mut sub_args: impl Iterator<Item = OsString>) -> Result<Command
             // zero — which would let an unconfirmed-by-any-block signal count —
             // is refused at the flag rather than laundered into "unset".
             Some(p @ "--min-conf") => {
-                min_conf = Some(sub_args.next().parse_int::<NonZeroU32, _>(p)?)
+                min_conf = MinConf::new(sub_args.next().parse_int::<NonZeroU32, _>(p)?.get().into())
             }
             Some(s) if !s.starts_with('-') => {
                 if did.is_some() {
@@ -733,7 +733,7 @@ fn parse_write(
     let mut ipfs_gateway: Option<String> = None;
     let mut sidecar: Option<PathBuf> = None;
     let mut sidecar_out: Option<PathBuf> = None;
-    let mut min_conf: Option<NonZeroU32> = None;
+    let mut min_conf: Option<MinConf> = None;
 
     while let Some(arg) = sub_args.next() {
         match arg.to_str() {
@@ -759,7 +759,7 @@ fn parse_write(
             Some(p @ "--sidecar") => sidecar = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--sidecar-out") => sidecar_out = Some(sub_args.next().parse_path(p)?),
             Some(p @ "--min-conf") => {
-                min_conf = Some(sub_args.next().parse_int::<NonZeroU32, _>(p)?)
+                min_conf = MinConf::new(sub_args.next().parse_int::<NonZeroU32, _>(p)?.get().into())
             }
             Some(s) if !s.starts_with('-') => {
                 if did.is_some() {
@@ -910,7 +910,7 @@ fn select_beacon<'d>(
 /// `--min-conf` flag.
 fn load_sidecar(
     sidecar: Option<PathBuf>,
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 ) -> Result<ResolutionOptions, CliRunError> {
     let sidecar_data = match sidecar {
         Some(path) => Some(parse_sidecar(&std::fs::read(path)?)?),
@@ -957,7 +957,7 @@ fn run_resolve(
     esplora_url: Option<String>,
     ipfs_gateway: Option<String>,
     sidecar: Option<PathBuf>,
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 ) -> Result<(), CliRunError> {
     let did: did_btcr2::identifier::Did = did_str.parse().map_err(CliRunError::DidParse)?;
     let opts = load_sidecar(sidecar, min_conf)?;
@@ -1216,7 +1216,7 @@ struct WriteDispatch {
     ipfs_gateway: Option<String>,
     sidecar: Option<PathBuf>,
     sidecar_out: Option<PathBuf>,
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 }
 
 /// Run a write operation (`update` or `deactivate`) through the facade.
@@ -1325,7 +1325,7 @@ struct WriteParams {
     sidecar: Option<PathBuf>,
     sidecar_out: Option<PathBuf>,
     /// `--min-conf` for the resolve the update is built against.
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 }
 
 /// Dispatch a write operation into the facade. Generic over the transport so a
@@ -2648,7 +2648,7 @@ mod tests {
         let Command::Resolve { min_conf, .. } = parsed.command else {
             panic!("expected Resolve");
         };
-        assert_eq!(min_conf, Some(NonZeroU32::MIN));
+        assert_eq!(min_conf, MinConf::new(1));
 
         // Absent: the resolver's default applies, the CLI pins nothing.
         let parsed = Args::parse(args_from_strings(&["resolve", SAMPLE_DID])).unwrap();
@@ -2685,7 +2685,7 @@ mod tests {
         let Command::Deactivate { min_conf, .. } = parsed.command else {
             panic!("expected Deactivate");
         };
-        assert_eq!(min_conf, NonZeroU32::new(2));
+        assert_eq!(min_conf, MinConf::new(2));
     }
 
     #[test]
@@ -6036,10 +6036,10 @@ mod tests {
         let opts = load_sidecar(Some(sidecar_path.clone()), None).expect("load_sidecar");
         assert_eq!(opts.min_conf, None, "no --min-conf pins nothing");
         assert_eq!(
-            load_sidecar(None, NonZeroU32::new(3))
+            load_sidecar(None, MinConf::new(3))
                 .expect("load_sidecar")
                 .min_conf,
-            NonZeroU32::new(3),
+            MinConf::new(3),
             "--min-conf reaches the resolution options"
         );
         let result = client
@@ -7205,7 +7205,7 @@ mod tests {
         a: &AnnouncedOnce,
         patch: Option<PathBuf>,
         dry_run: bool,
-        min_conf: Option<NonZeroU32>,
+        min_conf: Option<MinConf>,
         sidecar_out: Option<PathBuf>,
     ) -> WriteParams {
         WriteParams {
@@ -7241,7 +7241,7 @@ mod tests {
     /// other cause of the same refusal (a sidecar for another DID), cites no
     /// specification file, ends without a period, gives no advice to remove
     /// the update, and prints no `Code:` line.
-    fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u32) {
+    fn assert_refused_for_u1(err: &CliRunError, u1_hash: &str, min_conf: u64) {
         match err {
             CliRunError::UnprocessedAnnouncement {
                 resolved: 1,
@@ -7312,7 +7312,7 @@ mod tests {
         let patch = second_patch(&a);
         let result = execute_write(
             &a.client,
-            second_write(&a, Some(patch.clone()), true, NonZeroU32::new(4), None),
+            second_write(&a, Some(patch.clone()), true, MinConf::new(4), None),
             || unreachable!("--yes skips the broadcast confirm"),
         );
         let _ = std::fs::remove_file(&patch);

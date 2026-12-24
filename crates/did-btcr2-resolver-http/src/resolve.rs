@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use did_btcr2::document::{ResolutionOptions, ResolutionResult};
 use did_btcr2::identifier::Did;
+use did_btcr2::options::{MinConf, VersionId, VersionTime};
 use did_btcr2_client::{
     Client, DEFAULT_REQUEST_BUDGET, Error, GatewayUrlError, IpfsGateway, UreqTransport,
     network_name,
@@ -102,9 +102,9 @@ pub enum CacheOutcome {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct CacheKey {
     did: String,
-    version_id: Option<NonZeroU64>,
-    version_time: Option<DateTime<Utc>>,
-    min_conf: Option<NonZeroU32>,
+    version_id: Option<VersionId>,
+    version_time: Option<VersionTime>,
+    min_conf: Option<MinConf>,
 }
 
 struct Entry {
@@ -666,9 +666,9 @@ mod tests {
 
     // ---- the response cache ----
 
+    use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use chrono::Utc;
     use did_btcr2::document::{Document, DocumentMetadata, InitialDocument};
     use serde_json::Value;
 
@@ -752,23 +752,20 @@ mod tests {
 
     fn with_version_id(n: u64) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        options.version_id = Some(NonZeroU64::new(n).expect("non-zero"));
+        options.version_id = Some(VersionId::try_from(n).expect("a versionId"));
         options
     }
 
     fn with_version_time(rfc3339: &str) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        options.version_time = Some(
-            chrono::DateTime::parse_from_rfc3339(rfc3339)
-                .expect("a valid timestamp")
-                .with_timezone(&Utc),
-        );
+        let time = chrono::DateTime::parse_from_rfc3339(rfc3339).expect("a valid timestamp");
+        options.version_time = Some(VersionTime::try_from(time.timestamp()).expect("in range"));
         options
     }
 
-    fn with_min_conf(n: u32) -> ResolutionOptions {
+    fn with_min_conf(n: u64) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        options.min_conf = Some(NonZeroU32::new(n).expect("non-zero"));
+        options.min_conf = Some(MinConf::try_from(n).expect("a minConf"));
         options
     }
 
@@ -943,7 +940,7 @@ mod tests {
     fn min_conf_absent_and_explicit_default_are_one_entry() {
         let default = ResolutionOptions::DEFAULT_MIN_CONF;
         let clock = ManualClock::new();
-        let seen: Arc<Mutex<Vec<Option<NonZeroU32>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen: Arc<Mutex<Vec<Option<MinConf>>>> = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
         let (inner, calls) = counting(move |did, opts| {
             record.lock().expect("seen lock").push(opts.min_conf);
@@ -988,11 +985,7 @@ mod tests {
         // Upstream received the options as the caller gave them.
         assert_eq!(
             *seen.lock().expect("seen lock"),
-            vec![
-                None,
-                Some(NonZeroU32::new(default.get() + 1).expect("non-zero")),
-                Some(default),
-            ]
+            vec![None, MinConf::new(default.get() + 1), Some(default),]
         );
     }
 

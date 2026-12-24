@@ -13,6 +13,7 @@ use crate::limits::{
     LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
     UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
 };
+use crate::options::{MinConf, VersionId, VersionTime};
 use crate::smt::{SmtProof, SmtVerifyError};
 use crate::update::UnsecuredUpdate;
 use crate::{identifier::Sha256Hash, update::Update};
@@ -23,7 +24,7 @@ use esploda::bitcoin::{BlockHash, Txid};
 use esploda::esplora::{Status, Transaction};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 /// Most beacons this resolver scans for one DID document. The specification
 /// lets a DID declare any number of beacons (did-btcr2/src/beacons.md:12),
@@ -226,7 +227,7 @@ pub struct Resolver<T = ()> {
     chain_tip_height: u32,
     /// `resolutionOptions.minConf` (default 6): a signal with fewer
     /// confirmations than this is skipped by `find_next_signals`.
-    min_conf: NonZeroU32,
+    min_conf: MinConf,
     /// The spec's `current_block_height` (resolve.md:40): the block height of
     /// the most recently applied update, set in "Apply `update`"
     /// (resolve.md:244). It is the basis for both `confirmations` and the
@@ -811,7 +812,7 @@ impl Resolver {
                     .get(&block_hash)
                     .copied()
                     .ok_or(DriverError::MissingBlockMediantime { block_hash })?;
-                if mediantime > *time {
+                if is_more_recent(mediantime, *time) {
                     return Ok(ResolverState::Resolved(self.terminal_state()));
                 }
             }
@@ -942,7 +943,7 @@ impl Resolver {
     /// `versionId` request does not process the later history.
     fn at_requested_version(&self) -> bool {
         matches!(self.target_condition, TargetCondition::VersionId(version_id)
-            if version_id == self.current_version_id)
+            if version_id.get() == self.current_version_id.get())
     }
 
     /// resolve.md "Process Next Update" step 2 (resolve.md:190): once the
@@ -975,7 +976,7 @@ impl Resolver {
     /// rather than a silently earlier document.
     fn history_exhausted(self) -> Result<ResolverState, Btcr2Error> {
         if let TargetCondition::VersionId(version_id) = self.target_condition
-            && version_id != self.current_version_id
+            && version_id.get() != self.current_version_id.get()
         {
             return Err(Btcr2Error::not_found(format!(
                 "versionId {version_id} was requested but the DID's history ends at version {}{}",
@@ -1464,6 +1465,9 @@ impl<T> Resolver<T> {
         let confirmations = self
             .current_block_height
             .map_or(0, |height| confirmations(self.chain_tip_height, height));
+        // The metadata keeps its u32. The one count that does not fit is a
+        // block at height 0 under a tip of u32::MAX.
+        let confirmations = u32::try_from(confirmations).unwrap_or(u32::MAX);
         let document_metadata = crate::document::DocumentMetadata {
             version_id: self.current_version_id,
             confirmations,
@@ -1486,8 +1490,21 @@ impl<T> Resolver<T> {
 /// yet visible to the caller. The tip is fixed once per resolve while the
 /// histories arrive over several rounds, so a block can land above it
 /// mid-walk.
-fn confirmations(tip: u32, height: u32) -> u32 {
-    tip.checked_sub(height).map_or(0, |d| d.saturating_add(1))
+///
+/// The count is a `u64` because it can be 2^32, and `minConf` is compared
+/// with the true count.
+fn confirmations(tip: u32, height: u32) -> u64 {
+    tip.checked_sub(height).map_or(0, |d| u64::from(d) + 1)
+}
+
+/// Whether a block's `mediantime` is more recent than `versionTime`
+/// (did-btcr2/src/operations/resolve.md "Process Next Update" step 5). An
+/// equal time is not. A block's `mediantime` is whole seconds; a fraction a
+/// caller supplies counts, so a later moment of the same second is.
+fn is_more_recent(mediantime: DateTime<Utc>, version_time: VersionTime) -> bool {
+    let seconds = mediantime.timestamp();
+    let bound = version_time.unix_seconds();
+    seconds > bound || (seconds == bound && mediantime.timestamp_subsec_nanos() > 0)
 }
 
 /// The JSON Document Hash of the contemporary document, a failure to
@@ -2360,11 +2377,11 @@ fn announcement_from_content(
 #[derive(Debug)]
 enum TargetCondition {
     /// `versionId`: stop once `current_version_id` reaches it.
-    VersionId(NonZeroU64),
+    VersionId(VersionId),
 
     /// `versionTime`: stop before the first unique update whose block
     /// `mediantime` is after it.
-    Time(DateTime<Utc>),
+    Time(VersionTime),
 
     /// Neither option: apply every confirmed update. There is no implicit
     /// "now" bound — a block whose timestamp is ahead of this resolver's
@@ -3780,9 +3797,9 @@ mod tests {
     /// `/block/{hash}` body for one of its announcements: the capture tool
     /// records every announcement's block, so a missing one is a defective
     /// capture, not a probe to skip.
-    fn version_time_probe_bound(f: &ChainFixture, id: &str) -> DateTime<Utc> {
+    fn version_time_probe_bound(f: &ChainFixture, id: &str) -> VersionTime {
         match f.earliest_signal_mediantime() {
-            Ok(earliest) => ts(earliest - 1),
+            Ok(earliest) => version_time_at(earliest - 1),
             Err(missing) => panic!(
                 "{id}: the versionTime probe compares against block mediantimes and the \
                  capture holds no `/block/{missing}` body; re-run capture to record the \
@@ -3958,26 +3975,21 @@ mod tests {
 
         let version_id = (!requested["versionId"].is_null()).then(|| {
             let raw = field_str(input, "resolutionOptions.versionId", ctx);
-            raw.parse::<NonZeroU64>().unwrap_or_else(|e| {
-                panic!("{ctx}: resolutionOptions.versionId {raw:?} is not a positive integer: {e}")
+            raw.parse::<VersionId>().unwrap_or_else(|e| {
+                panic!("{ctx}: resolutionOptions.versionId {raw:?} is not a versionId: {e}")
             })
         });
         let version_time = (!requested["versionTime"].is_null()).then(|| {
             let raw = field_str(input, "resolutionOptions.versionTime", ctx);
-            DateTime::parse_from_rfc3339(raw)
-                .unwrap_or_else(|e| {
-                    panic!("{ctx}: resolutionOptions.versionTime {raw:?} is not RFC 3339: {e}")
-                })
-                .with_timezone(&Utc)
+            raw.parse::<VersionTime>().unwrap_or_else(|e| {
+                panic!("{ctx}: resolutionOptions.versionTime {raw:?} is not a versionTime: {e}")
+            })
         });
         let min_conf = (!requested["minConf"].is_null()).then(|| {
             let raw = field_u64(input, "resolutionOptions.minConf", ctx);
-            u32::try_from(raw)
-                .ok()
-                .and_then(NonZeroU32::new)
-                .unwrap_or_else(|| {
-                    panic!("{ctx}: resolutionOptions.minConf {raw} is not a positive u32")
-                })
+            MinConf::try_from(raw).unwrap_or_else(|e| {
+                panic!("{ctx}: resolutionOptions.minConf {raw} is not a minConf: {e}")
+            })
         });
 
         ResolutionOptions {
@@ -6996,8 +7008,8 @@ mod tests {
         let err = Resolver::new(
             initial.clone(),
             ResolutionOptions {
-                version_id: Some(NonZeroU64::new(2).expect("2 is non-zero")),
-                version_time: Some(ts(1_700_000_000)),
+                version_id: Some(requested_version(2)),
+                version_time: Some(version_time_at(1_700_000_000)),
                 ..test_options()
             },
         )
@@ -7017,7 +7029,7 @@ mod tests {
         Resolver::new(
             initial.clone(),
             ResolutionOptions {
-                version_id: Some(NonZeroU64::new(2).expect("2 is non-zero")),
+                version_id: Some(requested_version(2)),
                 ..test_options()
             },
         )
@@ -7025,7 +7037,7 @@ mod tests {
         Resolver::new(
             initial,
             ResolutionOptions {
-                version_time: Some(ts(1_700_000_000)),
+                version_time: Some(version_time_at(1_700_000_000)),
                 ..test_options()
             },
         )
@@ -7077,8 +7089,8 @@ mod tests {
         let err = Document::resolve(
             &did,
             ResolutionOptions {
-                version_id: Some(NonZeroU64::MIN),
-                version_time: Some(ts(1_700_000_000)),
+                version_id: Some(requested_version(1)),
+                version_time: Some(version_time_at(1_700_000_000)),
                 ..test_options()
             },
         )
@@ -7195,13 +7207,11 @@ mod tests {
     /// Spec: did-btcr2/src/operations/resolve.md:25.
     #[test]
     fn the_version_conflict_is_checked_before_the_chain_tip() {
-        let version_time = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-            .expect("a valid RFC 3339 time")
-            .with_timezone(&Utc);
+        let version_time = "2025-01-01T00:00:00Z".parse().expect("a versionTime");
         let err = Resolver::new(
             qgpakaw4_initial_document(),
             ResolutionOptions {
-                version_id: Some(NonZeroU64::MIN),
+                version_id: Some(requested_version(1)),
                 version_time: Some(version_time),
                 chain_tip_height: None,
                 ..test_options()
@@ -7262,7 +7272,11 @@ mod tests {
         assert_eq!(confirmations(100, 90), 11);
         assert_eq!(confirmations(100, 100), 1);
         assert_eq!(confirmations(100, 150), 0);
-        assert_eq!(confirmations(u32::MAX, 0), u32::MAX, "saturates at the top");
+        assert_eq!(
+            confirmations(u32::MAX, 0),
+            1 << 32,
+            "the largest count is one past a u32, and is not cut to it"
+        );
     }
 
     /// A signal one block above the caller's chain tip has zero
@@ -7286,7 +7300,7 @@ mod tests {
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![v2], None, None)),
-            min_conf: Some(NonZeroU32::MIN),
+            min_conf: MinConf::new(1),
             chain_tip_height: Some(height - 1),
             ..test_options()
         };
@@ -7578,6 +7592,16 @@ mod tests {
         );
         assert_spends_from(&tx, from);
         tx
+    }
+
+    /// The `versionId` option `n`.
+    fn requested_version(n: u64) -> VersionId {
+        VersionId::try_from(n).expect("a versionId")
+    }
+
+    /// The `versionTime` option at a unix timestamp (seconds).
+    fn version_time_at(secs: i64) -> VersionTime {
+        VersionTime::try_from(secs).expect("a versionTime")
     }
 
     /// A `DateTime<Utc>` from a unix timestamp (seconds).
@@ -8683,7 +8707,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1, update2], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(version_time)),
+            version_time: Some(version_time_at(version_time)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8724,7 +8748,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(version_time)),
+            version_time: Some(version_time_at(version_time)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8739,6 +8763,54 @@ mod tests {
             2,
             "a mediantime equal to versionTime is not after it: the update applies"
         );
+    }
+
+    /// "More recent" is judged on the second and on a fraction the caller
+    /// supplies: the second of `versionTime` itself is not later, the next
+    /// second is, and so is any later moment of the same second.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md "Process Next Update" step 5
+    /// and did-btcr2/src/data-structures.md:345.
+    #[test]
+    fn version_time_compares_with_the_second_and_its_fraction() {
+        let (initial, update1, _update2) = chained_two_updates();
+        let bound = 1_700_000_100i64;
+        for (secs, nanos, expected_version) in [
+            (bound - 1, 0, 2),
+            (bound - 1, 999_999_999, 2),
+            (bound, 0, 2),
+            (bound, 1, 1),
+            (bound, 500_000_000, 1),
+            (bound + 1, 0, 1),
+        ] {
+            let tx = confirmed_signal_tx_in_block(
+                update1.json_document_hash(),
+                100,
+                bound,
+                &"aa".repeat(32),
+                0xa4,
+                &chain_first_beacon(&initial),
+            );
+            let mediantime = DateTime::from_timestamp(secs, nanos).expect("in range");
+            let mediantimes = HashMap::from([(block_hash_of(0xaa), mediantime)]);
+            let options = ResolutionOptions {
+                sidecar_data: Some(SidecarData::new(None, vec![update1.clone()], None, None)),
+                version_time: Some(version_time_at(bound)),
+                ..test_options()
+            };
+            let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
+            let (result, _) = try_drive_serving_blocks(resolver, vec![tx], &mediantimes);
+            assert_eq!(
+                u64::from(
+                    result
+                        .expect("the walk resolves")
+                        .document_metadata
+                        .version_id
+                ),
+                expected_version,
+                "mediantime {secs}.{nanos:09} against versionTime {bound}"
+            );
+        }
     }
 
     /// Under a `versionTime` bound the block is required even when no proof
@@ -8758,7 +8830,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(1_700_000_100)),
+            version_time: Some(version_time_at(1_700_000_100)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8840,7 +8912,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update1, update2], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(version_time)),
+            version_time: Some(version_time_at(version_time)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8892,7 +8964,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update2.clone()], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(mediantime_cc - 50)),
+            version_time: Some(version_time_at(mediantime_cc - 50)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -8935,7 +9007,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update2.clone()], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(mediantime_cc + 50)),
+            version_time: Some(version_time_at(mediantime_cc + 50)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -9074,7 +9146,7 @@ mod tests {
                 SidecarData::new(None, vec![update1.clone(), update2.clone()], None, None);
             let options = ResolutionOptions {
                 sidecar_data: Some(sidecar),
-                version_id: NonZeroU64::new(version_id),
+                version_id: Some(requested_version(version_id)),
                 ..test_options()
             };
             let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
@@ -9127,7 +9199,7 @@ mod tests {
             let sidecar = SidecarData::new(None, vec![deactivate.clone()], None, None);
             let options = ResolutionOptions {
                 sidecar_data: Some(sidecar),
-                version_id: NonZeroU64::new(version_id),
+                version_id: Some(requested_version(version_id)),
                 ..test_options()
             };
             let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
@@ -9387,6 +9459,48 @@ mod tests {
         }
     }
 
+    /// The document version and `confirmations` a one-update history resolves
+    /// to with its signal at height 0 under a chain tip of `u32::MAX`, the
+    /// most confirmations a signal can have (2^32).
+    fn resolve_under_the_deepest_chain(min_conf: u64) -> (u64, u32) {
+        let (initial, update1, _update2) = chained_two_updates();
+        let tx = confirmed_signal_tx(
+            update1.json_document_hash(),
+            0,
+            1_700_000_000,
+            0xc8,
+            &chain_first_beacon(&initial),
+        );
+        let options = ResolutionOptions {
+            sidecar_data: Some(SidecarData::new(None, vec![update1], None, None)),
+            chain_tip_height: Some(u32::MAX),
+            min_conf: Some(MinConf::try_from(min_conf).expect("a minConf")),
+            ..test_options()
+        };
+        let resolver = Resolver::new(initial, options).expect("the options are valid");
+        let metadata = drive_to_resolved(resolver, vec![tx]).document_metadata;
+        (metadata.version_id.get(), metadata.confirmations)
+    }
+
+    /// A `minConf` above `u32::MAX` is valid (data-structures.md:346) and is
+    /// compared with the true count: 2^32 confirmations meet a `minConf` of
+    /// 2^32 and not one of 2^32 + 1. The metadata's `confirmations` is a u32
+    /// and reports the largest one.
+    ///
+    /// Spec: did-btcr2/src/operations/resolve.md:148.
+    #[test]
+    fn a_min_conf_above_u32_max_is_compared_with_the_true_count() {
+        assert_eq!(resolve_under_the_deepest_chain(1 << 32), (2, u32::MAX));
+        assert_eq!(resolve_under_the_deepest_chain((1 << 32) + 1), (1, 0));
+    }
+
+    /// The largest `minConf`, 2^53 - 1, is one no chain can reach: every
+    /// signal is skipped and the DID resolves to version 1.
+    #[test]
+    fn a_min_conf_no_chain_can_reach_resolves_version_1() {
+        assert_eq!(resolve_under_the_deepest_chain((1 << 53) - 1), (1, 0));
+    }
+
     /// `minConf: 1` applies a signal in the tip block itself (one
     /// confirmation), which the default would skip. The same chain, the same
     /// tip; only the option differs.
@@ -9395,7 +9509,7 @@ mod tests {
         let (initial, update1, _update2) = chained_two_updates();
         let tip = 100;
 
-        for (min_conf, expected_version) in [(None, 1), (Some(NonZeroU32::MIN), 2)] {
+        for (min_conf, expected_version) in [(None, 1), (MinConf::new(1), 2)] {
             let tx = confirmed_signal_tx(
                 update1.json_document_hash(),
                 tip,
@@ -9458,7 +9572,7 @@ mod tests {
             let options = ResolutionOptions {
                 sidecar_data: Some(SidecarData::new(None, vec![update1.clone()], None, None)),
                 chain_tip_height: Some(tip),
-                min_conf: Some(NonZeroU32::MIN),
+                min_conf: MinConf::new(1),
                 ..test_options()
             };
             let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
@@ -9804,7 +9918,7 @@ mod tests {
         // object verbatim plus the captured tip. Every drive below differs ONLY
         // in its target condition, so a bound cannot silently be testing a
         // different resolution.
-        let make_options = |version_id: Option<NonZeroU64>, version_time: Option<DateTime<Utc>>| {
+        let make_options = |version_id: Option<VersionId>, version_time: Option<VersionTime>| {
             let sidecar = SidecarData::from_json_value(sidecar_json.clone())
                 .unwrap_or_else(|e| panic!("{id}: the fixture's sidecar must parse: {e}"));
             ResolutionOptions {
@@ -9992,7 +10106,7 @@ mod tests {
         // any tuple is applied and before any block is requested, so the walk
         // ends after exactly that one round.
         let (v1, v1_rounds) =
-            drive_capture_rounds(resolver_for(Some(NonZeroU64::MIN), None), &f, id);
+            drive_capture_rounds(resolver_for(Some(requested_version(1)), None), &f, id);
         let v1 = v1.unwrap_or_else(|e| panic!("{id}: the versionId = 1 bound must resolve: {e}"));
         assert_eq!(
             v1_rounds.len(),
@@ -10017,11 +10131,8 @@ mod tests {
         );
 
         // --- versionId = 2 and 3: the walk stops in the MIDDLE ----------------
-        let (v2, v2_rounds) = drive_capture_rounds(
-            resolver_for(Some(NonZeroU64::new(2).expect("2 is non-zero")), None),
-            &f,
-            id,
-        );
+        let (v2, v2_rounds) =
+            drive_capture_rounds(resolver_for(Some(requested_version(2)), None), &f, id);
         let v2 = v2.unwrap_or_else(|e| panic!("{id}: the versionId = 2 bound must resolve: {e}"));
         let v2_json = resolved_document_json(&v2.document, id);
         assert!(
@@ -10035,11 +10146,8 @@ mod tests {
             "{id}: the versionId = 2 bound must stop after the first applied update"
         );
 
-        let (v3, _v3_rounds) = drive_capture_rounds(
-            resolver_for(Some(NonZeroU64::new(3).expect("3 is non-zero")), None),
-            &f,
-            id,
-        );
+        let (v3, _v3_rounds) =
+            drive_capture_rounds(resolver_for(Some(requested_version(3)), None), &f, id);
         let v3 = v3.unwrap_or_else(|e| panic!("{id}: the versionId = 3 bound must resolve: {e}"));
         let v3_json = resolved_document_json(&v3.document, id);
         assert_eq!(
@@ -10978,7 +11086,7 @@ mod tests {
     fn an_smt_beacon_is_requested_like_a_singleton_beacon() {
         let (initial, _v2, _v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        for version_id in [None, Some(NonZeroU64::MIN)] {
+        for version_id in [None, Some(requested_version(1))] {
             let options = ResolutionOptions {
                 version_id,
                 ..test_options()
@@ -11020,7 +11128,7 @@ mod tests {
     fn a_cas_beacon_is_requested_like_a_singleton_beacon() {
         let (initial, _v2, _v3) = chained_two_updates();
         let addresses = chain_beacon_addresses(&initial);
-        for version_id in [None, Some(NonZeroU64::MIN)] {
+        for version_id in [None, Some(requested_version(1))] {
             let options = ResolutionOptions {
                 version_id,
                 ..test_options()
@@ -11090,7 +11198,7 @@ mod tests {
             (BeaconType::SparseMerkleTree, BeaconType::Cas),
         ];
         for (first, second) in pairs {
-            for version_id in [None, Some(NonZeroU64::MIN)] {
+            for version_id in [None, Some(requested_version(1))] {
                 let options = ResolutionOptions {
                     version_id,
                     ..test_options()
@@ -11371,7 +11479,7 @@ mod tests {
         let tx = confirmed_signal_tx(unknown, 100, 1_700_000_000, 0x51, &addresses[0]);
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
+            version_id: Some(requested_version(1)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11407,7 +11515,7 @@ mod tests {
         let addresses = chain_beacon_addresses(&initial);
         let fixture = genesis_capture_fixture(&initial, Vec::new(), Vec::new());
         let options = ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
+            version_id: Some(requested_version(1)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11434,7 +11542,7 @@ mod tests {
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-            version_id: Some(NonZeroU64::MIN),
+            version_id: Some(requested_version(1)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11554,7 +11662,7 @@ mod tests {
         );
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![rotation], None, None)),
-            version_id: NonZeroU64::new(2),
+            version_id: Some(requested_version(2)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11734,7 +11842,7 @@ mod tests {
         let fixture = genesis_capture_fixture(&initial, vec![tx], Vec::new());
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![update], None, None)),
-            version_id: NonZeroU64::new(2),
+            version_id: Some(requested_version(2)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -11873,7 +11981,7 @@ mod tests {
         );
         let options = ResolutionOptions {
             sidecar_data: Some(SidecarData::new(None, vec![v2, v3], None, None)),
-            version_id: NonZeroU64::new(2),
+            version_id: Some(requested_version(2)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -12940,7 +13048,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update_v2, update_v3, update_v4], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(t0 + 150)),
+            version_time: Some(version_time_at(t0 + 150)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");
@@ -13366,7 +13474,7 @@ mod tests {
         let sidecar = SidecarData::new(None, vec![update_v2, update_v3], None, None);
         let options = ResolutionOptions {
             sidecar_data: Some(sidecar),
-            version_time: Some(ts(t0 + 200)),
+            version_time: Some(version_time_at(t0 + 200)),
             ..test_options()
         };
         let resolver = Resolver::new(initial, options).expect("the options are valid");

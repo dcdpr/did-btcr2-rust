@@ -840,9 +840,9 @@ mod tests {
     use crate::content::ContentSource;
     use crate::error::ContentSourceError;
     use crate::transport::BtcTransport;
-    use did_btcr2::CasAnnouncement;
     use did_btcr2::cid::Cid;
     use did_btcr2::identifier::Sha256Hash;
+    use did_btcr2::{CasAnnouncement, MinConf, VersionTime};
 
     /// A transport that panics on any call, for tests that a refusal comes
     /// before any request: if the code under test issues one, the test fails.
@@ -2829,7 +2829,7 @@ mod tests {
         let did = fresh_k1_did();
         let opts = || {
             let mut opts = ResolutionOptions::default();
-            opts.version_id = Some(NonZeroU64::new(2).expect("2 is non-zero"));
+            opts.version_id = Some("2".parse().expect("a versionId"));
             opts
         };
 
@@ -3407,7 +3407,7 @@ mod tests {
             let result = client
                 .resolve(&did, {
                     let mut options = options_with_updates(vec![update.clone()]);
-                    options.version_time = chrono::DateTime::from_timestamp(version_time, 0);
+                    options.version_time = VersionTime::try_from(version_time).ok();
                     options
                 })
                 .expect("a versionTime bound resolves");
@@ -3493,8 +3493,7 @@ mod tests {
     #[test]
     fn resolve_honours_min_conf_against_the_fetched_tip() {
         let (did, update, txs) = announced_expiring_update();
-        for (min_conf, expected_version) in [(None, 1u64), (Some(std::num::NonZeroU32::MIN), 2u64)]
-        {
+        for (min_conf, expected_version) in [(None, 1u64), (MinConf::new(1), 2u64)] {
             let transport = FakeTransport {
                 tip: 100,
                 ..FakeTransport::new(&txs)

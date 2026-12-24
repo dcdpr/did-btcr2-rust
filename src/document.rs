@@ -10,6 +10,7 @@ use crate::cryptosuite::CryptoSuite;
 use crate::error::{Btcr2Error, ErrorCode};
 use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network, Sha256Hash};
 use crate::key::{PublicKey, PublicKeyExt as _};
+use crate::options::{MinConf, VersionId, VersionTime};
 use crate::smt::{SmtProof, SmtProofError};
 use crate::verification::{
     EmbeddedVerificationMethod, VerificationMethod, VerificationMethodId, VerificationRelationship,
@@ -28,11 +29,7 @@ use json_patch::{Patch, PatchOperation};
 use onlyerror::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    num::{NonZeroU32, NonZeroU64},
-    str::FromStr,
-};
+use std::{collections::HashMap, num::NonZeroU64, str::FromStr};
 
 const DID_CORE_V1_1_CONTEXT: &str = "https://www.w3.org/ns/did/v1.1";
 const BTCR2_V1_CONTEXT: &str = "https://btcr2.dev/context/v1";
@@ -761,7 +758,7 @@ fn relationship_from_value(
 ///
 /// ```compile_fail
 /// use did_btcr2::document::ResolutionOptions;
-/// use std::num::NonZeroU32;
+/// use did_btcr2::options::MinConf;
 /// // Every field, but a struct literal: refused outside this crate.
 /// let _ = ResolutionOptions {
 ///     accept: None,
@@ -770,27 +767,27 @@ fn relationship_from_value(
 ///     version_time: None,
 ///     sidecar_data: None,
 ///     chain_tip_height: None,
-///     min_conf: NonZeroU32::new(1),
+///     min_conf: MinConf::new(1),
 ///     esplora_url: None,
 /// };
 /// ```
 ///
 /// ```compile_fail
 /// use did_btcr2::document::ResolutionOptions;
-/// use std::num::NonZeroU32;
+/// use did_btcr2::options::MinConf;
 /// // Functional record update is a struct literal too: refused outside this crate.
 /// let _ = ResolutionOptions {
-///     min_conf: NonZeroU32::new(1),
+///     min_conf: MinConf::new(1),
 ///     ..Default::default()
 /// };
 /// ```
 ///
 /// ```
 /// use did_btcr2::document::ResolutionOptions;
-/// use std::num::NonZeroU32;
+/// use did_btcr2::options::MinConf;
 /// // Built from `Default`, then assigned.
 /// let mut options = ResolutionOptions::default();
-/// options.min_conf = NonZeroU32::new(1);
+/// options.min_conf = MinConf::new(1);
 /// assert!(options.sidecar_data.is_none());
 /// ```
 #[non_exhaustive]
@@ -804,16 +801,21 @@ pub struct ResolutionOptions {
     /// Flag which instructs a DID resolver to expand relative DID URLs
     pub expand_relative_urls: bool,
 
-    /// The version of the identifier and/or DID document
+    /// `resolutionOptions.versionId`: the version of the DID document to
+    /// resolve (did-btcr2/src/data-structures.md:344).
     ///
     /// Resolution still scans every beacon declared up to that version before
     /// returning it, so a signal that cannot be processed (for example
     /// `MISSING_UPDATE_DATA` or `INVALID_SIGNAL_DATA`) fails the request even
     /// for `versionId=1`.
-    pub version_id: Option<NonZeroU64>,
+    pub version_id: Option<VersionId>,
 
-    /// A timestamp used during resolution as a bound for when to stop resolving
-    pub version_time: Option<DateTime<Utc>>,
+    /// `resolutionOptions.versionTime`: resolve the most recent version that
+    /// was valid at or before this time
+    /// (did-btcr2/src/data-structures.md:345). Not together with
+    /// [`ResolutionOptions::version_id`]: [`Document::resolve`] refuses the
+    /// pair as `INVALID_OPTIONS`.
+    pub version_time: Option<VersionTime>,
 
     /// Data necessary for resolving a DID such as DID Update Payloads and SMT proofs
     pub sidecar_data: Option<SidecarData>,
@@ -839,8 +841,8 @@ pub struct ResolutionOptions {
     /// judge the result.
     ///
     /// Spec: did-btcr2/src/operations/resolve.md "Find Beacon Signals" and
-    /// data-structures.md (resolution options).
-    pub min_conf: Option<NonZeroU32>,
+    /// did-btcr2/src/data-structures.md:346.
+    pub min_conf: Option<MinConf>,
 
     /// Esplora base URL the resolver formats every request from
     /// (`{base}/address/{descriptor}/txs`, `{base}/block/{hash}`). REQUIRED
@@ -865,7 +867,7 @@ impl ResolutionOptions {
     /// The `minConf` in force when the option is not provided: six, the
     /// industry threshold for treating a Bitcoin transaction as settled
     /// (resolve.md "Find Beacon Signals", footnote 3).
-    pub const DEFAULT_MIN_CONF: NonZeroU32 = match NonZeroU32::new(6) {
+    pub const DEFAULT_MIN_CONF: MinConf = match MinConf::new(6) {
         Some(n) => n,
         None => unreachable!(),
     };
@@ -4984,12 +4986,8 @@ pub(crate) mod tests {
     /// Options with both `versionId` and `versionTime`.
     fn conflicting_version_options() -> ResolutionOptions {
         ResolutionOptions {
-            version_id: Some(NonZeroU64::MIN),
-            version_time: Some(
-                DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-                    .expect("a valid timestamp")
-                    .to_utc(),
-            ),
+            version_id: Some("1".parse().expect("a versionId")),
+            version_time: Some("2026-01-01T00:00:00Z".parse().expect("a versionTime")),
             ..content_round_options()
         }
     }

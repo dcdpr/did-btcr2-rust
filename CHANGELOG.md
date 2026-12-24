@@ -414,6 +414,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
+  and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
+  the specification does not allow cannot be set (were `NonZeroU64`,
+  `chrono::DateTime<Utc>` and `NonZeroU32`), and
+  `ResolutionOptions::DEFAULT_MIN_CONF` is a `MinConf`. A `minConf` above
+  2^32 - 1 is accepted and compared with the true confirmation count
+  (data-structures.md:346, did-btcr2#430); `did-btcr2-resolver-http` refused
+  one, and now refuses a `versionId` above 2^53 - 1.
 - `did-btcr2`: every error code carries the type URL of the specification
   that defines it. The did:btcr2 errors use the specification's type URLs,
   `https://btcr2.dev/ns#<CODE>` (was `https://btcr2.dev/context/v1#<CODE>`),

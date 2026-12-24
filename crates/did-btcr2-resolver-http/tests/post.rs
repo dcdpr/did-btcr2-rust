@@ -14,7 +14,7 @@
 //! no thread, no network. A row that must be rejected before resolution uses
 //! a resolver that panics if reached (`Untouchable`).
 
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
@@ -22,6 +22,7 @@ use did_btcr2::document::{
 };
 use did_btcr2::error::{Btcr2Error, ErrorCode};
 use did_btcr2::identifier::{Did, Sha256Hash};
+use did_btcr2::options::{MinConf, VersionId};
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
 use serde_json::{Value, json};
 
@@ -105,7 +106,7 @@ fn failing(make: impl Fn() -> did_btcr2_client::Error + Send + Sync + 'static) -
 /// the sidecar in its wire form (`None` when the body carried none). The sidecar is compared through its serialisation — the
 /// core keeps its fields private — so the assertion reads "the resolver
 /// received the same `updates` the client sent".
-type Seen = (Option<NonZeroU64>, Option<NonZeroU32>, Option<Value>);
+type Seen = (Option<VersionId>, Option<MinConf>, Option<Value>);
 type Recorded = Arc<Mutex<Vec<Seen>>>;
 
 /// A resolver that records the options it was handed, then answers `ok`.
@@ -287,8 +288,8 @@ fn sidecar_body_reaches_the_resolver_typed() {
     assert_eq!(seen.len(), 3, "the resolver was reached three times");
 
     let (version_id, min_conf, wire) = &seen[0];
-    assert_eq!(*version_id, NonZeroU64::new(2));
-    assert_eq!(*min_conf, NonZeroU32::new(3));
+    assert_eq!(version_id.map(VersionId::get), Some(2));
+    assert_eq!(min_conf.map(MinConf::get), Some(3));
     let wire = wire.as_ref().expect("the sidecar reached the resolver");
     assert_eq!(wire["updates"], sidecar["updates"]);
 
@@ -298,8 +299,8 @@ fn sidecar_body_reaches_the_resolver_typed() {
     assert_eq!(*wire, Some(json!({ "updates": [] })));
 
     let (version_id, min_conf, wire) = &seen[2];
-    assert_eq!(*version_id, NonZeroU64::new(1));
-    assert_eq!(*min_conf, NonZeroU32::new(6));
+    assert_eq!(version_id.map(VersionId::get), Some(1));
+    assert_eq!(min_conf.map(MinConf::get), Some(6));
     assert_eq!(*wire, None);
 }
 

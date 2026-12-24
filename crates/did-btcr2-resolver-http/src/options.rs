@@ -77,11 +77,11 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroU64};
 
 use did_btcr2::document::{ResolutionOptions, SidecarData};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::limits;
+use did_btcr2::options::{MinConf, VersionId, VersionTime};
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -231,7 +231,7 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
             "versionId" => {
                 opts.version_id = Some(
                     digits_to_u64(&value)
-                        .and_then(NonZeroU64::new)
+                        .and_then(|n| VersionId::try_from(n).ok())
                         .ok_or_else(|| {
                             invalid(format!(
                                 "versionId must be a positive integer, got `{value}`"
@@ -242,8 +242,9 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
             "versionTime" => {
                 opts.version_time = Some(
                     chrono::DateTime::parse_from_rfc3339(&value)
-                        .map(|t| t.with_timezone(&chrono::Utc))
-                        .map_err(|_| {
+                        .ok()
+                        .and_then(|t| VersionTime::try_from(t.timestamp()).ok())
+                        .ok_or_else(|| {
                             invalid(format!(
                                 "versionTime must be an RFC 3339 timestamp, got `{value}`"
                             ))
@@ -253,8 +254,7 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
             "minConf" => {
                 opts.min_conf = Some(
                     digits_to_u64(&value)
-                        .and_then(|n| u32::try_from(n).ok())
-                        .and_then(NonZeroU32::new)
+                        .and_then(|n| MinConf::try_from(n).ok())
                         .ok_or_else(|| {
                             invalid(format!("minConf must be a positive integer, got `{value}`"))
                         })?,
@@ -484,7 +484,7 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
             "versionId" => {
                 opts.version_id = Some(
                     positive_integer(&value)
-                        .and_then(NonZeroU64::new)
+                        .and_then(|n| VersionId::try_from(n).ok())
                         .ok_or_else(|| {
                             invalid(
                                 "versionId must be a positive integer, as a JSON number or a string of decimal digits"
@@ -498,7 +498,7 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
                     value
                         .as_str()
                         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                        .map(|t| t.with_timezone(&chrono::Utc))
+                        .and_then(|t| VersionTime::try_from(t.timestamp()).ok())
                         .ok_or_else(|| {
                             invalid(
                                 "versionTime must be an RFC 3339 timestamp JSON string".to_string(),
@@ -509,8 +509,7 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
             "minConf" => {
                 opts.min_conf = Some(
                     positive_integer(&value)
-                        .and_then(|n| u32::try_from(n).ok())
-                        .and_then(NonZeroU32::new)
+                        .and_then(|n| MinConf::try_from(n).ok())
                         .ok_or_else(|| {
                             invalid(
                                 "minConf must be a positive integer, as a JSON number or a string of decimal digits"
@@ -625,7 +624,6 @@ fn positive_integer(value: &Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use did_btcr2::error::ErrorCode;
     use serde_json::json;
 
@@ -685,26 +683,23 @@ mod tests {
         assert_all_unset(&parse_options(Some("")).expect("empty query"));
 
         let opts = parse_options(Some("versionId=3")).expect("versionId");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(3));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(3));
         assert!(opts.version_time.is_none());
         assert!(opts.min_conf.is_none());
 
         let opts = parse_options(Some("minConf=1")).expect("minConf");
-        assert_eq!(opts.min_conf.map(NonZeroU32::get), Some(1));
+        assert_eq!(opts.min_conf.map(MinConf::get), Some(1));
         assert!(opts.version_id.is_none());
 
-        // The full u32 range, and leading zeros are digits — as the body
+        // Past the u32 range, and leading zeros are digits — as the body
         // form already asserts.
-        let opts = parse_options(Some("minConf=4294967295")).expect("u32::MAX");
-        assert_eq!(opts.min_conf.map(NonZeroU32::get), Some(u32::MAX));
+        let opts = parse_options(Some("minConf=4294967296")).expect("2^32");
+        assert_eq!(opts.min_conf.map(MinConf::get), Some(1 << 32));
         let opts = parse_options(Some("versionId=007")).expect("leading zeros");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(7));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(7));
 
         let opts = parse_options(Some("versionTime=2026-01-02T03:04:05Z")).expect("versionTime");
-        assert_eq!(
-            opts.version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap())
-        );
+        assert_eq!(opts.version_time, "2026-01-02T03:04:05Z".parse().ok());
 
         // The pair is rejected here, in either order, before the resolver
         // runs — with the detail the core's `Resolver::new` uses, so a caller
@@ -725,7 +720,7 @@ mod tests {
         }
 
         let opts = parse_options(Some("&versionId=2&")).expect("empty pairs are skipped");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(2));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(2));
 
         // INVALID_OPTIONS, each naming the offending parameter.
         for (query, names) in [
@@ -742,10 +737,14 @@ mod tests {
             ("versionId=%2B1", "versionId"),
             ("minConf=+1", "minConf"),
             ("versionId=18446744073709551616", "versionId"),
-            ("minConf=4294967296", "minConf"),
+            // Past 2^53 - 1, the largest value either option allows.
+            ("versionId=9007199254740992", "versionId"),
+            ("minConf=9007199254740992", "minConf"),
             ("versionId= 1", "versionId"),
             ("versionTime=yesterday", "versionTime"),
             ("versionTime=2026-01-02", "versionTime"),
+            // In UTC it is in the year before 0000.
+            ("versionTime=0000-01-01T00:00:00%2B01:00", "versionTime"),
             ("foo=1", "foo"),
             ("accept=application/did", "accept"),
             ("versionId=1&versionId=2", "versionId"),
@@ -852,8 +851,8 @@ mod tests {
         assert_all_unset(&parse_options(Some("noCache=false")).expect("the default is accepted"));
         let opts = parse_options(Some("versionId=3&noCache=false&minConf=2"))
             .expect("noCache=false beside real options");
-        assert_eq!(opts.version_id.map(NonZeroU64::get), Some(3));
-        assert_eq!(opts.min_conf.map(NonZeroU32::get), Some(2));
+        assert_eq!(opts.version_id.map(VersionId::get), Some(3));
+        assert_eq!(opts.min_conf.map(MinConf::get), Some(2));
 
         assert_rejected("noCache=true", FEATURE_NOT_SUPPORTED, "noCache");
         assert_rejected("versionId=3&noCache=true", FEATURE_NOT_SUPPORTED, "noCache");
@@ -882,16 +881,10 @@ mod tests {
     fn offset_timestamps_normalise_to_utc() {
         let opts = parse_options(Some("versionTime=2026-01-02T03:04:05%2B02:00"))
             .expect("an RFC 3339 offset is accepted");
-        assert_eq!(
-            opts.version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 1, 4, 5).unwrap())
-        );
+        assert_eq!(opts.version_time, "2026-01-02T01:04:05Z".parse().ok());
         let opts = parse_options(Some("versionTime=2026-01-02T03:04:05-05:00"))
             .expect("a negative offset needs no escaping");
-        assert_eq!(
-            opts.version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 8, 4, 5).unwrap())
-        );
+        assert_eq!(opts.version_time, "2026-01-02T08:04:05Z".parse().ok());
     }
 
     #[test]
@@ -995,43 +988,47 @@ mod tests {
             body(r#"{"versionId": 3}"#)
                 .opts
                 .version_id
-                .map(NonZeroU64::get),
+                .map(VersionId::get),
             Some(3)
         );
         assert_eq!(
             body(r#"{"versionId": "2"}"#)
                 .opts
                 .version_id
-                .map(NonZeroU64::get),
+                .map(VersionId::get),
             Some(2)
         );
         assert_eq!(
             body(r#"{"versionId": "007"}"#)
                 .opts
                 .version_id
-                .map(NonZeroU64::get),
+                .map(VersionId::get),
             Some(7),
             "leading zeros are digits"
         );
         assert_eq!(
-            body(r#"{"minConf": 2}"#).opts.min_conf.map(NonZeroU32::get),
+            body(r#"{"minConf": 2}"#).opts.min_conf.map(MinConf::get),
             Some(2)
         );
         assert_eq!(
-            body(r#"{"minConf": "6"}"#)
-                .opts
-                .min_conf
-                .map(NonZeroU32::get),
+            body(r#"{"minConf": "6"}"#).opts.min_conf.map(MinConf::get),
             Some(6)
         );
+        for above_u32 in [r#"{"minConf": 4294967296}"#, r#"{"minConf": "4294967296"}"#] {
+            assert_eq!(
+                body(above_u32).opts.min_conf.map(MinConf::get),
+                Some(1 << 32),
+                "{above_u32}"
+            );
+        }
         assert_eq!(
             body(r#"{"versionTime": "2026-01-02T03:04:05+02:00"}"#)
                 .opts
                 .version_time,
-            Some(Utc.with_ymd_and_hms(2026, 1, 2, 1, 4, 5).unwrap())
+            "2026-01-02T01:04:05Z".parse().ok()
         );
         let parsed = body(r#"{"noCache": false, "versionId": 1}"#);
-        assert_eq!(parsed.opts.version_id.map(NonZeroU64::get), Some(1));
+        assert_eq!(parsed.opts.version_id.map(VersionId::get), Some(1));
         assert_eq!(parsed.sidecar_updates, None);
 
         // A sidecar with no updates is a sidecar: `Some(0)`, not `None`.
@@ -1169,10 +1166,16 @@ mod tests {
             ("{\"minConf\": 0}", "minConf"),
             ("{\"minConf\": \"0\"}", "minConf"),
             ("{\"minConf\": \"x\"}", "minConf"),
-            ("{\"minConf\": 4294967296}", "minConf"),
-            ("{\"minConf\": \"4294967296\"}", "minConf"),
+            ("{\"versionId\": 9007199254740992}", "versionId"),
+            ("{\"versionId\": \"9007199254740992\"}", "versionId"),
+            ("{\"minConf\": 9007199254740992}", "minConf"),
+            ("{\"minConf\": \"9007199254740992\"}", "minConf"),
             ("{\"versionTime\": \"yesterday\"}", "versionTime"),
             ("{\"versionTime\": 5}", "versionTime"),
+            (
+                "{\"versionTime\": \"0000-01-01T00:00:00+01:00\"}",
+                "versionTime",
+            ),
             ("{\"noCache\": \"true\"}", "noCache"),
             ("{\"noCache\": 1}", "noCache"),
             ("{\"accept\": \"application/did\"}", "accept"),

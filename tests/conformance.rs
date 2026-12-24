@@ -1640,8 +1640,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `versionid`: optional ascii string representation of the specific version of a",
         status: Status::Gap(
             "the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero \
-             (`007`) and a value above 2^53 - 1 (up to 2^64 - 1), and in a POST body a JSON number too; \
-             the core's `version_id: Option<NonZeroU64>` carries a value above 2^53 - 1",
+             (`007`), and in a POST body a JSON number too",
         ),
     },
     ConformanceRow {
@@ -1661,8 +1660,7 @@ const CURATED: &[ConformanceRow] = &[
         prefix: "- `minconf`: optional positive integer (minimum `1`). it must be either a string",
         status: Status::Gap(
             "the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number \
-             written with a fraction (`6.0`) and a value above 2^32 - 1, which the specification allows; \
-             the core's `min_conf: Option<NonZeroU32>` cannot carry a value above 2^32 - 1",
+             written with a fraction (`6.0`), which the specification allows",
         ),
     },
     ConformanceRow {

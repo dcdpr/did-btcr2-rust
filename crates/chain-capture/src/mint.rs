@@ -39,7 +39,7 @@ use did_btcr2::document::{Document, ResolutionOptions, ResolutionResult, Sidecar
 use did_btcr2::error::ErrorCode;
 use did_btcr2::identifier::{Did, Network};
 use did_btcr2::key::PublicKey;
-use did_btcr2::{AnnounceError, SignedBeaconTx, Update};
+use did_btcr2::{AnnounceError, MinConf, SignedBeaconTx, Update};
 use did_btcr2_client::{BtcTransport, Client, Fee, Patch, UreqTransport};
 use error_iter::ErrorIter as _;
 use esploda::bitcoin::Address;
@@ -50,7 +50,7 @@ use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr as _;
@@ -93,7 +93,10 @@ pub const FORK_SCENARIO: &str = "late-publishing-fork";
 /// exactly one block per step and the point of the resolve is to prove that
 /// block carries the announcement. The resolver's default of six is what the
 /// emitted fixture is resolved under, after the chain has been settled.
-const IN_SESSION_MIN_CONF: NonZeroU32 = NonZeroU32::MIN;
+const IN_SESSION_MIN_CONF: MinConf = match MinConf::new(1) {
+    Some(n) => n,
+    None => unreachable!(),
+};
 
 /// Blocks the chain is settled past the last announcement before its fixture
 /// is captured, so the last announcement has six confirmations — the
@@ -986,7 +989,7 @@ fn confirm_step(
 /// is emitted from, which runs after the chain has been settled.
 fn options_for(
     updates: &[Value],
-    min_conf: Option<NonZeroU32>,
+    min_conf: Option<MinConf>,
 ) -> Result<ResolutionOptions, MintError> {
     let mut options = ResolutionOptions::default();
     options.sidecar_data = Some(SidecarData::from_json_value(json!({ "updates": updates }))?);
@@ -4937,7 +4940,7 @@ mod tests {
             .max()
             .expect("three signals");
         assert_eq!(
-            written.tip_height - last_height + 1,
+            u64::from(written.tip_height - last_height + 1),
             ResolutionOptions::DEFAULT_MIN_CONF.get(),
             "the last announcement has exactly the resolver's default minConf worth of \
              confirmations, so the fixture replays without lowering it"

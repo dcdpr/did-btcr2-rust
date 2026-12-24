@@ -13,13 +13,14 @@
 //! no thread, no network. A row that must be rejected before resolution uses a
 //! resolver that panics if reached.
 
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use did_btcr2::document::{
     Document, DocumentMetadata, InitialDocument, ResolutionOptions, ResolutionResult,
 };
 use did_btcr2::identifier::Did;
+use did_btcr2::options::{MinConf, VersionId};
 use did_btcr2_resolver_http::{Request, Resolve, Response, handle};
 use serde_json::{Value, json};
 
@@ -97,7 +98,7 @@ fn failing(make: impl Fn() -> did_btcr2_client::Error + Send + Sync + 'static) -
 }
 
 /// What a recording resolver saw: `opts.version_id`, `opts.min_conf`.
-type Recorded = Arc<Mutex<Vec<(Option<NonZeroU64>, Option<NonZeroU32>)>>>;
+type Recorded = Arc<Mutex<Vec<(Option<VersionId>, Option<MinConf>)>>>;
 
 /// A resolver that records the options it was handed, then answers `ok`.
 fn recording() -> (Scripted, Recorded) {
@@ -498,8 +499,8 @@ fn options_reach_the_resolver_typed() {
     assert_eq!(resp.status, 200);
     let seen = seen.lock().expect("recorder lock");
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].0, NonZeroU64::new(2));
-    assert_eq!(seen[0].1, NonZeroU32::new(1));
+    assert_eq!(seen[0].0.map(VersionId::get), Some(2));
+    assert_eq!(seen[0].1.map(MinConf::get), Some(1));
 }
 
 /// The binding maps `REPRESENTATION_NOT_SUPPORTED` to 406: an `Accept` that
