@@ -418,6 +418,11 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2-resolver-http`: a log line keeps at most the first 1024 characters
+  of the request-target, the method and the `Accept` header, and the error chain
+  behind a 500 or a 503 at most its first 4096; a longer text ends in the escaped
+  mark `\u{2026}`. The `did` field is still read from the whole target. The
+  lines about a handler panic and a failed body read follow the same rule.
 - `did-btcr2`, `did-btcr2-resolver-http`: an error quotes at most 128
   characters of a document's, an update's or a sidecar's text: the path of a
   failing JSON Patch operation, a verification method's `type` and

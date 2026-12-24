@@ -228,7 +228,8 @@ Exactly this, and nothing more:
   (`FIXTURES.md` §7.2): its three updates travel in the sidecar, so it needs no gateway, and it
   answers `410` with `deactivated: true`, which matches.
 - **Logs:** one JSON object per request on stderr, fields in this order: `method`, `path` (the
-  raw request-target), `did` (the decoded DID when the path parsed as one, else `null`),
+  request-target, at most its first 1024 characters), `did` (the decoded DID when the path
+  parsed as one, else `null`),
   `accept`, `status`, `latency_ms`, `cache`, `network`, `body_bytes` (bytes of request body the
   shell read; `0` for a bodiless request, for every method but `POST`, and for a `POST` refused
   on its `Content-Type`), `sidecar_updates`
@@ -245,6 +246,10 @@ Exactly this, and nothing more:
     `\u{1b}`). A consumer comparing `path` against what the client sent must unescape it once
     more. For a well-formed request — percent-encoded ASCII — the two forms coincide and the
     field reads as sent.
+  - Each of the three keeps at most the first 1024 characters of what the client sent, counted
+    before escaping, and a longer one ends in the escaped mark `\u{2026}`. `did` is still read
+    from the whole target. The pass-through check's target is far below the limit. The error
+    chain's line is cut the same way at 4096 characters.
   - `cache` is `hit`, `miss`, `bypass`, or `n/a`. `bypass` is every `POST` that reached the
     resolver: neither read from nor written to the cache. `n/a` has two readings: the request never reached the
     resolver (a rejected request, `/health`, `/demo`, a handler panic), or the resolver that served it
