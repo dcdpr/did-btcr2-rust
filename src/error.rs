@@ -1698,6 +1698,7 @@ mod tests {
         use crate::json::MemberNameError;
         use crate::json_tools::{ExpectedType, JsonError};
         use crate::limits::LimitBreach;
+        use crate::options::{MinConfError, VersionIdError, VersionTimeError};
         use crate::resolver::{DriverError, EsploraUrlError, esplora_base_url};
         use crate::update::PatchShapeError;
         use esploda::bitcoin::hashes::Hash as _;
@@ -1861,6 +1862,13 @@ mod tests {
             CidError::Multihash { found: 0x13 },
             CidError::DigestLength { found: 0x40 },
         ];
+        let version_id = [VersionIdError::Form, VersionIdError::OutOfRange];
+        let min_conf = [MinConfError::Form, MinConfError::OutOfRange];
+        let version_time = [
+            VersionTimeError::Form,
+            VersionTimeError::NoSuchTime,
+            VersionTimeError::OutOfRange,
+        ];
         let esplora_url: Vec<EsploraUrlError> = [
             "http://h/a b",
             "/api",
@@ -1896,6 +1904,9 @@ mod tests {
             .chain(std::iter::once(json_syntax.to_string()))
             .chain(limits.iter().map(ToString::to_string))
             .chain(cid.iter().map(ToString::to_string))
+            .chain(version_id.iter().map(ToString::to_string))
+            .chain(min_conf.iter().map(ToString::to_string))
+            .chain(version_time.iter().map(ToString::to_string))
             .chain(cas_announcement.iter().map(ToString::to_string))
             .chain(esplora_url.iter().map(ToString::to_string))
             .chain(std::iter::once(uri_error.to_string()))

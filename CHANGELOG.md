@@ -13,6 +13,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `VersionId`, `VersionTime` and `MinConf` (module `options`),
+  one type per resolution option, each holding only the values the
+  specification allows (data-structures.md:344-346, did-btcr2#430).
+  `versionId` and the text form of `minConf` are ASCII digits that do not
+  start with `0`, at most 2^53 - 1; `minConf` is also a JSON number with an
+  integer value, `6.0` included (`MinConf::from_json_value`); `versionTime`
+  is `YYYY-MM-DDThh:mm:ssZ` naming a time that exists. Their errors convert
+  to `INVALID_OPTIONS` and never repeat the value.
 - `did-btcr2`: `ErrorCode::MissingGenesisDocument` (`MISSING_GENESIS_DOCUMENT`,
   `https://btcr2.dev/ns#MISSING_GENESIS_DOCUMENT`, title "Missing Genesis
   Document"): the Genesis Document of an `x1` DID is in neither the sidecar
