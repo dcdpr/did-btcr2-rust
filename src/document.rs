@@ -10455,7 +10455,7 @@ pub(crate) mod tests {
             .expect("construction succeeds even with a wrong target_version_id");
 
         // confirm_duplicate requires target_version_id >= 2.
-        let err = update
+        let err = crate::update::AnnouncedUpdate::from(update)
             .confirm_duplicate(&[])
             .expect_err("targetVersionId 1 must fail the resolver duplicate-check");
         assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{err:?}");

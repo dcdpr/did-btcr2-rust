@@ -24,8 +24,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
-    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
+    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
+    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
    }
   ],
   "tests": [
@@ -452,7 +452,7 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "                return Err(Btcr2Error::late_publishing(format!(\n                    \"found targetVersionId {} while the current versionId is {}\",\n                    update.target_version_id, self.current_version_id\n                )));",
+    "old": "                return Err(Btcr2Error::late_publishing(format!(\n                    \"found targetVersionId {target_version_id} while the current versionId is {}\",\n                    self.current_version_id\n                )));",
     "new": "                continue;"
    }
   ],

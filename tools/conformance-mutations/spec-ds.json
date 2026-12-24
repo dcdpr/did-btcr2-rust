@@ -50,8 +50,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
-    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id,\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
+    "old": "        signals.sort_by_cached_key(|s| {\n            (\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            )\n        });",
+    "new": "        signals.sort_by_cached_key(|s| {\n            std::cmp::Reverse((\n                s.update.target_version_id(),\n                s.block_height,\n                txid_display_key(&s.txid),\n                s.beacon_address.to_string(),\n            ))\n        });"
    }
   ],
   "tests": [
@@ -104,8 +104,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "        if self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id <= self.current_version_id);",
-    "new": "        if false && self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id <= self.current_version_id);"
+    "old": "        if self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);",
+    "new": "        if false && self.doc().fields.deactivated {\n            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);"
    }
   ],
   "tests": [
@@ -123,8 +123,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "            signals.retain(|s| s.update.target_version_id <= self.current_version_id);",
-    "new": "            signals.retain(|s| s.update.target_version_id < self.current_version_id);"
+    "old": "            signals.retain(|s| s.update.target_version_id() <= self.current_version_id);",
+    "new": "            signals.retain(|s| s.update.target_version_id() < self.current_version_id);"
    }
   ],
   "tests": [
@@ -420,8 +420,8 @@
   "edits": [
    {
     "file": "src/resolver.rs",
-    "old": "            if update.target_version_id\n                > self\n",
-    "new": "            if false\n                && update.target_version_id\n                > self\n"
+    "old": "            if target_version_id\n                > self\n",
+    "new": "            if false\n                && target_version_id\n                > self\n"
    }
   ],
   "tests": [

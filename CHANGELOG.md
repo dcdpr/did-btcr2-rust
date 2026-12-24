@@ -436,6 +436,13 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   still `LimitBreach::Depth`. This supersedes the `INVALID_DID_UPDATE` that
   entries below give such a sidecar. An update or CAS Announcement fetched by
   its hash that nests too deep stays `INVALID_DID_UPDATE`.
+- **Breaking:** `did-btcr2`: an update fetched by its hash whose `sourceHash`,
+  `targetHash`, `proof` or `patch` is malformed is `INVALID_DID_UPDATE` only
+  when it is applied (resolve.md:230-242). Announced by a beacon the document
+  no longer declares, or for a version past a deactivation, it has no effect;
+  it failed the resolution before. A `targetVersionId` that does not read is
+  still refused when the signal is matched, and that refusal, like the one of an
+  update that is not a JSON object, now starts with `update_hash=<hex>: `.
 - **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
   and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
   the specification does not allow cannot be set (were `NonZeroU64`,
