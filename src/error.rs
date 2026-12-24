@@ -2,6 +2,7 @@
 //! operations.
 
 use crate::identifier::{Did, Sha256Hash};
+use crate::limits;
 use crate::smt::SmtCandidateFailure;
 use serde_json::{Value, json};
 
@@ -387,13 +388,15 @@ impl Btcr2Error {
 
     /// The own detail followed by `": "` and each source's `Display` down
     /// the chain: the wire `detail`, and the text an adapter that can only
-    /// carry a message reports.
+    /// carry a message reports. Each source's text is cut to
+    /// [`limits::SHOWN_CAUSE_CHARS`] characters: it can quote the input. The
+    /// source itself is unchanged.
     pub(crate) fn rendered_detail(&self) -> String {
         let mut detail = self.detail.clone();
         let mut next = std::error::Error::source(self);
         while let Some(err) = next {
             detail.push_str(": ");
-            detail.push_str(&err.to_string());
+            detail.push_str(&limits::shown(&err.to_string(), limits::SHOWN_CAUSE_CHARS));
             next = err.source();
         }
         detail
@@ -401,7 +404,9 @@ impl Btcr2Error {
 
     /// The W3C DID Resolution problem-details object for this error: the
     /// code's `type` URI and `title`, and as `detail` the own detail followed
-    /// by the cause chain, each cause after `": "`.
+    /// by the cause chain, each cause after `": "`. A cause longer than 512
+    /// characters is cut, marked with `…`;
+    /// [`source()`](std::error::Error::source) has all of it.
     pub fn problem_details(&self) -> Value {
         json!({
             "type": self.code.type_uri(),
@@ -438,11 +443,15 @@ impl Btcr2Error {
     }
 
     /// A `METHOD_NOT_SUPPORTED` error for a DID whose method is `method`;
-    /// the detail is ``DID method `<method>` is not supported``.
+    /// the detail is ``DID method `<method>` is not supported``, with a name
+    /// longer than 128 characters cut and marked with `…`.
     pub fn method_not_supported(method: &str) -> Self {
         Self::new(
             ErrorCode::MethodNotSupported,
-            format!("DID method `{method}` is not supported"),
+            format!(
+                "DID method `{}` is not supported",
+                limits::shown(method, limits::SHOWN_TEXT_CHARS)
+            ),
         )
     }
 
@@ -891,6 +900,40 @@ mod tests {
             );
         }
         assert_eq!(covered.len(), ErrorCode::ALL.len());
+    }
+
+    /// A cause that quotes the input is cut in the wire detail, and the typed
+    /// source still has all of it: here serde_json's refusal of a JSON Patch
+    /// operation whose `op` is 5000 characters long.
+    #[test]
+    fn a_long_cause_is_cut_and_keeps_its_typed_source() {
+        let long = "o".repeat(5000);
+        let refused =
+            serde_json::from_value::<json_patch::Patch>(json!([{ "op": long, "path": "/a" }]))
+                .expect_err("no such operation");
+        let whole = refused.to_string();
+        assert!(whole.contains(&long), "serde_json quotes the operation");
+
+        let err = Btcr2Error::invalid_did_update("the update is invalid")
+            .with_source(crate::update::Error::Json(refused));
+        let first: String = whole.chars().take(limits::SHOWN_CAUSE_CHARS).collect();
+        assert_eq!(
+            err.problem_details()["detail"],
+            format!("the update is invalid: the update's JSON is malformed: {first}…")
+        );
+        let source = crate::update::update_cause(&err);
+        let crate::update::Error::Json(json) = source else {
+            panic!("the source is serde_json's refusal: {source:?}");
+        };
+        assert_eq!(json.to_string(), whole);
+    }
+
+    /// A cause of exactly the limit is shown whole.
+    #[test]
+    fn a_cause_of_exactly_the_limit_is_not_cut() {
+        let text = "c".repeat(limits::SHOWN_CAUSE_CHARS);
+        let err = Btcr2Error::internal_error("d").with_source(std::io::Error::other(text.clone()));
+        assert_eq!(err.rendered_detail(), format!("d: {text}"));
     }
 
     /// The duplicate-mismatch constructor is `LATE_PUBLISHING`, naming both

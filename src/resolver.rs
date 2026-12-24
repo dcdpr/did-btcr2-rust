@@ -11,7 +11,7 @@ use crate::error::Btcr2Error;
 use crate::identifier::Did;
 use crate::identifier::Sha256Hash;
 use crate::limits::{
-    LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
+    self, LimitBreach, MAX_ANNOUNCEMENT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH,
     UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
 };
 use crate::options::{MinConf, VersionId, VersionTime};
@@ -2238,6 +2238,7 @@ fn update_from_content(
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
+            let pointer = limits::shown_pointer(&pointer, limits::SHOWN_TEXT_CHARS);
             return Err(Btcr2Error::invalid_did_update(format!(
                 "update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
@@ -2433,6 +2434,7 @@ fn announcement_from_content(
     match crate::json::first_repeat(bytes) {
         Err(e) => return Err(not_json().with_source(e)),
         Ok(Some(pointer)) => {
+            let pointer = limits::shown_pointer(&pointer, limits::SHOWN_TEXT_CHARS);
             return Err(Btcr2Error::invalid_did_update(format!(
                 "map_update_hash={hex}: the supplied content gives the member name at `{pointer}` more than once"
             )));
@@ -15763,7 +15765,7 @@ pub(crate) mod tests {
     /// Answer a signal announcing the SHA-256 of `bytes` with `bytes`, so
     /// the raw hash check passes and what follows is judged, and return the
     /// error.
-    fn judged_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+    pub(crate) fn judged_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
         let hash = sha256_of(bytes);
         let (result, rounds) = answer_one_signal(hash, bytes.to_vec());
         assert_eq!(rounds, vec![vec![hash]]);
@@ -17067,7 +17069,7 @@ pub(crate) mod tests {
     /// Answer a CAS signal carrying the SHA-256 of `bytes` with `bytes`, so
     /// the raw hash check passes and what follows is judged, and return the
     /// error.
-    fn judged_cas_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
+    pub(crate) fn judged_cas_content_error(bytes: &[u8]) -> (Sha256Hash, Btcr2Error) {
         let hash = sha256_of(bytes);
         let (result, rounds) = answer_one_cas_signal(hash, bytes.to_vec());
         assert_eq!(rounds, vec![vec![hash]]);

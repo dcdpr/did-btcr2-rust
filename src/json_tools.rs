@@ -1,5 +1,6 @@
 use crate::error::Btcr2Error;
 use crate::identifier::{DidSyntax, HashTextError, Sha256Hash, decode_hash_text, parse_did_syntax};
+use crate::limits;
 use onlyerror::Error;
 use serde_json::Value;
 use std::fmt::Display;
@@ -37,7 +38,8 @@ pub(crate) enum JsonError {
     },
 
     /// A `controller` entry that does not conform to DID syntax (DID Core 1.1
-    /// §3.1: `did:` + a method name + `:` + a method-specific id).
+    /// §3.1: `did:` + a method name + `:` + a method-specific id). Holds the
+    /// entry as the message shows it, cut when it is long.
     #[error("controller `{0}` does not conform to DID syntax")]
     InvalidControllerDid(String),
 
@@ -207,7 +209,10 @@ pub(crate) fn controllers_from_object(value: &Value) -> Result<Vec<String>, Json
         if is_did_syntax(s) {
             Ok(s.to_owned())
         } else {
-            Err(JsonError::InvalidControllerDid(s.to_owned()))
+            Err(JsonError::InvalidControllerDid(limits::shown(
+                s,
+                limits::SHOWN_TEXT_CHARS,
+            )))
         }
     };
     match value.get("controller") {

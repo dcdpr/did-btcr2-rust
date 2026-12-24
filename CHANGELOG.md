@@ -13,6 +13,10 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Added
 
+- `did-btcr2`: `limits::shown` and `limits::shown_pointer`, the cut an error or
+  a log line applies to text it quotes: at most a given number of characters,
+  with a `…` where text was dropped, the first keeping the front and the second
+  the end.
 - `did-btcr2`: `VersionId`, `VersionTime` and `MinConf` (module `options`),
   one type per resolution option, each holding only the values the
   specification allows (data-structures.md:344-346, did-btcr2#430).
@@ -414,6 +418,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
 
 ### Changed
 
+- `did-btcr2`, `did-btcr2-resolver-http`: an error quotes at most 128
+  characters of a document's, an update's or a sidecar's text: the path of a
+  failing JSON Patch operation, a verification method's `type` and
+  `controller`, a document's `controller`, a DID's method name, and a `null` or
+  repeated member name. A problem details `detail` shows at most 512 characters
+  of each cause, whose text can quote the input too; the error's `source()` is
+  unchanged. The detail no longer grows with the input, and shorter text reads
+  as before.
 - **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
   sidecar member that is `null` is refused as `INVALID_OPTIONS`, whether or not
   the specification defines the member (data-structures.md:347,

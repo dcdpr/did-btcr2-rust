@@ -187,30 +187,20 @@ fn unsupported(detail: String) -> OptionsError {
 /// The most characters of a client-supplied name a rejection detail echoes.
 const SHOWN_NAME_CHARS: usize = 64;
 
-/// A client-supplied name as a detail shows it: at most [`SHOWN_NAME_CHARS`]
-/// characters, `…` appended when cut. A detail names the offending member so
-/// the client can find it, but a body at the limit can carry a member name a
-/// mebibyte long and the query form's names are bounded only by the request
-/// line; without the cut the error body would grow with the request.
+/// A client-supplied name as a detail shows it: [`limits::shown`] at
+/// [`SHOWN_NAME_CHARS`]. A detail names the offending member so the client can
+/// find it, but a body at the limit can carry a member name a mebibyte long and
+/// the query form's names are bounded only by the request line; without the
+/// cut the error body would grow with the request.
 fn shown(name: &str) -> String {
-    let mut shown: String = name.chars().take(SHOWN_NAME_CHARS).collect();
-    if name.chars().nth(SHOWN_NAME_CHARS).is_some() {
-        shown.push('…');
-    }
-    shown
+    limits::shown(name, SHOWN_NAME_CHARS)
 }
 
-/// A JSON Pointer as a detail shows it: at most [`SHOWN_NAME_CHARS`]
-/// characters, cut from the front with `…` before what is kept, so the last
-/// segment, the repeated member name, survives. [`shown`] keeps the front of a
-/// name instead.
+/// A JSON Pointer as a detail shows it: [`limits::shown_pointer`] at
+/// [`SHOWN_NAME_CHARS`], so the last segment, the repeated member name,
+/// survives.
 fn shown_pointer(pointer: &str) -> String {
-    let count = pointer.chars().count();
-    if count <= SHOWN_NAME_CHARS {
-        return pointer.to_string();
-    }
-    let tail: String = pointer.chars().skip(count - SHOWN_NAME_CHARS).collect();
-    format!("…{tail}")
+    limits::shown_pointer(pointer, SHOWN_NAME_CHARS)
 }
 
 /// Parse the query string into the core's typed options. Accepted:
