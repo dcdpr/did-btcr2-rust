@@ -1638,30 +1638,64 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `versionid`: optional ascii string representation of the specific version of a",
-        status: Status::Gap(
-            "the HTTP binding takes `versionId` as a string of ASCII digits but accepts a leading zero \
-             (`007`), and in a POST body a JSON number too",
-        ),
+        // The core's `VersionId` is the only reader of the option's text. It
+        // takes ASCII digits that do not start with `0`, up to 2^53 - 1, and
+        // the test refuses a leading zero, a sign, any other character and a
+        // value above the bound as INVALID_OPTIONS.
+        status: Status::Covered {
+            tests: &["options::tests::version_id_follows_its_lexical_rule"],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &["options::tests::version_id_follows_its_lexical_rule"],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:version-time-lexical-form",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `versiontime`: optional xml datetime normalized to utc without sub-second deci",
-        status: Status::Gap(
-            "the HTTP binding accepts any RFC 3339 timestamp and normalizes it to UTC, so a UTC offset \
-             other than `Z` and fractional seconds are accepted",
-        ),
+        // The core's `VersionTime` is the only reader of the option's text. The
+        // test accepts `YYYY-MM-DDThh:mm:ssZ` and refuses an offset, a
+        // fraction, a lowercase or missing `T` or `Z`, hour 24, second 60 and
+        // a date that does not exist as INVALID_OPTIONS.
+        status: Status::Covered {
+            tests: &["options::tests::version_time_has_one_form"],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &["options::tests::version_time_has_one_form"],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:min-conf-lexical-form",
         file: "did-btcr2/src/data-structures.md",
         keyword: "MUST",
         prefix: "- `minconf`: optional positive integer (minimum `1`). it must be either a string",
-        status: Status::Gap(
-            "the HTTP binding accepts a string with a leading zero (`06`), and refuses a JSON number \
-             written with a fraction (`6.0`), which the specification allows",
-        ),
+        // The core's `MinConf` is the only reader of the option. The first test
+        // holds its text form to the rule of `versionId`; the second accepts a
+        // JSON number with an integer value (`6`, `6.0`) and refuses one with
+        // a fraction, one outside 1 to 2^53 - 1 and any other JSON type. Every
+        // refusal is INVALID_OPTIONS.
+        status: Status::Covered {
+            tests: &[
+                "options::tests::min_conf_follows_its_lexical_rule",
+                "options::tests::min_conf_json_number_needs_an_integer_value",
+            ],
+            rejection: Rejection::Rejects {
+                errors: &[(
+                    "ErrorCode::InvalidOptions",
+                    &[
+                        "options::tests::min_conf_follows_its_lexical_rule",
+                        "options::tests::min_conf_json_number_needs_an_integer_value",
+                    ],
+                )],
+            },
+        },
     },
     ConformanceRow {
         id: "data-structures.md:sidecar-object-shape",
