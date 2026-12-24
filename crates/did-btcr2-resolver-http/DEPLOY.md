@@ -195,7 +195,8 @@ Exactly this, and nothing more:
     `sidecar.updates`, `sidecar.genesisDocument`, or the body). This refusal comes before every
     other fault of the body, so a request that also has a bad `versionId` or an unknown option
     gets the depth detail, not that fault's. A sidecar update over the operation limit is
-    refused while the body is parsed (`400 INVALID_OPTIONS`, like any malformed sidecar).
+    refused when the resolution applies it (`500 INVALID_DID_UPDATE`), before any of its
+    operations runs; one that is never applied has no effect.
   - What the budget does not do: it bounds one resolution, not the service's total upstream
     traffic. One unauthenticated `POST` can still cost up to the budget in upstream calls, and a
     stream of them costs that each time, so a hosted Esplora's rate limit is protected only by

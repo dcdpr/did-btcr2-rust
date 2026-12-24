@@ -1009,6 +1009,68 @@ impl did_btcr2_client::BtcTransport for CountingTransport {
     }
 }
 
+/// The first beacon of a generated DID: its address and the hex of that
+/// address's scriptPubKey.
+struct FirstBeacon {
+    address: String,
+    script: String,
+}
+
+/// A freshly generated `k1` DID on regtest and its first beacon.
+fn generated_did_and_beacon() -> (String, FirstBeacon) {
+    use did_btcr2::identifier::Network;
+
+    let client =
+        did_btcr2_client::Client::new("http://fake".to_string(), CountingTransport::default());
+    let document = client
+        .create(&did_btcr2::KeyPair::generate().public_key, Network::Regtest)
+        .expect("a key-based document is created offline");
+    let did = document.as_ref()["id"]
+        .as_str()
+        .expect("the document names its DID")
+        .to_string();
+    let beacon = document
+        .beacons()
+        .next()
+        .expect("a key-based document declares beacons");
+    let beacon = FirstBeacon {
+        address: beacon.address().to_string(),
+        script: beacon.address().script_pubkey().to_hex_string(),
+    };
+    (did, beacon)
+}
+
+/// A confirmed transaction that spends from `beacon` and ends in a 32-byte
+/// OP_RETURN: a signal carrying the hash `announced` (lowercase hex).
+fn signal_tx(beacon: &FirstBeacon, announced: &str) -> Value {
+    json!({
+        "txid": "22".repeat(32),
+        "version": 2,
+        "locktime": 0,
+        "vin": [{
+            "txid": "33".repeat(32),
+            "vout": 0,
+            "is_coinbase": false,
+            "scriptsig": "",
+            "sequence": 4_294_967_295u32,
+            "prevout": {
+                "scriptpubkey": beacon.script,
+                "value": 0,
+            },
+        }],
+        "vout": [{ "scriptpubkey": format!("6a20{announced}"), "value": 0 }],
+        "size": 0,
+        "weight": 0,
+        "fee": 0,
+        "status": {
+            "confirmed": true,
+            "block_height": 100,
+            "block_hash": "00".repeat(32),
+            "block_time": 1_700_000_100,
+        },
+    })
+}
+
 /// A resolver that drives the real client against `transport`, exactly as
 /// production does against Esplora, with an optional request budget.
 fn client_resolver(transport: CountingTransport, budget: Option<usize>) -> Scripted {
@@ -1295,29 +1357,54 @@ fn post_request_budget_exhaustion_is_503() {
     assert!(quiet.paths().len() <= 5, "{:?}", quiet.paths());
 }
 
-/// The attack: a sidecar update whose patch carries more operations than an
-/// update may (1000), each a step the resolver would otherwise apply and
-/// check. The sidecar is refused while the body is parsed, as every malformed
-/// sidecar is: 400 `INVALID_OPTIONS`, and the resolver is never reached.
+/// A sidecar update whose patch carries more operations than an update may
+/// (1000) is judged when resolution applies it, as every fault of an update's
+/// patch is (did-btcr2 resolve.md:230-242). While no signal announces it, it
+/// has no effect: 200. Announced for the next version it is
+/// `INVALID_DID_UPDATE`, 500, refused on the count alone, before any operation
+/// is applied. Both halves run through the real client and resolver.
 #[test]
-fn post_sidecar_update_over_the_operation_limit_is_400_invalid_options() {
+fn post_sidecar_update_over_the_operation_limit_matters_only_when_applied() {
     let mut sidecar = clean_sidecar();
     let operations: Vec<Value> = (0..1001)
         .map(|i| json!({ "op": "add", "path": format!("/x{i}"), "value": i }))
         .collect();
     sidecar["updates"][0]["patch"] = Value::Array(operations);
-    let payload = json!({ "sidecar": sidecar }).to_string();
+    let updates = json!({ "updates": [sidecar["updates"][0]] });
+    let (version, hash) = did_btcr2::document::SidecarData::from_json_value(updates.clone())
+        .expect("a malformed patch does not refuse the sidecar")
+        .highest_announced_update()
+        .expect("the sidecar holds one update");
+    assert_eq!(version.get(), 2, "the update targets the next version");
+    let payload = json!({ "sidecar": updates }).to_string();
+
+    let (did, beacon) = generated_did_and_beacon();
+    let quiet = CountingTransport::default();
     let resp = handle(
-        &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
-        &Untouchable,
+        &post_full(&resolve_path(&did), payload.as_bytes()),
+        &client_resolver(quiet, None),
     );
-    assert_eq!(resp.status, 400);
-    assert_error_result(&resp, INVALID_OPTIONS);
-    assert_eq!(
-        error_detail(&resp),
-        "sidecar does not parse as sidecar data"
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_success_result(&resp);
+    assert_eq!(body(&resp)["didDocumentMetadata"]["versionId"], "1");
+
+    let announced: String = hash.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let signal = signal_tx(&beacon, &announced);
+    let resp = handle(
+        &post_full(&resolve_path(&did), payload.as_bytes()),
+        &client_resolver(
+            CountingTransport::signalling(beacon.address.clone(), signal),
+            None,
+        ),
     );
-    assert!(resp.diagnostic.is_none());
+    assert_eq!(resp.status, 500, "{}", String::from_utf8_lossy(&resp.body));
+    assert_error_result(&resp, "https://btcr2.dev/ns#INVALID_DID_UPDATE");
+    let detail = error_detail(&resp);
+    assert!(
+        detail.contains("1001 operations; the limit is 1000"),
+        "{detail}"
+    );
+    assert!(resp.diagnostic.is_some(), "a 500 carries its chain");
 
     // The control: the same update at exactly the limit parses and reaches
     // the resolver (which then answers; the patch is never applied here).
@@ -1606,51 +1693,10 @@ const MISSING_UPDATE_DATA: &str = "https://btcr2.dev/ns#MISSING_UPDATE_DATA";
 /// announced hash in the detail and no operator diagnostic.
 #[test]
 fn resolve_without_the_sidecar_is_400_missing_update_data() {
-    use did_btcr2::identifier::Network;
-
-    let client =
-        did_btcr2_client::Client::new("http://fake".to_string(), CountingTransport::default());
-    let document = client
-        .create(&did_btcr2::KeyPair::generate().public_key, Network::Regtest)
-        .expect("a key-based document is created offline");
-    let did = document.as_ref()["id"]
-        .as_str()
-        .expect("the document names its DID")
-        .to_string();
-    let beacon = document
-        .beacons()
-        .next()
-        .expect("a key-based document declares beacons");
+    let (did, beacon) = generated_did_and_beacon();
     let announced = "11".repeat(32);
-    // A confirmed transaction that spends from the beacon address and ends in
-    // a 32-byte OP_RETURN: a signal announcing the update hash `announced`.
-    let signal = json!({
-        "txid": "22".repeat(32),
-        "version": 2,
-        "locktime": 0,
-        "vin": [{
-            "txid": "33".repeat(32),
-            "vout": 0,
-            "is_coinbase": false,
-            "scriptsig": "",
-            "sequence": 4_294_967_295u32,
-            "prevout": {
-                "scriptpubkey": beacon.address().script_pubkey().to_hex_string(),
-                "value": 0,
-            },
-        }],
-        "vout": [{ "scriptpubkey": format!("6a20{announced}"), "value": 0 }],
-        "size": 0,
-        "weight": 0,
-        "fee": 0,
-        "status": {
-            "confirmed": true,
-            "block_height": 100,
-            "block_hash": "00".repeat(32),
-            "block_time": 1_700_000_100,
-        },
-    });
-    let transport = CountingTransport::signalling(beacon.address().to_string(), signal);
+    let transport =
+        CountingTransport::signalling(beacon.address.clone(), signal_tx(&beacon, &announced));
 
     for (form, request) in [
         ("GET", get(&resolve_path(&did), &[])),
@@ -1672,7 +1718,7 @@ fn resolve_without_the_sidecar_is_400_missing_update_data() {
     assert!(
         paths
             .iter()
-            .any(|p| *p == format!("/address/{}/txs", beacon.address())),
+            .any(|p| *p == format!("/address/{}/txs", beacon.address)),
         "the beacon's history was read: {paths:?}"
     );
 }

@@ -21,7 +21,7 @@ use crate::{
     identifier::TryNetworkExt,
     json_tools, limits,
     resolver::{MAX_BEACONS, Resolver},
-    update::{UnsecuredUpdate, Update},
+    update::{AnnouncedUpdate, UnsecuredUpdate, Update},
 };
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::Address;
@@ -1022,25 +1022,53 @@ impl DocumentMetadata {
 }
 
 /// The entries of the sidecar's `updates`, each read by
-/// [`Update::from_json_value`].
+/// [`AnnouncedUpdate::from_json_value`].
+///
+/// An entry with a malformed `sourceHash`, `targetHash`, proof or patch is
+/// kept: resolution judges those when it applies the update
+/// (did-btcr2/src/operations/resolve.md:230-242). An entry no signal could
+/// announce (not a JSON object, a `targetVersionId` that does not read, a
+/// number outside I-JSON) refuses the sidecar, with the refusal
+/// [`Update::from_json_value`] gives it.
 ///
 /// A serde error carries only a message, so a refusal is rendered with its
 /// cause chain: the parser's own detail names no reason. The message starts
 /// with the 0-based index of the failing entry (`updates entry 2: …`), because
 /// serde_json's position points past the entry, not at it.
-fn parse_updates<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<Update>, E> {
+fn parse_updates<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<AnnouncedUpdate>, E> {
     entries
         .into_iter()
         .enumerate()
         .map(|(index, value)| {
-            Update::from_json_value(value).map_err(|e| {
-                E::custom(format_args!(
-                    "updates entry {index}: {}",
-                    e.rendered_detail()
-                ))
-            })
+            AnnouncedUpdate::from_json_value(value.clone())
+                .or_else(|_| Update::from_json_value(value).map(AnnouncedUpdate::from))
+                .map_err(|e| {
+                    E::custom(format_args!(
+                        "updates entry {index}: {}",
+                        e.rendered_detail()
+                    ))
+                })
         })
         .collect()
+}
+
+/// The updates by JSON Document Hash
+/// (did-btcr2/src/operations/resolve.md:76-78). The canonical form, and so the
+/// hash, does not tell `1` from `1.0`, so two entries can share a hash; a
+/// well-formed one then wins over a malformed one, whatever their order.
+fn build_update_lookup_table(updates: &[AnnouncedUpdate]) -> HashMap<Sha256Hash, AnnouncedUpdate> {
+    let mut table: HashMap<Sha256Hash, AnnouncedUpdate> = HashMap::new();
+    for update in updates {
+        let hash = update.json_document_hash();
+        let keeps_held = table.get(&hash).is_some_and(|held| {
+            matches!(held, AnnouncedUpdate::WellFormed(_))
+                && matches!(update, AnnouncedUpdate::Malformed { .. })
+        });
+        if !keeps_held {
+            table.insert(hash, update.clone());
+        }
+    }
+    table
 }
 
 /// The detail of a sidecar refused for an `updates` entry nested past the
@@ -1170,9 +1198,12 @@ pub struct SidecarData {
     /// `initial_document` is supplied.
     pub(crate) genesis_document: Option<Value>,
 
-    /// DID Update Payloads, in spec wire form. The lookup table is built from
-    /// these eagerly at the parse boundary.
-    pub(crate) updates: Vec<Update>,
+    /// DID Update Payloads, in spec wire form and order. An entry whose
+    /// `sourceHash`, `targetHash`, proof or patch is malformed is kept, because
+    /// resolution judges those only when it applies the update
+    /// (did-btcr2/src/operations/resolve.md:230-242). The lookup table is built
+    /// from these eagerly at the parse boundary.
+    pub(crate) updates: Vec<AnnouncedUpdate>,
 
     /// The sidecar's `casUpdates` (did-btcr2/src/data-structures.md:277-278),
     /// each entry judged when the sidecar is parsed: any entry that is not a
@@ -1190,9 +1221,10 @@ pub struct SidecarData {
 
     /// Built eagerly at the parse boundary; NOT part of the wire form.
     /// O(1) lookup on the resolver hot path (`update_lookup_table.get(&hash)`);
-    /// built once per resolution. Keyed by `Update::json_document_hash` (JCS +
-    /// SHA-256 of the full signed update, computed when the update is parsed).
-    pub(crate) update_lookup_table: HashMap<Sha256Hash, Update>,
+    /// built once per resolution. Keyed by the JSON Document Hash (JCS +
+    /// SHA-256 of the full signed update, computed when the update is parsed);
+    /// see [`build_update_lookup_table`].
+    pub(crate) update_lookup_table: HashMap<Sha256Hash, AnnouncedUpdate>,
 
     /// Built with the sidecar; not part of the wire form. Each `casUpdates`
     /// entry under its JSON Document Hash
@@ -1288,8 +1320,8 @@ impl<'de> Deserialize<'de> for SidecarData {
 struct SidecarDataWireRef<'a> {
     #[serde(rename = "genesisDocument", skip_serializing_if = "Option::is_none")]
     genesis_document: Option<&'a Value>,
-    /// Each element is the corresponding `Update`'s stored signed wire JSON
-    /// (`&update.json`) surfaced verbatim — NOT re-encoded from typed fields, so
+    /// Each element is the corresponding update's stored signed wire JSON
+    /// surfaced verbatim, a malformed update's included — NOT re-encoded from typed fields, so
     /// the spec-fixed shapes (e.g. `targetVersionId` as an unquoted number)
     /// survive unchanged.
     updates: Vec<&'a Value>,
@@ -1316,7 +1348,7 @@ impl Serialize for SidecarData {
     {
         SidecarDataWireRef {
             genesis_document: self.genesis_document.as_ref(),
-            updates: self.updates.iter().map(|u| &u.json).collect(),
+            updates: self.updates.iter().map(AsRef::as_ref).collect(),
             cas_updates: self
                 .cas_updates
                 .as_ref()
@@ -1342,7 +1374,7 @@ impl SidecarData {
     ) -> Self {
         Self::from_parts(
             genesis_document,
-            updates,
+            updates.into_iter().map(AnnouncedUpdate::from).collect(),
             cas_updates,
             smt_proofs.map(|proofs| proofs.into_iter().map(SmtProofEntry::Parsed).collect()),
         )
@@ -1354,14 +1386,11 @@ impl SidecarData {
     /// left out of the table.
     fn from_parts(
         genesis_document: Option<Value>,
-        updates: Vec<Update>,
+        updates: Vec<AnnouncedUpdate>,
         cas_updates: Option<Vec<CasAnnouncement>>,
         smt_proofs: Option<Vec<SmtProofEntry>>,
     ) -> Self {
-        let update_lookup_table = updates
-            .iter()
-            .map(|u| (u.json_document_hash(), u.clone()))
-            .collect();
+        let update_lookup_table = build_update_lookup_table(&updates);
         let cas_lookup_table = cas_updates
             .iter()
             .flatten()
@@ -1546,18 +1575,16 @@ impl SidecarData {
     /// ([`SidecarData::push_update`] calls it). Every constructor and serde
     /// path already builds it.
     pub fn rebuild_lookup_table(&mut self) {
-        self.update_lookup_table = self
-            .updates
-            .iter()
-            .map(|u| (u.json_document_hash(), u.clone()))
-            .collect();
+        self.update_lookup_table = build_update_lookup_table(&self.updates);
     }
 
     /// Append a signed update to the sidecar and rebuild the lookup table.
     ///
-    /// This method is dedup-on-hash by design: it skips the append if an update
-    /// with the same [`Update::json_document_hash`] is already present (the
-    /// resolver collapses dupes, but a clean file is preferred). It preserves
+    /// This method is dedup-on-hash by design: it skips the append if a
+    /// well-formed update with the same [`Update::json_document_hash`] is
+    /// already present (the resolver collapses dupes, but a clean file is
+    /// preferred). A malformed update of that hash does not count: the resolver
+    /// could not apply it. It preserves
     /// `genesis_document` (and the other wire fields) untouched, so the CLI — a
     /// separate crate that cannot reach the `pub(crate)` wire fields — can
     /// accumulate the update chain without dropping an external DID's genesis.
@@ -1565,11 +1592,12 @@ impl SidecarData {
         if self
             .updates
             .iter()
-            .any(|u| u.json_document_hash() == update.json_document_hash())
+            .filter(|held| matches!(held, AnnouncedUpdate::WellFormed(_)))
+            .any(|held| held.json_document_hash() == update.json_document_hash())
         {
             return;
         }
-        self.updates.push(update);
+        self.updates.push(update.into());
         self.rebuild_lookup_table();
     }
 
@@ -1580,11 +1608,16 @@ impl SidecarData {
     /// `updates` order. A DID controller MUST NOT announce while a fresh
     /// resolution returns a `versionId` below this `targetVersionId`
     /// (did-btcr2/src/operations/update.md:63).
+    ///
+    /// An update with a malformed member counts, although resolution could not
+    /// apply it. Its hash may already be announced, and skipping it would let a
+    /// controller sign a second update for the same version, which is
+    /// `LATE_PUBLISHING` for good once both are confirmed.
     pub fn highest_announced_update(&self) -> Option<(NonZeroU64, Sha256Hash)> {
         self.updates
             .iter()
-            .max_by_key(|u| u.target_version_id)
-            .map(|u| (u.target_version_id, u.json_document_hash()))
+            .max_by_key(|u| u.target_version_id())
+            .map(|u| (u.target_version_id(), u.json_document_hash()))
     }
 }
 
@@ -5751,7 +5784,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A sidecar update the update parser refuses fails the sidecar parse
+    /// A sidecar update no signal could announce fails the sidecar parse
     /// with the parser's reason in the cause chain, not only the sidecar's
     /// own detail, through the text and the value entry points alike: a serde
     /// error carries a message alone, so the update refusal's chain is
@@ -5765,8 +5798,6 @@ pub(crate) mod tests {
         SidecarData::from_json_value(valid.clone()).expect("the fixture parses");
         let updates = &valid["updates"];
 
-        let mut array_operation = updates.clone();
-        array_operation[1]["patch"] = json!([["remove", "/x"]]);
         let mut inexact = updates.clone();
         inexact[1]["patch"][0]["value"] = json!(9_007_199_254_740_993u64);
 
@@ -5776,14 +5807,6 @@ pub(crate) mod tests {
                 "an entry that is not an object",
                 json!([1]),
                 Some((0, "the update is invalid: the update is not a JSON object")),
-            ),
-            (
-                "array-form operation",
-                array_operation,
-                Some((
-                    1,
-                    "the update is invalid: the update's JSON Patch operation at index 0 is not a JSON object",
-                )),
             ),
             (
                 "integer above 2^53",
@@ -7320,6 +7343,103 @@ pub(crate) mod tests {
             .highest_announced_update()
             .expect("three updates give Some");
         assert_eq!(got, (three, u2b.json_document_hash()));
+    }
+
+    /// `update`'s JSON with a `sourceHash`, `targetHash`, `proof` or `patch`
+    /// the update parser refuses, one value per member.
+    fn malformed_at_apply(update: &Update) -> Vec<Value> {
+        [
+            ("sourceHash", json!("not a hash=")),
+            ("targetHash", json!(7)),
+            ("proof", json!({})),
+            ("patch", json!([["remove", "/x"]])),
+        ]
+        .into_iter()
+        .map(|(member, malformed)| {
+            let mut json = update.json.clone();
+            json[member] = malformed;
+            Update::from_json_value(json.clone()).expect_err("the parser refuses the member");
+            json
+        })
+        .collect()
+    }
+
+    /// An update with a malformed member may already be announced, so it counts
+    /// for [`SidecarData::highest_announced_update`] as a well-formed one does,
+    /// and the last of a tie is still the one named.
+    #[test]
+    fn the_highest_announced_update_counts_malformed_entries() {
+        let (u1, u2) = two_fixture_updates();
+        let three = NonZeroU64::new(3).expect("3 is non-zero");
+        for malformed in malformed_at_apply(&u2) {
+            let hash = crate::jcs::hash(&malformed).expect("the update hashes");
+            for (updates, expected) in [
+                (json!([u1.json, malformed]), hash),
+                (json!([malformed, u1.json]), hash),
+                (json!([u2.json, malformed]), hash),
+                (json!([malformed, u2.json]), u2.json_document_hash()),
+            ] {
+                for (entry, result) in read_as_text_and_value(&json!({ "updates": updates })) {
+                    let data = result.expect("a malformed member does not refuse the sidecar");
+                    assert_eq!(
+                        data.highest_announced_update(),
+                        Some((three, expected)),
+                        "{entry}: {malformed}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A sidecar is written back with every update as it was read and in the
+    /// same order, a malformed one included.
+    #[test]
+    fn malformed_updates_are_written_back_verbatim() {
+        let (u1, u2) = two_fixture_updates();
+        let mut updates = malformed_at_apply(&u2);
+        updates.insert(2, u1.json.clone());
+        updates.push(u2.json.clone());
+        let sidecar = json!({ "updates": updates });
+        for (entry, result) in read_as_text_and_value(&sidecar) {
+            let data = result.expect("a malformed member does not refuse the sidecar");
+            let written = serde_json::to_value(&data).expect("the sidecar serializes");
+            assert_eq!(written, sidecar, "{entry}");
+        }
+    }
+
+    /// Of a well-formed and a malformed update under one hash, the lookup
+    /// table holds the well-formed one in either order, and `push_update` adds
+    /// a well-formed update next to a malformed one of its hash, once.
+    #[test]
+    fn a_well_formed_update_wins_over_a_malformed_one_of_its_hash() {
+        let (u1, _u2) = two_fixture_updates();
+        let hash = u1.json_document_hash();
+        let malformed = || AnnouncedUpdate::Malformed {
+            json: u1.json.clone(),
+            json_document_hash: hash,
+            target_version_id: u1.target_version_id,
+        };
+        for updates in [
+            vec![u1.clone().into(), malformed()],
+            vec![malformed(), u1.clone().into()],
+        ] {
+            let table = build_update_lookup_table(&updates);
+            assert_eq!(table.len(), 1);
+            assert!(
+                matches!(table[&hash], AnnouncedUpdate::WellFormed(_)),
+                "{updates:?}"
+            );
+        }
+
+        let mut sidecar = SidecarData::from_parts(None, vec![malformed()], None, None);
+        sidecar.push_update(u1.clone());
+        assert_eq!(sidecar.updates.len(), 2, "the usable update is added");
+        assert!(matches!(
+            sidecar.update_lookup_table[&hash],
+            AnnouncedUpdate::WellFormed(_)
+        ));
+        sidecar.push_update(u1.clone());
+        assert_eq!(sidecar.updates.len(), 2, "and is not added twice");
     }
 
     /// The emit half of the round-trip (roadmap criterion #5, core half): a

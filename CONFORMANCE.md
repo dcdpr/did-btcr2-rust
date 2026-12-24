@@ -122,8 +122,10 @@ them:
   `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and
   reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.
 - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows
-  below), and sidecar contents checked where resolution uses them. The crate checks the
-  sidecar's contents before resolution starts. Sidecar text that repeats a member name, or
+  below), and sidecar contents checked where resolution uses them. The crate checks an
+  update's `sourceHash`, `targetHash`, proof and patch when it applies the update, whether
+  the update came from the sidecar or was fetched. It still checks the sidecar's other
+  contents before resolution starts. Sidecar text that repeats a member name, or
   that nests past the depth bound (Implementation limits, below), is refused whole as
   `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no
   signal names, although unused sidecar data has no effect on the result (resolve.md:64).

@@ -124,17 +124,12 @@
  {
   "row": "resolve.md:input-through-decode-and-sidecar",
   "label": "c",
-  "desc": "`src/document.rs` `SidecarData`'s builder `from_parts` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
-   },
-   {
-    "file": "src/document.rs",
-    "old": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
+    "old": "        let hash = update.json_document_hash();\n        let keeps_held",
+    "new": "        let hash = update\n            .clone()\n            .into_update()\n            .map(|u| UnsecuredUpdate::from(&u).hash().expect(\"an unsigned update hashes\"))\n            .expect(\"a well-formed update\");\n        let keeps_held"
    }
   ],
   "tests": [
@@ -427,17 +422,12 @@
  {
   "row": "resolve.md:update-hash-compared-to-signal",
   "label": "a",
-  "desc": "`src/document.rs` `SidecarData`'s builder `from_parts` and `rebuild_lookup_table`: the lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
+  "desc": "`src/document.rs` `build_update_lookup_table`: the sidecar's update lookup table keyed by the unsigned update's hash instead of the signed update's JSON Document Hash",
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "let update_lookup_table = updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
-   },
-   {
-    "file": "src/document.rs",
-    "old": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (u.json_document_hash(), u.clone()))",
-    "new": "self.update_lookup_table = self\n            .updates\n            .iter()\n            .map(|u| (UnsecuredUpdate::from(u).hash().expect(\"an unsigned update hashes\"), u.clone()))"
+    "old": "        let hash = update.json_document_hash();\n        let keeps_held",
+    "new": "        let hash = update\n            .clone()\n            .into_update()\n            .map(|u| UnsecuredUpdate::from(&u).hash().expect(\"an unsigned update hashes\"))\n            .expect(\"a well-formed update\");\n        let keeps_held"
    }
   ],
   "tests": [

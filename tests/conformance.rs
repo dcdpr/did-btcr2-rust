@@ -2154,9 +2154,9 @@ const CURATED: &[ConformanceRow] = &[
         file: "did-btcr2/src/operations/resolve.md",
         keyword: "MUST",
         prefix: "* the resolver must hash the update with the [json document hashing] algorithm.",
-        // Sidecar arm, by construction: every `update_lookup_table` insertion
-        // keys by `Update::json_document_hash`, the JSON Document Hash of the wire JSON
-        // (`SidecarData::new`, `rebuild_lookup_table`, `push_update`), so an
+        // Sidecar arm, by construction: `build_update_lookup_table`, the one
+        // builder of the sidecar's `update_lookup_table`, keys each update by
+        // the JSON Document Hash of its wire JSON, so an
         // update that does not hash to the signal bytes is absent from the
         // table and the signal is MISSING_UPDATE_DATA; it is never applied.
         // Test code that inserts under a foreign hash (e.g.
@@ -2749,8 +2749,10 @@ fn render_matrix() -> String {
          `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and\n  \
          reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.\n\
          - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows\n  \
-         below), and sidecar contents checked where resolution uses them. The crate checks the\n  \
-         sidecar's contents before resolution starts. Sidecar text that repeats a member name, or\n  \
+         below), and sidecar contents checked where resolution uses them. The crate checks an\n  \
+         update's `sourceHash`, `targetHash`, proof and patch when it applies the update, whether\n  \
+         the update came from the sidecar or was fetched. It still checks the sidecar's other\n  \
+         contents before resolution starts. Sidecar text that repeats a member name, or\n  \
          that nests past the depth bound (Implementation limits, below), is refused whole as\n  \
          `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no\n  \
          signal names, although unused sidecar data has no effect on the result (resolve.md:64).\n  \

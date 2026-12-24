@@ -618,9 +618,21 @@ pub(crate) enum AnnouncedUpdate {
     Malformed {
         /// The signed update, as read.
         json: Value,
+        /// The JSON Document Hash of `json`.
+        json_document_hash: Sha256Hash,
         /// The update's `targetVersionId`.
         target_version_id: NonZeroU64,
     },
+}
+
+/// The signed update's JSON, as read.
+impl AsRef<Value> for AnnouncedUpdate {
+    fn as_ref(&self) -> &Value {
+        match self {
+            Self::WellFormed(update) => &update.json,
+            Self::Malformed { json, .. } => json,
+        }
+    }
 }
 
 impl From<Update> for AnnouncedUpdate {
@@ -638,12 +650,25 @@ impl AnnouncedUpdate {
             return Ok(Update::from_members(json, members).into());
         }
         let UpdateHead {
-            target_version_id, ..
+            target_version_id,
+            json_document_hash,
         } = UpdateHead::read(&json)?;
         Ok(Self::Malformed {
             json,
+            json_document_hash,
             target_version_id,
         })
+    }
+
+    /// The JSON Document Hash of the signed update, by which a signal names
+    /// it.
+    pub(crate) fn json_document_hash(&self) -> Sha256Hash {
+        match self {
+            Self::WellFormed(update) => update.json_document_hash,
+            Self::Malformed {
+                json_document_hash, ..
+            } => *json_document_hash,
+        }
     }
 
     pub(crate) fn target_version_id(&self) -> NonZeroU64 {
@@ -676,16 +701,12 @@ impl AnnouncedUpdate {
 
     // Spec section 7.2.2.4
     pub(crate) fn confirm_duplicate(&self, hash_history: &[Sha256Hash]) -> Result<(), Btcr2Error> {
-        let (signed, target_version_id) = match self {
-            Self::WellFormed(update) => (&update.json, update.target_version_id),
-            Self::Malformed {
-                json,
-                target_version_id,
-            } => (json, *target_version_id),
-        };
-        let update_hash = UnsecuredUpdate::without_proof(signed).hash().map_err(|e| {
-            Btcr2Error::invalid_did_update("the unsigned update is not I-JSON").with_source(e)
-        })?;
+        let target_version_id = self.target_version_id();
+        let update_hash = UnsecuredUpdate::without_proof(self.as_ref())
+            .hash()
+            .map_err(|e| {
+                Btcr2Error::invalid_did_update("the unsigned update is not I-JSON").with_source(e)
+            })?;
         // target_version_id is u64; on 32-bit hosts a sufficiently long update
         // history would overflow usize. Legitimately fallible -> Result.
         // ErrorCode::InvalidDidUpdate is the closest existing code; we do

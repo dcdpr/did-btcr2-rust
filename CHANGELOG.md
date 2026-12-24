@@ -443,6 +443,15 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   it failed the resolution before. A `targetVersionId` that does not read is
   still refused when the signal is matched, and that refusal, like the one of an
   update that is not a JSON object, now starts with `update_hash=<hex>: `.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a
+  sidecar `updates` entry whose `sourceHash`, `targetHash`, `proof` or `patch`
+  is malformed no longer refuses the sidecar (it was `INVALID_OPTIONS`). It is
+  `INVALID_DID_UPDATE` when the update is applied, 500 at the HTTP binding, and
+  has no effect when it never is (resolve.md:64, :230-242, did-btcr2#430). A
+  patch over the operation limit is one of these faults.
+  `SidecarData::highest_announced_update` counts such an update, so the CLI
+  still refuses a second announcement for its version, and the sidecar is
+  written back with it unchanged.
 - **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
   and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
   the specification does not allow cannot be set (were `NonZeroU64`,

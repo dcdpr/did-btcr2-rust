@@ -445,7 +445,7 @@ const POST_TESTS: &[&str] = &[
     "post_genesis_is_judged_by_its_hash_before_its_structure",
     "post_beacon_cap_is_503_before_any_history_request",
     "post_request_budget_exhaustion_is_503",
-    "post_sidecar_update_over_the_operation_limit_is_400_invalid_options",
+    "post_sidecar_update_over_the_operation_limit_matters_only_when_applied",
     "post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options",
     "post_sidecar_update_that_nests_past_the_depth_bound_is_400_invalid_options",
     "post_body_that_nests_past_the_depth_bound_elsewhere_is_400_invalid_options",

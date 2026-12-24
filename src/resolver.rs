@@ -347,10 +347,6 @@ impl Resolver {
                         smt_lookup_table,
                         ..
                     } = sidecar;
-                    let update_lookup_table = update_lookup_table
-                        .into_iter()
-                        .map(|(hash, update)| (hash, update.into()))
-                        .collect();
                     (
                         update_lookup_table,
                         cas_lookup_table,
@@ -6578,7 +6574,7 @@ mod tests {
         .expect("sidecar deserializes");
         resolver
             .update_lookup_table
-            .insert(announced, sidecar.updates[0].clone().into());
+            .insert(announced, sidecar.updates[0].clone());
 
         // Unconfirmed pass: the same tx, now in the mempool, on its own. A needed
         // unconfirmed signal is not processed: no signal, no error. It still
@@ -15556,6 +15552,67 @@ mod tests {
             assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
             let parser = Update::from_json_value(json).expect_err("the parser refuses it");
             assert_eq!(err.rendered_detail(), parser.rendered_detail(), "{label}");
+        }
+    }
+
+    /// A sidecar update whose `sourceHash`, `targetHash`, proof or patch is
+    /// malformed has no effect when no signal announces it
+    /// (did-btcr2/src/operations/resolve.md:64): the DID resolves as without
+    /// the entry.
+    #[test]
+    fn an_unannounced_update_with_a_malformed_member_has_no_effect() {
+        let (initial, v2, v3) = chained_two_updates();
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            let (result, rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(sidecar),
+                &[],
+                &[(0, v2.json_document_hash(), 100)],
+                &HashMap::new(),
+            );
+            assert!(rounds.is_empty(), "{rounds:?}");
+            result.expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([v2.json]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for (label, json) in with_each_apply_member_malformed(&v3) {
+            let with = resolve(serde_json::json!([json, v2.json]));
+            assert_eq!(with.document, without.document, "{label}");
+            assert_eq!(
+                serde_json::to_value(&with.document_metadata).expect("metadata serializes"),
+                serde_json::to_value(&without.document_metadata).expect("metadata serializes"),
+                "{label}"
+            );
+        }
+    }
+
+    /// The same sidecar update announced at the next version is
+    /// INVALID_DID_UPDATE when it is applied, with the refusal the full parser
+    /// gives, exactly as the same update fetched by its hash is.
+    #[test]
+    fn an_announced_update_with_a_malformed_member_is_invalid_did_update_when_applied() {
+        let (initial, v2, _v3) = chained_two_updates();
+        for (label, json) in with_each_apply_member_malformed(&v2) {
+            let (hash, bytes) = as_content(&json);
+            let sidecar =
+                SidecarData::from_json_value(serde_json::json!({ "updates": [json.clone()] }))
+                    .expect("the sidecar parses");
+            let (result, rounds) = drive_beacon_signals(
+                initial.clone(),
+                Some(sidecar),
+                &[],
+                &[(0, hash, 100)],
+                &HashMap::new(),
+            );
+            assert!(rounds.is_empty(), "{label}: {rounds:?}");
+            let err = result.expect_err("the malformed update is the next version");
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{label}: {err:?}");
+            let parser = Update::from_json_value(json).expect_err("the parser refuses it");
+            assert_eq!(err.rendered_detail(), parser.rendered_detail(), "{label}");
+            let (_hash, fetched) = judged_content_error(&bytes);
+            assert_eq!(err.rendered_detail(), fetched.rendered_detail(), "{label}");
         }
     }
 

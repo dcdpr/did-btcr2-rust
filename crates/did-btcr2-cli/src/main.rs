@@ -7355,6 +7355,101 @@ mod tests {
         assert_refused_for_u1(&err, &a.u1_hash, 6);
     }
 
+    /// The JSON Document Hash of `update`, computed without the core: an
+    /// update's member names are ASCII and its numbers small integers, so
+    /// serde_json's sorted, compact text is its RFC 8785 form.
+    fn json_document_hash_of(update: &serde_json::Value) -> String {
+        use esploda::bitcoin::hashes::{Hash as _, sha256};
+        hex::encode(sha256::Hash::hash(update.to_string().as_bytes()).to_byte_array())
+    }
+
+    /// U1's entry in the sidecar gets a malformed member after U1 was
+    /// broadcast. Resolution would refuse the entry only on applying it, so
+    /// the sidecar loads, and the entry still counts as announced: a second
+    /// update for version 2 is refused and nothing more is broadcast.
+    #[test]
+    fn a_malformed_sidecar_update_still_blocks_a_second_announcement() {
+        for (member, malformed) in [
+            ("sourceHash", serde_json::json!("not a hash=")),
+            ("targetHash", serde_json::json!(7)),
+            ("proof", serde_json::json!({})),
+            ("patch", serde_json::json!([["remove", "/x"]])),
+        ] {
+            let mut a = announce_once();
+            a.state.tip.set(102);
+            let mut sidecar: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&a.sidecar).expect("U1's sidecar was written"),
+            )
+            .expect("U1's sidecar is JSON");
+            assert_eq!(json_document_hash_of(&sidecar["updates"][0]), a.u1_hash);
+            sidecar["updates"][0][member] = malformed;
+            did_btcr2::Update::from_json_value(sidecar["updates"][0].clone())
+                .expect_err("the entry is no longer a signed update");
+            a.u1_hash = json_document_hash_of(&sidecar["updates"][0]);
+            std::fs::write(&a.sidecar, sidecar.to_string()).expect("the sidecar is rewritten");
+
+            let patch = second_patch(&a);
+            let out = unique_temp_path("u2-malformed-sidecar-out");
+            let result = execute_write(
+                &a.client,
+                second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+                || unreachable!("--yes skips the broadcast confirm"),
+            );
+            let _ = std::fs::remove_file(&patch);
+            let _ = std::fs::remove_file(&a.sidecar);
+            assert_eq!(
+                a.state.post_tx_calls.get(),
+                1,
+                "{member}: U2 is not broadcast"
+            );
+            assert!(!out.exists(), "{member}: a refused update emits no sidecar");
+            let err = result.expect_err("U2 is refused while U1 is unprocessed");
+            assert_refused_for_u1(&err, &a.u1_hash, 6);
+        }
+    }
+
+    /// `--sidecar-out` writes the input sidecar's updates back as they were
+    /// read, one with malformed members included, followed by the new update.
+    #[test]
+    fn sidecar_out_keeps_a_malformed_update() {
+        let a = announce_once();
+        a.state.tip.set(110);
+        a.state.mine_height.set(110);
+        let mut input: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&a.sidecar).expect("U1's sidecar was written"))
+                .expect("U1's sidecar is JSON");
+        let mut malformed = input["updates"][0].clone();
+        malformed["proof"] = serde_json::json!({ "x": 1 });
+        malformed["patch"] = serde_json::json!("none");
+        input["updates"]
+            .as_array_mut()
+            .expect("updates is an array")
+            .insert(0, malformed);
+        std::fs::write(&a.sidecar, input.to_string()).expect("the sidecar is rewritten");
+
+        let patch = second_patch(&a);
+        let out = unique_temp_path("malformed-sidecar-out");
+        let result = execute_write(
+            &a.client,
+            second_write(&a, Some(patch.clone()), false, None, Some(out.clone())),
+            || unreachable!("--yes skips the broadcast confirm"),
+        );
+        let written = std::fs::read(&out);
+        let _ = std::fs::remove_file(&patch);
+        let _ = std::fs::remove_file(&a.sidecar);
+        let _ = std::fs::remove_file(&out);
+        result.expect("the unannounced malformed update has no effect");
+        let written: serde_json::Value =
+            serde_json::from_slice(&written.expect("the merged sidecar was written"))
+                .expect("the merged sidecar is JSON");
+        let written = written["updates"].as_array().expect("updates is an array");
+        assert_eq!(written.len(), 3);
+        assert_eq!(
+            written[..2],
+            input["updates"].as_array().expect("an array")[..]
+        );
+    }
+
     /// A dry run is refused the same way, and the refusal names the
     /// `--min-conf` the resolution used: 3 confirmations are below 4.
     #[test]
