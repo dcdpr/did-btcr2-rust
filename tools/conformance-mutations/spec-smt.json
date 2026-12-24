@@ -786,8 +786,8 @@
   "edits": [
    {
     "file": "src/document.rs",
-    "old": "        let hash = update.json_document_hash();\n        let keeps_held",
-    "new": "        let hash = update\n            .clone()\n            .into_update()\n            .map(|u| UnsecuredUpdate::from(&u).hash().expect(\"an unsigned update hashes\"))\n            .expect(\"a well-formed update\");\n        let keeps_held"
+    "old": "        let Some(hash) = entry.json_document_hash() else {\n            continue;\n        };",
+    "new": "        let mut unsigned = entry.as_ref().clone();\n        if let Some(members) = unsigned.as_object_mut() {\n            members.remove(\"proof\");\n        }\n        let Ok(hash) = crate::jcs::hash(&unsigned) else {\n            continue;\n        };"
    }
   ]
  },

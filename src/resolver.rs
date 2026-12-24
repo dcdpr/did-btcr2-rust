@@ -16,7 +16,7 @@ use crate::limits::{
 };
 use crate::options::{MinConf, VersionId, VersionTime};
 use crate::smt::{SmtProof, SmtVerifyError};
-use crate::update::{AnnouncedUpdate, UnsecuredUpdate, refused_at_the_match};
+use crate::update::{AnnouncedUpdate, UnsecuredUpdate, UpdateEntry, refused_at_the_match};
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::address::Address;
 use esploda::bitcoin::hashes::Hash as _;
@@ -208,9 +208,11 @@ pub struct Resolver<T = ()> {
     /// Replaces the old txid-keyed `signals_metadata` HashMap. The hot path is
     /// `update_lookup_table.get(&signal_bytes)`. It also holds every update the
     /// caller supplied that can be announced, one with a malformed member
-    /// included, so none is asked for twice. Read an entry through
-    /// `held_update`.
-    update_lookup_table: HashMap<Sha256Hash, AnnouncedUpdate>,
+    /// included, so none is asked for twice. A sidecar entry that is refused
+    /// when a signal announces it is held too: that the table has a hash means
+    /// the content is known, not that the update is usable. Read an entry
+    /// through `held_update`, which decides.
+    update_lookup_table: HashMap<Sha256Hash, UpdateEntry>,
     /// CAS Announcements by JSON Document Hash: the sidecar's `casUpdates`
     /// (did-btcr2/src/operations/resolve.md:79) and every announcement the
     /// caller supplied that passed its checks.
@@ -1371,7 +1373,9 @@ impl Resolver {
     /// otherwise the update, or the refusal of one that is held but cannot be
     /// announced. The one place an entry is taken out of the table.
     fn held_update(&self, hash: &Sha256Hash) -> Option<Result<&AnnouncedUpdate, Btcr2Error>> {
-        self.update_lookup_table.get(hash).map(Ok)
+        self.update_lookup_table
+            .get(hash)
+            .map(|entry| entry.announced(*hash))
     }
 
     /// The update whose JSON Document Hash is `update_hash`, from the update
@@ -1401,7 +1405,8 @@ impl Resolver {
         };
         match found {
             Some(update) => {
-                self.update_lookup_table.insert(update_hash, update.clone());
+                self.update_lookup_table
+                    .insert(update_hash, update.clone().into());
                 Ok(update)
             }
             None => Err(Btcr2Error::missing_update_data(update_hash)),
@@ -2507,7 +2512,7 @@ pub(crate) fn history_under_first_request(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
     use crate::error::{ErrorCode, assert_keeps_cause};
@@ -7153,7 +7158,7 @@ mod tests {
 
         // Each table entry is keyed by the JCS hash of the corresponding update.
         for update in &sidecar.updates {
-            let key = update.json_document_hash();
+            let key = update.json_document_hash().expect("a signed update hashes");
             assert!(
                 sidecar.update_lookup_table.contains_key(&key),
                 "lookup table must be keyed by Update::json_document_hash"
@@ -15588,6 +15593,100 @@ mod tests {
         }
     }
 
+    /// Sidecar `updates` entries that are not updates a signal can announce:
+    /// not a JSON object, no readable `targetVersionId`, or an integer no
+    /// double holds. Each comes with the text its refusal's cause contains.
+    fn entries_refused_at_the_match(update: &Update) -> Vec<(serde_json::Value, &'static str)> {
+        let mut inexact = update.json.clone();
+        inexact["patch"][0]["value"] = serde_json::json!(9_007_199_254_740_993u64);
+        let mut text_version = update.json.clone();
+        text_version["targetVersionId"] = serde_json::json!("2");
+        vec![
+            (serde_json::json!(1), "the update is not a JSON object"),
+            (serde_json::json!(null), "the update is not a JSON object"),
+            (serde_json::json!("x"), "the update is not a JSON object"),
+            (serde_json::json!({}), "a member of the update is missing"),
+            (text_version, "a member of the update is missing"),
+            (inexact, "the integer 9007199254740993"),
+        ]
+    }
+
+    /// A sidecar `updates` entry that is not an update has no effect when no
+    /// signal announces it (did-btcr2/src/operations/resolve.md:64): the
+    /// sidecar parses and the DID resolves as without the entry.
+    #[test]
+    fn an_unannounced_malformed_update_has_no_effect() {
+        let (initial, v2, v3) = chained_two_updates();
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, v2.json_document_hash())
+                .expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([v2.json]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for (entry, _) in entries_refused_at_the_match(&v3) {
+            let with = resolve(serde_json::json!([entry, v2.json]));
+            assert_eq!(with.document, without.document, "{entry}");
+            assert_eq!(
+                serde_json::to_value(&with.document_metadata).expect("metadata serializes"),
+                serde_json::to_value(&without.document_metadata).expect("metadata serializes"),
+                "{entry}"
+            );
+        }
+    }
+
+    /// The same entry announced by a signal is INVALID_DID_UPDATE at the match
+    /// (did-btcr2/src/operations/resolve.md:165), with the hash in the detail
+    /// and the parser's reason as the cause. An object that is not one, and a
+    /// `targetVersionId` that does not read, give the detail the same content
+    /// gives when it is fetched.
+    #[test]
+    fn an_announced_malformed_update_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        for (entry, cause) in entries_refused_at_the_match(&v2) {
+            let hash = crate::jcs::hash(&entry).expect("the entry hashes");
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": [entry] }))
+                .expect("the sidecar parses");
+            let err = resolve_with_announced(&initial, sidecar, hash)
+                .expect_err("the announced entry is not an update");
+            assert_invalid_did_update(hash, &err, "the update is invalid");
+            let rendered = err.rendered_detail();
+            assert!(rendered.contains(cause), "{entry}: {rendered}");
+            if !rendered.contains("9007199254740993") {
+                let (fetched_hash, fetched) = judged_content_error(&as_content(&entry).1);
+                assert_eq!(fetched_hash, hash, "{entry}");
+                assert_eq!(rendered, fetched.rendered_detail(), "{entry}");
+            }
+        }
+    }
+
+    /// `2` and `2.0`, and 2^53 and 2^53 + 1, have one canonical form, so a
+    /// usable update and a refused entry can share a JSON Document Hash. The
+    /// usable one is found, whatever their order in the sidecar.
+    #[test]
+    fn a_usable_update_wins_a_hash_shared_with_a_refused_one() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let hash = v2.json_document_hash();
+        let mut fraction = v2.json.clone();
+        fraction["targetVersionId"] = serde_json::json!(2.0);
+        assert_eq!(crate::jcs::hash(&fraction).expect("it hashes"), hash);
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, hash)
+        };
+        for updates in [
+            serde_json::json!([v2.json, fraction]),
+            serde_json::json!([fraction, v2.json]),
+        ] {
+            let result = resolve(updates).expect("the usable update applies");
+            assert_eq!(result.document_metadata.version_id.get(), 2);
+        }
+        let err = resolve(serde_json::json!([fraction])).expect_err("2.0 is not an integer");
+        assert_invalid_did_update(hash, &err, "the update is invalid");
+    }
+
     /// The same sidecar update announced at the next version is
     /// INVALID_DID_UPDATE when it is applied, with the refusal the full parser
     /// gives, exactly as the same update fetched by its hash is.
@@ -16093,6 +16192,24 @@ mod tests {
                 .push(tx);
         }
         drive_histories_answering_content(resolver, histories, content)
+    }
+
+    /// Resolve `initial` with `sidecar` and one confirmed signal of its first
+    /// beacon announcing `hash`; no content is available.
+    pub(crate) fn resolve_with_announced(
+        initial: &InitialDocument,
+        sidecar: SidecarData,
+        hash: Sha256Hash,
+    ) -> Result<ResolutionResult, Btcr2Error> {
+        let (result, rounds) = drive_beacon_signals(
+            initial.clone(),
+            Some(sidecar),
+            &[],
+            &[(0, hash, 100)],
+            &HashMap::new(),
+        );
+        assert!(rounds.is_empty(), "the sidecar holds the hash: {rounds:?}");
+        result
     }
 
     /// The DID `chained_two_updates` builds its documents for.

@@ -1,4 +1,11 @@
 #![warn(clippy::unwrap_used)]
+//! Signed updates: parsing, hashing, and what of an update is judged when.
+//!
+//! [`Update`] holds an update whose every member reads. Resolution needs less
+//! until it applies one: [`AnnouncedUpdate`] is an update a beacon signal can
+//! announce, whose other members are judged at Apply. [`UpdateEntry`] is an
+//! entry of the sidecar's `updates`, whatever it holds: a fault in it matters
+//! only once a signal announces it (did-btcr2/src/operations/resolve.md:64).
 
 use crate::zcap::proof::Proof;
 use crate::{canonical_hash::CanonicalHash, error::Btcr2Error, identifier::Sha256Hash, json_tools};
@@ -61,9 +68,7 @@ pub(crate) enum Error {
 /// the patch-operation limit says so in its own detail; every other refusal
 /// keeps its reason as the error's source, and a JSON Patch of the wrong
 /// shape keeps the [`PatchShapeError`] itself as the source, so a caller can
-/// read the operation's index through a downcast. Inside a sidecar the
-/// sidecar deserializer reports the same refusal, with its reason, as a
-/// sidecar that does not parse.
+/// read the operation's index through a downcast.
 impl From<Error> for Btcr2Error {
     fn from(err: Error) -> Self {
         match err {
@@ -646,18 +651,26 @@ impl AnnouncedUpdate {
     /// leaves it without a place in the history: not a JSON object, a
     /// `targetVersionId` that does not read, or a number outside I-JSON.
     pub(crate) fn from_json_value(json: Value) -> Result<Self, Error> {
+        Self::read(json).map_err(|(_, reason)| reason)
+    }
+
+    /// [`Self::from_json_value`], giving a refused update's JSON back with
+    /// the reason.
+    fn read(json: Value) -> Result<Self, (Value, Error)> {
         if let Ok(members) = UpdateMembers::read(&json) {
             return Ok(Update::from_members(json, members).into());
         }
-        let UpdateHead {
-            target_version_id,
-            json_document_hash,
-        } = UpdateHead::read(&json)?;
-        Ok(Self::Malformed {
-            json,
-            json_document_hash,
-            target_version_id,
-        })
+        match UpdateHead::read(&json) {
+            Ok(UpdateHead {
+                target_version_id,
+                json_document_hash,
+            }) => Ok(Self::Malformed {
+                json,
+                json_document_hash,
+                target_version_id,
+            }),
+            Err(reason) => Err((json, reason)),
+        }
     }
 
     /// The JSON Document Hash of the signed update, by which a signal names
@@ -749,6 +762,129 @@ impl AnnouncedUpdate {
             ))
         } else {
             Ok(())
+        }
+    }
+}
+
+/// One entry of the sidecar's `updates`, kept as JSON whatever its state.
+/// Reading one never fails: a fault in an entry no signal announces has no
+/// effect on the resolution (did-btcr2/src/operations/resolve.md:64).
+#[derive(Clone, Debug)]
+pub(crate) enum UpdateEntry {
+    /// An update a signal can announce.
+    Announceable(AnnouncedUpdate),
+    /// An entry with a JSON Document Hash, so a signal can carry it, but no
+    /// place in the history: not a JSON object, a `targetVersionId` that does
+    /// not read, or a number outside I-JSON. INVALID_DID_UPDATE when a signal
+    /// announces it.
+    Refused {
+        /// The entry, as read.
+        json: Value,
+        /// The JSON Document Hash of `json`. The canonical form writes an
+        /// integer no double holds as the nearest one, so an entry that is not
+        /// I-JSON shares its hash with one that is.
+        json_document_hash: Sha256Hash,
+        /// `targetVersionId`, when it reads.
+        target_version_id: Option<NonZeroU64>,
+    },
+    /// An entry with no JSON Document Hash: it holds a number with no finite
+    /// double, which a `Value` holds only under serde_json's
+    /// `arbitrary_precision` feature. An announcement commits to a hash, so no
+    /// signal can name it.
+    Unhashable {
+        /// The entry, as read.
+        json: Value,
+    },
+}
+
+impl From<Value> for UpdateEntry {
+    fn from(json: Value) -> Self {
+        match AnnouncedUpdate::read(json) {
+            Ok(update) => Self::Announceable(update),
+            Err((json, _)) => match read_hash(&json) {
+                Ok(json_document_hash) => Self::Refused {
+                    target_version_id: read_target_version_id(&json).ok(),
+                    json_document_hash,
+                    json,
+                },
+                Err(_) => Self::Unhashable { json },
+            },
+        }
+    }
+}
+
+impl From<AnnouncedUpdate> for UpdateEntry {
+    fn from(update: AnnouncedUpdate) -> Self {
+        Self::Announceable(update)
+    }
+}
+
+impl From<Update> for UpdateEntry {
+    fn from(update: Update) -> Self {
+        Self::Announceable(update.into())
+    }
+}
+
+/// The entry's JSON, as read.
+impl AsRef<Value> for UpdateEntry {
+    fn as_ref(&self) -> &Value {
+        match self {
+            Self::Announceable(update) => update.as_ref(),
+            Self::Refused { json, .. } | Self::Unhashable { json } => json,
+        }
+    }
+}
+
+impl UpdateEntry {
+    /// The JSON Document Hash, by which a signal names the entry.
+    pub(crate) fn json_document_hash(&self) -> Option<Sha256Hash> {
+        match self {
+            Self::Announceable(update) => Some(update.json_document_hash()),
+            Self::Refused {
+                json_document_hash, ..
+            } => Some(*json_document_hash),
+            Self::Unhashable { .. } => None,
+        }
+    }
+
+    /// The hash and the `targetVersionId` of an entry that may have been
+    /// announced: a refused one included, when its `targetVersionId` reads. An
+    /// entry with no hash cannot have been.
+    pub(crate) fn announceable_head(&self) -> Option<(NonZeroU64, Sha256Hash)> {
+        match self {
+            Self::Announceable(update) => {
+                Some((update.target_version_id(), update.json_document_hash()))
+            }
+            Self::Refused {
+                json_document_hash,
+                target_version_id,
+                ..
+            } => target_version_id.map(|version| (version, *json_document_hash)),
+            Self::Unhashable { .. } => None,
+        }
+    }
+
+    /// Which of two entries sharing a hash the lookup table holds: the higher.
+    pub(crate) fn precedence(&self) -> u8 {
+        match self {
+            Self::Announceable(AnnouncedUpdate::WellFormed(_)) => 2,
+            Self::Announceable(AnnouncedUpdate::Malformed { .. }) => 1,
+            Self::Refused { .. } | Self::Unhashable { .. } => 0,
+        }
+    }
+
+    /// The update a signal carrying `hash`, this entry's hash, announces, or
+    /// the refusal of an entry that is not one (`INVALID_DID_UPDATE`,
+    /// did-btcr2/src/operations/resolve.md:165). The head is read again for
+    /// the reason, which the entry does not hold.
+    pub(crate) fn announced(&self, hash: Sha256Hash) -> Result<&AnnouncedUpdate, Btcr2Error> {
+        match self {
+            Self::Announceable(update) => Ok(update),
+            Self::Refused { json, .. } | Self::Unhashable { json } => {
+                let reason = UpdateHead::read(json)
+                    .expect_err("the head of a refused entry was refused when it was read");
+                Err(refused_at_the_match(hash, reason))
+            }
         }
     }
 }
@@ -2504,8 +2640,9 @@ mod tests {
     /// refuses the text itself. With its `arbitrary_precision` feature, which
     /// any crate in a dependency graph can enable, the text parses and the
     /// update parser refuses the number before anything hashes it; hashing it
-    /// used to panic. Either way the result is an error, not a panic, also
-    /// when the update arrives in sidecar data.
+    /// used to panic. In sidecar data the text is refused under default
+    /// features, and otherwise the entry is kept, with no hash a signal could
+    /// name it by.
     #[test]
     fn an_update_holding_a_number_with_no_finite_double_is_refused() {
         let mut json = valid_update_value();
@@ -2523,7 +2660,16 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         }
         let sidecar = format!(r#"{{"updates":[{text}]}}"#);
-        assert!(serde_json::from_str::<crate::document::SidecarData>(&sidecar).is_err());
+        match serde_json::from_str::<crate::document::SidecarData>(&sidecar) {
+            Err(e) => assert!(e.to_string().contains("number out of range"), "{e}"),
+            Ok(data) => {
+                assert!(data.update_lookup_table.is_empty(), "{data:?}");
+                assert!(
+                    matches!(data.updates[..], [UpdateEntry::Unhashable { .. }]),
+                    "{data:?}"
+                );
+            }
+        }
     }
 
     /// A direct caller of the update parser gets `INVALID_DID_UPDATE` for an

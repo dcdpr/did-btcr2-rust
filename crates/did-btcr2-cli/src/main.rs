@@ -6259,7 +6259,7 @@ mod tests {
         for (text, names) in [
             (&b"{ this is not json"[..], "not JSON"),
             (&[b'{', 0xff, b'}'][..], "not UTF-8"),
-            (&br#"{"updates": [1]}"#[..], "sidecar data"),
+            (&br#"{"updates": 5}"#[..], "sidecar data"),
             (&b"[]"[..], "sidecar data"),
         ] {
             let err = load_sidecar_bytes(text).expect_err("not sidecar data");

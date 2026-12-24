@@ -395,16 +395,10 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             "sidecar does not parse",
         ),
         (
-            "{\"sidecar\": {\"updates\": [{}]}}",
+            "{\"sidecar\": {\"updates\": 5}}",
             400,
             INVALID_OPTIONS,
-            "sidecar",
-        ),
-        (
-            "{\"sidecar\": {\"updates\": [1]}}",
-            400,
-            INVALID_OPTIONS,
-            "sidecar",
+            "sidecar does not parse",
         ),
         // No member of the sidecar may be `null`, known or not.
         (
@@ -477,12 +471,15 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
     assert!(resp.diagnostic.is_none());
 
     // The controls: `noCache: false` is the default and resolves, and so do
-    // a `versionId` that is a digit string and a sidecar with a member the
-    // specification does not define.
+    // a `versionId` that is a digit string, a sidecar with a member the
+    // specification does not define, and one with an `updates` entry that is
+    // not an update, which matters only once a signal announces it.
     for payload in [
         "{\"noCache\": false, \"versionId\": \"1\"}",
         "{\"versionId\": \"2\"}",
         "{\"sidecar\": {\"update\": []}}",
+        "{\"sidecar\": {\"updates\": [{}]}}",
+        "{\"sidecar\": {\"updates\": [1]}}",
         "{\"sidecar\": {\"@context\": \"https://btcr2.dev/context/v1\"}}",
     ] {
         let resp = handle(
@@ -1536,7 +1533,8 @@ fn post_genesis_that_nests_past_the_depth_bound_is_400_invalid_options() {
 /// the entry, at every depth, before any request. So is an update no signal
 /// names (the scan does not know which entries are used) and an update whose
 /// deep content sits in an unknown member. An update at exactly the bound
-/// passes the scan and fails as the unsigned update it is.
+/// reaches the resolver, although it is unsigned: whether an entry is an update
+/// is judged only once a signal announces it.
 #[test]
 fn post_sidecar_update_that_nests_past_the_depth_bound_is_400_invalid_options() {
     for depth in [65, 127, 128, 10_000] {
@@ -1593,14 +1591,10 @@ fn post_sidecar_update_that_nests_past_the_depth_bound_is_400_invalid_options() 
     );
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), at_bound.as_bytes()),
-        &Untouchable,
+        &ok(),
     );
-    assert_eq!(resp.status, 400, "{}", error_detail(&resp));
-    assert_error_result(&resp, INVALID_OPTIONS);
-    assert_eq!(
-        error_detail(&resp),
-        "sidecar does not parse as sidecar data"
-    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_success_result(&resp);
 }
 
 /// A body nested past the bound anywhere but under the sidecar's genesis

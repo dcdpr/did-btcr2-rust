@@ -106,9 +106,10 @@ them:
 - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is
   `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises
   `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object
-  and for every other fault of fetched CAS Announcement content. A sidecar `updates` or
+  and for every other fault of fetched CAS Announcement content. It raises the same code for a
+  sidecar `updates` entry that is not a JSON object, once a signal announces it. A sidecar
   `casUpdates` entry that is not a JSON object still fails the whole sidecar as
-  `INVALID_OPTIONS`, because the crate checks the sidecar's contents before resolution starts.
+  `INVALID_OPTIONS`, because the crate checks those entries before resolution starts.
 - did-btcr2#396: a DID document's conformance does not include checking a verification
   method against its `type`, and only the signing method's material is checked
   (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing
@@ -122,10 +123,11 @@ them:
   `LATE_PUBLISHING`. The crate drops the remaining updates past the deactivated version and
   reports a conflicting duplicate of the deactivating update as `LATE_PUBLISHING`.
 - did-btcr2#430: the forms of the resolution options (data-structures.md:344-347, rows
-  below), and sidecar contents checked where resolution uses them. The crate checks an
-  update's `sourceHash`, `targetHash`, proof and patch when it applies the update, whether
-  the update came from the sidecar or was fetched. It still checks the sidecar's other
-  contents before resolution starts. Sidecar text that repeats a member name, or
+  below), and sidecar contents checked where resolution uses them. The crate judges an
+  update, from the sidecar or fetched, when a signal announces it (a JSON object, a
+  `targetVersionId` that reads, I-JSON numbers), and its `sourceHash`, `targetHash`, proof
+  and patch when it applies it. Only the entries of `casUpdates` and `smtProofs` are still
+  checked before resolution starts. Sidecar text that repeats a member name, or
   that nests past the depth bound (Implementation limits, below), is refused whole as
   `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no
   signal names, although unused sidecar data has no effect on the result (resolve.md:64).
@@ -321,13 +323,13 @@ as an IEEE 754 double. RFC 8785 §3.1 requires its input to be I-JSON (RFC 7493)
 numbers are all expressible as doubles, and §5 requires an application that signs or
 verifies to check that before acting on received data. This crate refuses an integer that
 no double holds exactly, such as `9007199254740993` (2^53 + 1), at any depth: in a signed
-update (`INVALID_DID_UPDATE` from the update parser; inside sidecar data the sidecar does
-not parse, as for any malformed update), in a DID document (`INVALID_DID_DOCUMENT`; a
-sidecar genesis document is checked before its hash is compared, and refused as
-`INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot vouch for it), and when
-constructing an update (refused before signing). Without the check `9007199254740993` and
-`9007199254740992` share a canonical form, a hash and a signature, yet resolve to
-different documents.
+update (`INVALID_DID_UPDATE` from the update parser; a sidecar `updates` entry gets it when
+a signal announces it, and has no effect otherwise), in a DID document
+(`INVALID_DID_DOCUMENT`; a sidecar genesis document is checked before its hash is
+compared, and refused as `INVALID_OPTIONS`, as a hash mismatch is, since its hash cannot
+vouch for it), and when constructing an update (refused before signing). Without the
+check `9007199254740993` and `9007199254740992` share a canonical form, a hash and a
+signature, yet resolve to different documents.
 
 A decimal or exponent literal is accepted and canonicalized as the double it rounds to, as
 in RFC 8785's own examples. Duplicate member names, the other I-JSON rule RFC 8785 §3.1

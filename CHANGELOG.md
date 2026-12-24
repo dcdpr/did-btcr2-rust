@@ -452,6 +452,19 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `SidecarData::highest_announced_update` counts such an update, so the CLI
   still refuses a second announcement for its version, and the sidecar is
   written back with it unchanged.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: no
+  entry of a sidecar's `updates` refuses the sidecar any more. One that is not
+  a JSON object, has a `targetVersionId` that does not read, or holds an
+  integer no double holds was `INVALID_OPTIONS`; it is now `INVALID_DID_UPDATE`
+  when a signal announces it (resolve.md:165, did-btcr2#430), with a detail
+  starting `update_hash=<hex>: `, 500 at the HTTP binding, and has no effect
+  otherwise (resolve.md:64). A usable update that shares its JSON Document Hash
+  with such an entry (`targetVersionId` `2` and `2.0`) is found whatever their
+  order. `SidecarData::highest_announced_update` counts such an entry when its
+  `targetVersionId` reads. This supersedes the entries below that say an
+  `updates` entry that is not an object fails the sidecar, and that a refusal
+  names a malformed `updates` entry; `casUpdates` and `smtProofs` entries are
+  unchanged.
 - **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
   and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
   the specification does not allow cannot be set (were `NonZeroU64`,

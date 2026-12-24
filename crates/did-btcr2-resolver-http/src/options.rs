@@ -44,6 +44,9 @@
 //! unknown-name rule does not reach into `sidecar`: a member the
 //! specification does not define, `@context` included, is ignored unless it is
 //! `null`, so a mistyped `update` resolves as if the sidecar had no updates.
+//! What an entry of `updates` holds is not judged here either: one that is not
+//! an update has no effect until a signal announces it, and is then the
+//! resolution's `INVALID_DID_UPDATE`.
 //!
 //! A member given more than once is rejected as in the query form. The body
 //! is read member by member through a `Deserialize` over serde's `MapAccess`,
@@ -55,8 +58,8 @@
 //! an earlier one would hash and verify alike (RFC 8785 §3.1 and §5 require
 //! I-JSON, which has no repeated names, wherever JCS backs a signature). A
 //! repeat is `INVALID_OPTIONS` wherever it sits. In an option's value, in the
-//! sidecar envelope or under one of its `updates` it makes the options or the
-//! sidecar not parse, as any malformed update in a sidecar does. Under
+//! sidecar envelope or under one of its `updates` it refuses the request, even
+//! though an update is otherwise judged only when a signal announces it. Under
 //! `sidecar.genesisDocument` the document is not I-JSON, so its hash cannot
 //! vouch for it, and it is refused as a sidecar Genesis Document with the
 //! wrong hash is (did-btcr2 resolve.md:86, `INVALID_OPTIONS`).
@@ -984,8 +987,8 @@ mod tests {
             INVALID_OPTIONS,
             "member `/sidecar/updates` is given more than once",
         );
-        // Under an update, too: a malformed update makes the sidecar not
-        // parse, `INVALID_OPTIONS`.
+        // Under an update, too, although a malformed update alone does not
+        // refuse the sidecar.
         assert_body_rejected(
             r#"{"sidecar": {"updates": [{"patch": [], "patch": []}]}}"#,
             INVALID_OPTIONS,
@@ -1147,10 +1150,6 @@ mod tests {
             // Sidecar data is an object; an array is not read positionally.
             ("{\"sidecar\": []}", "sidecar"),
             ("{\"sidecar\": [null, []]}", "sidecar"),
-            (
-                "{\"sidecar\": {\"updates\": [{\"not\": \"an update\"}]}}",
-                "sidecar",
-            ),
             ("{\"sidecar\": {\"updates\": 3}}", "sidecar"),
             ("{\"sidecar\": null}", "sidecar does not parse"),
             (
@@ -1172,6 +1171,18 @@ mod tests {
             let parsed = body(text);
             assert!(parsed.opts.sidecar_data.is_some(), "{text}");
             assert_eq!(parsed.sidecar_updates, Some(0), "{text}");
+        }
+
+        // An entry of `updates` that is not an update does not refuse the
+        // sidecar: it matters only once a signal announces it.
+        for text in [
+            r#"{"sidecar": {"updates": [{"not": "an update"}]}}"#,
+            r#"{"sidecar": {"updates": [1]}}"#,
+            r#"{"sidecar": {"updates": [null]}}"#,
+        ] {
+            let parsed = body(text);
+            assert!(parsed.opts.sidecar_data.is_some(), "{text}");
+            assert_eq!(parsed.sidecar_updates, Some(1), "{text}");
         }
 
         // A `null` member is refused whatever its name, and the fixed detail
@@ -1510,22 +1521,15 @@ mod tests {
     }
 
     /// An update replacing the root with a document at exactly the bound (64)
-    /// passes the body scan. It fails later, as an update with no proof
-    /// does, never with the depth breach.
+    /// passes the body scan and parses, although it is not an update.
     #[test]
     fn a_sidecar_update_at_the_document_bound_passes_the_body_scan() {
         let body = format!(
             r#"{{"sidecar":{{"updates":[{{"patch":[{{"op":"replace","path":"","value":{}}}]}}]}}}}"#,
             deep_document(64)
         );
-        if let Err(err) = parse_body_options(body.as_bytes()) {
-            let coded = err.error();
-            assert!(
-                std::error::Error::source(coded).is_none(),
-                "no depth cause: {err:?}"
-            );
-            assert!(!coded.detail().contains("depth"), "{err:?}");
-        }
+        let parsed = parse_body_options(body.as_bytes()).expect("inside the envelope");
+        assert_eq!(parsed.sidecar_updates, Some(1));
     }
 
     /// The depth breach wins over every other fault of the body, in either
