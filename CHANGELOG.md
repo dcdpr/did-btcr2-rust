@@ -479,10 +479,12 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   update that shares its JSON Document Hash with such an entry
   (`targetVersionId` `2` and `2.0`) is found whatever their order.
   `SidecarData::highest_announced_update` counts such an entry when its
-  `targetVersionId` reads. This supersedes the entries below that say an
-  `updates` entry that is not an object fails the sidecar, that an integer no
-  double holds in an update makes the sidecar fail to parse, and that a refusal
-  names a malformed `updates` entry.
+  `targetVersionId` is a positive integer, one written `2.0` or `2e0`
+  included: it has the hash of the update announced as `2`, so the CLI refuses
+  a second announcement for that version. This supersedes the entries below
+  that say an `updates` entry that is not an object fails the sidecar, that an
+  integer no double holds in an update makes the sidecar fail to parse, and
+  that a refusal names a malformed `updates` entry.
 - **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a CAS
   Announcement, from the sidecar or fetched, is judged by the resolved DID's
   own entry, when a CAS Beacon Signal announces it (resolve.md:174,

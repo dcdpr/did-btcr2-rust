@@ -1589,8 +1589,11 @@ impl SidecarData {
     /// resolution returns a `versionId` below this `targetVersionId`
     /// (did-btcr2/src/operations/update.md:63).
     ///
-    /// An entry counts as soon as it has a hash and a `targetVersionId` that
-    /// reads, although resolution could not apply it. Its hash may already be
+    /// An entry counts as soon as it has a hash and a `targetVersionId` that is
+    /// a positive integer, although resolution could not apply it. That
+    /// includes an integer written as `2.0` or `2e0`, which resolution refuses:
+    /// RFC 8785 writes it `2`, so the entry has the hash of the update that was
+    /// announced as `2`. The hash of an entry that counts may already be
     /// announced, and skipping it would let a controller sign a second update
     /// for the same version, which is `LATE_PUBLISHING` for good once both are
     /// confirmed. An entry with no JSON Document Hash (a number with no finite
@@ -7367,6 +7370,45 @@ pub(crate) mod tests {
         let none = SidecarData::from_json_value(json!({ "updates": [unreadable, 1] }))
             .expect("an entry does not refuse the sidecar");
         assert_eq!(none.highest_announced_update(), None);
+
+        // `3.0` has the canonical form of `3`, so the entry has the hash of the
+        // update announced as `3` and counts for it. It is read as text: under
+        // `arbitrary_precision` a value keeps the spelling.
+        let spelled = |number: &str| {
+            let marked = with_member(&u2, "targetVersionId", json!("@@")).to_string();
+            let marked = marked.replace(r#""@@""#, number);
+            let text = format!(r#"{{"updates":[{},{marked}]}}"#, u1.json);
+            SidecarData::from_json_str(&text).expect("an entry does not refuse the sidecar")
+        };
+        for number in ["3.0", "3e0", "0.3e1", "30e-1"] {
+            let data = spelled(number);
+            let hash = u2.json_document_hash();
+            assert_eq!(data.updates[1].json_document_hash(), Some(hash), "{number}");
+            assert_eq!(
+                data.highest_announced_update(),
+                Some((three, hash)),
+                "{number}"
+            );
+            // Resolution refuses it all the same.
+            let err = data.updates[1].announced(hash).expect_err(number);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{number}: {err:?}");
+        }
+        // An integer past the range of the strict read counts too.
+        let past_i64 = spelled("9223372036854775808");
+        assert_eq!(
+            past_i64
+                .highest_announced_update()
+                .map(|(version, _)| version.get()),
+            Some(1 << 63)
+        );
+        // A number that is no version counts for none.
+        for number in ["3.5", "-3.0", "0.0", "0.5", "18446744073709551616", "1e300"] {
+            assert_eq!(
+                spelled(number).highest_announced_update(),
+                Some((u1.target_version_id, u1.json_document_hash())),
+                "{number}"
+            );
+        }
     }
 
     /// `1e400` has no finite double. Under default features it is not JSON to

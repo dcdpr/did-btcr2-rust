@@ -16243,8 +16243,21 @@ pub(crate) mod tests {
             let result = resolve(updates).expect("the usable update applies");
             assert_eq!(result.document_metadata.version_id.get(), 2);
         }
-        let err = resolve(serde_json::json!([fraction])).expect_err("2.0 is not an integer");
-        assert_invalid_did_update(hash, &err, "the update is invalid");
+        // Alone, each spelling of the shared form is refused the same way.
+        let mut marked = v2.json.clone();
+        marked["targetVersionId"] = serde_json::json!("@@");
+        for spelling in ["2.0", "2e0", "0.2e1"] {
+            let entry = marked.to_string().replace(r#""@@""#, spelling);
+            let sidecar = SidecarData::from_json_str(&format!(r#"{{"updates":[{entry}]}}"#))
+                .expect("the sidecar parses");
+            let err = resolve_with_announced(&initial, sidecar, hash).expect_err(spelling);
+            assert_invalid_did_update(hash, &err, "the update is invalid");
+            let rendered = err.rendered_detail();
+            assert!(
+                rendered.contains("a member of the update is missing or malformed"),
+                "{spelling}: {rendered}"
+            );
+        }
     }
 
     /// The same sidecar update announced at the next version is

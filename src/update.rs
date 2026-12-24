@@ -521,6 +521,18 @@ fn read_target_version_id(json: &Value) -> Result<NonZeroU64, Error> {
         .map_err(Error::InvalidTargetVersionId)
 }
 
+/// The version the hash of `json` commits to, for an update whose
+/// `targetVersionId` [`read_target_version_id`] refuses: the integer its
+/// number's double value is. RFC 8785 writes `2.0`, `2e0` and `2` alike, so
+/// an entry written `2.0` has the hash of the update announced as `2`.
+fn hashed_target_version_id(json: &Value) -> Option<NonZeroU64> {
+    // `u64::MAX as f64` is 2^64. An integral double below it converts exactly.
+    json.get("targetVersionId")?
+        .as_f64()
+        .filter(|version| version.fract() == 0.0 && (1.0..u64::MAX as f64).contains(version))
+        .and_then(|version| NonZeroU64::new(version as u64))
+}
+
 /// The JSON Document Hash of an update whose numbers
 /// [`crate::jcs::check_numbers`] has passed. Cannot fail after that check;
 /// reported, not assumed.
@@ -784,7 +796,10 @@ pub(crate) enum UpdateEntry {
         /// integer no double holds as the nearest one, so an entry that is not
         /// I-JSON shares its hash with one that is.
         json_document_hash: Sha256Hash,
-        /// `targetVersionId`, when it reads.
+        /// The version the entry may have been announced for:
+        /// `targetVersionId` when it reads, or the integer another spelling of
+        /// it (`2.0`, `2e0`) has the canonical form of. Resolution refuses the
+        /// entry either way; only [`UpdateEntry::announceable_head`] uses it.
         target_version_id: Option<NonZeroU64>,
     },
     /// An entry with no JSON Document Hash: it holds a number with no finite
@@ -803,7 +818,9 @@ impl From<Value> for UpdateEntry {
             Ok(update) => Self::Announceable(update),
             Err((json, _)) => match read_hash(&json) {
                 Ok(json_document_hash) => Self::Refused {
-                    target_version_id: read_target_version_id(&json).ok(),
+                    target_version_id: read_target_version_id(&json)
+                        .ok()
+                        .or_else(|| hashed_target_version_id(&json)),
                     json_document_hash,
                     json,
                 },
@@ -848,8 +865,9 @@ impl UpdateEntry {
     }
 
     /// The hash and the `targetVersionId` of an entry that may have been
-    /// announced: a refused one included, when its `targetVersionId` reads. An
-    /// entry with no hash cannot have been.
+    /// announced: a refused one included, when its `targetVersionId` is a
+    /// positive integer in any spelling (`2.0` has the hash of `2`). An entry
+    /// with no hash cannot have been.
     pub(crate) fn announceable_head(&self) -> Option<(NonZeroU64, Sha256Hash)> {
         match self {
             Self::Announceable(update) => {

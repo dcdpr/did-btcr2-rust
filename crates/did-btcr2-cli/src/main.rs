@@ -7366,14 +7366,19 @@ mod tests {
     /// U1's entry in the sidecar gets a malformed member after U1 was
     /// broadcast. Resolution would refuse the entry only on applying it, so
     /// the sidecar loads, and the entry still counts as announced: a second
-    /// update for version 2 is refused and nothing more is broadcast.
+    /// update for version 2 is refused and nothing more is broadcast. An entry
+    /// whose `targetVersionId` is written `2.0`, as a tool that holds numbers
+    /// as doubles writes `2` back, keeps U1's hash, so the refusal names U1.
     #[test]
     fn a_malformed_sidecar_update_still_blocks_a_second_announcement() {
-        for (member, malformed) in [
-            ("sourceHash", serde_json::json!("not a hash=")),
-            ("targetHash", serde_json::json!(7)),
-            ("proof", serde_json::json!({})),
-            ("patch", serde_json::json!([["remove", "/x"]])),
+        for (member, malformed, keeps_hash) in [
+            ("sourceHash", r#""not a hash=""#, false),
+            ("targetHash", "7", false),
+            ("proof", "{}", false),
+            ("patch", r#"[["remove","/x"]]"#, false),
+            ("targetVersionId", "2.0", true),
+            ("targetVersionId", "2e0", true),
+            ("targetVersionId", "0.2e1", true),
         ] {
             let mut a = announce_once();
             a.state.tip.set(102);
@@ -7382,11 +7387,17 @@ mod tests {
             )
             .expect("U1's sidecar is JSON");
             assert_eq!(json_document_hash_of(&sidecar["updates"][0]), a.u1_hash);
-            sidecar["updates"][0][member] = malformed;
+            // Written as text, so the file holds the number as spelled here.
+            sidecar["updates"][0][member] = serde_json::json!("@@");
+            let text = sidecar.to_string().replace(r#""@@""#, malformed);
+            let sidecar: serde_json::Value =
+                serde_json::from_str(&text).expect("the rewritten sidecar is JSON");
             did_btcr2::Update::from_json_value(sidecar["updates"][0].clone())
                 .expect_err("the entry is no longer a signed update");
-            a.u1_hash = json_document_hash_of(&sidecar["updates"][0]);
-            std::fs::write(&a.sidecar, sidecar.to_string()).expect("the sidecar is rewritten");
+            if !keeps_hash {
+                a.u1_hash = json_document_hash_of(&sidecar["updates"][0]);
+            }
+            std::fs::write(&a.sidecar, text).expect("the sidecar is rewritten");
 
             let patch = second_patch(&a);
             let out = unique_temp_path("u2-malformed-sidecar-out");
@@ -7400,9 +7411,12 @@ mod tests {
             assert_eq!(
                 a.state.post_tx_calls.get(),
                 1,
-                "{member}: U2 is not broadcast"
+                "{member} {malformed}: U2 is not broadcast"
             );
-            assert!(!out.exists(), "{member}: a refused update emits no sidecar");
+            assert!(
+                !out.exists(),
+                "{member} {malformed}: a refused update emits no sidecar"
+            );
             let err = result.expect_err("U2 is refused while U1 is unprocessed");
             assert_refused_for_u1(&err, &a.u1_hash, 6);
         }
