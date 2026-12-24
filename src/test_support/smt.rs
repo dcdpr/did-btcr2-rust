@@ -27,7 +27,9 @@
 //! (`Tree::cohort`, and `honest_cohort` with the shared nonce), and proofs
 //! altered at the sidecar boundary: a replaced `id` (`with_id`), an `id` with
 //! non-zero pad bits (`with_pad_bit_id`) and the `updateId`-only rewrite of a
-//! proof (`update_id_only_rewrite`); and what the resolver's SMT Beacon arm
+//! proof (`update_id_only_rewrite`); the base64url texts this crate's decoder
+//! refuses though a lenient one reads them (`with_pad_bit`,
+//! `non_canonical_base64url`); and what the resolver's SMT Beacon arm
 //! decides for a sidecar, by the resolver's own code
 //! (`sidecar_smt_announcement`), for tests that compare a copy of that rule
 //! with it.
@@ -358,28 +360,52 @@ pub fn with_pad_bit_id(mut proof: Value) -> Value {
     let object = proof
         .as_object_mut()
         .expect("an SMT Proof is a JSON object");
-    let mut text = object
-        .get("id")
-        .and_then(Value::as_str)
-        .expect("an SMT Proof's id is a string")
-        .as_bytes()
-        .to_vec();
+    let text = with_pad_bit(
+        object
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("an SMT Proof's id is a string"),
+    );
+    object.insert("id".to_owned(), text.into());
+    proof
+}
+
+/// `text` with the lowest pad bit of its last symbol set (RFC 4648 §3.5): the
+/// same bytes under a decoder that ignores pad bits. For the canonical
+/// base64url text, without padding, of bytes whose text has pad bits: a length
+/// that is not a multiple of 4.
+pub fn with_pad_bit(text: &str) -> String {
     assert!(
         matches!(text.len() % 4, 2 | 3),
-        "an id text with pad bits, {} symbols long",
+        "a text with pad bits, {} symbols long",
         text.len()
     );
     // The URL-safe alphabet (RFC 4648 §5), by symbol value.
     let alphabet = base64::alphabet::URL_SAFE.as_str().as_bytes();
-    let last = text.last_mut().expect("a non-empty id text");
+    let mut text = text.as_bytes().to_vec();
+    let last = text.last_mut().expect("a non-empty text");
     let index = alphabet
         .iter()
         .position(|symbol| symbol == last)
-        .expect("an id text in the URL-safe alphabet");
+        .expect("a text in the URL-safe alphabet");
+    assert_eq!(index & 1, 0, "a canonical text has zero pad bits");
     *last = alphabet[index | 1];
-    let text = String::from_utf8(text).expect("the URL-safe alphabet is ASCII");
-    object.insert("id".to_owned(), text.into());
-    proof
+    String::from_utf8(text).expect("the URL-safe alphabet is ASCII")
+}
+
+/// The three forms of `text`, the canonical base64url text of some bytes, that
+/// are not base64url without padding, each named: an `=` appended, a symbol
+/// outside the URL-safe alphabet, and non-zero pad bits that change no byte
+/// ([`with_pad_bit`], whose condition on the length applies).
+pub fn non_canonical_base64url(text: &str) -> [(&'static str, String); 3] {
+    [
+        ("an = pad", format!("{text}=")),
+        (
+            "a symbol outside the alphabet",
+            format!("+{}", text.get(1..).expect("an ASCII text")),
+        ),
+        ("pad bits that change no byte", with_pad_bit(text)),
+    ]
 }
 
 /// The `updateId`-only rewrite of `proof`: no `nonce`, `updateId` set to the
@@ -731,6 +757,40 @@ mod tests {
         rest.remove("id");
         original_rest.remove("id");
         assert_eq!(rest, original_rest);
+    }
+
+    /// The three non-canonical forms of a hash's text are refused by the
+    /// crate's hash decoder, and the pad-bit form has the same bytes under a
+    /// decoder that allows trailing bits, for a last byte of zero or not.
+    #[test]
+    fn the_non_canonical_forms_are_refused_and_the_pad_bit_form_keeps_the_bytes() {
+        use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+        let lenient = GeneralPurpose::new(
+            &base64::alphabet::URL_SAFE,
+            GeneralPurposeConfig::new()
+                .with_decode_allow_trailing_bits(true)
+                .with_decode_padding_mode(DecodePaddingMode::RequireNone),
+        );
+        for hash in [[0x00; SHA256_HASH_LEN], [0x5a; SHA256_HASH_LEN]] {
+            let text = URL_SAFE_NO_PAD.encode(hash);
+            let decoded = crate::identifier::decode_hash_text(&text);
+            assert_eq!(
+                decoded.expect("the canonical text decodes"),
+                Sha256Hash::from(hash)
+            );
+            for (form, changed) in non_canonical_base64url(&text) {
+                assert_ne!(changed, text, "{form}");
+                assert!(
+                    matches!(
+                        crate::identifier::decode_hash_text(&changed),
+                        Err(crate::identifier::HashTextError::NotBase64url(_))
+                    ),
+                    "{form}: {changed}"
+                );
+            }
+            let same_bytes = lenient.decode(with_pad_bit(&text));
+            assert_eq!(same_bytes.expect("pad bits are allowed here"), hash);
+        }
     }
 
     /// The `updateId`-only rewrite of a valid proof verifies for the same DID

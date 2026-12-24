@@ -2519,7 +2519,7 @@ pub(crate) mod tests {
     use crate::smt::{SmtProof, SmtVerifyError};
     use crate::test_support::smt::{
         COHORT_SEEDS, HONEST_NONCE, HONEST_UPDATE_ID, Injection, QGPAKAW4_DID, Tree, external_did,
-        honest_cohort, update_id_only_rewrite, with_id, with_pad_bit_id,
+        honest_cohort, non_canonical_base64url, update_id_only_rewrite, with_id, with_pad_bit_id,
     };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
@@ -15546,6 +15546,143 @@ pub(crate) mod tests {
         (sha256_of(&bytes), bytes)
     }
 
+    /// Where a resolution finds an update: both origins behave alike.
+    #[derive(Clone, Copy, Debug)]
+    enum Origin {
+        Sidecar,
+        Content,
+    }
+
+    /// Resolve `initial` under `options` with one confirmed signal of a
+    /// Singleton beacon per `(beacon index, update, block height)`, each in
+    /// its own block. The sidecar holds every update except the last, which
+    /// comes from `origin`; one from content is asked for alone, in one round.
+    /// Returns the result and the heights of the blocks requested; a block's
+    /// mediantime is `1_700_000_000` plus its height.
+    fn resolve_with_last_update_from(
+        origin: Origin,
+        initial: &InitialDocument,
+        options: ResolutionOptions,
+        signals: &[(usize, &serde_json::Value, u32)],
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<u32>) {
+        let mut updates: Vec<&serde_json::Value> =
+            signals.iter().map(|(_, json, _)| *json).collect();
+        let mut content = HashMap::new();
+        let mut expected_rounds = Vec::new();
+        if let Origin::Content = origin {
+            let (hash, bytes) = as_content(updates.pop().expect("a last update"));
+            content.insert(hash, bytes);
+            expected_rounds.push(vec![hash]);
+        }
+        let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+            .expect("the sidecar parses");
+        let options = ResolutionOptions {
+            sidecar_data: Some(sidecar),
+            ..options
+        };
+        let resolver = Resolver::new(initial.clone(), options).expect("the options are valid");
+
+        let addresses = chain_beacon_addresses(initial);
+        let mut histories: HashMap<String, Vec<Transaction>> = HashMap::new();
+        let mut heights = HashMap::new();
+        for (seed, &(index, json, height)) in (0x40u8..).zip(signals) {
+            let tx = confirmed_signal_tx_in_block(
+                as_content(json).0,
+                height,
+                1_700_000_000 + i64::from(height),
+                &format!("{seed:02x}").repeat(32),
+                seed,
+                &addresses[index],
+            );
+            heights.insert(block_hash_of(seed), height);
+            histories
+                .entry(addresses[index].clone())
+                .or_default()
+                .push(tx);
+        }
+        let mut requested = Vec::new();
+        let (result, rounds) = drive_histories_answering(resolver, histories, &content, |block| {
+            let height = heights[&block];
+            requested.push(height);
+            ts(1_700_000_000 + i64::from(height))
+        });
+        assert_eq!(rounds, expected_rounds, "{origin:?}: the content rounds");
+        requested.sort_unstable();
+        (result, requested)
+    }
+
+    /// `with` is the same resolution as `without`: document and metadata.
+    fn assert_same_resolution(with: &ResolutionResult, without: &ResolutionResult, label: &str) {
+        assert_eq!(with.document, without.document, "{label}");
+        assert_eq!(
+            serde_json::to_value(&with.document_metadata).expect("metadata serializes"),
+            serde_json::to_value(&without.document_metadata).expect("metadata serializes"),
+            "{label}"
+        );
+    }
+
+    /// An update whose `sourceHash` or `targetHash` is not base64url without
+    /// padding (an `=`, a symbol outside the alphabet, or pad bits that change
+    /// no byte: did-btcr2/src/data-structures.md:14-15) is INVALID_DID_UPDATE
+    /// when it is applied (resolve.md:230-242), from the sidecar and from
+    /// content, and has no effect in the sidecar when no signal announces it
+    /// (resolve.md:64).
+    #[test]
+    fn non_canonical_hashes_of_an_update_matter_only_when_applied() {
+        let (initial, v2, v3) = chained_two_updates();
+        let changed = |update: &Update| {
+            let mut rows = Vec::new();
+            for member in ["sourceHash", "targetHash"] {
+                let text = update.json[member].as_str().expect("a hash text");
+                for (form, text) in non_canonical_base64url(text) {
+                    let label = format!("{member} with {form}");
+                    let mut json = update.json.clone();
+                    json[member] = text.into();
+                    Update::from_json_value(json.clone()).expect_err(&label);
+                    rows.push((label, json));
+                }
+            }
+            assert_eq!(rows.len(), 6);
+            rows
+        };
+
+        for (label, json) in changed(&v2) {
+            for origin in [Origin::Sidecar, Origin::Content] {
+                let (result, _) = resolve_with_last_update_from(
+                    origin,
+                    &initial,
+                    test_options(),
+                    &[(0, &json, 100)],
+                );
+                let err = result.expect_err(&label);
+                assert_eq!(
+                    err.code(),
+                    ErrorCode::InvalidDidUpdate,
+                    "{label}, {origin:?}: {err:?}"
+                );
+                let parser = Update::from_json_value(json.clone()).expect_err(&label);
+                assert_eq!(
+                    err.rendered_detail(),
+                    parser.rendered_detail(),
+                    "{label}, {origin:?}"
+                );
+            }
+        }
+
+        let resolve = |updates: serde_json::Value| {
+            let sidecar = SidecarData::from_json_value(serde_json::json!({ "updates": updates }))
+                .expect("the sidecar parses");
+            resolve_with_announced(&initial, sidecar, v2.json_document_hash())
+                .expect("the announced v2 applies")
+        };
+        let without = resolve(serde_json::json!([v2.json]));
+        assert_eq!(without.document_metadata.version_id.get(), 2);
+        for (label, json) in changed(&v3) {
+            let with = resolve(serde_json::json!([json, v2.json]));
+            assert_same_resolution(&with, &without, &label);
+        }
+    }
+
     /// A fetched update at the next version whose `sourceHash`, `targetHash`,
     /// proof or patch is malformed is INVALID_DID_UPDATE with the refusal the
     /// full parser gives (did-btcr2/src/operations/resolve.md:230-242).
@@ -15584,12 +15721,7 @@ pub(crate) mod tests {
         assert_eq!(without.document_metadata.version_id.get(), 2);
         for (label, json) in with_each_apply_member_malformed(&v3) {
             let with = resolve(serde_json::json!([json, v2.json]));
-            assert_eq!(with.document, without.document, "{label}");
-            assert_eq!(
-                serde_json::to_value(&with.document_metadata).expect("metadata serializes"),
-                serde_json::to_value(&without.document_metadata).expect("metadata serializes"),
-                "{label}"
-            );
+            assert_same_resolution(&with, &without, label);
         }
     }
 
@@ -15627,12 +15759,7 @@ pub(crate) mod tests {
         assert_eq!(without.document_metadata.version_id.get(), 2);
         for (entry, _) in entries_refused_at_the_match(&v3) {
             let with = resolve(serde_json::json!([entry, v2.json]));
-            assert_eq!(with.document, without.document, "{entry}");
-            assert_eq!(
-                serde_json::to_value(&with.document_metadata).expect("metadata serializes"),
-                serde_json::to_value(&without.document_metadata).expect("metadata serializes"),
-                "{entry}"
-            );
+            assert_same_resolution(&with, &without, &entry.to_string());
         }
     }
 
@@ -15911,8 +16038,23 @@ pub(crate) mod tests {
     /// request is a test failure.
     fn drive_histories_answering_content(
         resolver: Resolver,
+        histories: HashMap<String, Vec<Transaction>>,
+        content: &HashMap<Sha256Hash, Vec<u8>>,
+    ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
+        drive_histories_answering(resolver, histories, content, |block| {
+            panic!(
+                "unexpected request for block {block}: no update in this test carries proof.expires"
+            )
+        })
+    }
+
+    /// [`drive_histories_answering_content`], answering each requested block
+    /// with `mediantime` of its hash.
+    fn drive_histories_answering(
+        resolver: Resolver,
         mut histories: HashMap<String, Vec<Transaction>>,
         content: &HashMap<Sha256Hash, Vec<u8>>,
+        mut mediantime: impl FnMut(BlockHash) -> DateTime<Utc>,
     ) -> (Result<ResolutionResult, Btcr2Error>, Vec<Vec<Sha256Hash>>) {
         let mut rounds = Vec::new();
         let mut state = match resolver.resolve() {
@@ -15942,8 +16084,21 @@ pub(crate) mod tests {
                     rounds.push(hashes);
                     next.process_content(answer)
                 }
-                ResolverState::BlockRequests(..) => {
-                    panic!("unexpected block request: no update in this test carries proof.expires")
+                ResolverState::BlockRequests(next, requests) => {
+                    let answers = requests
+                        .iter()
+                        .map(|req| {
+                            let block = block_hash_from_block_uri(req.uri())
+                                .parse()
+                                .expect("the request path carries a block hash");
+                            (block, mediantime(block))
+                        })
+                        .collect();
+                    state = match next.process_block_times(answers).resolve() {
+                        Ok(state) => state,
+                        Err(e) => return (Err(e), rounds),
+                    };
+                    continue;
                 }
             };
             state = match next.resolve() {

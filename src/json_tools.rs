@@ -251,7 +251,17 @@ mod tests {
         let mut trailing = text.clone();
         trailing.pop();
         trailing.push('B');
-        for bad in [format!("{text}="), format!("{}+", &text[..42]), trailing] {
+        // `trailing` changes the bytes too; this one differs in the pad bits
+        // alone.
+        let same_bytes = crate::test_support::smt::with_pad_bit(&text);
+        assert_eq!(same_bytes[..42], text[..42]);
+        assert_ne!(same_bytes, trailing);
+        for bad in [
+            format!("{text}="),
+            format!("{}+", &text[..42]),
+            trailing,
+            same_bytes,
+        ] {
             let err = hash_from_object(&json!({ "sourceHash": bad }), "sourceHash")
                 .expect_err("not base64url without padding");
             assert!(
