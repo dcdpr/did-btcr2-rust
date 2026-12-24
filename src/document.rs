@@ -11,7 +11,7 @@ use crate::error::{Btcr2Error, ErrorCode};
 use crate::identifier::{Did, DidComponents, DidVersion, IdType, Network, Sha256Hash};
 use crate::key::{PublicKey, PublicKeyExt as _};
 use crate::options::{MinConf, VersionId, VersionTime};
-use crate::smt::{SmtProof, SmtProofError};
+use crate::smt::{SmtProof, SmtProofError, decoded_id};
 use crate::verification::{
     EmbeddedVerificationMethod, VerificationMethod, VerificationMethodId, VerificationRelationship,
 };
@@ -1044,9 +1044,8 @@ fn build_update_lookup_table(entries: &[UpdateEntry]) -> HashMap<Sha256Hash, Upd
 }
 
 /// The detail of a sidecar refused for an `updates` entry nested past the
-/// document depth bound: `updates entry {index}: …`, as a malformed entry of
-/// `smtProofs` is named ([`parse_smt_proofs`]), when the scan found which
-/// entry holds the breach.
+/// document depth bound: `updates entry {index}: …`, counted from 0, when the
+/// scan found which entry holds the breach.
 fn sidecar_update_too_deep(entry: Option<usize>) -> String {
     match entry {
         Some(index) => {
@@ -1056,15 +1055,40 @@ fn sidecar_update_too_deep(entry: Option<usize>) -> String {
     }
 }
 
-/// One entry of the sidecar's `smtProofs`, in sidecar order.
+/// One entry of the sidecar's `smtProofs`, as read. Reading one never fails:
+/// a malformed proof matters only when a signal carries the root it is under
+/// (did-btcr2/src/operations/resolve.md:64, :179-181).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SmtProofEntry {
     /// A well-formed SMT Proof, in `smt_lookup_table` under its decoded `id`.
     Parsed(SmtProof),
-    /// A proof whose `id` has non-zero pad bits, which the resolver ignores
-    /// (did-btcr2/src/operations/resolve.md:82), kept as its JSON so the
-    /// sidecar re-serializes with it.
+    /// A proof whose `id` decodes and that has another fault. Its `error` is
+    /// in `smt_lookup_table` under `id`, as a proof that does not verify.
+    Malformed {
+        /// The decoded bytes of `id`.
+        id: Vec<u8>,
+        /// The entry, as read.
+        json: Value,
+        /// The proof's fault.
+        error: SmtProofError,
+    },
+    /// An entry with no decoded `id` to find it by (resolve.md:80): not an
+    /// object, or an `id` that is absent, not a string or not base64url
+    /// without padding, non-zero pad bits included (resolve.md:82). The
+    /// resolver ignores it.
     Ignored(Value),
+}
+
+impl From<Value> for SmtProofEntry {
+    fn from(json: Value) -> Self {
+        match SmtProof::from_json_value(json.clone()) {
+            Ok(proof) => Self::Parsed(proof),
+            Err(error) => match decoded_id(&json) {
+                Ok(id) => Self::Malformed { id, json, error },
+                Err(_) => Self::Ignored(json),
+            },
+        }
+    }
 }
 
 /// The JSON of the entry, as read.
@@ -1072,35 +1096,9 @@ impl AsRef<Value> for SmtProofEntry {
     fn as_ref(&self) -> &Value {
         match self {
             SmtProofEntry::Parsed(proof) => proof.as_ref(),
-            SmtProofEntry::Ignored(value) => value,
+            SmtProofEntry::Malformed { json, .. } | SmtProofEntry::Ignored(json) => json,
         }
     }
-}
-
-/// The entries of the sidecar's `smtProofs`, each read by
-/// [`SmtProof::from_json_value`].
-///
-/// Each entry has one of three outcomes: a well-formed proof is kept parsed; a
-/// proof whose `id` has non-zero pad bits is kept as its JSON and ignored
-/// (did-btcr2/src/operations/resolve.md:82); any other refusal becomes a serde
-/// error carrying the parser's message, so the whole sidecar is refused. The
-/// message starts with the 0-based index of the failing entry
-/// (`smtProofs entry 2: …`), counting ignored entries, because serde_json's
-/// position points past the entry, not at it; a controller keeps every SMT
-/// Proof for the DID's life (did-btcr2/src/data-structures.md:279), so a
-/// sidecar can hold many. An ignored proof is not an error and gets no index.
-fn parse_smt_proofs<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<SmtProofEntry>, E> {
-    entries
-        .into_iter()
-        .enumerate()
-        .map(
-            |(index, value)| match SmtProof::from_json_value(value.clone()) {
-                Ok(proof) => Ok(SmtProofEntry::Parsed(proof)),
-                Err(SmtProofError::IdNonZeroPadBits) => Ok(SmtProofEntry::Ignored(value)),
-                Err(e) => Err(E::custom(format_args!("smtProofs entry {index}: {e}"))),
-            },
-        )
-        .collect()
 }
 
 /// Take the sidecar member `name` out of `members`: `None` when it is absent,
@@ -1167,11 +1165,11 @@ pub struct SidecarData {
     pub(crate) cas_updates: Option<Vec<CasUpdatesEntry>>,
 
     /// The sidecar's `smtProofs` (did-btcr2/src/data-structures.md:279), every
-    /// entry in sidecar order, each judged when the sidecar is parsed: a
-    /// malformed proof refuses the whole sidecar, and a proof whose `id` has
-    /// non-zero pad bits is ignored and kept
-    /// (did-btcr2/src/operations/resolve.md:82). Kept for re-serialization;
-    /// the resolver reads `smt_lookup_table`.
+    /// entry in sidecar order. No entry refuses the sidecar: one whose `id`
+    /// does not decode is ignored, and one with another fault counts as a
+    /// proof that does not verify when a signal carries its root
+    /// (did-btcr2/src/operations/resolve.md:80-82, :179-181). Kept for
+    /// re-serialization; the resolver reads `smt_lookup_table`.
     pub(crate) smt_proofs: Option<Vec<SmtProofEntry>>,
 
     /// Built eagerly at the parse boundary; NOT part of the wire form.
@@ -1191,12 +1189,12 @@ pub struct SidecarData {
     /// update hash, so which one is held does not matter.
     pub(crate) cas_lookup_table: HashMap<Sha256Hash, CasUpdatesEntry>,
 
-    /// Built with the sidecar; not part of the wire form. Each parsed
-    /// `smtProofs` entry under its decoded `id`
-    /// (did-btcr2/src/operations/resolve.md:80), proofs sharing an `id` in
-    /// sidecar order. A key of any length; only a 32-byte one can equal a
-    /// root.
-    pub(crate) smt_lookup_table: HashMap<Vec<u8>, Vec<SmtProof>>,
+    /// Built with the sidecar; not part of the wire form. Each `smtProofs`
+    /// entry whose `id` decodes, under those bytes
+    /// (did-btcr2/src/operations/resolve.md:80): the proof, or the fault of a
+    /// malformed one. Entries sharing an `id` are in sidecar order. A key of
+    /// any length; only a 32-byte one can equal a root.
+    pub(crate) smt_lookup_table: HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>>,
 
     /// Legacy in-memory initial document used by the `x`-HRP
     /// `external_genesis` path. Not populated from the spec wire form (that is
@@ -1260,7 +1258,8 @@ impl<'de> Deserialize<'de> for SidecarData {
                         .collect(),
                     cas_updates
                         .map(|entries| entries.into_iter().map(CasUpdatesEntry::from).collect()),
-                    smt_proofs.map(parse_smt_proofs).transpose()?,
+                    smt_proofs
+                        .map(|entries| entries.into_iter().map(SmtProofEntry::from).collect()),
                 ))
             }
         }
@@ -1294,9 +1293,8 @@ struct SidecarDataWireRef<'a> {
     /// verbatim, one that is not a CAS Announcement included.
     #[serde(rename = "casUpdates", skip_serializing_if = "Option::is_none")]
     cas_updates: Option<Vec<&'a Value>>,
-    /// Each element is the corresponding proof's stored JSON, surfaced
-    /// verbatim, a proof ignored for pad bits in its `id` included, in
-    /// sidecar order.
+    /// Each element is the corresponding entry's stored JSON, surfaced
+    /// verbatim, in sidecar order, a malformed or ignored proof included.
     #[serde(rename = "smtProofs", skip_serializing_if = "Option::is_none")]
     smt_proofs: Option<Vec<&'a Value>>,
 }
@@ -1330,7 +1328,7 @@ impl Serialize for SidecarData {
 impl SidecarData {
     /// Construct from wire-form parts and build all three lookup tables, of
     /// updates, of CAS Announcements and of SMT Proofs. A proof passed here
-    /// is already parsed, so none is ignored.
+    /// is already parsed, so none is malformed or ignored.
     pub fn new(
         genesis_document: Option<Value>,
         updates: Vec<Update>,
@@ -1346,9 +1344,9 @@ impl SidecarData {
     }
 
     /// The builder [`SidecarData::new`] and the `Deserialize` impl share: it
-    /// builds all three lookup tables from the wire members. Each parsed SMT
-    /// Proof goes under its decoded `id`, in entry order; an ignored one is
-    /// left out of the table.
+    /// builds all three lookup tables from the wire members. Each SMT Proof
+    /// goes under its decoded `id`, in entry order, a malformed one as its
+    /// fault; one whose `id` does not decode is left out of the table.
     fn from_parts(
         genesis_document: Option<Value>,
         updates: Vec<UpdateEntry>,
@@ -1361,14 +1359,15 @@ impl SidecarData {
             .flatten()
             .filter_map(|entry| Some((entry.json_document_hash()?, entry.clone())))
             .collect();
-        let mut smt_lookup_table: HashMap<Vec<u8>, Vec<SmtProof>> = HashMap::new();
+        let mut smt_lookup_table: HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>> =
+            HashMap::new();
         for entry in smt_proofs.iter().flatten() {
-            if let SmtProofEntry::Parsed(proof) = entry {
-                smt_lookup_table
-                    .entry(proof.id().to_vec())
-                    .or_default()
-                    .push(proof.clone());
-            }
+            let (id, candidate) = match entry {
+                SmtProofEntry::Parsed(proof) => (proof.id().to_vec(), Ok(proof.clone())),
+                SmtProofEntry::Malformed { id, error, .. } => (id.clone(), Err(error.clone())),
+                SmtProofEntry::Ignored(_) => continue,
+            };
+            smt_lookup_table.entry(id).or_default().push(candidate);
         }
         Self {
             genesis_document,
@@ -1382,8 +1381,8 @@ impl SidecarData {
         }
     }
 
-    /// How many `smtProofs` entries were ignored because their `id` has
-    /// non-zero pad bits (did-btcr2/src/operations/resolve.md:82).
+    /// How many `smtProofs` entries were ignored because their `id` does not
+    /// decode ([`SmtProofEntry::Ignored`]).
     pub(crate) fn ignored_smt_proof_count(&self) -> usize {
         self.smt_proofs
             .iter()
@@ -1405,10 +1404,12 @@ impl SidecarData {
     /// sidecar: a malformed one is [`ErrorCode::InvalidDidUpdate`] when a signal
     /// announces it, or, for a `sourceHash`, `targetHash`, proof or patch, when
     /// the update is applied, and has no effect otherwise
-    /// (did-btcr2/src/operations/resolve.md:64). A malformed SMT Proof refuses
-    /// the sidecar; a proof whose `id` has non-zero pad bits is ignored
-    /// (did-btcr2/src/operations/resolve.md:82) and kept, so the sidecar
-    /// re-serializes with it.
+    /// (did-btcr2/src/operations/resolve.md:64). No entry of `smtProofs`
+    /// refuses it either: a proof whose `id` does not decode is ignored
+    /// (resolve.md:80-82), and one with another fault is
+    /// [`ErrorCode::InvalidSignalData`] when a signal carries its root and no
+    /// other proof under that root verifies (resolve.md:181). Every entry is
+    /// kept, so the sidecar re-serializes with it.
     ///
     /// `value` is already parsed, so a member name its text repeated has been
     /// reduced to its last occurrence and cannot be refused here. Read sidecar
@@ -5786,7 +5787,10 @@ pub(crate) mod tests {
         let proof = SmtProof::from_json_value(entry.clone()).expect("the example proof parses");
         assert_eq!(proof.id().len(), 32);
         assert_eq!(data.smt_lookup_table.len(), 1);
-        assert_eq!(data.smt_lookup_table.get(proof.id()), Some(&vec![proof]));
+        assert_eq!(
+            data.smt_lookup_table.get(proof.id()),
+            Some(&vec![Ok(proof.clone())])
+        );
         assert_eq!(data.ignored_smt_proof_count(), 0);
 
         let emitted = serde_json::to_value(&data).expect("serializes");
@@ -5794,29 +5798,18 @@ pub(crate) mod tests {
     }
 
     /// The shape the forward-compat fixture held before `smtProofs` was
-    /// parsed, `{fakeProof, rootHash}`, is not an SMT Proof
-    /// (did-btcr2/src/data-structures.md:299-336): it refuses the sidecar as
-    /// `INVALID_OPTIONS`, through text and value alike.
+    /// parsed, `{fakeProof, rootHash}`, has no `id` to find it by
+    /// (did-btcr2/src/operations/resolve.md:80): it is ignored and written
+    /// back, through text and value alike.
     #[test]
-    fn the_old_forward_compat_smt_proof_shape_is_invalid_options() {
-        let sidecar =
-            json!({ "smtProofs": [{ "fakeProof": "0xdeadbeef", "rootHash": "fakeroot" }] });
-        for (entry, result) in [
-            ("text", SidecarData::from_json_str(&sidecar.to_string())),
-            ("value", SidecarData::from_json_value(sidecar.clone())),
-        ] {
-            let err = result.expect_err(entry);
-            assert_eq!(err.code(), ErrorCode::InvalidOptions, "{entry}");
-            assert_eq!(
-                err.detail(),
-                "the sidecar does not parse as sidecar data",
-                "{entry}"
-            );
-            let rendered = err.rendered_detail();
-            assert!(
-                rendered.contains(r#"smtProofs entry 0: the SMT Proof has no "id" member"#),
-                "{entry}: {rendered}"
-            );
+    fn the_old_forward_compat_smt_proof_shape_is_ignored() {
+        let smt_proofs = json!([{ "fakeProof": "0xdeadbeef", "rootHash": "fakeroot" }]);
+        for (entry, result) in read_as_text_and_value(&json!({ "smtProofs": smt_proofs })) {
+            let data = result.unwrap_or_else(|e| panic!("{entry}: {e:?}"));
+            assert!(data.smt_lookup_table.is_empty(), "{entry}");
+            assert_eq!(data.ignored_smt_proof_count(), 1, "{entry}");
+            let written = serde_json::to_value(&data).expect("the sidecar serializes");
+            assert_eq!(written["smtProofs"], smt_proofs, "{entry}");
         }
     }
 
@@ -5839,54 +5832,6 @@ pub(crate) mod tests {
         });
         let other = json!({ OTHER_CAS_DID: Sha256Hash::from([7u8; 32]) });
         (vector, other)
-    }
-
-    /// One case of a sidecar fault table: its name, the value of the sidecar
-    /// member, and the 0-based index of the failing entry with the reason
-    /// its refusal must carry (`None` where serde words the refusal).
-    type SidecarFault<R> = (&'static str, Value, Option<(usize, R)>);
-
-    /// Run each `(name, value, reason)` case as the sidecar `{ member: value }`
-    /// through the text and the value entry points, and return one line per
-    /// case and entry point that is not refused with `code` and the sidecar's
-    /// own detail, or whose rendered detail lacks `{member} entry {index}: `
-    /// followed by the reason, where `reason` is `Some((index, reason))` with
-    /// the 0-based position of the failing entry (`None` where serde words
-    /// the refusal). Asserts nothing, so the calling test names the code it
-    /// expects and reports every failing case at once.
-    fn sidecar_array_faults<R: AsRef<str>>(
-        member: &str,
-        code: ErrorCode,
-        cases: impl IntoIterator<Item = SidecarFault<R>>,
-    ) -> Vec<String> {
-        let mut failures: Vec<String> = Vec::new();
-        for (name, value, reason) in cases {
-            let sidecar = json!({ member: value });
-            for (entry, result) in [
-                ("text", SidecarData::from_json_str(&sidecar.to_string())),
-                ("value", SidecarData::from_json_value(sidecar.clone())),
-            ] {
-                match result {
-                    Ok(_) => failures.push(format!("{name} ({entry}): parsed")),
-                    Err(err)
-                        if err.code() != code
-                            || err.detail() != "the sidecar does not parse as sidecar data"
-                            || reason.as_ref().is_some_and(|(index, r)| {
-                                !err.rendered_detail()
-                                    .contains(&format!("{member} entry {index}: {}", r.as_ref()))
-                            }) =>
-                    {
-                        failures.push(format!(
-                            "{name} ({entry}): {:?}: {}",
-                            err.code(),
-                            err.rendered_detail()
-                        ))
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
-        failures
     }
 
     /// Each `casUpdates` entry is keyed in `cas_lookup_table` by its JSON
@@ -6031,151 +5976,60 @@ pub(crate) mod tests {
         (tree, proof)
     }
 
-    /// `proof` with `member` set to `value`, or removed when `value` is
-    /// `None`.
-    fn smt_proof_with(mut proof: Value, member: &str, value: Option<Value>) -> Value {
-        let object = proof
-            .as_object_mut()
-            .expect("an SMT Proof is a JSON object");
-        match value {
-            Some(value) => object.insert(member.to_owned(), value),
-            None => object.remove(member),
-        };
-        proof
-    }
-
-    /// Every `smtProofs` entry must be an SMT Proof
-    /// (did-btcr2/src/data-structures.md:299-336). Any fault other than
-    /// non-zero pad bits in `id` refuses the whole sidecar as
-    /// `INVALID_OPTIONS`, through the text and the value entry points alike,
-    /// even for a proof no signal uses; the proof's own reason stays in the
-    /// rendered detail. Each malformation is a named case, and every case
-    /// that is not refused is reported, not only the first.
+    /// No fault of an `smtProofs` entry refuses the sidecar, through the text
+    /// and the value entry points alike. An entry whose `id` does not decode
+    /// is ignored and counted; one with any other fault is in the table under
+    /// its decoded `id` as that fault, and is not counted
+    /// (did-btcr2/src/operations/resolve.md:80-82). Each is written back
+    /// verbatim, in order, beside a well-formed proof.
     #[test]
-    fn every_smt_proofs_fault_refuses_the_sidecar_as_invalid_options() {
-        use crate::test_support::smt::with_pad_bit_id;
-        use base64::Engine as _;
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let (_, honest) = honest_smt_proof(0x01);
-        let good = URL_SAFE_NO_PAD.encode([1u8; 32]);
-        let padded = format!("{}=", URL_SAFE_NO_PAD.encode([0u8; 32]));
-        let outside_alphabet = format!("+{}", &good[1..]);
-        let pad_bits = format!("{}B", "A".repeat(42));
-        let with =
-            |member: &str, value: Option<Value>| smt_proof_with(honest.clone(), member, value);
-        // (name, smtProofs value, failing entry and the reason the rendered detail must contain; None where serde words it)
-        let cases: [SidecarFault<&str>; 18] = [
-            ("smtProofs is not an array", json!({}), None),
-            (
-                "an entry that is not an object",
-                json!([1]),
-                Some((0, "the SMT Proof is not a JSON object")),
-            ),
-            (
-                "no id",
-                json!([with("id", None)]),
-                Some((0, r#"the SMT Proof has no "id" member"#)),
-            ),
-            (
-                "no collapsed",
-                json!([with("collapsed", None)]),
-                Some((0, r#"the SMT Proof has no "collapsed" member"#)),
-            ),
-            (
-                "no hashes",
-                json!([with("hashes", None)]),
-                Some((0, r#"the SMT Proof has no "hashes" member"#)),
-            ),
-            (
-                "an id that is not a string",
-                json!([with("id", Some(json!(1)))]),
-                Some((0, r#"the SMT Proof's value for "id" is not a string"#)),
-            ),
-            (
-                "a null nonce",
-                json!([with("nonce", Some(Value::Null))]),
-                Some((0, r#"the SMT Proof's value for "nonce" is not a string"#)),
-            ),
-            (
-                "an updateId that is a number",
-                json!([with("updateId", Some(json!(7)))]),
-                Some((0, r#"the SMT Proof's value for "updateId" is not a string"#)),
-            ),
-            (
-                "a collapsed that is not a string",
-                json!([with("collapsed", Some(json!([])))]),
-                Some((
-                    0,
-                    r#"the SMT Proof's value for "collapsed" is not a string"#,
-                )),
-            ),
-            (
-                "a padded id",
-                json!([with("id", Some(json!(padded)))]),
-                Some((
-                    0,
-                    r#"the SMT Proof's value for "id" is not base64url without padding"#,
-                )),
-            ),
-            (
-                "a nonce with a symbol outside the alphabet",
-                json!([with("nonce", Some(json!(outside_alphabet)))]),
-                Some((
-                    0,
-                    r#"the SMT Proof's value for "nonce" is not base64url without padding"#,
-                )),
-            ),
-            (
-                "an updateId with non-zero pad bits",
-                json!([with("updateId", Some(json!(pad_bits)))]),
-                Some((
-                    0,
-                    r#"the SMT Proof's value for "updateId" is not base64url without padding"#,
-                )),
-            ),
-            (
-                "a padded collapsed",
-                json!([with("collapsed", Some(json!(padded)))]),
-                Some((
-                    0,
-                    r#"the SMT Proof's value for "collapsed" is not base64url without padding"#,
-                )),
-            ),
-            (
-                "hashes that is not an array",
-                json!([with("hashes", Some(json!(good)))]),
-                Some((0, r#"the SMT Proof's value for "hashes" is not an array"#)),
-            ),
-            (
-                "a hashes entry that is not a string",
-                json!([with("hashes", Some(json!([good, 1])))]),
-                Some((0, "the SMT Proof's hashes entry 1 is not a string")),
-            ),
-            (
-                "a padded hashes entry",
-                json!([with("hashes", Some(json!([padded, good])))]),
-                Some((
-                    0,
-                    "the SMT Proof's hashes entry 0 is not base64url without padding",
-                )),
-            ),
-            (
-                "a malformed proof after a well-formed one",
-                json!([honest.clone(), 1]),
-                Some((1, "the SMT Proof is not a JSON object")),
-            ),
-            (
-                "a malformed proof after one ignored for non-zero pad bits",
-                json!([with_pad_bit_id(honest.clone()), 1]),
-                Some((1, "the SMT Proof is not a JSON object")),
-            ),
-        ];
-        let failures = sidecar_array_faults("smtProofs", ErrorCode::InvalidOptions, cases);
-        assert!(
-            failures.is_empty(),
-            "malformed SMT Proofs not refused as INVALID_OPTIONS:\n{}",
-            failures.join("\n")
-        );
+    fn every_smt_proofs_fault_is_kept() {
+        use crate::test_support::smt::{malformed_proofs, proofs_whose_id_does_not_decode};
+        let (tree, honest) = honest_smt_proof(0x01);
+        let root = tree.root_hash().as_bytes().to_vec();
+        let good = SmtProof::from_json_value(honest.clone()).expect("the honest proof parses");
+        let ignored = proofs_whose_id_does_not_decode(&honest)
+            .into_iter()
+            .map(|(name, json)| (format!("ignored: {name}"), json, None));
+        let malformed = malformed_proofs(&honest)
+            .into_iter()
+            .map(|(name, json, error)| (name, json, Some(error)));
+        for (name, json, fault) in ignored.chain(malformed) {
+            let sidecar = json!({ "updates": [], "smtProofs": [json, honest] });
+            for (entry, result) in read_as_text_and_value(&sidecar) {
+                let label = format!("{name} ({entry})");
+                let data = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                let (expected, candidates, count) = match &fault {
+                    None => (
+                        SmtProofEntry::Ignored(json.clone()),
+                        vec![Ok(good.clone())],
+                        1,
+                    ),
+                    Some(error) => (
+                        SmtProofEntry::Malformed {
+                            id: root.clone(),
+                            json: json.clone(),
+                            error: error.clone(),
+                        },
+                        vec![Err(error.clone()), Ok(good.clone())],
+                        0,
+                    ),
+                };
+                assert_eq!(
+                    data.smt_proofs,
+                    Some(vec![expected, SmtProofEntry::Parsed(good.clone())]),
+                    "{label}"
+                );
+                assert_eq!(
+                    data.smt_lookup_table,
+                    HashMap::from([(root.clone(), candidates)]),
+                    "{label}"
+                );
+                assert_eq!(data.ignored_smt_proof_count(), count, "{label}");
+                let written = serde_json::to_value(&data).expect("the sidecar serializes");
+                assert_eq!(written, sidecar, "{label}");
+            }
+        }
     }
 
     /// An absent `smtProofs` gives no proofs, an empty table, and no
@@ -6222,15 +6076,18 @@ pub(crate) mod tests {
         assert_eq!(data.smt_lookup_table.len(), 2);
         assert_eq!(
             data.smt_lookup_table.get(pa.id()),
-            Some(&vec![pa.clone(), pb.clone()])
+            Some(&vec![Ok(pa.clone()), Ok(pb.clone())])
         );
-        assert_eq!(data.smt_lookup_table.get(pc.id()), Some(&vec![pc.clone()]));
+        assert_eq!(
+            data.smt_lookup_table.get(pc.id()),
+            Some(&vec![Ok(pc.clone())])
+        );
 
         let reversed =
             SidecarData::from_json_value(json!({ "smtProofs": [b, a] })).expect("two proofs parse");
         assert_eq!(
             reversed.smt_lookup_table.get(pa.id()),
-            Some(&vec![pb.clone(), pa.clone()]),
+            Some(&vec![Ok(pb.clone()), Ok(pa.clone())]),
             "sidecar order, not a sorted one"
         );
 
@@ -6257,7 +6114,9 @@ pub(crate) mod tests {
     /// re-serializes verbatim. It is ignored whatever its other members hold.
     #[test]
     fn a_proof_whose_id_has_non_zero_pad_bits_is_ignored_and_kept() {
-        use crate::test_support::smt::{COHORT_SEEDS, external_did, with_pad_bit_id};
+        use crate::test_support::smt::{
+            COHORT_SEEDS, external_did, with_pad_bit_id, with_proof_member,
+        };
         let (tree, a) = honest_smt_proof(0x01);
         let b = with_pad_bit_id(tree.proof(&external_did(COHORT_SEEDS[0])));
         let (_, c) = honest_smt_proof(0x02);
@@ -6268,8 +6127,14 @@ pub(crate) mod tests {
         let text = json!({ "smtProofs": smt_proofs }).to_string();
         let data = SidecarData::from_json_str(&text).expect("an ignored proof does not refuse");
         assert_eq!(data.smt_lookup_table.len(), 2);
-        assert_eq!(data.smt_lookup_table.get(pa.id()), Some(&vec![pa]));
-        assert_eq!(data.smt_lookup_table.get(pc.id()), Some(&vec![pc]));
+        assert_eq!(
+            data.smt_lookup_table.get(pa.id()),
+            Some(&vec![Ok(pa.clone())])
+        );
+        assert_eq!(
+            data.smt_lookup_table.get(pc.id()),
+            Some(&vec![Ok(pc.clone())])
+        );
         assert_eq!(data.ignored_smt_proof_count(), 1);
         let emitted = serde_json::to_value(&data).expect("serializes");
         assert_eq!(
@@ -6277,7 +6142,7 @@ pub(crate) mod tests {
             "written back verbatim, in order"
         );
 
-        let malformed = smt_proof_with(
+        let malformed = with_proof_member(
             with_pad_bit_id(tree.proof(&external_did(0x01))),
             "hashes",
             Some(json!("x")),

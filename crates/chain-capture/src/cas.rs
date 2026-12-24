@@ -2945,7 +2945,7 @@ mod tests {
                 "a proof that does not parse",
                 json!({ "smtProofs": ["not a proof"] }),
                 root,
-                Err(ErrorCode::InvalidOptions),
+                Err(ErrorCode::MissingUpdateData),
             ),
             (
                 "smtProofs not an array",

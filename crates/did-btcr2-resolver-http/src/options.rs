@@ -48,7 +48,10 @@
 //! an update has no effect until a signal announces it, and is then the
 //! resolution's `INVALID_DID_UPDATE`. The same holds for an entry of
 //! `casUpdates` that is not a CAS Announcement or whose value for the resolved
-//! DID is not an update hash.
+//! DID is not an update hash. An entry of `smtProofs` whose `id` does not
+//! decode is ignored, and one with another fault is a proof that does not
+//! verify: `INVALID_SIGNAL_DATA` when a signal carries its root and no other
+//! proof under it verifies.
 //!
 //! A member given more than once is rejected as in the query form. The body
 //! is read member by member through a `Deserialize` over serde's `MapAccess`,

@@ -2,7 +2,7 @@
 //! operations.
 
 use crate::identifier::{Did, Sha256Hash};
-use crate::smt::SmtVerifyError;
+use crate::smt::SmtCandidateFailure;
 use serde_json::{Value, json};
 
 /// The namespace of the error codes DID Resolution defines.
@@ -508,8 +508,8 @@ impl Btcr2Error {
     /// `smt_root` has no SMT Proof in the sidecar
     /// (did-btcr2/src/operations/resolve.md:179). The detail is `smt_root=`,
     /// the lowercase hex of the root, and the reason. When the sidecar held
-    /// proofs ignored because their `id` has non-zero pad bits
-    /// (resolve.md:82) it counts them, since one may have been meant for this
+    /// proofs ignored because their `id` does not decode
+    /// (resolve.md:80-82) it counts them, since one may have been meant for this
     /// root (resolve.md:64 lets a resolver say which sidecar data went
     /// unused).
     pub(crate) fn missing_smt_proof(smt_root: Sha256Hash, ignored: usize) -> Self {
@@ -517,10 +517,10 @@ impl Btcr2Error {
         let detail = match ignored {
             0 => format!("smt_root={root}: no SMT Proof in the sidecar has this id"),
             1 => format!(
-                "smt_root={root}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                "smt_root={root}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode"
             ),
             n => format!(
-                "smt_root={root}: no SMT Proof in the sidecar has this id; {n} proofs in the sidecar were ignored because their id has non-zero pad bits"
+                "smt_root={root}: no SMT Proof in the sidecar has this id; {n} proofs in the sidecar were ignored because their id does not decode"
             ),
         };
         Self::new(ErrorCode::MissingUpdateData, detail)
@@ -528,13 +528,14 @@ impl Btcr2Error {
 
     /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal none of whose
     /// `candidates` SMT Proofs under `smt_root` verifies for `did`
-    /// (did-btcr2/src/operations/resolve.md:181), with the first candidate's
-    /// failure as the cause.
+    /// (did-btcr2/src/operations/resolve.md:181). The cause is the first
+    /// candidate's failure itself: the `SmtVerifyError` of a proof that does
+    /// not verify, or the `SmtProofError` of a malformed one.
     pub(crate) fn unverified_smt_proof(
         smt_root: Sha256Hash,
         did: &Did,
         candidates: usize,
-        first_failure: SmtVerifyError,
+        first_failure: SmtCandidateFailure,
     ) -> Self {
         let root = hex::encode(smt_root.as_bytes());
         let did = did.encode();
@@ -545,7 +546,11 @@ impl Btcr2Error {
                 "smt_root={root}: none of the {candidates} SMT Proofs for this root verifies for {did}; the first fails"
             )
         };
-        Self::invalid_signal_data(detail).with_source(first_failure)
+        let error = Self::invalid_signal_data(detail);
+        match first_failure {
+            SmtCandidateFailure::Malformed(cause) => error.with_source(cause),
+            SmtCandidateFailure::Unverified(cause) => error.with_source(cause),
+        }
     }
 
     /// An `INVALID_SIGNAL_DATA` error for an SMT Beacon Signal whose SMT
@@ -690,6 +695,7 @@ pub(crate) fn assert_keeps_cause<C: std::error::Error + 'static>(err: &Btcr2Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::smt::{SmtProofError, SmtVerifyError};
 
     /// The constructor of every code that takes a detail string, with the
     /// code it builds and that code's wire `type` URI and `title`, as
@@ -925,8 +931,8 @@ mod tests {
 
     /// An SMT root with no proof is `MISSING_UPDATE_DATA`
     /// (did-btcr2/src/operations/resolve.md:179), its detail naming the root
-    /// and, when there were any, counting the proofs ignored for non-zero pad
-    /// bits in their `id` (resolve.md:82), in the singular for one.
+    /// and, when there were any, counting the proofs ignored because their
+    /// `id` does not decode (resolve.md:80-82), in the singular for one.
     #[test]
     fn missing_smt_proof_names_the_root_and_counts_ignored_proofs() {
         let root = Sha256Hash::from([0xab; 32]);
@@ -944,7 +950,7 @@ mod tests {
         assert_eq!(
             one.detail(),
             format!(
-                "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode"
             )
         );
 
@@ -953,7 +959,7 @@ mod tests {
         assert_eq!(
             two.detail(),
             format!(
-                "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id has non-zero pad bits"
+                "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id does not decode"
             )
         );
     }
@@ -968,7 +974,12 @@ mod tests {
         let hex = "ab".repeat(32);
         let did = smt_test_did();
 
-        let one = Btcr2Error::unverified_smt_proof(root, &did, 1, SmtVerifyError::RootMismatch);
+        let one = Btcr2Error::unverified_smt_proof(
+            root,
+            &did,
+            1,
+            SmtCandidateFailure::Unverified(SmtVerifyError::RootMismatch),
+        );
         assert_eq!(one.code(), ErrorCode::InvalidSignalData);
         assert_eq!(
             one.detail(),
@@ -993,7 +1004,7 @@ mod tests {
             root,
             &did,
             3,
-            SmtVerifyError::UpdateIdLength { len: 31 },
+            SmtCandidateFailure::Unverified(SmtVerifyError::UpdateIdLength { len: 31 }),
         );
         assert_eq!(three.code(), ErrorCode::InvalidSignalData);
         assert_eq!(
@@ -1013,6 +1024,19 @@ mod tests {
         assert_eq!(
             assert_keeps_cause::<SmtVerifyError>(&three),
             &SmtVerifyError::UpdateIdLength { len: 31 }
+        );
+
+        let malformed = Btcr2Error::unverified_smt_proof(
+            root,
+            &did,
+            1,
+            SmtCandidateFailure::Malformed(SmtProofError::HashesNotAnArray),
+        );
+        assert_eq!(malformed.code(), ErrorCode::InvalidSignalData);
+        assert_eq!(malformed.detail(), one.detail());
+        assert_eq!(
+            assert_keeps_cause::<SmtProofError>(&malformed),
+            &SmtProofError::HashesNotAnArray
         );
     }
 

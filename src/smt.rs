@@ -16,14 +16,19 @@ use sha2::{Digest as _, Sha256};
 use std::sync::LazyLock;
 
 /// Why a JSON value is not an SMT Proof. It carries no specification error
-/// code of its own. The specification makes a resolver ignore a proof
-/// refused as [`SmtProofError::IdNonZeroPadBits`]
-/// (did-btcr2/src/operations/resolve.md:82) and is silent on every other
-/// malformed proof. This crate's reading is that such a proof makes the
-/// whole sidecar `INVALID_OPTIONS`;
-/// `SidecarData` leaves a proof refused as
-/// [`SmtProofError::IdNonZeroPadBits`] out of its lookup table and keeps its
-/// JSON.
+/// code of its own, and no malformed proof refuses the sidecar it is in: a
+/// resolver checks the sidecar's contents where it uses them
+/// (did-btcr2/src/data-structures.md:347).
+///
+/// A resolver finds a proof by the decoded bytes of its `id`
+/// (did-btcr2/src/operations/resolve.md:80). It ignores one whose `id` has
+/// non-zero pad bits (resolve.md:82). This crate's resolver also ignores a
+/// proof whose `id` does not decode for any other reason, and a value that is
+/// not an object, since there is nothing to find it by. A proof whose `id`
+/// decodes and that has another fault is a proof under that `id` that does
+/// not verify: `INVALID_SIGNAL_DATA`, with this error as the cause, when a
+/// signal carries the root and no other proof under it verifies
+/// (resolve.md:181), and no effect otherwise (resolve.md:64).
 ///
 /// Non-exhaustive: new refusals may be added as the proof's data structure
 /// is specified further, so a match outside this crate needs a wildcard arm.
@@ -221,6 +226,18 @@ pub enum SmtVerifyError {
     RootMismatch,
 }
 
+/// Why an SMT Proof under a signal's root announces nothing for the resolved
+/// DID: it is malformed, or it does not verify. The resolver reports either
+/// the same way, with the inner error as the cause
+/// (did-btcr2/src/operations/resolve.md:181).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SmtCandidateFailure {
+    /// The proof's `id` decodes and another member is malformed.
+    Malformed(SmtProofError),
+    /// The proof parses and does not verify for the DID.
+    Unverified(SmtVerifyError),
+}
+
 /// An SMT Proof, as did-btcr2/src/data-structures.md:299-336 defines it.
 ///
 /// It keeps the JSON it was parsed from, unknown members included, so it
@@ -257,17 +274,8 @@ impl SmtProof {
     /// members are kept. No size bound applies: the caller bounds the
     /// sidecar text the proof came from (`crate::limits`).
     pub fn from_json_value(value: Value) -> Result<Self, SmtProofError> {
+        let id = decoded_id(&value)?;
         let object = value.as_object().ok_or(SmtProofError::NotAnObject)?;
-        let id_text = required_text(object, "id")?;
-        let id = decode_base64url(id_text).map_err(|e| {
-            if is_only_non_zero_pad_bits(&e) {
-                SmtProofError::IdNonZeroPadBits
-            } else {
-                SmtProofError::NotBase64url {
-                    name: "id".to_owned(),
-                }
-            }
-        })?;
         let nonce = match optional_text(object, "nonce")? {
             Some(text) => Some(decode_member("nonce", text)?),
             None => None,
@@ -426,6 +434,25 @@ impl AsRef<Value> for SmtProof {
     fn as_ref(&self) -> &Value {
         &self.json
     }
+}
+
+/// The decoded bytes of an SMT Proof's `id`, by which a resolver finds the
+/// proof (did-btcr2/src/operations/resolve.md:80), whatever its other members
+/// hold. An error means the proof cannot be found: `value` is not an object,
+/// or its `id` is absent, not a string or not base64url without padding.
+pub(crate) fn decoded_id(value: &Value) -> Result<Vec<u8>, SmtProofError> {
+    let object = value.as_object().ok_or(SmtProofError::NotAnObject)?;
+    let id_text = required_text(object, "id")?;
+    let id = decode_base64url(id_text).map_err(|e| {
+        if is_only_non_zero_pad_bits(&e) {
+            SmtProofError::IdNonZeroPadBits
+        } else {
+            SmtProofError::NotBase64url {
+                name: "id".to_owned(),
+            }
+        }
+    })?;
+    Ok(id)
 }
 
 /// A required string member: absent is `MissingMember`, present but not a

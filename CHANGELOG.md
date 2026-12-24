@@ -463,7 +463,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   order. `SidecarData::highest_announced_update` counts such an entry when its
   `targetVersionId` reads. This supersedes the entries below that say an
   `updates` entry that is not an object fails the sidecar, and that a refusal
-  names a malformed `updates` entry; `smtProofs` entries are unchanged.
+  names a malformed `updates` entry.
 - **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a CAS
   Announcement, from the sidecar or fetched, is judged by the resolved DID's
   own entry, when a CAS Beacon Signal announces it (resolve.md:174,
@@ -481,6 +481,20 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   unchanged. This supersedes the entries below that say an entry that is not a
   CAS Announcement refuses the whole sidecar and that a refusal names a
   malformed `casUpdates` entry.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: no
+  entry of a sidecar's `smtProofs` refuses the sidecar any more; a malformed
+  one was `INVALID_OPTIONS`, used or not. An entry whose `id` does not decode
+  for any reason, or that is not an object, is ignored, because proofs are
+  found by their decoded `id` (resolve.md:80, did-btcr2#430); before, only one
+  with non-zero pad bits in its `id` was. A proof with a malformed `nonce`,
+  `updateId`, `collapsed` or `hashes` counts as a proof that does not verify:
+  `INVALID_SIGNAL_DATA` when a signal carries its root and no other proof under
+  it verifies (resolve.md:181), 400 at the HTTP binding as before, and no effect
+  otherwise (resolve.md:64). Every entry is written back unchanged. The
+  `MISSING_UPDATE_DATA` detail for a root with no proof counts the ignored
+  proofs as those whose `id` does not decode. This supersedes the entries below
+  that say a malformed proof refuses the whole sidecar and that a refusal names
+  a malformed `smtProofs` entry.
 - **Breaking:** `did-btcr2`: `CasAnnouncement::update_hash` returns
   `Result<Option<Sha256Hash>, CasAnnouncementError>` (was
   `Option<Sha256Hash>`): `Ok(None)` is no entry for the DID, and an entry that

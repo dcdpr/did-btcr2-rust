@@ -15,7 +15,7 @@ use crate::limits::{
     UPDATE_TEXT_EXTRA_DEPTH, text_depth_breach,
 };
 use crate::options::{MinConf, VersionId, VersionTime};
-use crate::smt::{SmtProof, SmtVerifyError};
+use crate::smt::{SmtCandidateFailure, SmtProof, SmtProofError};
 use crate::update::{AnnouncedUpdate, UnsecuredUpdate, UpdateEntry, refused_at_the_match};
 use chrono::{DateTime, Utc};
 use esploda::bitcoin::address::Address;
@@ -222,12 +222,12 @@ pub struct Resolver<T = ()> {
     /// decides.
     cas_lookup_table: HashMap<Sha256Hash, CasUpdatesEntry>,
     /// SMT Proofs by their decoded `id`, each list in sidecar order: the
-    /// sidecar's `smtProofs` (did-btcr2/src/operations/resolve.md:80). A key
-    /// of any length; only a 32-byte one can equal a root.
-    smt_lookup_table: HashMap<Vec<u8>, Vec<SmtProof>>,
-    /// How many sidecar SMT Proofs were ignored because their `id` has
-    /// non-zero pad bits (resolve.md:82), for the detail of a root with no
-    /// proof.
+    /// sidecar's `smtProofs` (did-btcr2/src/operations/resolve.md:80), a
+    /// malformed proof as its fault. A key of any length; only a 32-byte one
+    /// can equal a root.
+    smt_lookup_table: HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>>,
+    /// How many sidecar SMT Proofs were ignored because their `id` does not
+    /// decode (resolve.md:80-82), for the detail of a root with no proof.
     smt_ignored_proofs: usize,
     /// Caller-supplied chain tip height, required ([`Resolver::new`] refuses a
     /// resolution without one): the basis for every confirmation count, the
@@ -2273,14 +2273,14 @@ fn update_from_content(
 
 /// What an SMT Beacon Signal carrying `smt_root` announces for `did`, given
 /// the sidecar's SMT table (`smt_lookup_table`, keyed by decoded `id`) and the
-/// count of proofs it left out for non-zero pad bits (`ignored`).
+/// count of proofs it left out because their `id` does not decode (`ignored`).
 ///
 /// This is the one place the SMT Beacon arm decides: the resolver calls it
 /// for every SMT signal, and the hidden test-support comparison calls it too,
 /// so a copy of the rule outside the core is checked against this code rather
 /// than against a restatement.
 pub(crate) fn smt_root_announced(
-    smt_lookup_table: &HashMap<Vec<u8>, Vec<SmtProof>>,
+    smt_lookup_table: &HashMap<Vec<u8>, Vec<Result<SmtProof, SmtProofError>>>,
     ignored: usize,
     smt_root: Sha256Hash,
     did: &Did,
@@ -2301,9 +2301,10 @@ pub(crate) fn smt_root_announced(
 /// SMT Proofs the sidecar holds under `smt_root`, in sidecar order.
 ///
 /// No candidate is `MISSING_UPDATE_DATA`, naming the root and the `ignored`
-/// count of proofs left out for non-zero pad bits. Every candidate is
-/// verified for `did`; none verifying is `INVALID_SIGNAL_DATA`, with the
-/// first failure as the cause. The verifying candidates must announce the
+/// count of proofs left out because their `id` does not decode. Every
+/// candidate is verified for `did`, and a malformed one is a candidate that
+/// does not verify; none verifying is `INVALID_SIGNAL_DATA`, with the first
+/// failure as the cause. The verifying candidates must announce the
 /// same thing: the decoded `updateId` as the update hash or, without one, no
 /// update; verifying candidates that disagree are `INVALID_SIGNAL_DATA`.
 ///
@@ -2317,15 +2318,19 @@ pub(crate) fn smt_root_announced(
 fn smt_announced(
     smt_root: Sha256Hash,
     did: &Did,
-    candidates: &[SmtProof],
+    candidates: &[Result<SmtProof, SmtProofError>],
     ignored: usize,
 ) -> Result<Announced, Btcr2Error> {
     // What the first verifying candidate announces: its update hash, or
     // `None` for a proof without `updateId`.
     let mut verified: Option<Option<Sha256Hash>> = None;
-    let mut first_failure: Option<SmtVerifyError> = None;
-    for proof in candidates {
-        match proof.verify(did) {
+    let mut first_failure: Option<SmtCandidateFailure> = None;
+    for candidate in candidates {
+        let outcome = match candidate {
+            Ok(proof) => proof.verify(did).map_err(SmtCandidateFailure::Unverified),
+            Err(malformed) => Err(SmtCandidateFailure::Malformed(malformed.clone())),
+        };
+        match outcome {
             Ok(announced) => match verified {
                 None => verified = Some(announced),
                 Some(earlier) if earlier != announced => {
@@ -2554,10 +2559,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
     use crate::error::{ErrorCode, assert_keeps_cause};
-    use crate::smt::{SmtProof, SmtVerifyError};
+    use crate::smt::{SmtProof, SmtProofError, SmtVerifyError};
     use crate::test_support::smt::{
         COHORT_SEEDS, HONEST_NONCE, HONEST_UPDATE_ID, Injection, QGPAKAW4_DID, Tree, external_did,
-        honest_cohort, non_canonical_base64url, update_id_only_rewrite, with_id, with_pad_bit_id,
+        honest_cohort, malformed_proofs, non_canonical_base64url, proofs_whose_id_does_not_decode,
+        update_id_only_rewrite, with_id, with_pad_bit_id, with_proof_member,
     };
     use crate::test_vectors::{
         AnnouncementDelivery, AssertionKind, CasStore, ChainFixture, CodeDivergence, Corpus,
@@ -10549,8 +10555,8 @@ pub(crate) mod tests {
 
     /// A resolver over the regtest k1 qgpakaw4 document whose sidecar's
     /// `smtProofs` is `smt_proofs` (proof JSON, in sidecar order), read
-    /// through `SidecarData`: a proof whose `id` has non-zero pad bits is
-    /// counted as ignored.
+    /// through `SidecarData`: a proof whose `id` does not decode is counted as
+    /// ignored.
     fn resolver_with_smt_proofs(smt_proofs: Vec<serde_json::Value>) -> Resolver {
         resolver_with(
             SidecarData::from_json_value(serde_json::json!({ "smtProofs": smt_proofs }))
@@ -10650,8 +10656,8 @@ pub(crate) mod tests {
         assert_eq!(resolver.first_content_round(&[signal]), Vec::new());
     }
 
-    /// With only proofs ignored for non-zero pad bits in their `id`
-    /// (did-btcr2/src/operations/resolve.md:82), the root has no proof and
+    /// With only proofs ignored because their `id` does not decode
+    /// (did-btcr2/src/operations/resolve.md:80-82), the root has no proof and
     /// the detail counts the ignored ones, in the singular for one.
     #[test]
     fn an_smt_root_whose_proofs_were_ignored_counts_them() {
@@ -10667,7 +10673,7 @@ pub(crate) mod tests {
             Err((
                 ErrorCode::MissingUpdateData,
                 format!(
-                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id has non-zero pad bits"
+                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode"
                 )
             ))
         );
@@ -10682,7 +10688,7 @@ pub(crate) mod tests {
             Err((
                 ErrorCode::MissingUpdateData,
                 format!(
-                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id has non-zero pad bits"
+                    "smt_root={hex}: no SMT Proof in the sidecar has this id; 2 proofs in the sidecar were ignored because their id does not decode"
                 )
             ))
         );
@@ -10834,6 +10840,157 @@ pub(crate) mod tests {
             );
             let cause = assert_keeps_cause::<SmtVerifyError>(&err);
             assert!(expected(cause), "{case}: unexpected cause {cause:?}");
+        }
+    }
+
+    /// An `smtProofs` entry whose `id` does not decode cannot be found under
+    /// any root (did-btcr2/src/operations/resolve.md:80-82), so the resolver
+    /// ignores it: alone it leaves the signal's root with no proof,
+    /// `MISSING_UPDATE_DATA` with the entry counted, and beside the DID's
+    /// proof, in either order, it changes nothing.
+    #[test]
+    fn an_smt_proof_whose_id_does_not_decode_is_ignored() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let root = tree.root_hash();
+        let honest = tree.proof(&did);
+        for (name, entry) in proofs_whose_id_does_not_decode(&honest) {
+            assert_eq!(
+                smt_outcome(&mut resolver_with_smt_proofs(vec![entry.clone()]), root),
+                Err((
+                    ErrorCode::MissingUpdateData,
+                    format!(
+                        "smt_root={}: no SMT Proof in the sidecar has this id; 1 proof in the sidecar was ignored because its id does not decode",
+                        hex::encode(root.as_bytes())
+                    )
+                )),
+                "{name}: alone"
+            );
+            for proofs in [
+                vec![entry.clone(), honest.clone()],
+                vec![honest.clone(), entry],
+            ] {
+                assert_eq!(
+                    smt_outcome(&mut resolver_with_smt_proofs(proofs.clone()), root),
+                    Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID))),
+                    "{name}: beside the DID's proof: {proofs:?}"
+                );
+            }
+        }
+    }
+
+    /// A proof whose `id` decodes to the signal's root and that has another
+    /// fault is a proof under that root that does not verify:
+    /// `INVALID_SIGNAL_DATA` (did-btcr2/src/operations/resolve.md:181) with
+    /// the fault as the cause. Beside another proof that does not verify, it
+    /// is counted and the first one's failure is the cause.
+    #[test]
+    fn a_malformed_smt_proof_is_invalid_signal_data_when_signalled() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let root = tree.root_hash();
+        let hex = hex::encode(root.as_bytes());
+        let other = tree.proof(&external_did(COHORT_SEEDS[0]));
+        let malformed = malformed_proofs(&tree.proof(&did));
+        let not_base64url = malformed
+            .iter()
+            .filter(|(_, _, fault)| {
+                matches!(
+                    fault,
+                    SmtProofError::NotBase64url { .. } | SmtProofError::HashNotBase64url { .. }
+                )
+            })
+            .count();
+        assert_eq!(not_base64url, 4 * 3, "four members, three forms each");
+        let refusal = |proofs: Vec<serde_json::Value>| {
+            let mut resolver = resolver_with_smt_proofs(proofs);
+            let signal = beacon_signal(&resolver, BeaconType::SparseMerkleTree, root);
+            resolver.announced_update(&signal, &did, &HashMap::new())
+        };
+        for (name, proof, fault) in malformed {
+            let Err(err) = refusal(vec![proof.clone()]) else {
+                panic!("{name}: the only proof under the root is malformed");
+            };
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{name}: {err:?}");
+            assert_eq!(
+                err.detail(),
+                format!(
+                    "smt_root={hex}: the SMT Proof for this root does not verify for {}",
+                    did.encode()
+                ),
+                "{name}"
+            );
+            assert_eq!(assert_keeps_cause::<SmtProofError>(&err), &fault, "{name}");
+
+            let counted = format!(
+                "smt_root={hex}: none of the 2 SMT Proofs for this root verifies for {}; the first fails",
+                did.encode()
+            );
+            let Err(err) = refusal(vec![proof.clone(), other.clone()]) else {
+                panic!("{name}: neither proof verifies");
+            };
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{name}: {err:?}");
+            assert_eq!(err.detail(), counted, "{name}");
+            assert_eq!(assert_keeps_cause::<SmtProofError>(&err), &fault, "{name}");
+
+            let Err(err) = refusal(vec![other.clone(), proof]) else {
+                panic!("{name}: neither proof verifies");
+            };
+            assert_eq!(err.code(), ErrorCode::InvalidSignalData, "{name}: {err:?}");
+            assert_eq!(err.detail(), counted, "{name}");
+            assert_eq!(
+                assert_keeps_cause::<SmtVerifyError>(&err),
+                &SmtVerifyError::RootMismatch,
+                "{name}"
+            );
+        }
+    }
+
+    /// A malformed proof under the signal's root does not stop the DID's own
+    /// proof beside it, in either order
+    /// (did-btcr2/src/operations/resolve.md:64).
+    #[test]
+    fn a_malformed_smt_proof_beside_a_verifying_one_has_no_effect() {
+        let did = qgpakaw4_did();
+        let tree = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let honest = tree.proof(&did);
+        for (name, proof, _) in malformed_proofs(&honest) {
+            for (order, proofs) in [
+                ("before", vec![proof.clone(), honest.clone()]),
+                ("after", vec![honest.clone(), proof]),
+            ] {
+                assert_eq!(
+                    smt_outcome(&mut resolver_with_smt_proofs(proofs), tree.root_hash()),
+                    Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID))),
+                    "{name}: {order} the DID's proof"
+                );
+            }
+        }
+    }
+
+    /// A malformed proof under a root no signal carries has no effect
+    /// (did-btcr2/src/operations/resolve.md:64): the signalled root's proof
+    /// announces its update, and a signalled root with no proof is
+    /// `MISSING_UPDATE_DATA` with nothing counted as ignored.
+    #[test]
+    fn a_malformed_smt_proof_under_another_root_has_no_effect() {
+        let did = qgpakaw4_did();
+        let signalled = honest_cohort(&did, Some(&HONEST_UPDATE_ID));
+        let elsewhere = honest_cohort(&did, Some(&[0x0c; 32]));
+        let root = signalled.root_hash();
+        assert_ne!(root, elsewhere.root_hash());
+        for (name, proof, _) in malformed_proofs(&elsewhere.proof(&did)) {
+            let mut resolver = resolver_with_smt_proofs(vec![proof.clone(), signalled.proof(&did)]);
+            assert_eq!(
+                smt_outcome(&mut resolver, root),
+                Ok(Announced::Update(Sha256Hash::from(HONEST_UPDATE_ID))),
+                "{name}"
+            );
+            assert_eq!(
+                smt_outcome(&mut resolver_with_smt_proofs(vec![proof]), root),
+                Err((ErrorCode::MissingUpdateData, no_smt_proof_detail(root))),
+                "{name}: no proof under the signalled root"
+            );
         }
     }
 
@@ -11013,7 +11170,9 @@ pub(crate) mod tests {
     /// not asked for, and the walk raises the SMT signal's error, not a
     /// second round (did-btcr2/src/operations/resolve.md:152-167, :179-181).
     /// For each failing sidecar: no proof under the root, only another
-    /// cohort member's proof, the proof beside its `updateId`-only rewrite.
+    /// cohort member's proof, the proof beside its `updateId`-only rewrite,
+    /// only a malformed proof, only a proof ignored because its `id` does not
+    /// decode.
     #[test]
     fn the_first_content_round_stops_at_an_smt_signal_the_sidecar_shows_fails() {
         let did = qgpakaw4_did();
@@ -11034,8 +11193,18 @@ pub(crate) mod tests {
             ),
             (
                 "the proof and its updateId-only rewrite",
-                vec![honest, rewrite],
+                vec![honest.clone(), rewrite],
                 ErrorCode::InvalidSignalData,
+            ),
+            (
+                "only a malformed proof",
+                vec![with_proof_member(honest.clone(), "hashes", None)],
+                ErrorCode::InvalidSignalData,
+            ),
+            (
+                "only a proof whose id does not decode",
+                vec![with_proof_member(honest, "id", None)],
+                ErrorCode::MissingUpdateData,
             ),
         ];
         for (sidecar, proofs, code) in sidecars {
@@ -11125,6 +11294,8 @@ pub(crate) mod tests {
         sidecar: serde_json::Value,
         beacon_type: BeaconType,
         signal_bytes: Sha256Hash,
+        /// The code of the signal's error, when it fails.
+        code: ErrorCode,
         /// How the detail of the signal's error begins, when it fails.
         detail: String,
     }
@@ -11167,6 +11338,7 @@ pub(crate) mod tests {
             sidecar,
             beacon_type,
             signal_bytes,
+            code: ErrorCode::InvalidDidUpdate,
             detail: format!("update_hash={}: ", hex::encode(hash.as_bytes())),
         })
         .collect()
@@ -11216,8 +11388,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The walk refuses `case`'s signal as INVALID_DID_UPDATE with its detail,
-    /// and the first content round stops at it: what stands in front of it is
+    /// The walk refuses `case`'s signal with its code and detail, and the first content round stops at it: what stands in front of it is
     /// asked for, what stands behind it is not.
     fn assert_first_round_stops_at(case: &HeldSignal) {
         let name = &case.name;
@@ -11226,7 +11397,7 @@ pub(crate) mod tests {
         let err = resolver
             .process_beacon_signals(&unanswered_pass(vec![signal]), false)
             .expect_err(name);
-        assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+        assert_eq!(err.code(), case.code, "{name}: {err:?}");
         assert!(err.detail().starts_with(&case.detail), "{name}: {err:?}");
 
         assert_eq!(
@@ -11252,6 +11423,7 @@ pub(crate) mod tests {
             }),
             beacon_type: BeaconType::Cas,
             signal_bytes: hash,
+            code: ErrorCode::InvalidDidUpdate,
             detail: format!("map_update_hash={}: ", hex::encode(hash.as_bytes())),
         }
     }
@@ -11314,6 +11486,7 @@ pub(crate) mod tests {
             sidecar: serde_json::json!({ "casUpdates": [announcement.as_ref()] }),
             beacon_type: BeaconType::Cas,
             signal_bytes: announcement.json_document_hash(),
+            code: ErrorCode::InvalidDidUpdate,
             detail: String::new(),
         };
         let mut resolver = resolver_with(case.sidecar(), TEST_CHAIN_TIP);
@@ -18281,7 +18454,7 @@ pub(crate) mod tests {
         assert_eq!(
             err.detail(),
             format!(
-                "{}; 1 proof in the sidecar was ignored because its id has non-zero pad bits",
+                "{}; 1 proof in the sidecar was ignored because its id does not decode",
                 no_smt_proof_detail(tree.root_hash())
             )
         );
@@ -18376,25 +18549,54 @@ pub(crate) mod tests {
 
     /// An SMT signal the sidecar shows fails stops the first content round:
     /// a Singleton signal judged after it, whose update is only in content,
-    /// has nothing fetched, and the resolution fails on the SMT root. No
-    /// content round is fetched for a tuple behind one already known to fail.
+    /// has nothing fetched, and the resolution fails on the SMT root, whether
+    /// the root has no proof, only a malformed one, or only one ignored because
+    /// its `id` does not decode. An update in front of it, only in content too,
+    /// is still asked for.
     #[test]
     fn a_failing_smt_signal_fetches_no_content_for_the_signals_behind_it() {
-        let (initial, v2, _v3) = chained_two_updates();
-        let h2 = v2.json_document_hash();
-        let root = honest_cohort(&initial.fields.id, Some(h2.as_bytes())).root_hash();
-
-        let (result, rounds) = drive_beacon_signals(
-            initial,
-            None,
-            &[(0, BeaconType::SparseMerkleTree)],
-            &[(0, root, 100), (1, h2, 110)],
-            &HashMap::from([(h2, jcs_bytes(&v2))]),
-        );
-        assert!(rounds.is_empty(), "no content round: {rounds:?}");
-        let err = result.expect_err("the SMT root has no proof");
-        assert_eq!(err.code(), ErrorCode::MissingUpdateData, "{err:?}");
-        assert_eq!(err.detail(), no_smt_proof_detail(root));
+        let (initial, v2, v3) = chained_two_updates();
+        let did = &initial.fields.id;
+        let tree = honest_cohort(did, Some(v3.json_document_hash().as_bytes()));
+        let honest = tree.proof(did);
+        let root = tree.root_hash();
+        for (name, smt_proofs, code, detail) in [
+            (
+                "no proof under the root",
+                vec![],
+                ErrorCode::MissingUpdateData,
+                no_smt_proof_detail(root),
+            ),
+            (
+                "only a malformed proof",
+                vec![with_proof_member(honest.clone(), "hashes", None)],
+                ErrorCode::InvalidSignalData,
+                format!(
+                    "smt_root={}: the SMT Proof for this root does not verify for {}",
+                    hex::encode(root.as_bytes()),
+                    did.encode()
+                ),
+            ),
+            (
+                "only a proof whose id does not decode",
+                vec![with_proof_member(honest, "id", None)],
+                ErrorCode::MissingUpdateData,
+                format!(
+                    "{}; 1 proof in the sidecar was ignored because its id does not decode",
+                    no_smt_proof_detail(root)
+                ),
+            ),
+        ] {
+            let case = HeldSignal {
+                name: name.to_owned(),
+                sidecar: serde_json::json!({ "smtProofs": smt_proofs }),
+                beacon_type: BeaconType::SparseMerkleTree,
+                signal_bytes: root,
+                code,
+                detail,
+            };
+            assert_fetches_nothing_behind(&case, &initial, &v2, &v3);
+        }
     }
 
     /// A Singleton signal judged before a failing SMT signal still has its
@@ -18450,8 +18652,7 @@ pub(crate) mod tests {
 
     /// Resolve `initial` with `case`'s signal and a later signal of `v3`,
     /// which only content holds, first with nothing in front and then behind
-    /// a signal of `v2`, also only in content. Both end with `case`'s
-    /// INVALID_DID_UPDATE; the first asks no content round, the second one
+    /// a signal of `v2`, also only in content. Both end with `case`'s error; the first asks no content round, the second one
     /// round, for `v2` alone.
     fn assert_fetches_nothing_behind(
         case: &HeldSignal,
@@ -18476,7 +18677,7 @@ pub(crate) mod tests {
             );
             assert_eq!(rounds, expected_rounds, "{name}: the content rounds");
             let err = result.expect_err(name);
-            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+            assert_eq!(err.code(), case.code, "{name}: {err:?}");
             assert!(err.detail().starts_with(&case.detail), "{name}: {err:?}");
         }
     }
