@@ -128,7 +128,7 @@ mod test_vectors;
 pub mod test_support;
 
 // Re-exports of key components
-pub use aggregate::{CasAnnouncement, CasAnnouncementError};
+pub use aggregate::{CasAnnouncement, CasAnnouncementError, NoCanonicalForm};
 pub use beacon::{
     AnnounceError, BeaconInput, BeaconInputScheme, Prevout, Sig, Sighash, SignedBeaconTx,
     UnsignedBeaconTx,

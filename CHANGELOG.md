@@ -465,6 +465,23 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   `updates` entry that is not an object fails the sidecar, and that a refusal
   names a malformed `updates` entry; `casUpdates` and `smtProofs` entries are
   unchanged.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a CAS
+  Announcement, from the sidecar or fetched, is judged by the resolved DID's
+  own entry, when a CAS Beacon Signal announces it (resolve.md:174,
+  did-btcr2#430). An entry for that DID that is not a string, not base64url
+  without padding or not 32 bytes is `INVALID_DID_UPDATE`, with a detail
+  starting `map_update_hash=<hex>: `, 500 at the HTTP binding; in a sidecar it
+  was `INVALID_OPTIONS`, announced or not. Another DID's malformed entry has no
+  effect; it failed the resolution before. The first content round stops at a
+  signal whose sidecar announcement fails this way.
+- **Breaking:** `did-btcr2`: `CasAnnouncement::update_hash` returns
+  `Result<Option<Sha256Hash>, CasAnnouncementError>` (was
+  `Option<Sha256Hash>`): `Ok(None)` is no entry for the DID, and an entry that
+  is not an update hash is an error. `CasAnnouncement::from_json_value` reads
+  no entry, so it refuses only a value that is not a JSON object or has no JSON
+  Document Hash (`1e400`, a value only under serde_json's
+  `arbitrary_precision`); the second is the new
+  `CasAnnouncementError::NotIJson`, whose source is the new `NoCanonicalForm`.
 - **Breaking:** `did-btcr2`: `ResolutionOptions::version_id`, `version_time`
   and `min_conf` take `VersionId`, `VersionTime` and `MinConf`, so an option
   the specification does not allow cannot be set (were `NonZeroU64`,

@@ -1692,7 +1692,7 @@ mod tests {
     /// also catches a variant that lost its explicit message.
     #[test]
     fn error_messages_follow_the_rust_convention() {
-        use crate::aggregate::CasAnnouncementError;
+        use crate::aggregate::{CasAnnouncementError, NoCanonicalForm};
         use crate::beacon::AnnounceError;
         use crate::cid::CidError;
         use crate::json::MemberNameError;
@@ -1850,6 +1850,9 @@ mod tests {
                 name: "k".into(),
                 len: 31,
             },
+            CasAnnouncementError::NotIJson(NoCanonicalForm::from(crate::jcs::Error::NotFinite(
+                number(),
+            ))),
         ];
         let limits = [
             LimitBreach::Size { limit: 1 },

@@ -983,8 +983,9 @@ pub fn check_object(needed: &NeededObject, network: Network, bytes: &[u8]) -> Re
                     did: did_text.clone(),
                 };
                 let did = Did::from_str(did_text).map_err(|_| disagrees())?;
-                if announcement.update_hash(&did) != Some(*update_hash) {
-                    return Err(disagrees());
+                match announcement.update_hash(&did) {
+                    Ok(Some(hash)) if hash == *update_hash => {}
+                    Ok(_) | Err(_) => return Err(disagrees()),
                 }
             }
         }
@@ -1794,6 +1795,24 @@ mod tests {
         absent.update_for.insert(other.to_string(), hash(7));
         let error =
             check_object(&absent, Network::Regtest, &bytes).expect_err("no entry for a user DID");
+        assert!(
+            matches!(error, CasError::AnnouncementDisagrees { ref did, .. } if did == other),
+            "{error:?}"
+        );
+
+        // An entry that is no update hash disagrees for its own DID, and for
+        // no other.
+        let mixed = compact(&serde_json::json!({
+            DID_A: URL_SAFE_NO_PAD.encode(hash(7).as_bytes()),
+            other: 1,
+        }));
+        let mut needed = entry(cid_of(&mixed), Role::Announcement);
+        needed.update_for.insert(DID_A.to_string(), hash(7));
+        check_object(&needed, Network::Regtest, &mixed)
+            .expect("another DID's malformed entry has no effect");
+        needed.update_for.insert(other.to_string(), hash(7));
+        let error =
+            check_object(&needed, Network::Regtest, &mixed).expect_err("the entry is a number");
         assert!(
             matches!(error, CasError::AnnouncementDisagrees { ref did, .. } if did == other),
             "{error:?}"

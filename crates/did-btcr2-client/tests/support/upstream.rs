@@ -548,6 +548,7 @@ pub fn cas_cids_by_role(fixture: &serde_json::Value, network: &str) -> BTreeSet<
     let update = CasAnnouncement::from_json_value(value)
         .unwrap_or_else(|e| panic!("{} is a CAS Announcement: {e}", path.display()))
         .update_hash(&did)
+        .expect("the DID's entry is an update hash")
         .expect("the announcement names the DID");
     let cids = BTreeSet::from([
         genesis_cid(fixture),

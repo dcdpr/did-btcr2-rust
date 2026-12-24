@@ -1057,7 +1057,10 @@ fn sidecar_update_too_deep(entry: Option<usize>) -> String {
 }
 
 /// The entries of the sidecar's `casUpdates`, each read by
-/// [`CasAnnouncement::from_json_value`].
+/// [`CasAnnouncement::from_json_value`], which refuses a value that is not a
+/// JSON object or has no JSON Document Hash. An announcement's own entries are
+/// not read: the resolver judges the resolved DID's when a signal announces it
+/// (did-btcr2/src/operations/resolve.md:174).
 ///
 /// A refusal becomes a serde error carrying the parser's message, so the whole
 /// sidecar is refused. The message starts with the 0-based index of the
@@ -1178,9 +1181,10 @@ pub struct SidecarData {
     pub(crate) updates: Vec<UpdateEntry>,
 
     /// The sidecar's `casUpdates` (did-btcr2/src/data-structures.md:277-278),
-    /// each entry judged when the sidecar is parsed: any entry that is not a
-    /// CAS Announcement refuses the whole sidecar. Kept for re-serialization;
-    /// the resolver reads `cas_lookup_table`.
+    /// each one a JSON object: any other value refuses the whole sidecar. What
+    /// an announcement holds for the resolved DID is judged when a signal
+    /// announces it (did-btcr2/src/operations/resolve.md:174). Kept for
+    /// re-serialization; the resolver reads `cas_lookup_table`.
     pub(crate) cas_updates: Option<Vec<CasAnnouncement>>,
 
     /// The sidecar's `smtProofs` (did-btcr2/src/data-structures.md:279), every
@@ -5928,77 +5932,24 @@ pub(crate) mod tests {
         assert_eq!(built.cas_lookup_table, data.cas_lookup_table);
     }
 
-    /// Every `casUpdates` entry must be a CAS Announcement
-    /// (did-btcr2/src/data-structures.md:277-278). Any fault refuses the whole
+    /// A `casUpdates` entry that is not a JSON object refuses the whole
     /// sidecar as `INVALID_OPTIONS`, through the text and the value entry
-    /// points alike, even when the bad entry is another DID's; the
-    /// announcement's own reason stays in the rendered detail. Every case that
-    /// is not refused is reported, not only the first.
+    /// points alike, with the announcement's own reason in the rendered
+    /// detail. What an object's entries hold is not judged here.
     #[test]
-    fn every_cas_updates_fault_refuses_the_sidecar_as_invalid_options() {
-        use base64::Engine as _;
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let good = URL_SAFE_NO_PAD.encode([1u8; 32]);
-        let padded = format!("{}=", URL_SAFE_NO_PAD.encode([0u8; 32]));
-        let pad_bits = format!("{}B", "A".repeat(42));
-        let short = URL_SAFE_NO_PAD.encode([0u8; 31]);
-        let did = CAS_VECTOR_DID;
+    fn a_cas_updates_entry_that_is_not_an_object_refuses_the_sidecar() {
         let (vector, _) = two_cas_announcements();
         let cases = [
             ("not an array", json!({}), None),
             (
                 "an entry that is not an object",
                 json!([1]),
-                Some((0, "the CAS Announcement is not a JSON object".to_string())),
-            ),
-            (
-                "a value that is not a string",
-                json!([{ did: 1 }]),
-                Some((
-                    0,
-                    format!("the CAS Announcement's value for {did:?} is not a string"),
-                )),
-            ),
-            (
-                "a padded value",
-                json!([{ did: padded }]),
-                Some((
-                    0,
-                    format!(
-                        "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
-                    ),
-                )),
-            ),
-            (
-                "non-zero pad bits",
-                json!([{ did: pad_bits }]),
-                Some((
-                    0,
-                    format!(
-                        "the CAS Announcement's value for {did:?} is not a base64url hash without padding"
-                    ),
-                )),
-            ),
-            (
-                "31 bytes",
-                json!([{ did: short }]),
-                Some((
-                    0,
-                    format!("the CAS Announcement's value for {did:?} decodes to 31 bytes, not 32"),
-                )),
-            ),
-            (
-                "an entry for another DID",
-                json!([{ did: good, OTHER_CAS_DID: 42 }]),
-                Some((
-                    0,
-                    format!("the CAS Announcement's value for {OTHER_CAS_DID:?} is not a string"),
-                )),
+                Some((0, "the CAS Announcement is not a JSON object")),
             ),
             (
                 "a malformed announcement after a well-formed one",
                 json!([vector, 1]),
-                Some((1, "the CAS Announcement is not a JSON object".to_string())),
+                Some((1, "the CAS Announcement is not a JSON object")),
             ),
         ];
         let failures = sidecar_array_faults("casUpdates", ErrorCode::InvalidOptions, cases);

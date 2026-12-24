@@ -2733,9 +2733,10 @@ fn render_matrix() -> String {
          - did-btcr2#429: an update or a CAS Announcement that is not a JSON object is\n  \
          `INVALID_DID_UPDATE` (resolve.md:165, :174, errors.md:21). The crate raises\n  \
          `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object\n  \
-         and for every other fault of fetched CAS Announcement content. It raises the same code for a\n  \
-         sidecar `updates` entry that is not a JSON object, once a signal announces it. A sidecar\n  \
-         `casUpdates` entry that is not a JSON object still fails the whole sidecar as\n  \
+         and for every other fault of fetched CAS Announcement content, except a malformed entry for\n  \
+         a DID other than the resolved one, which has no effect (resolve.md:174). It raises the same\n  \
+         code for a sidecar `updates` entry that is not a JSON object, once a signal announces it. A\n  \
+         sidecar `casUpdates` entry that is not a JSON object still fails the whole sidecar as\n  \
          `INVALID_OPTIONS`, because the crate checks those entries before resolution starts.\n\
          - did-btcr2#396: a DID document's conformance does not include checking a verification\n  \
          method against its `type`, and only the signing method's material is checked\n  \

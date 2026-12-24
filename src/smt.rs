@@ -867,6 +867,7 @@ mod tests {
         assert_eq!(announcement.as_ref().as_object().unwrap().len(), 3);
         let update_hash = announcement
             .update_hash(&SPEC_EXAMPLE_DID.parse().unwrap())
+            .unwrap()
             .unwrap();
         assert_eq!(
             update_hash.as_bytes().to_vec(),
@@ -1420,6 +1421,7 @@ mod tests {
         )
         .unwrap()
         .update_hash(&cohort_a)
+        .expect("cohort member A's entry is an update hash")
         .expect("cohort member A's DID is a key of the example CAS Announcement")
         .as_bytes();
 
