@@ -225,7 +225,7 @@ cargo run -q -p did-btcr2-cli -- update "$DID" --patch patch.json --key-file <se
 > **The secret is kept.** It lives outside the repository in a gitignored working file on the minting laptop so this DID can be updated again for a later demo; it is not in this record, not in the sidecar, and not on the host.
 
 Resolves to (`DEPLOY.md` §10 rows 1–3): `versionId "2"` with two `assertionMethod` entries via
-`POST` with the sidecar; `versionId "1"` via `POST` with the sidecar and `versionId: 1`;
+`POST` with the sidecar; `versionId "1"` via `POST` with the sidecar and `versionId: "1"`;
 `400 MISSING_UPDATE_DATA` via `GET`, which carries no sidecar. On the laptop the same three
 answers come from `did-btcr2-cli resolve --network mutinynet` with and without
 `--sidecar demo/updated-v2.sidecar.json`; without it the CLI fails with "Update payload could not

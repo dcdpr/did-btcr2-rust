@@ -1626,7 +1626,7 @@ mod tests {
             body: body.to_vec(),
         };
         for req in [
-            hand_built("POST", resolve_path(&did), None, br#"{"versionId": 0}"#),
+            hand_built("POST", resolve_path(&did), None, br#"{"versionId": "0"}"#),
             hand_built("GET", resolve_path(&did), Some("versionId=0"), b""),
         ] {
             assert!(!matches!(req.method, Method::Other(_)), "{:?}", req.method);
@@ -1823,7 +1823,7 @@ mod tests {
         let did = did_on(Network::Mainnet);
         let answers = Answers::default();
         let mut req = request("GET", &resolve_path(&did), None);
-        req.body = b"{\"versionId\": 2}".to_vec();
+        req.body = br#"{"versionId": "2"}"#.to_vec();
         let handled = handle_traced(&req, &answers);
         assert_eq!(handled.response.status, 200);
         assert_eq!(handled.cache, None);

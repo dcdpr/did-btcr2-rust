@@ -155,9 +155,12 @@ Exactly this, and nothing more:
   the process is still safe to restart at any time; the cost of a restart is one resolution per
   DID.
 - **`POST` with sidecar data:** `POST /1.0/identifiers/{did}` takes the resolution options as
-  one JSON object in the body (DID Resolution §12.1) — `{"sidecar": {…}, "versionId": 2}`;
-  `versionId` and `minConf` are accepted as a JSON number or as a string of decimal digits
-  (`"2"`), `versionTime` as a string, `noCache` as a boolean; `Accept` stays in the header — so
+  one JSON object in the body (DID Resolution §12.1) — `{"sidecar": {…}, "versionId": "2"}`;
+  `versionId` is a string of ASCII digits that does not start with `0`, `minConf` the same or a
+  JSON number with an integer value (`6`), each from 1 to 2^53 - 1; `versionTime` is a string of
+  the form `YYYY-MM-DDThh:mm:ssZ` (no offset, no fraction); `noCache` is a boolean. The query
+  string of a `GET` takes the same text forms, and any other value is a `400 INVALID_OPTIONS`
+  whose detail does not quote it. `Accept` stays in the header — so
   a caller can hand the resolver the off-chain update payload a Singleton beacon leaves off the
   chain, and the SMT Proofs an SMT beacon signal needs. The `Content-Type` must be absent,
   `application/json` or any `*/*+json`, else a bodiless `415` decided on the headers before any body
@@ -710,7 +713,7 @@ committed twice — the `jq` line extracts it).
 H='Accept: application/did-resolution'; J='Content-Type: application/json'
 UPDATED_DID=<FIXTURES.md §7.1>; DEACTIVATED_DID=<FIXTURES.md §7.2>
 jq -c '{sidecar: .}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated.body
-jq -c '{sidecar: ., versionId: 1}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
+jq -c '{sidecar: ., versionId: "1"}' crates/did-btcr2-resolver-http/demo/updated-v2.sidecar.json > /tmp/updated-v1.body
 jq -c '{sidecar: .sidecar}' fixtures/chain/minted/clean-rotating-beacons.json > /tmp/deactivated.body
 head -c 2048 /dev/zero > /tmp/2k.bin
 curl -sS -i -H "$H" "https://$HOST/1.0/identifiers/$UPDATED_DID"                                                        # 400 MISSING_UPDATE_DATA — GET cannot show it

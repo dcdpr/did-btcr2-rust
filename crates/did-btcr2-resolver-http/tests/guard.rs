@@ -430,6 +430,7 @@ const POST_TESTS: &[&str] = &[
     "sidecar_body_reaches_the_resolver_typed",
     "post_percent_encoded_did_matches_raw",
     "post_rejections_are_400_or_501_before_the_resolver",
+    "post_a_long_option_value_is_not_echoed",
     "post_repeated_member_names_are_refused_where_they_sit",
     "post_a_request_fault_wins_over_a_genesis_repeat_in_either_order",
     "sidecar_in_a_get_query_is_400_invalid_options",

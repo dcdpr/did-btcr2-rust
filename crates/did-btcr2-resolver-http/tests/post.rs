@@ -250,9 +250,9 @@ fn assert_success_result(resp: &Response) {
 // What reaches the resolver
 // ---------------------------------------------------------------------------
 
-/// The body's options reach the resolver typed: `versionId` and `minConf` as
-/// their integer types whether the client sent a JSON number or a string of
-/// digits (the shape a client that mirrors the query string sends), and the
+/// The body's options reach the resolver typed: `versionId` from its string,
+/// `minConf` whether the client sent a JSON number or a string of digits (the
+/// shape a client that mirrors the query string sends), and the
 /// sidecar as `SidecarData` whose wire form is the `updates` the client sent.
 /// A sidecar with no members is still a sidecar: its wire form always writes
 /// `updates`.
@@ -261,7 +261,7 @@ fn sidecar_body_reaches_the_resolver_typed() {
     let (resolver, seen) = recording();
     let sidecar = clean_sidecar();
 
-    let payload = json!({ "sidecar": sidecar, "versionId": 2, "minConf": 3 });
+    let payload = json!({ "sidecar": sidecar, "versionId": "2", "minConf": 3 });
     let resp = handle(
         &post_full(&resolve_path(VALID_DID), payload.to_string().as_bytes()),
         &resolver,
@@ -333,7 +333,7 @@ fn post_percent_encoded_did_matches_raw() {
 // ---------------------------------------------------------------------------
 
 /// The query string's strictness applies to the body: a body that is not a
-/// JSON object, a malformed or zero `versionId`/`minConf` (number or string),
+/// JSON object, a malformed or zero `versionId`/`minConf`, a `versionId` that is a JSON number,
 /// `versionId` with `versionTime`, `accept` in the body, an unknown key, a
 /// member given twice, a `sidecar` that is not sidecar data or that carries an
 /// unknown member — all 400 `INVALID_OPTIONS`;
@@ -361,13 +361,14 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
             INVALID_OPTIONS,
             "versionId",
         ),
+        ("{\"versionId\": 1}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"versionId\": 0}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"versionId\": -1}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"versionId\": \"-1\"}", 400, INVALID_OPTIONS, "versionId"),
         ("{\"minConf\": \"-1\"}", 400, INVALID_OPTIONS, "minConf"),
         ("{\"minConf\": \"six\"}", 400, INVALID_OPTIONS, "minConf"),
         (
-            "{\"versionId\": 1, \"versionTime\": \"2026-01-02T03:04:05Z\"}",
+            "{\"versionId\": \"1\", \"versionTime\": \"2026-01-02T03:04:05Z\"}",
             400,
             INVALID_OPTIONS,
             "mutually exclusive",
@@ -380,7 +381,7 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         ),
         ("{\"foo\": 1}", 400, INVALID_OPTIONS, "foo"),
         (
-            "{\"versionId\": 1, \"versionId\": 2}",
+            "{\"versionId\": \"1\", \"versionId\": \"2\"}",
             400,
             INVALID_OPTIONS,
             "more than once",
@@ -456,10 +457,10 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
     );
     assert!(resp.diagnostic.is_none());
 
-    // The controls: `noCache: false` is the default and resolves; a digit
-    // string is the same `versionId` as the number.
+    // The controls: `noCache: false` is the default and resolves, and so does
+    // a `versionId` that is a digit string.
     for payload in [
-        "{\"noCache\": false, \"versionId\": 1}",
+        "{\"noCache\": false, \"versionId\": \"1\"}",
         "{\"versionId\": \"2\"}",
     ] {
         let resp = handle(
@@ -468,6 +469,30 @@ fn post_rejections_are_400_or_501_before_the_resolver() {
         );
         assert_eq!(resp.status, 200, "{payload}");
         assert_success_result(&resp);
+    }
+}
+
+/// A long value of any of the four options is refused with the option's rule:
+/// the response neither contains the value nor grows with it, and no
+/// diagnostic is left for the log.
+#[test]
+fn post_a_long_option_value_is_not_echoed() {
+    let value = "MARKER-".repeat(5000 / 7 + 1);
+    assert!(value.len() >= 5000);
+    for name in ["versionId", "versionTime", "minConf", "noCache"] {
+        let payload = format!(r#"{{"{name}": "{value}"}}"#);
+        let resp = handle(
+            &post_full(&resolve_path(VALID_DID), payload.as_bytes()),
+            &Untouchable,
+        );
+        assert_eq!(resp.status, 400, "{name}");
+        assert_error_result(&resp, INVALID_OPTIONS);
+        let detail = error_detail(&resp);
+        assert!(detail.starts_with(name), "{name}: {detail:.200}");
+        assert!(detail.len() < 256, "{name}: {} bytes", detail.len());
+        let body_text = String::from_utf8_lossy(&resp.body);
+        assert!(!body_text.contains("MARKER-"), "{name}: {body_text:.200}");
+        assert!(resp.diagnostic.is_none(), "{name}");
     }
 }
 
@@ -542,11 +567,11 @@ fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
             "`/sidecar/updates/0/a`",
         ),
         (
-            format!(r#"{{"versionId": 0, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
-            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionId": 0}}"#),
+            format!(r#"{{"versionId": "0", "sidecar": {{{GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}}}, "versionId": "0"}}"#),
             400,
             INVALID_OPTIONS,
-            "versionId must be a positive integer",
+            "versionId must be a string of ASCII digits that does not start with 0",
         ),
         (
             format!(r#"{{"versionld": 2, "sidecar": {{{GENESIS_REPEAT}}}}}"#),
@@ -556,8 +581,8 @@ fn post_a_request_fault_wins_over_a_genesis_repeat_in_either_order() {
             "unknown resolution option `versionld`",
         ),
         (
-            format!(r#"{{"versionId": 1, "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
-            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": 1}}"#),
+            format!(r#"{{"versionId": "1", "sidecar": {{"updates": [], {GENESIS_REPEAT}}}}}"#),
+            format!(r#"{{"sidecar": {{{GENESIS_REPEAT}, "updates": []}}, "versionId": "1"}}"#),
             400,
             INVALID_OPTIONS,
             "the sidecar genesis document is not I-JSON: the member name at \
@@ -1532,7 +1557,8 @@ fn post_deep_genesis_with_a_bad_version_id_gets_the_depth_refusal() {
         assert_eq!(resp.status, 400, "{body}");
         assert_error_result(&resp, INVALID_OPTIONS);
         assert!(
-            error_detail(&resp).contains("versionId must be a positive integer"),
+            error_detail(&resp)
+                .contains("versionId must be a string of ASCII digits that does not start with 0"),
             "{body}"
         );
     }

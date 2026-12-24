@@ -422,6 +422,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   2^32 - 1 is accepted and compared with the true confirmation count
   (data-structures.md:346, did-btcr2#430); `did-btcr2-resolver-http` refused
   one, and now refuses a `versionId` above 2^53 - 1.
+- **Breaking:** `did-btcr2-resolver-http`: `versionId`, `versionTime` and
+  `minConf` follow the specification's lexical rules
+  (data-structures.md:344-346, did-btcr2#430) in the query and in a POST body.
+  Refused as 400 `INVALID_OPTIONS`, accepted before: a `versionTime` with an
+  offset or a fraction (its one form is `YYYY-MM-DDThh:mm:ssZ`), a `versionId`
+  or `minConf` with leading zeros, and a `versionId` that is a JSON number
+  (send `"2"`, not `2`). `minConf` as a JSON number may be written `6.0`. The
+  detail states the rule and no longer quotes the value, also for `noCache`.
 - `did-btcr2-cli`: `--min-conf` follows the `minConf` string rule
   (data-structures.md:346, did-btcr2#430): `06` and `+2`, accepted before, are
   refused, and a value from 2^32 to 2^53 - 1 is accepted. A refusal prints

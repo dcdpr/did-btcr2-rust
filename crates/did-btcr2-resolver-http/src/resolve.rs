@@ -756,10 +756,9 @@ mod tests {
         options
     }
 
-    fn with_version_time(rfc3339: &str) -> ResolutionOptions {
+    fn with_version_time(text: &str) -> ResolutionOptions {
         let mut options = ResolutionOptions::default();
-        let time = chrono::DateTime::parse_from_rfc3339(rfc3339).expect("a valid timestamp");
-        options.version_time = Some(VersionTime::try_from(time.timestamp()).expect("in range"));
+        options.version_time = Some(text.parse().expect("a versionTime"));
         options
     }
 
@@ -1174,13 +1173,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         // The strongest form of "never read": the GET entry is keyed on
-        // `versionId: 1`, and a POST naming exactly that still goes upstream.
+        // `versionId` 1, and a POST naming exactly that still goes upstream.
         let crate::Handled {
             response,
             cache: outcome,
             sidecar_updates,
         } = crate::handle_traced(
-            &post(&did, br#"{"sidecar": {"updates": []}, "versionId": 1}"#),
+            &post(&did, br#"{"sidecar": {"updates": []}, "versionId": "1"}"#),
             &resolver,
         );
         assert_eq!(response.status, 200, "{response:?}");
@@ -1244,22 +1243,27 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// `versionTime` keys an entry by its value: the same time shares one, and
+    /// a time one second later has its own.
     #[test]
-    fn version_time_key_is_the_utc_instant() {
+    fn equal_version_times_share_an_entry_and_different_seconds_do_not() {
         let clock = ManualClock::new();
         let (inner, calls) = ok_counting();
         let resolver = cache(inner, &clock);
         let did = did_on(Network::Mainnet);
 
-        resolver
-            .resolve(&did, with_version_time("2026-01-01T02:00:00+02:00"))
-            .expect("resolves");
-        resolver
-            .resolve(&did, with_version_time("2026-01-01T00:00:00Z"))
-            .expect("resolves");
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(resolver.len(), 1);
+        for (text, expected_calls) in [
+            ("2026-01-01T00:00:00Z", 1),
+            ("2026-01-01T00:00:00Z", 1),
+            ("2026-01-01T00:00:01Z", 2),
+            ("2026-01-01T00:00:00Z", 2),
+        ] {
+            resolver
+                .resolve(&did, with_version_time(text))
+                .expect("resolves");
+            assert_eq!(calls.load(Ordering::SeqCst), expected_calls, "{text}");
+        }
+        assert_eq!(resolver.len(), 2);
     }
 
     #[test]

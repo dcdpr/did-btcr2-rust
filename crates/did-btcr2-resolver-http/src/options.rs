@@ -1,18 +1,23 @@
 //! Query string or `POST` body -> resolution options.
 //!
 //! Three names are accepted, the three scalar options the core models:
-//! `versionId` (a positive integer), `versionTime` (an RFC 3339 timestamp,
-//! normalised to UTC) and `minConf` (a positive integer). Two further
-//! registered DID Resolution options are recognised but not implemented.
-//! `noCache` (DID Resolution §13.2) takes `true` or `false`: `false` is the
-//! spec's default — caching allowed — and is accepted as a no-op; `true` asks
-//! to bypass the response cache this resolver keeps, which it declines with
-//! `FEATURE_NOT_SUPPORTED`, the answer the spec requires of a resolver that
-//! denies resolution without caching; any other value is malformed, so
-//! `INVALID_OPTIONS`. Declining is not a control — the cache is a latency and
-//! upstream-quota optimisation, and an empty-body `POST` reaches the backend
-//! every time — it is simply an option the binding does not implement.
-//! `expandRelativeUrls` is not implemented for any value and is
+//! `versionId`, `versionTime` and `minConf`. The core's types
+//! ([`did_btcr2::options`]) are the only readers of their values, in the
+//! query and in the body, so both forms accept exactly what the did:btcr2
+//! specification does (data-structures.md:344-346): `versionId` is ASCII
+//! digits that do not start with `0`, at most 2^53 - 1; `minConf` follows the
+//! same rule, or in a body is a JSON number with an integer value;
+//! `versionTime` is `YYYY-MM-DDThh:mm:ssZ` and names a time that exists. Two
+//! further registered DID Resolution options are recognised but not
+//! implemented. `noCache` (DID Resolution §13.2) takes `true` or `false`:
+//! `false` is the spec's default — caching allowed — and is accepted as a
+//! no-op; `true` asks to bypass the response cache this resolver keeps, which
+//! it declines with `FEATURE_NOT_SUPPORTED`, the answer the spec requires of a
+//! resolver that denies resolution without caching; any other value is
+//! malformed, so `INVALID_OPTIONS`. Declining is not a control — the cache is
+//! a latency and upstream-quota optimisation, and an empty-body `POST` reaches
+//! the backend every time — it is simply an option the binding does not
+//! implement. `expandRelativeUrls` is not implemented for any value and is
 //! `FEATURE_NOT_SUPPORTED` outright.
 //!
 //! Every other name is rejected, not ignored: a silently dropped `versionld`
@@ -29,9 +34,9 @@
 //! deterministic 400 `INVALID_OPTIONS` into a 500.
 //!
 //! The body form ([`parse_body_options`]) takes the same names as members of
-//! one JSON object — `versionId` and `minConf` as a JSON number or a string
-//! of decimal digits, `versionTime` as a string, `noCache` as a boolean —
-//! plus `sidecar`, the did:btcr2 method option carrying spec-form sidecar
+//! one JSON object — `versionId` and `versionTime` as a string, `minConf` as a
+//! string or a JSON number, `noCache` as a boolean, and `null` for none of
+//! them — plus `sidecar`, the did:btcr2 method option carrying spec-form sidecar
 //! data. A body that is not a JSON object, or a `sidecar` that is not sidecar
 //! data, is `INVALID_OPTIONS`. The unknown-name rule reaches into `sidecar`
 //! too: its members are `genesisDocument`, `updates`, `casUpdates` and
@@ -77,11 +82,12 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::str::FromStr;
 
 use did_btcr2::document::{ResolutionOptions, SidecarData};
 use did_btcr2::error::Btcr2Error;
 use did_btcr2::limits;
-use did_btcr2::options::{MinConf, VersionId, VersionTime};
+use did_btcr2::options::{MinConf, VersionIdError, VersionTimeError};
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -152,6 +158,26 @@ fn invalid(detail: String) -> OptionsError {
     OptionsError::Invalid(Btcr2Error::invalid_options(detail))
 }
 
+/// The refusal of an option value by the core type that holds it. The core's
+/// text states the option's rule and never the value, and it is the whole
+/// detail.
+fn refused(rule: impl fmt::Display) -> OptionsError {
+    invalid(rule.to_string())
+}
+
+/// An option the body carries as a JSON string, read by the core's parser of
+/// its text. `not_a_string` is the refusal of any other JSON type, `null`
+/// included.
+fn from_json_string<T>(value: &Value, not_a_string: T::Err) -> Result<T, OptionsError>
+where
+    T: FromStr<Err: fmt::Display>,
+{
+    match value {
+        Value::String(text) => text.parse().map_err(refused),
+        _ => Err(refused(not_a_string)),
+    }
+}
+
 fn unsupported(detail: String) -> OptionsError {
     OptionsError::Unsupported(Btcr2Error::feature_not_supported(detail))
 }
@@ -192,15 +218,12 @@ fn shown_pointer(pointer: &str) -> String {
 const SIDECAR_MEMBERS: [&str; 4] = ["genesisDocument", "updates", "casUpdates", "smtProofs"];
 
 /// Parse the query string into the core's typed options. Accepted:
-/// `versionId` (a string of decimal digits, no sign, no point; positive),
-/// `versionTime` (RFC 3339, normalised to UTC), `minConf` (a string of
-/// decimal digits, no sign, no point; positive) — `versionId` and
-/// `versionTime` not together — and `noCache=false`, the default, which sets
-/// nothing. `noCache=true` and `expandRelativeUrls` are declined as
-/// unsupported features; a `noCache` value other than `true`/`false` is
-/// invalid, as is any other name, including `accept` (header-only in the
-/// HTTP binding). The integer grammar is the body form's `digits_to_u64`,
-/// so `+2`, `-1`, `1.0` and ` 1` are rejected in both forms alike.
+/// `versionId`, `versionTime` and `minConf`, each by the core type's text rule
+/// (see the module doc) — `versionId` and `versionTime` not together — and
+/// `noCache=false`, the default, which sets nothing. `noCache=true` and
+/// `expandRelativeUrls` are declined as unsupported features; a `noCache`
+/// value other than `true`/`false` is invalid, as is any other name, including
+/// `accept` (header-only in the HTTP binding). No refusal quotes the value.
 pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsError> {
     let Some(query) = query.filter(|s| !s.is_empty()) else {
         return Ok(ResolutionOptions::default());
@@ -228,38 +251,9 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
             )));
         }
         match key.as_str() {
-            "versionId" => {
-                opts.version_id = Some(
-                    digits_to_u64(&value)
-                        .and_then(|n| VersionId::try_from(n).ok())
-                        .ok_or_else(|| {
-                            invalid(format!(
-                                "versionId must be a positive integer, got `{value}`"
-                            ))
-                        })?,
-                );
-            }
-            "versionTime" => {
-                opts.version_time = Some(
-                    chrono::DateTime::parse_from_rfc3339(&value)
-                        .ok()
-                        .and_then(|t| VersionTime::try_from(t.timestamp()).ok())
-                        .ok_or_else(|| {
-                            invalid(format!(
-                                "versionTime must be an RFC 3339 timestamp, got `{value}`"
-                            ))
-                        })?,
-                );
-            }
-            "minConf" => {
-                opts.min_conf = Some(
-                    digits_to_u64(&value)
-                        .and_then(|n| MinConf::try_from(n).ok())
-                        .ok_or_else(|| {
-                            invalid(format!("minConf must be a positive integer, got `{value}`"))
-                        })?,
-                );
-            }
+            "versionId" => opts.version_id = Some(value.parse().map_err(refused)?),
+            "versionTime" => opts.version_time = Some(value.parse().map_err(refused)?),
+            "minConf" => opts.min_conf = Some(value.parse().map_err(refused)?),
             "noCache" => match value.as_str() {
                 // The spec's default: caching is allowed. Nothing to set.
                 "false" => {}
@@ -269,10 +263,8 @@ pub fn parse_options(query: Option<&str>) -> Result<ResolutionOptions, OptionsEr
                             .to_string(),
                     ));
                 }
-                other => {
-                    return Err(invalid(format!(
-                        "noCache must be `true` or `false`, got `{other}`"
-                    )));
+                _ => {
+                    return Err(invalid("noCache must be `true` or `false`".to_string()));
                 }
             },
             "expandRelativeUrls" => {
@@ -383,10 +375,9 @@ pub struct BodyOptions {
 /// Parse a `POST` body — the DID Resolution §12.1 form: every option except
 /// `accept` as a member of one JSON object — into the core's options. The same
 /// names and rejections as [`parse_options`], plus the method option `sidecar`,
-/// whose value is spec-form sidecar data. `versionId` and `minConf` are taken
-/// as a JSON number or as a string of decimal digits (the query form and the
-/// spec's example body are string-valued; a client that mirrors either must
-/// not be turned away); `versionTime` is a string, `noCache` a boolean.
+/// whose value is spec-form sidecar data. `versionId` and `versionTime` are
+/// strings and `minConf` a string or a JSON number, by the core types' rules
+/// (see the module doc); `noCache` is a boolean.
 ///
 /// An empty or all-whitespace body is `{}`: every option unset. A body
 /// nested past the document depth bound (with the levels a sidecar adds) is
@@ -482,41 +473,13 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     for (key, value) in members {
         match key.as_str() {
             "versionId" => {
-                opts.version_id = Some(
-                    positive_integer(&value)
-                        .and_then(|n| VersionId::try_from(n).ok())
-                        .ok_or_else(|| {
-                            invalid(
-                                "versionId must be a positive integer, as a JSON number or a string of decimal digits"
-                                    .to_string(),
-                            )
-                        })?,
-                );
+                opts.version_id = Some(from_json_string(&value, VersionIdError::Form)?);
             }
             "versionTime" => {
-                opts.version_time = Some(
-                    value
-                        .as_str()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                        .and_then(|t| VersionTime::try_from(t.timestamp()).ok())
-                        .ok_or_else(|| {
-                            invalid(
-                                "versionTime must be an RFC 3339 timestamp JSON string".to_string(),
-                            )
-                        })?,
-                );
+                opts.version_time = Some(from_json_string(&value, VersionTimeError::Form)?);
             }
             "minConf" => {
-                opts.min_conf = Some(
-                    positive_integer(&value)
-                        .and_then(|n| MinConf::try_from(n).ok())
-                        .ok_or_else(|| {
-                            invalid(
-                                "minConf must be a positive integer, as a JSON number or a string of decimal digits"
-                                    .to_string(),
-                            )
-                        })?,
-                );
+                opts.min_conf = Some(MinConf::from_json_value(&value).map_err(refused)?);
             }
             "noCache" => match value {
                 // The spec's default: caching is allowed. Nothing to set.
@@ -603,28 +566,11 @@ pub fn parse_body_options(body: &[u8]) -> Result<BodyOptions, OptionsError> {
     })
 }
 
-/// A string of ASCII decimal digits as a number: `None` for the empty string,
-/// a sign, a point, whitespace, or a value past `u64::MAX`.
-fn digits_to_u64(s: &str) -> Option<u64> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
-}
-
-/// `versionId` / `minConf` value forms: a JSON number, or a JSON string of decimal digits.
-fn positive_integer(value: &Value) -> Option<u64> {
-    match value {
-        Value::Number(_) => value.as_u64(),
-        Value::String(s) => digits_to_u64(s),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use did_btcr2::error::ErrorCode;
+    use did_btcr2::options::{VersionId, VersionTime};
     use serde_json::json;
 
     const INVALID_OPTIONS: &str = "https://www.w3.org/ns/did#INVALID_OPTIONS";
@@ -691,12 +637,11 @@ mod tests {
         assert_eq!(opts.min_conf.map(MinConf::get), Some(1));
         assert!(opts.version_id.is_none());
 
-        // Past the u32 range, and leading zeros are digits — as the body
-        // form already asserts.
+        // Past the u32 range.
         let opts = parse_options(Some("minConf=4294967296")).expect("2^32");
         assert_eq!(opts.min_conf.map(MinConf::get), Some(1 << 32));
-        let opts = parse_options(Some("versionId=007")).expect("leading zeros");
-        assert_eq!(opts.version_id.map(VersionId::get), Some(7));
+        let opts = parse_options(Some("versionId=9007199254740991")).expect("2^53 - 1");
+        assert_eq!(opts.version_id.map(VersionId::get), Some((1 << 53) - 1));
 
         let opts = parse_options(Some("versionTime=2026-01-02T03:04:05Z")).expect("versionTime");
         assert_eq!(opts.version_time, "2026-01-02T03:04:05Z".parse().ok());
@@ -736,6 +681,12 @@ mod tests {
             ("versionId=+1", "versionId"),
             ("versionId=%2B1", "versionId"),
             ("minConf=+1", "minConf"),
+            ("minConf=%2B6", "minConf"),
+            // Nor may the digits start with 0, and the number form of
+            // `minConf` belongs to the body.
+            ("versionId=007", "versionId"),
+            ("minConf=06", "minConf"),
+            ("minConf=6.0", "minConf"),
             ("versionId=18446744073709551616", "versionId"),
             // Past 2^53 - 1, the largest value either option allows.
             ("versionId=9007199254740992", "versionId"),
@@ -743,8 +694,15 @@ mod tests {
             ("versionId= 1", "versionId"),
             ("versionTime=yesterday", "versionTime"),
             ("versionTime=2026-01-02", "versionTime"),
-            // In UTC it is in the year before 0000.
-            ("versionTime=0000-01-01T00:00:00%2B01:00", "versionTime"),
+            // One form: no offset, `+00:00` included, no fraction, no
+            // lowercase letters; and the time must exist.
+            ("versionTime=2026-01-02T03:04:05%2B00:00", "versionTime"),
+            ("versionTime=2026-01-02T03:04:05-07:00", "versionTime"),
+            ("versionTime=2026-01-02T03:04:05.5Z", "versionTime"),
+            ("versionTime=2026-01-02t03:04:05z", "versionTime"),
+            ("versionTime=2026-01-02T23:59:60Z", "versionTime"),
+            ("versionTime=2026-01-02T24:00:00Z", "versionTime"),
+            ("versionTime=2026-02-29T00:00:00Z", "versionTime"),
             ("foo=1", "foo"),
             ("accept=application/did", "accept"),
             ("versionId=1&versionId=2", "versionId"),
@@ -877,14 +835,35 @@ mod tests {
         );
     }
 
+    /// A long value of any of the four options is refused with a detail that
+    /// states the rule: the problem body neither contains the value nor grows
+    /// with it, in the query and in the body. Nor does a body that is not JSON
+    /// because of a long bare word.
     #[test]
-    fn offset_timestamps_normalise_to_utc() {
-        let opts = parse_options(Some("versionTime=2026-01-02T03:04:05%2B02:00"))
-            .expect("an RFC 3339 offset is accepted");
-        assert_eq!(opts.version_time, "2026-01-02T01:04:05Z".parse().ok());
-        let opts = parse_options(Some("versionTime=2026-01-02T03:04:05-05:00"))
-            .expect("a negative offset needs no escaping");
-        assert_eq!(opts.version_time, "2026-01-02T08:04:05Z".parse().ok());
+    fn a_long_option_value_is_not_echoed() {
+        let value = "MARKER-".repeat(5000 / 7 + 1);
+        assert!(value.len() >= 5000);
+        let mut refusals = Vec::new();
+        for name in ["versionId", "versionTime", "minConf", "noCache"] {
+            let query = format!("{name}={value}");
+            let err = parse_options(Some(&query)).expect_err(name);
+            refusals.push((format!("query {name}"), name, err));
+            let body = format!(r#"{{"{name}": "{value}"}}"#);
+            let err = parse_body_options(body.as_bytes()).expect_err(name);
+            refusals.push((format!("body {name}"), name, err));
+        }
+        for body in [value.clone(), format!(r#"{{"versionId": {value}}}"#)] {
+            let err = parse_body_options(body.as_bytes()).expect_err("not JSON");
+            refusals.push(("bare word".to_string(), "not valid JSON", err));
+        }
+        for (label, names, err) in refusals {
+            let details = err.error().problem_details();
+            assert_eq!(details["type"], INVALID_OPTIONS, "{label}");
+            let text = serde_json::to_string(&details).expect("serialises");
+            assert!(text.contains(names), "{label}: {text}");
+            assert!(!text.contains("MARKER-"), "{label}: {text:.200}");
+            assert!(text.len() < 512, "{label}: {} bytes", text.len());
+        }
     }
 
     #[test]
@@ -983,37 +962,21 @@ mod tests {
             assert_eq!(parsed.sidecar_updates, None, "{empty:?}");
         }
 
-        // Accepted: a JSON number or a string of decimal digits.
-        assert_eq!(
-            body(r#"{"versionId": 3}"#)
-                .opts
-                .version_id
-                .map(VersionId::get),
-            Some(3)
-        );
-        assert_eq!(
-            body(r#"{"versionId": "2"}"#)
-                .opts
-                .version_id
-                .map(VersionId::get),
-            Some(2)
-        );
-        assert_eq!(
-            body(r#"{"versionId": "007"}"#)
-                .opts
-                .version_id
-                .map(VersionId::get),
-            Some(7),
-            "leading zeros are digits"
-        );
-        assert_eq!(
-            body(r#"{"minConf": 2}"#).opts.min_conf.map(MinConf::get),
-            Some(2)
-        );
-        assert_eq!(
-            body(r#"{"minConf": "6"}"#).opts.min_conf.map(MinConf::get),
-            Some(6)
-        );
+        // Accepted: `versionId` as a string, `minConf` as a string or a JSON
+        // number with an integer value.
+        for (text, version) in [(r#"{"versionId": "1"}"#, 1), (r#"{"versionId": "2"}"#, 2)] {
+            let version_id = body(text).opts.version_id;
+            assert_eq!(version_id.map(VersionId::get), Some(version), "{text}");
+        }
+        for (text, confirmations) in [
+            (r#"{"minConf": 2}"#, 2),
+            (r#"{"minConf": 6}"#, 6),
+            (r#"{"minConf": 6.0}"#, 6),
+            (r#"{"minConf": "6"}"#, 6),
+        ] {
+            let min_conf = body(text).opts.min_conf;
+            assert_eq!(min_conf.map(MinConf::get), Some(confirmations), "{text}");
+        }
         for above_u32 in [r#"{"minConf": 4294967296}"#, r#"{"minConf": "4294967296"}"#] {
             assert_eq!(
                 body(above_u32).opts.min_conf.map(MinConf::get),
@@ -1022,12 +985,13 @@ mod tests {
             );
         }
         assert_eq!(
-            body(r#"{"versionTime": "2026-01-02T03:04:05+02:00"}"#)
+            body(r#"{"versionTime": "2026-01-02T03:04:05Z"}"#)
                 .opts
-                .version_time,
-            "2026-01-02T01:04:05Z".parse().ok()
+                .version_time
+                .map(VersionTime::unix_seconds),
+            Some(1_767_323_045)
         );
-        let parsed = body(r#"{"noCache": false, "versionId": 1}"#);
+        let parsed = body(r#"{"noCache": false, "versionId": "1"}"#);
         assert_eq!(parsed.opts.version_id.map(VersionId::get), Some(1));
         assert_eq!(parsed.sidecar_updates, None);
 
@@ -1141,16 +1105,21 @@ mod tests {
             ("[1, 2", "valid JSON"),
             // A repeated member is rejected as a duplicate, before the value
             // is looked at.
-            ("{\"versionId\": 1, \"versionId\": 2}", "versionId"),
-            ("{\"versionId\": 1, \"versionId\": 2}", "more than once"),
+            ("{\"versionId\": \"1\", \"versionId\": \"2\"}", "versionId"),
             (
-                "{\"versionId\": \"abc\", \"versionId\": 1}",
+                "{\"versionId\": \"1\", \"versionId\": \"2\"}",
+                "more than once",
+            ),
+            (
+                "{\"versionId\": \"abc\", \"versionId\": \"1\"}",
                 "more than once",
             ),
             ("{\"sidecar\": {}, \"sidecar\": {}}", "sidecar"),
             ("{\"sidecar\": {}, \"sidecar\": {}}", "more than once"),
             ("{\"foo\": 1, \"foo\": 2}", "more than once"),
+            // A `versionId` is a string: a number is refused, whatever it is.
             ("{\"versionId\": 0}", "versionId"),
+            ("{\"versionId\": 1}", "versionId"),
             ("{\"versionId\": -1}", "versionId"),
             ("{\"versionId\": 1.5}", "versionId"),
             ("{\"versionId\": \"0\"}", "versionId"),
@@ -1166,16 +1135,34 @@ mod tests {
             ("{\"minConf\": 0}", "minConf"),
             ("{\"minConf\": \"0\"}", "minConf"),
             ("{\"minConf\": \"x\"}", "minConf"),
-            ("{\"versionId\": 9007199254740992}", "versionId"),
+            ("{\"versionId\": \"007\"}", "versionId"),
+            ("{\"minConf\": \"06\"}", "minConf"),
+            ("{\"minConf\": \"6.0\"}", "minConf"),
+            ("{\"minConf\": 6.5}", "minConf"),
+            ("{\"minConf\": null}", "minConf"),
+            ("{\"minConf\": true}", "minConf"),
             ("{\"versionId\": \"9007199254740992\"}", "versionId"),
             ("{\"minConf\": 9007199254740992}", "minConf"),
             ("{\"minConf\": \"9007199254740992\"}", "minConf"),
             ("{\"versionTime\": \"yesterday\"}", "versionTime"),
             ("{\"versionTime\": 5}", "versionTime"),
+            ("{\"versionTime\": null}", "versionTime"),
             (
-                "{\"versionTime\": \"0000-01-01T00:00:00+01:00\"}",
+                "{\"versionTime\": \"2026-01-02T03:04:05+00:00\"}",
                 "versionTime",
             ),
+            (
+                "{\"versionTime\": \"2026-01-02T03:04:05-07:00\"}",
+                "versionTime",
+            ),
+            (
+                "{\"versionTime\": \"2026-01-02T03:04:05.5Z\"}",
+                "versionTime",
+            ),
+            ("{\"versionTime\": \"2026-01-02t03:04:05z\"}", "versionTime"),
+            ("{\"versionTime\": \"2026-01-02T23:59:60Z\"}", "versionTime"),
+            ("{\"versionTime\": \"2026-01-02T24:00:00Z\"}", "versionTime"),
+            ("{\"versionTime\": \"2026-02-29T00:00:00Z\"}", "versionTime"),
             ("{\"noCache\": \"true\"}", "noCache"),
             ("{\"noCache\": 1}", "noCache"),
             ("{\"accept\": \"application/did\"}", "accept"),
@@ -1197,7 +1184,7 @@ mod tests {
             ("{\"sidecar\": {\"Updates\": []}}", "Updates"),
             ("{\"sidecar\": {\"updates\": [], \"extra\": 1}}", "extra"),
             (
-                "{\"versionId\": 1, \"versionTime\": \"2026-01-02T03:04:05Z\"}",
+                "{\"versionId\": \"1\", \"versionTime\": \"2026-01-02T03:04:05Z\"}",
                 "versionId",
             ),
         ] {
@@ -1213,8 +1200,9 @@ mod tests {
         assert_eq!(parsed.sidecar_updates, Some(0));
 
         // The pair's detail is the core's, byte for byte.
-        let err = parse_body_options(br#"{"versionId": 1, "versionTime": "2026-01-02T03:04:05Z"}"#)
-            .expect_err("rejected");
+        let err =
+            parse_body_options(br#"{"versionId": "1", "versionTime": "2026-01-02T03:04:05Z"}"#)
+                .expect_err("rejected");
         assert_eq!(
             err.error().problem_details()["detail"],
             "versionId and versionTime are mutually exclusive; supply at most one"
@@ -1225,7 +1213,7 @@ mod tests {
         let err = parse_body_options(br#"{"versionId": "abc"}"#).expect_err("rejected");
         assert_eq!(
             err.error().problem_details()["detail"],
-            "versionId must be a positive integer, as a JSON number or a string of decimal digits"
+            "versionId must be a string of ASCII digits that does not start with 0"
         );
         let marker = "MARKER-".repeat(64);
         let err =
@@ -1350,10 +1338,10 @@ mod tests {
                 "member `/minConf/a` is given more than once",
             ),
             (
-                Some(r#""versionId": 0"#),
+                Some(r#""versionId": "0""#),
                 None,
                 INVALID_OPTIONS,
-                "versionId must be a positive integer",
+                "versionId must be a string of ASCII digits that does not start with 0",
             ),
             (
                 Some(r#""versionld": 2"#),
@@ -1374,7 +1362,7 @@ mod tests {
                 "sidecar does not parse",
             ),
             (
-                Some(r#""versionId": 1, "versionTime": "2026-01-01T00:00:00Z""#),
+                Some(r#""versionId": "1", "versionTime": "2026-01-01T00:00:00Z""#),
                 None,
                 INVALID_OPTIONS,
                 "mutually exclusive",
@@ -1393,7 +1381,7 @@ mod tests {
 
         for (top, in_sidecar) in [
             (None, None),
-            (Some(r#""versionId": 2"#), Some(r#""updates": []"#)),
+            (Some(r#""versionId": "2""#), Some(r#""updates": []"#)),
         ] {
             for body in with_genesis_repeat(top, in_sidecar) {
                 let err = parse_body_options(body.as_bytes()).expect_err(&body);
@@ -1558,7 +1546,7 @@ mod tests {
         for body in [
             format!(r#"{{"versionId":"x",{genesis}}}"#),
             format!(r#"{{{genesis},"versionId":"x"}}"#),
-            format!(r#"{{"versionId":0,{genesis}}}"#),
+            format!(r#"{{"versionId":"0",{genesis}}}"#),
             format!(r#"{{{genesis},"sidecar":{{}}}}"#),
             format!(r#"{{"versionld":2,{genesis}}}"#),
         ] {
@@ -1612,17 +1600,6 @@ mod tests {
                 None => "a sidecar update nests past the document depth bound".to_string(),
             };
             assert_eq!(e.detail(), expected, "{sidecar}");
-        }
-    }
-
-    #[test]
-    fn digits_to_u64_rows() {
-        assert_eq!(digits_to_u64("2"), Some(2));
-        assert_eq!(digits_to_u64("007"), Some(7));
-        assert_eq!(digits_to_u64("18446744073709551615"), Some(u64::MAX));
-        assert_eq!(digits_to_u64("18446744073709551616"), None);
-        for rejected in ["", "-1", "+1", "1.0", " 1", "1 ", "\u{ff11}"] {
-            assert_eq!(digits_to_u64(rejected), None, "{rejected:?}");
         }
     }
 }

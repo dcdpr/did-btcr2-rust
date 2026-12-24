@@ -87,8 +87,9 @@ const HELP_TEXT: &str = concat!(
     "  -V, --version                  Show the version\n",
     "\n",
     "Endpoint: GET /1.0/identifiers/{did}[?versionId=|versionTime=|minConf=]\n",
-    "          POST /1.0/identifiers/{did} with a JSON body of options, e.g. {\"sidecar\": {...}, \"versionId\": 2};\n",
-    "          versionId/minConf as a JSON number or a digit string; body <= 1 MiB, Content-Type absent or JSON;\n",
+    "          POST /1.0/identifiers/{did} with a JSON body of options, e.g. {\"sidecar\": {...}, \"versionId\": \"2\"};\n",
+    "          versionId as a digit string, minConf as a JSON number or a digit string;\n",
+    "          body <= 1 MiB, Content-Type absent or JSON;\n",
     "          a POST is never served from or written to the cache\n",
     "Health:   GET|HEAD /health -> 200 {\"status\":\"ok\"} (liveness only; no Esplora probe)\n",
     "Demo:     GET|HEAD /demo -> 200 text/html (a page that resolves test-suite vectors through POST)\n",
@@ -1058,7 +1059,12 @@ mod tests {
         assert!(HELP_TEXT.contains("noCache=false (the default) is accepted"));
         assert!(HELP_TEXT.contains("noCache=true answers 501 FEATURE_NOT_SUPPORTED"));
         assert!(HELP_TEXT.contains("POST /1.0/identifiers/{did} with a JSON body of options"));
-        assert!(HELP_TEXT.contains("versionId/minConf as a JSON number or a digit string"));
+        assert!(HELP_TEXT.contains(r#"e.g. {"sidecar": {...}, "versionId": "2"}"#));
+        assert!(
+            HELP_TEXT.contains(
+                "versionId as a digit string, minConf as a JSON number or a digit string"
+            )
+        );
         assert!(HELP_TEXT.contains("body <= 1 MiB, Content-Type absent or JSON"));
         assert!(HELP_TEXT.contains("a POST is never served from or written to the cache"));
         assert!(HELP_TEXT.contains(
