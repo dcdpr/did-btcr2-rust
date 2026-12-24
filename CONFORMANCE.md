@@ -108,9 +108,8 @@ them:
   `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object
   and for every other fault of fetched CAS Announcement content, except a malformed entry for
   a DID other than the resolved one, which has no effect (resolve.md:174). It raises the same
-  code for a sidecar `updates` entry that is not a JSON object, once a signal announces it. A
-  sidecar `casUpdates` entry that is not a JSON object still fails the whole sidecar as
-  `INVALID_OPTIONS`, because the crate checks those entries before resolution starts.
+  code for a sidecar `updates` or `casUpdates` entry that is not a JSON object when a signal
+  announces it; one that no signal announces has no effect (resolve.md:64).
 - did-btcr2#396: a DID document's conformance does not include checking a verification
   method against its `type`, and only the signing method's material is checked
   (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing
@@ -127,9 +126,10 @@ them:
   below), and sidecar contents checked where resolution uses them. The crate judges an
   update, from the sidecar or fetched, when a signal announces it (a JSON object, a
   `targetVersionId` that reads, I-JSON numbers), and its `sourceHash`, `targetHash`, proof
-  and patch when it applies it. Only the entries of `casUpdates` and `smtProofs` are still
-  checked before resolution starts. Sidecar text that repeats a member name, or
-  that nests past the depth bound (Implementation limits, below), is refused whole as
+  and patch when it applies it. It judges a CAS Announcement, from the sidecar or fetched,
+  when a signal announces it, by the resolved DID's entry alone. Only the entries of
+  `smtProofs` are still checked before resolution starts. Sidecar text that repeats a member
+  name, or that nests past the depth bound (Implementation limits, below), is refused whole as
   `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no
   signal names, although unused sidecar data has no effect on the result (resolve.md:64).
   This is a deliberate exception. A parsed value keeps only the last of two equal member

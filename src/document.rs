@@ -3,7 +3,7 @@
 //! type-system-guaranteed sites use `.expect("<invariant>")` with a structural
 //! justification. Test code is exempted via clippy.toml's `allow-unwrap-in-tests`.
 
-use crate::aggregate::CasAnnouncement;
+use crate::aggregate::{CasAnnouncement, CasUpdatesEntry};
 use crate::beacon::{AddressExt as _, Beacon, BeaconType};
 use crate::canonical_hash::CanonicalHash;
 use crate::cryptosuite::CryptoSuite;
@@ -1045,7 +1045,7 @@ fn build_update_lookup_table(entries: &[UpdateEntry]) -> HashMap<Sha256Hash, Upd
 
 /// The detail of a sidecar refused for an `updates` entry nested past the
 /// document depth bound: `updates entry {index}: …`, as a malformed entry of
-/// `casUpdates` is named ([`parse_cas_updates`]), when the scan found which
+/// `smtProofs` is named ([`parse_smt_proofs`]), when the scan found which
 /// entry holds the breach.
 fn sidecar_update_too_deep(entry: Option<usize>) -> String {
     match entry {
@@ -1054,27 +1054,6 @@ fn sidecar_update_too_deep(entry: Option<usize>) -> String {
         }
         None => "a sidecar update nests past the document depth bound".to_string(),
     }
-}
-
-/// The entries of the sidecar's `casUpdates`, each read by
-/// [`CasAnnouncement::from_json_value`], which refuses a value that is not a
-/// JSON object or has no JSON Document Hash. An announcement's own entries are
-/// not read: the resolver judges the resolved DID's when a signal announces it
-/// (did-btcr2/src/operations/resolve.md:174).
-///
-/// A refusal becomes a serde error carrying the parser's message, so the whole
-/// sidecar is refused. The message starts with the 0-based index of the
-/// failing entry (`casUpdates entry 2: …`), because serde_json's position
-/// points past the entry, not at it.
-fn parse_cas_updates<E: serde::de::Error>(entries: Vec<Value>) -> Result<Vec<CasAnnouncement>, E> {
-    entries
-        .into_iter()
-        .enumerate()
-        .map(|(index, value)| {
-            CasAnnouncement::from_json_value(value)
-                .map_err(|e| E::custom(format_args!("casUpdates entry {index}: {e}")))
-        })
-        .collect()
 }
 
 /// One entry of the sidecar's `smtProofs`, in sidecar order.
@@ -1181,11 +1160,11 @@ pub struct SidecarData {
     pub(crate) updates: Vec<UpdateEntry>,
 
     /// The sidecar's `casUpdates` (did-btcr2/src/data-structures.md:277-278),
-    /// each one a JSON object: any other value refuses the whole sidecar. What
-    /// an announcement holds for the resolved DID is judged when a signal
-    /// announces it (did-btcr2/src/operations/resolve.md:174). Kept for
-    /// re-serialization; the resolver reads `cas_lookup_table`.
-    pub(crate) cas_updates: Option<Vec<CasAnnouncement>>,
+    /// every entry in sidecar order. No entry refuses the sidecar: whether it
+    /// is a CAS Announcement, and what it holds for the resolved DID, is judged
+    /// when a signal announces it (did-btcr2/src/operations/resolve.md:174).
+    /// Kept for re-serialization; the resolver reads `cas_lookup_table`.
+    pub(crate) cas_updates: Option<Vec<CasUpdatesEntry>>,
 
     /// The sidecar's `smtProofs` (did-btcr2/src/data-structures.md:279), every
     /// entry in sidecar order, each judged when the sidecar is parsed: a
@@ -1205,8 +1184,12 @@ pub struct SidecarData {
 
     /// Built with the sidecar; not part of the wire form. Each `casUpdates`
     /// entry under its JSON Document Hash
-    /// (did-btcr2/src/operations/resolve.md:79).
-    pub(crate) cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
+    /// (did-btcr2/src/operations/resolve.md:79), an entry without one left
+    /// out. It holds entries that are not CAS Announcements too, so a hash it
+    /// has does not mean the announcement is usable. Entries that share a hash
+    /// differ at most in how a number is written, and no number is ever an
+    /// update hash, so which one is held does not matter.
+    pub(crate) cas_lookup_table: HashMap<Sha256Hash, CasUpdatesEntry>,
 
     /// Built with the sidecar; not part of the wire form. Each parsed
     /// `smtProofs` entry under its decoded `id`
@@ -1275,7 +1258,8 @@ impl<'de> Deserialize<'de> for SidecarData {
                         .into_iter()
                         .map(UpdateEntry::from)
                         .collect(),
-                    cas_updates.map(parse_cas_updates).transpose()?,
+                    cas_updates
+                        .map(|entries| entries.into_iter().map(CasUpdatesEntry::from).collect()),
                     smt_proofs.map(parse_smt_proofs).transpose()?,
                 ))
             }
@@ -1306,8 +1290,8 @@ struct SidecarDataWireRef<'a> {
     /// the spec-fixed shapes (e.g. `targetVersionId` as an unquoted number)
     /// survive unchanged.
     updates: Vec<&'a Value>,
-    /// Each element is the corresponding announcement's stored JSON, surfaced
-    /// verbatim.
+    /// Each element is the corresponding entry's stored JSON, surfaced
+    /// verbatim, one that is not a CAS Announcement included.
     #[serde(rename = "casUpdates", skip_serializing_if = "Option::is_none")]
     cas_updates: Option<Vec<&'a Value>>,
     /// Each element is the corresponding proof's stored JSON, surfaced
@@ -1356,7 +1340,7 @@ impl SidecarData {
         Self::from_parts(
             genesis_document,
             updates.into_iter().map(UpdateEntry::from).collect(),
-            cas_updates,
+            cas_updates.map(|entries| entries.into_iter().map(CasUpdatesEntry::from).collect()),
             smt_proofs.map(|proofs| proofs.into_iter().map(SmtProofEntry::Parsed).collect()),
         )
     }
@@ -1368,14 +1352,14 @@ impl SidecarData {
     fn from_parts(
         genesis_document: Option<Value>,
         updates: Vec<UpdateEntry>,
-        cas_updates: Option<Vec<CasAnnouncement>>,
+        cas_updates: Option<Vec<CasUpdatesEntry>>,
         smt_proofs: Option<Vec<SmtProofEntry>>,
     ) -> Self {
         let update_lookup_table = build_update_lookup_table(&updates);
         let cas_lookup_table = cas_updates
             .iter()
             .flatten()
-            .map(|a| (a.json_document_hash(), a.clone()))
+            .filter_map(|entry| Some((entry.json_document_hash()?, entry.clone())))
             .collect();
         let mut smt_lookup_table: HashMap<Vec<u8>, Vec<SmtProof>> = HashMap::new();
         for entry in smt_proofs.iter().flatten() {
@@ -5913,12 +5897,15 @@ pub(crate) mod tests {
         let (vector, other) = two_cas_announcements();
         let data = SidecarData::from_json_value(json!({ "casUpdates": [vector, other] }))
             .expect("two announcements parse");
+        let announcements = [vector, other].map(|value| {
+            CasAnnouncement::from_json_value(value).expect("an object is an announcement")
+        });
         assert_eq!(data.cas_lookup_table.len(), 2);
-        for announcement in data.cas_updates.as_ref().expect("casUpdates is present") {
+        for announcement in &announcements {
             assert_eq!(
                 data.cas_lookup_table
                     .get(&announcement.json_document_hash()),
-                Some(announcement)
+                Some(&CasUpdatesEntry::Announcement(announcement.clone()))
             );
         }
         let vector_hash = Sha256Hash::try_from(
@@ -5928,36 +5915,8 @@ pub(crate) mod tests {
         .expect("32 bytes");
         assert!(data.cas_lookup_table.contains_key(&vector_hash));
 
-        let built = SidecarData::new(None, vec![], data.cas_updates.clone(), None);
+        let built = SidecarData::new(None, vec![], Some(announcements.to_vec()), None);
         assert_eq!(built.cas_lookup_table, data.cas_lookup_table);
-    }
-
-    /// A `casUpdates` entry that is not a JSON object refuses the whole
-    /// sidecar as `INVALID_OPTIONS`, through the text and the value entry
-    /// points alike, with the announcement's own reason in the rendered
-    /// detail. What an object's entries hold is not judged here.
-    #[test]
-    fn a_cas_updates_entry_that_is_not_an_object_refuses_the_sidecar() {
-        let (vector, _) = two_cas_announcements();
-        let cases = [
-            ("not an array", json!({}), None),
-            (
-                "an entry that is not an object",
-                json!([1]),
-                Some((0, "the CAS Announcement is not a JSON object")),
-            ),
-            (
-                "a malformed announcement after a well-formed one",
-                json!([vector, 1]),
-                Some((1, "the CAS Announcement is not a JSON object")),
-            ),
-        ];
-        let failures = sidecar_array_faults("casUpdates", ErrorCode::InvalidOptions, cases);
-        assert!(
-            failures.is_empty(),
-            "malformed casUpdates not refused as INVALID_OPTIONS:\n{}",
-            failures.join("\n")
-        );
     }
 
     /// A member name repeated inside a `casUpdates` entry is refused before
@@ -6017,6 +5976,49 @@ pub(crate) mod tests {
         assert_eq!(emitted["casUpdates"], cas_updates);
         let again = SidecarData::from_json_value(emitted).expect("the emitted sidecar parses");
         assert_eq!(again.cas_lookup_table, data.cas_lookup_table);
+    }
+
+    /// A sidecar is written back with every `casUpdates` entry as it was read
+    /// and in the same order: one that is not a JSON object, one with a
+    /// malformed entry for some DID, and one holding an integer no double
+    /// holds.
+    #[test]
+    fn malformed_announcements_are_written_back_verbatim() {
+        let (vector, other) = two_cas_announcements();
+        let mut cas_updates = vec![json!(1), vector, json!(null), json!("x"), json!([])];
+        cas_updates.push(json!({ CAS_VECTOR_DID: 1 }));
+        for (_, text) in crate::test_support::smt::non_canonical_base64url(
+            "oMNXigHNL25RIPAABLWgYpE00-kPMhtZ3bqHUE5UCHk",
+        ) {
+            cas_updates.push(json!({ CAS_VECTOR_DID: text }));
+        }
+        cas_updates.extend([json!({ OTHER_CAS_DID: 9_007_199_254_740_993u64 }), other]);
+        let sidecar = json!({ "updates": [], "casUpdates": cas_updates });
+        for (entry, result) in read_as_text_and_value(&sidecar) {
+            let data = result.expect("a malformed entry does not refuse the sidecar");
+            assert_eq!(data.cas_lookup_table.len(), cas_updates.len(), "{entry}");
+            let written = serde_json::to_value(&data).expect("the sidecar serializes");
+            assert_eq!(written, sidecar, "{entry}");
+        }
+    }
+
+    /// `1e400` has no finite double. Under default features it is not JSON to
+    /// serde_json and the text is refused. Under `arbitrary_precision` a
+    /// `casUpdates` entry holding it is kept with no JSON Document Hash, so no
+    /// signal can name it.
+    #[test]
+    fn an_announcement_with_no_hash_is_never_found() {
+        let (vector, _) = two_cas_announcements();
+        let text = format!(r#"{{"casUpdates":[1e400,{{"{OTHER_CAS_DID}":1e400}},{vector}]}}"#);
+        match SidecarData::from_json_str(&text) {
+            Err(err) => assert_eq!(err.code(), ErrorCode::InvalidOptions, "{err:?}"),
+            Ok(data) => {
+                assert_eq!(data.cas_updates.as_ref().map(Vec::len), Some(3));
+                assert_eq!(data.cas_lookup_table.len(), 1);
+                let written = serde_json::to_string(&data).expect("the sidecar serializes");
+                assert_eq!(written.to_lowercase().matches("1e").count(), 2, "{written}");
+            }
+        }
     }
 
     /// The JSON of an honest SMT Proof for the DID of `seed`, in a cohort

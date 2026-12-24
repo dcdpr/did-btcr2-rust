@@ -2735,9 +2735,8 @@ fn render_matrix() -> String {
          `INVALID_DID_UPDATE` for a CAS-fetched update or CAS Announcement that is not a JSON object\n  \
          and for every other fault of fetched CAS Announcement content, except a malformed entry for\n  \
          a DID other than the resolved one, which has no effect (resolve.md:174). It raises the same\n  \
-         code for a sidecar `updates` entry that is not a JSON object, once a signal announces it. A\n  \
-         sidecar `casUpdates` entry that is not a JSON object still fails the whole sidecar as\n  \
-         `INVALID_OPTIONS`, because the crate checks those entries before resolution starts.\n\
+         code for a sidecar `updates` or `casUpdates` entry that is not a JSON object when a signal\n  \
+         announces it; one that no signal announces has no effect (resolve.md:64).\n\
          - did-btcr2#396: a DID document's conformance does not include checking a verification\n  \
          method against its `type`, and only the signing method's material is checked\n  \
          (data-structures.md:55, no RFC 2119 keyword, so no row). The crate checks only the signing\n  \
@@ -2754,9 +2753,10 @@ fn render_matrix() -> String {
          below), and sidecar contents checked where resolution uses them. The crate judges an\n  \
          update, from the sidecar or fetched, when a signal announces it (a JSON object, a\n  \
          `targetVersionId` that reads, I-JSON numbers), and its `sourceHash`, `targetHash`, proof\n  \
-         and patch when it applies it. Only the entries of `casUpdates` and `smtProofs` are still\n  \
-         checked before resolution starts. Sidecar text that repeats a member name, or\n  \
-         that nests past the depth bound (Implementation limits, below), is refused whole as\n  \
+         and patch when it applies it. It judges a CAS Announcement, from the sidecar or fetched,\n  \
+         when a signal announces it, by the resolved DID's entry alone. Only the entries of\n  \
+         `smtProofs` are still checked before resolution starts. Sidecar text that repeats a member\n  \
+         name, or that nests past the depth bound (Implementation limits, below), is refused whole as\n  \
          `INVALID_OPTIONS`, before any entry is judged, even when the fault sits in an entry no\n  \
          signal names, although unused sidecar data has no effect on the result (resolve.md:64).\n  \
          This is a deliberate exception. A parsed value keeps only the last of two equal member\n  \

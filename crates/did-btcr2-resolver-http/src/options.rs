@@ -46,7 +46,9 @@
 //! `null`, so a mistyped `update` resolves as if the sidecar had no updates.
 //! What an entry of `updates` holds is not judged here either: one that is not
 //! an update has no effect until a signal announces it, and is then the
-//! resolution's `INVALID_DID_UPDATE`.
+//! resolution's `INVALID_DID_UPDATE`. The same holds for an entry of
+//! `casUpdates` that is not a CAS Announcement or whose value for the resolved
+//! DID is not an update hash.
 //!
 //! A member given more than once is rejected as in the query form. The body
 //! is read member by member through a `Deserialize` over serde's `MapAccess`,

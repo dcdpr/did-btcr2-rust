@@ -1,7 +1,7 @@
 #![warn(clippy::unwrap_used)]
 //! Panic-sweep policy: test code is exempted via clippy.toml.
 
-use crate::aggregate::{CasAnnouncement, CasAnnouncementError};
+use crate::aggregate::{CasAnnouncement, CasAnnouncementError, CasUpdatesEntry};
 use crate::beacon::{BeaconSpend, BeaconType};
 use crate::canonical_hash::CanonicalHash as _;
 use crate::document::{
@@ -215,8 +215,12 @@ pub struct Resolver<T = ()> {
     update_lookup_table: HashMap<Sha256Hash, UpdateEntry>,
     /// CAS Announcements by JSON Document Hash: the sidecar's `casUpdates`
     /// (did-btcr2/src/operations/resolve.md:79) and every announcement the
-    /// caller supplied that passed its checks.
-    cas_lookup_table: HashMap<Sha256Hash, CasAnnouncement>,
+    /// caller supplied that passed the checks on its content. A sidecar entry
+    /// that is not a JSON object, and an announcement whose entry for the
+    /// resolved DID is malformed, are held too: a hash in the table can be a
+    /// refused announcement. Read an entry through `held_announcement`, which
+    /// decides.
+    cas_lookup_table: HashMap<Sha256Hash, CasUpdatesEntry>,
     /// SMT Proofs by their decoded `id`, each list in sidecar order: the
     /// sidecar's `smtProofs` (did-btcr2/src/operations/resolve.md:80). A key
     /// of any length; only a 32-byte one can equal a root.
@@ -1336,7 +1340,8 @@ impl Resolver {
         if let Some(bytes) = answers.get(&map_update_hash)
             && let Some(announcement) = announcement_from_content(map_update_hash, bytes)?
         {
-            self.cas_lookup_table.insert(map_update_hash, announcement);
+            self.cas_lookup_table
+                .insert(map_update_hash, announcement.into());
         }
         // The spec error is raised here, where `map_update_hash` is in scope;
         // a sentinel mapped later would lose the hash.
@@ -11252,7 +11257,8 @@ pub(crate) mod tests {
     }
 
     /// The first content round stops at a CAS signal whose held announcement
-    /// fails for the resolved DID (did-btcr2/src/operations/resolve.md:174). A
+    /// fails for the resolved DID, one that is not a JSON object included
+    /// (did-btcr2/src/operations/resolve.md:174). A
     /// fault under another DID does not stop it.
     #[test]
     fn the_first_content_round_stops_at_a_held_announcement_that_fails() {
@@ -17371,10 +17377,7 @@ pub(crate) mod tests {
         cases.extend(
             malformed_announcements(&initial.fields.id, v2.json_document_hash())
                 .into_iter()
-                .map(|(name, json, _)| {
-                    let phrase = "the CAS Announcement is invalid".to_string();
-                    (name, as_content(&json).1, phrase)
-                }),
+                .map(|(name, json, _)| (name, as_content(&json).1, "CAS Announcement".to_string())),
         );
         for (name, bytes, phrase) in cases {
             let (hash, err) = judged_cas_content_error(&bytes);
@@ -17455,16 +17458,25 @@ pub(crate) mod tests {
 
     /// The `casUpdates` entries, each named, that are INVALID_DID_UPDATE for
     /// `did` when a signal announces them (resolve.md:174), with the refusal:
-    /// the announcements whose entry for `did` is malformed
-    /// ([`malformed_entries`]).
+    /// values that are not a JSON object, and the announcements whose entry for
+    /// `did` is malformed ([`malformed_entries`]).
     fn malformed_announcements(
         did: &Did,
         update_hash: Sha256Hash,
     ) -> Vec<(&'static str, serde_json::Value, CasAnnouncementError)> {
-        malformed_entries(did, update_hash)
-            .into_iter()
-            .map(|(name, entry, reason)| (name, serde_json::json!({ did.encode(): entry }), reason))
-            .collect()
+        let not_objects = [
+            ("a number for the announcement", serde_json::json!(1)),
+            ("null for the announcement", serde_json::json!(null)),
+            ("an array for the announcement", serde_json::json!([])),
+        ]
+        .map(|(name, json)| (name, json, CasAnnouncementError::NotAnObject));
+        let bad_entries =
+            malformed_entries(did, update_hash)
+                .into_iter()
+                .map(|(name, entry, reason)| {
+                    (name, serde_json::json!({ did.encode(): entry }), reason)
+                });
+        not_objects.into_iter().chain(bad_entries).collect()
     }
 
     /// Announcements whose entry for another DID is malformed
@@ -17543,45 +17555,56 @@ pub(crate) mod tests {
     }
 
     /// A CAS Announcement of the sidecar is judged by the resolved DID's own
-    /// entry, when a signal announces it (did-btcr2/src/operations/resolve.md:174)
-    /// and as the same content fetched is. A malformed one is then
-    /// INVALID_DID_UPDATE; the same value under another DID has no effect.
-    /// Announced by no signal, neither has any (resolve.md:64).
+    /// entry (did-btcr2/src/operations/resolve.md:174): a value that is
+    /// refused there has no effect under another DID, whether or not the
+    /// resolved DID has an entry.
     #[test]
     fn a_sidecar_announcement_is_judged_by_the_resolved_dids_entry() {
         let (initial, v2, _v3) = chained_two_updates();
         let did = initial.fields.id.clone();
-        let h2 = v2.json_document_hash();
-        let malformed = malformed_announcements(&did, h2);
-        let others = announcements_with_another_dids_bad_entry(&did, h2);
-
-        for (name, json, reason) in &malformed {
-            let [sidecar, content] = [Origin::Sidecar, Origin::Content].map(|origin| {
-                let err =
-                    resolve_with_announcement_from(origin, &initial, &v2, json).expect_err(name);
-                assert_eq!(
-                    err.code(),
-                    ErrorCode::InvalidDidUpdate,
-                    "{name}, {origin:?}: {err:?}"
-                );
-                let hash = as_content(json).0;
-                assert_invalid_cas_announcement(hash, &err, "the CAS Announcement is invalid");
-                let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
-                assert_eq!(cause, reason, "{name}, {origin:?}");
-                err.rendered_detail()
-            });
-            assert_eq!(sidecar, content, "{name}");
-        }
-        for (name, json, version) in &others {
-            let result = resolve_with_announcement_from(Origin::Sidecar, &initial, &v2, json)
+        let cases = announcements_with_another_dids_bad_entry(&did, v2.json_document_hash());
+        for (name, json, version) in cases {
+            let result = resolve_with_announcement_from(Origin::Sidecar, &initial, &v2, &json)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            assert_eq!(
-                result.document_metadata.version_id.get(),
-                *version,
-                "{name}"
-            );
-        }
+            assert_eq!(result.document_metadata.version_id.get(), version, "{name}");
 
+            let other = qgpakaw4_did();
+            let own = serde_json::json!({ did.encode(): json[other.encode()] });
+            let err = resolve_with_announcement_from(Origin::Sidecar, &initial, &v2, &own)
+                .expect_err(&name);
+            assert_eq!(err.code(), ErrorCode::InvalidDidUpdate, "{name}: {err:?}");
+        }
+    }
+
+    /// A `casUpdates` entry that is not a JSON object, or whose entry for the
+    /// resolved DID is malformed, is INVALID_DID_UPDATE when a signal announces
+    /// it (did-btcr2/src/operations/resolve.md:174), with the reason as the
+    /// cause, and so is the same content fetched.
+    #[test]
+    fn a_signalled_malformed_announcement_is_invalid_did_update() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let cases = malformed_announcements(&initial.fields.id, v2.json_document_hash());
+        assert_eq!(cases.len(), 8);
+        for (name, json, reason) in cases {
+            for origin in [Origin::Sidecar, Origin::Content] {
+                let err =
+                    resolve_with_announcement_from(origin, &initial, &v2, &json).expect_err(name);
+                assert_invalid_cas_announcement(as_content(&json).0, &err, "CAS Announcement");
+                let cause = crate::error::assert_keeps_cause::<CasAnnouncementError>(&err);
+                assert_eq!(*cause, reason, "{name}, {origin:?}");
+            }
+        }
+    }
+
+    /// The same `casUpdates` entries, and those malformed for another DID, have
+    /// no effect when no signal announces them
+    /// (did-btcr2/src/operations/resolve.md:64): the DID resolves as without
+    /// them.
+    #[test]
+    fn an_unannounced_malformed_announcement_has_no_effect() {
+        let (initial, v2, _v3) = chained_two_updates();
+        let did = initial.fields.id.clone();
+        let h2 = v2.json_document_hash();
         let resolve = |cas_updates: serde_json::Value| {
             let sidecar = SidecarData::from_json_value(serde_json::json!({
                 "updates": [v2.json],
@@ -17592,12 +17615,14 @@ pub(crate) mod tests {
         };
         let without = resolve(serde_json::json!([]));
         assert_eq!(without.document_metadata.version_id.get(), 2);
-        let unannounced = malformed
-            .iter()
-            .map(|(name, json, _)| (*name, json))
-            .chain(others.iter().map(|(name, json, _)| (name.as_str(), json)));
-        for (name, json) in unannounced {
-            assert_same_resolution(&resolve(serde_json::json!([json])), &without, name);
+        let malformed = malformed_announcements(&did, h2)
+            .into_iter()
+            .map(|(name, json, _)| (name.to_owned(), json));
+        let others = announcements_with_another_dids_bad_entry(&did, h2)
+            .into_iter()
+            .map(|(name, json, _)| (name, json));
+        for (name, json) in malformed.chain(others) {
+            assert_same_resolution(&resolve(serde_json::json!([json])), &without, &name);
         }
     }
 
@@ -18408,7 +18433,8 @@ pub(crate) mod tests {
     }
 
     /// The same for a CAS signal whose held announcement fails for the
-    /// resolved DID (did-btcr2/src/operations/resolve.md:174).
+    /// resolved DID, one that is not a JSON object included
+    /// (did-btcr2/src/operations/resolve.md:174).
     #[test]
     fn a_failing_held_announcement_fetches_no_content_for_the_signals_behind_it() {
         let (initial, v2, v3) = chained_two_updates();

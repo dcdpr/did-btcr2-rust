@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 /// refused as [`SmtProofError::IdNonZeroPadBits`]
 /// (did-btcr2/src/operations/resolve.md:82) and is silent on every other
 /// malformed proof. This crate's reading is that such a proof makes the
-/// whole sidecar `INVALID_OPTIONS`, as a malformed `casUpdates` entry does;
+/// whole sidecar `INVALID_OPTIONS`;
 /// `SidecarData` leaves a proof refused as
 /// [`SmtProofError::IdNonZeroPadBits`] out of its lookup table and keeps its
 /// JSON.

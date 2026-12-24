@@ -463,8 +463,7 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   order. `SidecarData::highest_announced_update` counts such an entry when its
   `targetVersionId` reads. This supersedes the entries below that say an
   `updates` entry that is not an object fails the sidecar, and that a refusal
-  names a malformed `updates` entry; `casUpdates` and `smtProofs` entries are
-  unchanged.
+  names a malformed `updates` entry; `smtProofs` entries are unchanged.
 - **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: a CAS
   Announcement, from the sidecar or fetched, is judged by the resolved DID's
   own entry, when a CAS Beacon Signal announces it (resolve.md:174,
@@ -474,6 +473,14 @@ Semver discipline begins at the 1.0 cut, once the did:btcr2 spec stabilizes.
   was `INVALID_OPTIONS`, announced or not. Another DID's malformed entry has no
   effect; it failed the resolution before. The first content round stops at a
   signal whose sidecar announcement fails this way.
+- **Breaking:** `did-btcr2`, `did-btcr2-cli`, `did-btcr2-resolver-http`: no
+  entry of a sidecar's `casUpdates` refuses the sidecar any more. One that is
+  not a JSON object was `INVALID_OPTIONS`; it is now `INVALID_DID_UPDATE` when
+  a signal announces it (resolve.md:174, did-btcr2#430), 500 at the HTTP
+  binding, has no effect otherwise (resolve.md:64), and is written back
+  unchanged. This supersedes the entries below that say an entry that is not a
+  CAS Announcement refuses the whole sidecar and that a refusal names a
+  malformed `casUpdates` entry.
 - **Breaking:** `did-btcr2`: `CasAnnouncement::update_hash` returns
   `Result<Option<Sha256Hash>, CasAnnouncementError>` (was
   `Option<Sha256Hash>`): `Ok(None)` is no entry for the DID, and an entry that

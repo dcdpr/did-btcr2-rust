@@ -15,8 +15,8 @@ use std::fmt;
 /// not an update hash. It carries no specification error code of its own: the
 /// resolver reports either as the source of `INVALID_DID_UPDATE` when a CAS
 /// Beacon Signal names the announcement
-/// (did-btcr2/src/operations/resolve.md:174), and the sidecar parse reports a
-/// value that is not a CAS Announcement as `INVALID_OPTIONS`.
+/// (did-btcr2/src/operations/resolve.md:174). A `casUpdates` entry no signal
+/// names is never reported (resolve.md:64).
 ///
 /// Non-exhaustive: new refusals may be added as the announcement's data
 /// structure is specified further, so a match outside this crate needs a
@@ -192,6 +192,90 @@ impl CasAnnouncement {
 impl AsRef<Value> for CasAnnouncement {
     fn as_ref(&self) -> &Value {
         &self.json
+    }
+}
+
+/// One entry of a sidecar's `casUpdates`, as read. Reading one never fails:
+/// whether it is a CAS Announcement, and what it holds for the resolved DID,
+/// is judged when a CAS Beacon Signal names it
+/// (did-btcr2/src/operations/resolve.md:172-174).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CasUpdatesEntry {
+    /// A CAS Announcement. Its entries are not judged yet.
+    Announcement(CasAnnouncement),
+    /// A value that is not a JSON object. It has a JSON Document Hash, so a
+    /// signal can carry it: INVALID_DID_UPDATE when one does.
+    NotAnObject {
+        /// The entry, as read.
+        json: Value,
+        /// The JSON Document Hash of `json`.
+        json_document_hash: Sha256Hash,
+    },
+    /// An entry with no JSON Document Hash ([`NoCanonicalForm`]). A signal
+    /// carries a hash, so none can name it.
+    Unhashable {
+        /// The entry, as read.
+        json: Value,
+    },
+}
+
+impl From<Value> for CasUpdatesEntry {
+    fn from(json: Value) -> Self {
+        match crate::jcs::hash(&json) {
+            Ok(json_document_hash) if json.is_object() => Self::Announcement(CasAnnouncement {
+                json,
+                json_document_hash,
+            }),
+            Ok(json_document_hash) => Self::NotAnObject {
+                json,
+                json_document_hash,
+            },
+            Err(_) => Self::Unhashable { json },
+        }
+    }
+}
+
+impl From<CasAnnouncement> for CasUpdatesEntry {
+    fn from(announcement: CasAnnouncement) -> Self {
+        Self::Announcement(announcement)
+    }
+}
+
+/// The entry's JSON, as read.
+impl AsRef<Value> for CasUpdatesEntry {
+    fn as_ref(&self) -> &Value {
+        match self {
+            Self::Announcement(announcement) => announcement.as_ref(),
+            Self::NotAnObject { json, .. } | Self::Unhashable { json } => json,
+        }
+    }
+}
+
+impl CasUpdatesEntry {
+    /// The JSON Document Hash, by which a signal names the entry.
+    pub(crate) fn json_document_hash(&self) -> Option<Sha256Hash> {
+        match self {
+            Self::Announcement(announcement) => Some(announcement.json_document_hash()),
+            Self::NotAnObject {
+                json_document_hash, ..
+            } => Some(*json_document_hash),
+            Self::Unhashable { .. } => None,
+        }
+    }
+
+    /// What the entry announces for `did`, as [`CasAnnouncement::update_hash`]
+    /// says, or the refusal of one that is not a CAS Announcement.
+    pub(crate) fn update_hash(
+        &self,
+        did: &Did,
+    ) -> Result<Option<Sha256Hash>, CasAnnouncementError> {
+        match self {
+            Self::Announcement(announcement) => announcement.update_hash(did),
+            Self::NotAnObject { .. } => Err(CasAnnouncementError::NotAnObject),
+            Self::Unhashable { json } => {
+                CasAnnouncement::from_json_value(json.clone())?.update_hash(did)
+            }
+        }
     }
 }
 
