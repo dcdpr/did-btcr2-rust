@@ -3,4 +3,17 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    # A release is proposed once it is a week old, so that a bad one has time to be
+    # noticed and withdrawn. Security updates do not wait.
+    cooldown:
+      default-days: 7
+    # One pull request for the minor and patch updates. A major update may change how
+    # an action behaves, so each gets its own.
+    groups:
+      actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

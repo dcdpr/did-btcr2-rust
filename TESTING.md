@@ -23,7 +23,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo build --workspace --all-targets --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo +1.88 check --workspace --locked                      # the declared rust-version
-cargo deny --locked --workspace check                       # cargo-deny 0.20.2 or later
+cargo deny --locked --workspace check                       # cargo-deny 0.22.3 or later
 ```
 
 The GitHub Actions workflow (`.github/workflows/ci.yml`) runs the first two
